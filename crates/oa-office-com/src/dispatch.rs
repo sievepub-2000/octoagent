@@ -9,7 +9,7 @@ use windows::Win32::System::Com::{DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROP
 use windows::Win32::System::Variant::VARIANT;
 use windows_core::{GUID, HSTRING, PCWSTR};
 
-use crate::hresult::{DISP_E_EXCEPTION, classify};
+use crate::hresult::{DISP_E_EXCEPTION, VBA_E_IGNORE, classify};
 use crate::variant::OwnedVariant;
 
 /// DISPID_PROPERTYPUT: the named argument that carries the value of a property put.
@@ -107,28 +107,41 @@ impl Dispatch {
             cArgs: u32::try_from(vars.len()).unwrap_or(u32::MAX),
             cNamedArgs: u32::from(put),
         };
-        let mut result = OwnedVariant::default();
-        let mut excep = EXCEPINFO::default();
-        let mut arg_err = 0u32;
-        // SAFETY: `params` points at `vars` (OwnedVariant is repr(transparent) over VARIANT) and at
-        // `put_id`, all alive for the duration of the call; out-params point at locals we own.
-        let hr = unsafe {
-            self.inner.Invoke(
-                id,
-                &GUID::zeroed(),
-                LCID,
-                flags,
-                &params,
-                Some(std::ptr::from_mut(&mut result.0)),
-                Some(std::ptr::from_mut(&mut excep)),
-                Some(std::ptr::from_mut(&mut arg_err)),
-            )
-        };
-        if let Err(e) = hr {
+        // Excel refuses automation with VBA_E_IGNORE while the user is typing in a cell; that
+        // error comes back directly, not through the message filter, so it is retried here with
+        // the same patience (the user may be editing the workbook at the same time as the agent).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(crate::filter::timeout_ms()));
+        let mut pause_ms = 100;
+        let mut result: OwnedVariant;
+        loop {
+            result = OwnedVariant::default();
+            let mut excep = EXCEPINFO::default();
+            let mut arg_err = 0u32;
+            // SAFETY: `params` points at `vars` (OwnedVariant is repr(transparent) over VARIANT) and at
+            // `put_id`, all alive for the duration of the call; out-params point at locals we own.
+            let hr = unsafe {
+                self.inner.Invoke(
+                    id,
+                    &GUID::zeroed(),
+                    LCID,
+                    flags,
+                    &params,
+                    Some(std::ptr::from_mut(&mut result.0)),
+                    Some(std::ptr::from_mut(&mut excep)),
+                    Some(std::ptr::from_mut(&mut arg_err)),
+                )
+            };
+            let Err(e) = hr else { break };
             let code = e.code().0;
+            let effective = if code == DISP_E_EXCEPTION && excep.scode != 0 { excep.scode } else { code };
+            if effective == VBA_E_IGNORE && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+                pause_ms = (pause_ms * 2).min(500);
+                continue;
+            }
             let detail = if code == DISP_E_EXCEPTION { Some(excep.bstrDescription.to_string()).filter(|s| !s.is_empty()) } else { None };
             // EXCEPINFO owns BSTRs; windows-rs drops them with the struct.
-            return Err(classify(if code == DISP_E_EXCEPTION && excep.scode != 0 { excep.scode } else { code }, name, detail));
+            return Err(classify(effective, name, detail));
         }
         drop(vars);
         Ok(match result.as_dispatch() {

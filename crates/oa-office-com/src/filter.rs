@@ -37,6 +37,11 @@ impl IMessageFilter_Impl for RetryFilter_Impl {
     }
 }
 
+/// How long a busy Office is waited for before giving up (shared with `Dispatch::invoke`).
+pub(crate) fn timeout_ms() -> u32 {
+    TIMEOUT_MS.load(Ordering::Relaxed)
+}
+
 /// Installs the filter on the current (STA) thread.
 pub(crate) fn install(timeout_ms: u32) -> windows_core::Result<()> {
     TIMEOUT_MS.store(timeout_ms.max(1_000), Ordering::Relaxed);

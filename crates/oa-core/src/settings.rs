@@ -219,6 +219,26 @@ pub enum ProviderKind {
     Gemini,
 }
 
+/// How much the model should think (`llm.profiles[].thinking`); `Default` sends nothing and
+/// leaves it to the provider. Mapped onto each provider's own wire format by `oa-llm::compat`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingSetting {
+    /// Provider default (send nothing).
+    #[default]
+    Default,
+    /// Thinking off.
+    Off,
+    /// Low effort.
+    Low,
+    /// Medium effort.
+    Medium,
+    /// High effort.
+    High,
+    /// Maximum effort.
+    Max,
+}
+
 /// Default human typing mode (`typing.mode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -626,22 +646,32 @@ pub struct LlmProfile {
     pub supports_vision: bool,
     /// Per-request timeout in seconds.
     pub timeout_s: u32,
+    /// Where the profile came from: a models.dev provider id (`deepseek`, `openai`, ...) or a local
+    /// runtime preset (`vllm`, `ollama`, `lmstudio`, `sglang`, `llamacpp`); empty = generic.
+    /// Selects the provider dialect (thinking switch, token field names).
+    pub preset: String,
+    /// Thinking level for this model.
+    pub thinking: ThinkingSetting,
 }
 
 impl Default for LlmProfile {
     fn default() -> Self {
         Self {
             id: "local-qwen".to_string(),
-            name: "本地 · qwen3.8-flash-next".to_string(),
+            name: "本地 · qwen38-flash-next".to_string(),
             provider: ProviderKind::OpenAiCompatible,
-            base_url: "http://192.168.10.2:8080/v1".to_string(),
-            model: "qwen3.8-flash-next".to_string(),
-            context_tokens: 131_072,
+            base_url: "http://2.2.2.2:8000/v1".to_string(),
+            model: "qwen38-flash-next".to_string(),
+            context_tokens: 262_144,
             max_output_tokens: 8_192,
             temperature: 0.3,
             supports_tools: true,
             supports_vision: false,
             timeout_s: 120,
+            // omlx speaks the vLLM dialect; without switching thinking off its chain of thought
+            // ends up in `content` (measured 2026-09-25).
+            preset: "vllm".to_string(),
+            thinking: ThinkingSetting::Off,
         }
     }
 }
@@ -1159,11 +1189,13 @@ mod tests {
         assert_eq!(s.llm.profiles.len(), 1);
         let p = &s.llm.profiles[0];
         assert_eq!(p.id, "local-qwen");
-        assert_eq!(p.name, "本地 · qwen3.8-flash-next");
+        assert_eq!(p.name, "本地 · qwen38-flash-next");
         assert_eq!(p.provider, ProviderKind::OpenAiCompatible);
-        assert_eq!(p.base_url, "http://192.168.10.2:8080/v1");
-        assert_eq!(p.model, "qwen3.8-flash-next");
-        assert_eq!(p.context_tokens, 131_072);
+        assert_eq!(p.base_url, "http://2.2.2.2:8000/v1");
+        assert_eq!(p.model, "qwen38-flash-next");
+        assert_eq!(p.context_tokens, 262_144);
+        assert_eq!(p.preset, "vllm");
+        assert_eq!(p.thinking, ThinkingSetting::Off);
         assert_eq!(p.max_output_tokens, 8_192);
         assert!((p.temperature - 0.3).abs() < f32::EPSILON);
         assert!(p.supports_tools);

@@ -15,11 +15,13 @@ pub(crate) const DISP_E_EXCEPTION: i32 = 0x8002_0009_u32 as i32;
 pub(crate) const DISP_E_TYPEMISMATCH: i32 = 0x8002_0005_u32 as i32;
 pub(crate) const DISP_E_BADPARAMCOUNT: i32 = 0x8002_000E_u32 as i32;
 pub(crate) const DISP_E_PARAMNOTFOUND: i32 = 0x8002_0004_u32 as i32;
+/// Excel: the call was refused because a cell is being edited (or a modal state is active).
+pub(crate) const VBA_E_IGNORE: i32 = 0x800A_C472_u32 as i32;
 
 /// Classify a failed HRESULT. `detail` is the EXCEPINFO description when Office supplied one.
 pub(crate) fn classify(hr: i32, member: &str, detail: Option<String>) -> OfficeError {
     match hr {
-        RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER => OfficeError::Busy(0),
+        RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER | VBA_E_IGNORE => OfficeError::Busy(0),
         RPC_E_DISCONNECTED | RPC_S_SERVER_UNAVAILABLE | RPC_E_SERVER_DIED | RPC_E_SERVER_DIED_DNE
         | CO_E_OBJNOTCONNECTED => OfficeError::Disconnected,
         DISP_E_UNKNOWNNAME | DISP_E_MEMBERNOTFOUND => OfficeError::UnknownMember(member.to_owned()),
@@ -41,6 +43,7 @@ mod tests {
     #[test]
     fn busy_and_disconnect_are_recognised() {
         assert!(matches!(classify(RPC_E_CALL_REJECTED, "x", None), OfficeError::Busy(_)));
+        assert!(matches!(classify(VBA_E_IGNORE, "Value2", None), OfficeError::Busy(_)), "cell edit mode is busy, not an error");
         assert!(matches!(classify(RPC_E_DISCONNECTED, "x", None), OfficeError::Disconnected));
         assert!(matches!(classify(DISP_E_UNKNOWNNAME, "Foo", None), OfficeError::UnknownMember(m) if m == "Foo"));
     }
