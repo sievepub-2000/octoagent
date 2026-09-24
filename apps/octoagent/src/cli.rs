@@ -25,6 +25,9 @@ pub struct Args {
     pub data_dir: Option<PathBuf>,
     /// `--renderer <auto|software|opengl>`: overrides `advanced.renderer` for this run.
     pub renderer: Option<String>,
+    /// `--set-key <profile>`: store the API key read from stdin for a model profile in the OS
+    /// credential store, then exit. Keys never go into `settings.toml`.
+    pub set_key: Option<String>,
     /// `--help` / `--version` were handled by the caller.
     pub print: Option<Print>,
 }
@@ -50,7 +53,8 @@ octoagent [options] [files…]
   --data-dir <dir>           use <dir> for all data (portable mode)
   --renderer <auto|software|opengl>
   --quit                     quit the running instance
-  -h, --help                 print this help
+  --set-key <profile>        store the API key read from stdin for a model profile
+  -h, --help                print this help
   -V, --version              print the version
 ";
 
@@ -82,6 +86,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 }
                 out.renderer = Some(v);
             }
+            "--set-key" => out.set_key = Some(value("--set-key")?.to_string_lossy().into_owned()),
             "-h" | "--help" => out.print = Some(Print::Help),
             "-V" | "--version" => out.print = Some(Print::Version),
             other if other.starts_with("--") => return Err(format!("unknown option: {other}")),
@@ -135,5 +140,11 @@ mod tests {
         assert_eq!(parse_str("--help").print, Some(Print::Help));
         assert_eq!(parse_str("-V").print, Some(Print::Version));
         assert!(USAGE.contains("--install-language"));
+    }
+
+    #[test]
+    fn set_key_takes_the_profile_id() {
+        assert_eq!(parse_str("--set-key local-qwen").set_key.as_deref(), Some("local-qwen"));
+        assert!(parse(["--set-key".to_owned()]).is_err());
     }
 }

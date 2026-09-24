@@ -22,6 +22,8 @@ use crate::session::{ApplyCtx, Session};
 /// `wdStory` / `wdCollapseEnd` / `wdCollapseStart` (`WdUnits`, `WdCollapseDirection`).
 const WD_COLLAPSE_START: i32 = 1;
 const WD_COLLAPSE_END: i32 = 0;
+/// `wdStyleNormal` (`WdBuiltinStyle`): the Normal style whatever the UI language calls it.
+const WD_STYLE_NORMAL: i32 = -1;
 /// `WdBreakType`.
 const WD_PAGE_BREAK: i32 = 7;
 const WD_SECTION_BREAK_NEXT_PAGE: i32 = 2;
@@ -141,7 +143,11 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
     match op {
         EditOp::WriteText { target, at, text, style, format } => write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx),
         EditOp::Delete { target } => {
-            range_of(s, target)?.call("Delete", &[])?;
+            let range = range_of(s, target)?;
+            // Word refuses `Range.Delete` over a table of contents (0x800A1710 "cannot edit Range",
+            // measured 2026-09-25): the TOC is a field and goes through its own `Delete` first.
+            delete_tocs_within(s, &range)?;
+            range.call("Delete", &[])?;
             Ok(Outcome::at(describe(target)))
         }
         EditOp::FormatText { target, format } => {
@@ -315,7 +321,21 @@ fn write_text(
         range.call("Collapse", &[Arg::I32(if collapse { WD_COLLAPSE_START } else { WD_COLLAPSE_END })])?;
     }
     // Word paragraphs end with \r; \n alone does not start a new paragraph.
-    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
+    // Paragraph-level placements write paragraphs of their own. Without this, "end of the
+    // document" lands before Word's final paragraph mark and joins the last paragraph — and a
+    // heading style then restyles that whole merged paragraph (measured 2026-09-25).
+    if own_paragraphs(target, at) {
+        let pos = range.int("Start")?;
+        if char_at(s, pos - 1).is_some_and(|c| c != "\r") {
+            range.call("InsertAfter", &[Arg::Str("\r")])?;
+            range.call("Collapse", &[Arg::I32(WD_COLLAPSE_END)])?;
+        }
+        let pos = range.int("Start")?;
+        if !text.ends_with('\r') && char_at(s, pos).is_some_and(|c| c != "\r") {
+            text.push('\r');
+        }
+    }
     let start = range.int("End").unwrap_or(0);
 
     let typed = crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, |chunk| {
@@ -340,6 +360,26 @@ fn write_text(
         }
     }
     Ok(Outcome { chars: typed.chars, cancelled: typed.cancelled, affected: Some(describe(target)) })
+}
+
+/// Whether `at` places the text as paragraph(s) of its own rather than inline: before/after a
+/// paragraph-type target, or at the end of the whole document.
+fn own_paragraphs(target: &Target, at: InsertAt) -> bool {
+    match at {
+        InsertAt::Before | InsertAt::After => matches!(target, Target::Document | Target::Paragraphs { .. }),
+        InsertAt::End => matches!(target, Target::Document),
+        InsertAt::Start | InsertAt::Replace => false,
+    }
+}
+
+/// The character at document position `pos`, or `None` outside the document.
+fn char_at(s: &Session, pos: i64) -> Option<String> {
+    let (a, b) = (i32::try_from(pos).ok()?, i32::try_from(pos + 1).ok()?);
+    if a < 0 {
+        return None;
+    }
+    let r = s.document.call("Range", &[Arg::I32(a), Arg::I32(b)]).ok()?.object("Range").ok()?;
+    r.string("Text").ok().filter(|t| !t.is_empty())
 }
 
 /// `Range.Style = name`.
@@ -613,10 +653,21 @@ fn insert_image(s: &Session, target: &Target, at: InsertAt, path: &str, width_pt
 /// until the user presses F9.
 fn insert_toc(s: &Session, target: &Target, levels: u8) -> Result<(), OfficeError> {
     let levels = i32::from(levels.clamp(1, 9));
+    let tocs = s.document.obj("TablesOfContents")?;
+    // Asking for a table of contents twice must not produce two: refresh the one that exists.
+    if tocs.int("Count")? > 0 {
+        let toc = tocs.call("Item", &[Arg::I32(1)])?.object("Item")?;
+        let _ = toc.put("LowerHeadingLevel", Arg::I32(levels));
+        toc.call("Update", &[])?;
+        return Ok(());
+    }
+    // The TOC gets a paragraph of its own before the target. Added straight onto a collapsed range
+    // it would land inside the target paragraph — a heading's, typically — and take its style.
     let range = collapsed(s, target, InsertAt::Start)?;
-    let toc = s
-        .document
-        .obj("TablesOfContents")?
+    range.call("InsertParagraphBefore", &[])?;
+    range.call("Collapse", &[Arg::I32(WD_COLLAPSE_START)])?;
+    let _ = range.put("Style", Arg::I32(WD_STYLE_NORMAL));
+    let toc = tocs
         .call(
             "Add",
             &[
@@ -628,6 +679,21 @@ fn insert_toc(s: &Session, target: &Target, levels: u8) -> Result<(), OfficeErro
         )?
         .object("Add")?;
     let _ = toc.call("Update", &[]);
+    Ok(())
+}
+
+/// Delete every table of contents that overlaps `range` (see `EditOp::Delete`).
+fn delete_tocs_within(s: &Session, range: &Dispatch) -> Result<(), OfficeError> {
+    let (start, end) = (range.int("Start")?, range.int("End")?);
+    let tocs = s.document.obj("TablesOfContents")?;
+    // Backwards, so deleting one does not shift the indices still to visit.
+    for i in (1..=tocs.int("Count")?).rev() {
+        let toc = tocs.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item")?;
+        let r = toc.obj("Range")?;
+        if r.int("Start")? < end && r.int("End")? > start {
+            toc.call("Delete", &[])?;
+        }
+    }
     Ok(())
 }
 

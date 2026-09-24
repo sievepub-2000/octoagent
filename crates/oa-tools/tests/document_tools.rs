@@ -452,7 +452,8 @@ async fn a_titled_document_is_created_then_saved_to_the_desktop() {
     assert!(path.contains("历史漫谈"), "{path}");
     assert_eq!(v["docked"], serde_json::json!(true));
     assert_eq!(h.docks(), vec!["文档1"], "the panel docks to the new window once");
-    assert_eq!(out.summary, "已新建 历史漫谈.docx");
+    // "历史漫谈 (2).docx" when the Desktop already has one: de-duplication is part of the contract.
+    assert!(out.summary.starts_with("已新建 历史漫谈") && out.summary.ends_with(".docx"), "{}", out.summary);
 }
 
 #[tokio::test]

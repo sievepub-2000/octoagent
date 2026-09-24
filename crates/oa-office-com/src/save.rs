@@ -252,8 +252,9 @@ mod tests {
 
     #[test]
     fn a_new_document_is_named_after_the_users_title_and_lands_on_the_desktop() {
-        let path = new_document_path("历史漫谈", oa_core::DocKind::Word);
-        assert_eq!(path.file_name().and_then(|s| s.to_str()), Some("历史漫谈.docx"));
+        // A title no real Desktop has, so the de-duplication suffix never kicks in.
+        let path = new_document_path("oa-test 历史漫谈 7f3c", oa_core::DocKind::Word);
+        assert_eq!(path.file_name().and_then(|s| s.to_str()), Some("oa-test 历史漫谈 7f3c.docx"));
         assert_eq!(path.parent(), Some(desktop_dir().as_path()));
     }
 }

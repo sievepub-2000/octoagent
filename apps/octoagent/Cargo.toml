@@ -26,12 +26,15 @@ raw-window-handle.workspace = true
 oa-dock.workspace = true
 oa-typing.workspace = true
 oa-office.workspace = true
+oa-agent.workspace = true
+oa-llm.workspace = true
+oa-tools.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 oa-platform-windows.workspace = true
 oa-office-com.workspace = true
-# Only for the one-shot reply channel the Office driver answers on.
-tokio.workspace = true
 oa-telemetry.workspace = true
 oa-ui.workspace = true
 slint.workspace = true

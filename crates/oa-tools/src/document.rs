@@ -351,7 +351,7 @@ impl Tool for DocumentRead {
     fn title(&self, args: &serde_json::Value) -> String {
         // The attached document's label is not reachable here (see the module docs), so the
         // document is named generically and the query says what the card is about.
-        match serde_json::from_value::<ReadArgs>(args.clone()) {
+        match decode::<ReadArgs>(args.clone()) {
             Ok(a) => format!("读取文档：{}", query_label(&a.query)),
             Err(_) => "读取文档".into(),
         }
@@ -406,14 +406,14 @@ impl Tool for DocumentEdit {
     fn risk(&self, args: &serde_json::Value) -> Risk {
         // Deleting a sheet or a slide has no undo in the application, so it is always
         // `Destructive`; so is wiping the whole document body.
-        match serde_json::from_value::<EditArgs>(args.clone()) {
+        match decode::<EditArgs>(args.clone()) {
             Ok(a) if a.ops.iter().any(is_destructive_op) => Risk::Destructive,
             _ => Risk::EditDoc,
         }
     }
 
     fn title(&self, args: &serde_json::Value) -> String {
-        match serde_json::from_value::<EditArgs>(args.clone()) {
+        match decode::<EditArgs>(args.clone()) {
             Ok(a) if !a.label.trim().is_empty() => a.label,
             Ok(a) => format!("编辑文档（{} 项操作）", a.ops.len()),
             Err(_) => "编辑文档".into(),
@@ -489,7 +489,7 @@ impl Tool for DocumentSave {
     }
 
     fn title(&self, args: &serde_json::Value) -> String {
-        match serde_json::from_value::<SaveArgs>(args.clone()) {
+        match decode::<SaveArgs>(args.clone()) {
             Ok(a) => match &a.target {
                 SaveWhere::InPlace => "保存文档".into(),
                 SaveWhere::As { path } => format!("另存为 {path}"),
@@ -554,7 +554,7 @@ impl Tool for DocumentCreate {
     }
 
     fn risk(&self, args: &serde_json::Value) -> Risk {
-        match serde_json::from_value::<CreateArgs>(args.clone()) {
+        match decode::<CreateArgs>(args.clone()) {
             // Writing a named file to disk is a write to the user's Desktop.
             Ok(a) if a.save_now && a.title.is_some() => Risk::SaveFile,
             _ => Risk::EditDoc,
@@ -708,7 +708,40 @@ fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
 
 /// Parse a model's arguments, reporting what was wrong in terms the model can act on.
 fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
-    serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+    decode(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+}
+
+/// Deserialize tool arguments, tolerating one habit of real models: sending a nested object or
+/// array as a JSON-encoded *string* (`"query": "{\"query\": \"summary\"}"`; measured with qwen38 on
+/// 2026-09-25). Strict parsing is tried first; only if it fails are such strings decoded and the
+/// parse retried. `risk`, `title` and `run` all go through here, so the risk of a call is judged on
+/// exactly what will run.
+pub fn decode<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, serde_json::Error> {
+    match serde_json::from_value::<T>(args.clone()) {
+        Ok(v) => Ok(v),
+        Err(first) => serde_json::from_value::<T>(unstringify(args)).map_err(|_| first),
+    }
+}
+
+/// Replace string values that hold a JSON object or array with the decoded value, recursively.
+fn unstringify(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']')) {
+                match serde_json::from_str::<Value>(t) {
+                    Ok(inner @ (Value::Object(_) | Value::Array(_))) => unstringify(inner),
+                    _ => Value::String(s),
+                }
+            } else {
+                Value::String(s)
+            }
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(unstringify).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, unstringify(v))).collect()),
+        other => other,
+    }
 }
 
 /// An operation the application cannot undo.
@@ -721,11 +754,34 @@ mod arg_tests {
     use super::*;
 
     #[test]
+    fn nested_objects_sent_as_strings_are_decoded() {
+        // Real qwen38 output, 2026-09-25.
+        let raw = serde_json::json!({"query": "{\"query\": \"paragraphs\", \"from\": 1, \"to\": 5, \"max_chars\": 500}"});
+        let a: ReadArgs = decode(raw).expect("decodes");
+        assert!(matches!(a.query, ReadQuery::Paragraphs { from: 1, to: 5, max_chars: 500 }));
+    }
+
+    #[test]
+    fn a_stringified_destructive_op_is_still_judged_destructive() {
+        let raw = serde_json::json!({"label": "x", "ops": "[{\"op\": \"delete_sheet\", \"name\": \"Sheet1\"}]"});
+        assert_eq!(DocumentEdit.risk(&raw), Risk::Destructive);
+    }
+
+    #[test]
+    fn plain_text_that_merely_looks_like_json_stays_text() {
+        // Text the user wants written must not be turned into an object.
+        let raw = serde_json::json!({"label": "x", "ops": [{"op": "write_text", "target": {"target": "document"}, "at": "end", "text": "{not json}"}]});
+        let a: EditArgs = decode(raw).expect("decodes");
+        assert!(matches!(&a.ops[0], EditOp::WriteText { text, .. } if text == "{not json}"));
+    }
+
+    #[test]
     fn a_bare_name_lands_on_the_desktop_with_the_right_extension() {
-        let path = resolve_save_path("历史漫谈", DocKind::Word);
+        // A name no real Desktop has, so the de-duplication suffix never kicks in.
+        let path = resolve_save_path("oa-test 历史漫谈 7f3c", DocKind::Word);
         assert_eq!(path.parent(), Some(desktop().as_path()));
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some("docx"));
-        assert_eq!(path.file_stem().and_then(|s| s.to_str()), Some("历史漫谈"));
+        assert_eq!(path.file_stem().and_then(|s| s.to_str()), Some("oa-test 历史漫谈 7f3c"));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! command line → single instance → paths & settings → logging → language →
 //! renderer → panel + tray → services → event loop.
 
+pub mod agent_host;
 pub mod bridge;
 pub mod cli;
 pub mod i18n;

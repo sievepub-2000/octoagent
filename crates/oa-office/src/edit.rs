@@ -35,10 +35,15 @@ pub enum ShapeRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InsertAt {
+    /// Replace the target.
     Replace,
+    /// As paragraph(s) of their own before the target paragraph (inline before a found phrase).
     Before,
+    /// As paragraph(s) of their own after the target paragraph (inline after a found phrase).
     After,
+    /// Inline at the start of the target.
     Start,
+    /// Inline at the end of the target; at the end of the whole document, as new paragraph(s).
     End,
 }
 
@@ -92,6 +97,7 @@ pub enum EditOp {
     // ---- text (Word / PowerPoint shape / Excel cell text) ----
     /// Write text. Newlines start new paragraphs. Honours the request's WriteMode (typed/instant).
     WriteText { target: Target, at: InsertAt, text: String, style: Option<String>, format: Option<TextFormat> },
+    /// Delete the target range (a table of contents inside it is removed with it).
     Delete { target: Target },
     FormatText { target: Target, format: TextFormat },
     FormatParagraph { target: Target, format: ParagraphFormat },
@@ -104,6 +110,9 @@ pub enum EditOp {
     InsertBreak { target: Target, kind: BreakKind },
     HeaderFooter { header: Option<String>, footer: Option<String>, page_numbers: bool },
     PageSetup { orientation: Option<String>, paper: Option<String>, margins_cm: Option<[f32; 4]> },
+    /// Word: table of contents built from the heading styles, in its own paragraph *before*
+    /// `target` — normally the first paragraph after the document title. If the document already
+    /// has one it is updated instead, so asking twice never produces two.
     InsertToc { target: Target, levels: u8 },
     Comment { target: Target, text: String },
     TrackChanges { on: bool },

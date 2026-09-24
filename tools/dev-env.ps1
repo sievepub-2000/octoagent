@@ -11,6 +11,6 @@ $env:UV_PYTHON_PREFERENCE = 'only-managed'
 $env:PYTHONUTF8 = '1'
 # rustup/cargo use their own HTTP stack and fail TLS through the TUN path; route them via the local mihomo proxy.
 $env:HTTPS_PROXY = 'http://127.0.0.1:7897'; $env:HTTP_PROXY = 'http://127.0.0.1:7897'
-$env:NO_PROXY = 'localhost,127.0.0.1,192.168.10.2'   # the coding sub-agent is on the LAN
+$env:NO_PROXY = 'localhost,127.0.0.1,192.168.10.2,2.2.2.2'   # LAN model hosts (2号机 vLLM, 4号机 omlx on the wired link)
 $env:Path = "$OA\.tools\cargo\bin;$OA\.tools\uv;$OA\.tools\node;" + $env:Path
 New-Item -ItemType Directory -Force $env:TEMP, $env:RUSTUP_HOME, $env:CARGO_HOME | Out-Null

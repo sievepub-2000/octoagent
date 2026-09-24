@@ -40,6 +40,16 @@ pub fn run() -> Result<()> {
         }
         None => {}
     }
+    if let Some(profile) = &args.set_key {
+        let mut key = String::new();
+        std::io::stdin().read_line(&mut key).context("reading the key from stdin")?;
+        // Windows PowerShell pipes text to native programs with a UTF-8 BOM in front.
+        let key = key.trim().trim_start_matches('\u{feff}').trim();
+        anyhow::ensure!(!key.is_empty(), "no key on stdin");
+        oa_config::Secrets::set(&oa_config::Secrets::llm_account(profile), key)
+            .with_context(|| format!("storing the key for profile {profile}"))?;
+        return Ok(());
+    }
     start(args)
 }
 
@@ -132,6 +142,29 @@ fn start(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// Start the agent side (§10). The panel still works without it — docking, reading and typing do
+/// not need the agent — so a failure is logged rather than fatal.
+fn new_agent_host(settings: &Settings) -> Option<crate::agent_host::AgentHost> {
+    #[cfg(windows)]
+    let office: Option<Arc<dyn oa_office::OfficeDriver>> = {
+        let prefer_wps = matches!(settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
+        let timeout_ms = settings.office.com_timeout_s.saturating_mul(1000);
+        Some(Arc::new(oa_office_com::ComDriver::new(timeout_ms, prefer_wps)))
+    };
+    #[cfg(not(windows))]
+    let office: Option<Arc<dyn oa_office::OfficeDriver>> = {
+        let _ = settings;
+        None
+    };
+    match crate::agent_host::AgentHost::new(office) {
+        Ok(host) => Some(host),
+        Err(e) => {
+            tracing::error!("the agent could not start: {e}");
+            None
+        }
+    }
+}
+
 /// Pick the renderer (ADR-0003): software by default, OpenGL only on request.
 fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
     let from_settings = match settings.advanced.renderer {
@@ -207,12 +240,19 @@ pub struct Controller {
     read_timer: RefCell<Option<slint::Timer>>,
     /// Text of the attached document, as last read. Empty when nothing is attached.
     document_text: RefCell<String>,
+    /// The agent loop and its tools (§10); `None` if its runtime could not start.
+    agent: Option<crate::agent_host::AgentHost>,
+    /// Drains the agent's messages on the UI thread.
+    agent_timer: RefCell<Option<slint::Timer>>,
+    /// Undo handles of finished agent steps, by step-card id.
+    undo_tokens: RefCell<std::collections::HashMap<String, oa_office::UndoToken>>,
 }
 
 impl Controller {
     fn new(window: slint::Weak<AppWindow>, store: SettingsStore, settings: Settings, i18n: Arc<I18n>, paths: Paths) -> Rc<Controller> {
         let themes = oa_theme::ThemeRegistry::new(paths.themes_dir.clone());
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
+        let agent = new_agent_host(&settings);
         Rc::new(Controller {
             window,
             store,
@@ -228,6 +268,9 @@ impl Controller {
             reading: RefCell::new(None),
             read_timer: RefCell::new(None),
             document_text: RefCell::new(String::new()),
+            agent,
+            agent_timer: RefCell::new(None),
+            undo_tokens: RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -441,9 +484,15 @@ impl Controller {
         if let oa_core::bus::DockState::Docked { target, side } = state {
             self.remember_dock_side(&target.process, *side);
             self.start_reading(target);
+            if let Some(agent) = &self.agent {
+                agent.attach(target);
+            }
         } else {
             // Undocking drops the document, and with it any read still in flight.
             self.stop_reading();
+            if let Some(agent) = &self.agent {
+                agent.detach();
+            }
         }
         self.reclip(&Some(app));
     }
@@ -910,7 +959,12 @@ impl Controller {
         let this = Rc::clone(self);
         app.global::<ComposerVM>().on_send(move |text| this.send_message(&text));
         let this = Rc::clone(self);
-        app.global::<ComposerVM>().on_stop(move || this.write_action("stop"));
+        app.global::<ComposerVM>().on_stop(move || {
+            this.write_action("stop");
+            if let Some(agent) = &this.agent {
+                agent.stop();
+            }
+        });
         let this = Rc::clone(self);
         app.global::<ChatVM>().on_suggestion_clicked(move |text| {
             if let Some(app) = this.window.upgrade() {
@@ -919,9 +973,15 @@ impl Controller {
         });
         // Step-card buttons: pause / continue / stop the writing session (§9.5).
         let this = Rc::clone(self);
-        app.global::<ChatVM>().on_item_action(move |_id, action| this.write_action(&action));
+        app.global::<ChatVM>().on_item_action(move |id, action| this.item_action(&id, &action));
         let this = Rc::clone(self);
         app.global::<ChatVM>().on_resume_paused(move || this.write_action("resume"));
+
+        // Agent messages arrive from worker threads; 30 ms keeps streaming text smooth.
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(30), move || this.drain_agent());
+        *self.agent_timer.borrow_mut() = Some(timer);
     }
 
     fn send_message(self: &Rc<Self>, text: &str) {
@@ -934,15 +994,167 @@ impl Controller {
             let id = format!("user-{}", chat.len());
             chat.push_user(&id, &text, &[]);
         }
-        // The agent loop lands in M4. Until then, a message sent while docked exercises the whole
-        // writing path end to end: plan → keyboard channel → step card → pause on user input.
-        if self.docked_target().is_some() {
+        // Editors without an object model (Notepad, WordPad) keep the keyboard channel: the text
+        // is typed into them as written. Everything else goes through the agent.
+        let target = self.docked_target();
+        if target.as_ref().is_some_and(|t| !t.app.has_object_model()) {
             self.write_into_target(&text);
-        } else {
-            let note = self.i18n.tr("Dock to a document window first — then a message is typed into it.");
+            return;
+        }
+        self.run_agent(&text, target.as_ref());
+    }
+
+    /// Hand the message to the agent loop.
+    fn run_agent(self: &Rc<Self>, text: &str, target: Option<&oa_core::WindowRef>) {
+        let Some(agent) = &self.agent else {
+            let note = self.i18n.tr("The agent could not start; see the log for details.");
             self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        };
+        if agent.busy() {
+            let note = self.i18n.tr("The agent is still working — stop it first or wait for it to finish.");
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        }
+        let built = {
+            let st = self.state.borrow();
+            let llm = &st.settings.llm;
+            crate::agent_host::chat_profile(llm).map(|profile| {
+                let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id)).unwrap_or_else(|e| {
+                    tracing::warn!("reading the API key: {e}");
+                    None
+                });
+                let config = crate::agent_host::model_config(profile, llm, key);
+                (oa_llm::client(config), crate::agent_host::agent_config(&st.settings.agent, &self.i18n.locale()))
+            })
+        };
+        let Some((model, cfg)) = built else {
+            let note = self.i18n.tr("No model is configured. Add one in Settings → Models.");
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        };
+        let model = match model {
+            Ok(m) => m,
+            Err(e) => {
+                self.chat.borrow_mut().push_system(&e.to_string(), "", "");
+                return;
+            }
+        };
+        let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+        let doc = agent.document();
+        // The read on attach already has the text; its first part lets the model answer simple
+        // questions without a tool call. `document.read` gets the rest.
+        let summary = {
+            let text = self.document_text.borrow();
+            (!text.is_empty()).then(|| text.chars().take(8_000).collect::<String>())
+        };
+        let input = oa_agent::engine::TaskInput {
+            text: text.to_owned(),
+            images_png: Vec::new(),
+            app: doc.as_ref().map(|d| d.app).or(target.map(|t| t.app)),
+            doc_label: doc.as_ref().map(|d| d.label.clone()),
+            doc_summary: doc.as_ref().and(summary),
+            scope: doc.as_ref().map_or_else(|| "no-document".to_owned(), |d| d.label.clone()),
+            today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
+            year: today.year(),
+        };
+        if agent.send(model, cfg, input).is_some() {
+            if let Some(app) = self.window.upgrade() {
+                app.global::<ChatVM>().set_running(true);
+            }
         }
     }
+
+    /// Apply everything the agent reported since the last frame.
+    fn drain_agent(self: &Rc<Self>) {
+        use crate::agent_host::UiMsg;
+        use oa_core::bus::{Event, StepStatus};
+        let Some(agent) = &self.agent else { return };
+        let tr = Tr(Arc::clone(&self.i18n));
+        let mut changed = false;
+        while let Some(msg) = agent.try_recv() {
+            changed = true;
+            match msg {
+                UiMsg::Agent { task, event } => {
+                    let ev = match event {
+                        oa_agent::AgentEvent::Text(text) => Some(Event::AssistantDelta { task, text }),
+                        oa_agent::AgentEvent::ToolStarted { step, tool, title, .. } => {
+                            Some(Event::ToolStarted { task, step, tool, title })
+                        }
+                        oa_agent::AgentEvent::ToolFinished { step, ok, summary, undo } => {
+                            let undoable = ok && undo.as_ref().is_some_and(|u| *u != oa_office::UndoToken::None);
+                            if let Some(token) = undo.filter(|_| undoable) {
+                                self.undo_tokens.borrow_mut().insert(crate::bridge::chat::step_id(step), token);
+                            }
+                            let status = if ok { StepStatus::Done } else { StepStatus::Failed };
+                            Some(Event::StepFinished { step, status, summary, undoable })
+                        }
+                        oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, risk, .. } => {
+                            let risk = crate::agent_host::risk_name(risk).to_owned();
+                            Some(Event::ApprovalRequested { request_id, task, title, detail, risk })
+                        }
+                        oa_agent::AgentEvent::Plan(steps) => Some(Event::PlanProposed { task, steps }),
+                        oa_agent::AgentEvent::Finished { ok, text, reason } => {
+                            if !ok && !text.is_empty() {
+                                self.chat.borrow_mut().push_system(&text, "", "");
+                            } else if reason == oa_agent::FinishReason::Cancelled {
+                                let note = self.i18n.tr("Stopped.");
+                                self.chat.borrow_mut().push_system(&note, "", "");
+                            }
+                            Some(Event::TaskFinished { task, ok })
+                        }
+                        oa_agent::AgentEvent::Reasoning(_) => None,
+                        oa_agent::AgentEvent::Usage { prompt_tokens, completion_tokens, ttft_ms } => {
+                            tracing::debug!(prompt_tokens, completion_tokens, ?ttft_ms, "model usage");
+                            None
+                        }
+                    };
+                    if let Some(ev) = ev {
+                        self.chat.borrow_mut().apply(&ev, &tr);
+                    }
+                }
+                UiMsg::Ended { result, .. } => {
+                    tracing::info!(ok = result.ok, reason = ?result.reason, steps = result.steps, "task finished");
+                    if let Some(app) = self.window.upgrade() {
+                        app.global::<ChatVM>().set_running(false);
+                    }
+                }
+                UiMsg::DockTo(window) => self.dock_to_id(window.id.0),
+                UiMsg::Attached(Ok(label)) => tracing::info!(%label, "document attached for the agent"),
+                UiMsg::Attached(Err(why)) => tracing::warn!(%why, "attaching the document for the agent failed"),
+                UiMsg::Notice(text) => self.chat.borrow_mut().push_system(&text, "", ""),
+            }
+        }
+        if changed {
+            self.chat.borrow_mut().flush();
+        }
+    }
+
+    /// Buttons on conversation items: approvals, undo, and the typing session's controls.
+    fn item_action(self: &Rc<Self>, id: &str, action: &str) {
+        if let Some(request) = id.strip_prefix("approval-").and_then(|n| n.parse::<u64>().ok()) {
+            use oa_core::bus::ApprovalDecision as D;
+            let (decision, status) = match action {
+                "allow-once" => (D::AllowOnce, "allowed"),
+                "allow-session" => (D::AllowForSession, "allowed-session"),
+                _ => (D::Deny, "denied"),
+            };
+            if self.agent.as_ref().is_some_and(|a| a.resolve_approval(request, decision)) {
+                self.chat.borrow_mut().set_status(id, status);
+            }
+            return;
+        }
+        if action == "undo" {
+            let token = self.undo_tokens.borrow_mut().remove(id);
+            if let (Some(agent), Some(token)) = (&self.agent, token) {
+                agent.undo(token);
+                self.chat.borrow_mut().set_status(id, "undone");
+            }
+            return;
+        }
+        self.write_action(action);
+    }
+
 
     /// The window the panel is docked to, if the engine reports one.
     fn docked_target(self: &Rc<Self>) -> Option<oa_core::WindowRef> {
