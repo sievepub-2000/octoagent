@@ -1,0 +1,153 @@
+//! Agent core (§10): tool contract, approval policy, the task loop.
+//!
+//! The loop lives in [`engine`]; this file fixes the contracts every tool and
+//! the UI rely on.
+
+use std::sync::Arc;
+
+use oa_core::{SessionId, StepId, TaskId};
+use serde::{Deserialize, Serialize};
+
+pub mod context;
+pub mod engine;
+pub mod guard;
+pub mod policy;
+pub mod registry;
+
+/// Risk class of a tool invocation (§10.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Read,
+    EditDoc,
+    SaveFile,
+    FileSystem,
+    Network,
+    External,
+    Destructive,
+}
+
+/// Bit set of applications a tool applies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct AppMask(pub u8);
+
+impl AppMask {
+    pub const NONE: AppMask = AppMask(0);
+    pub const WORD: AppMask = AppMask(1);
+    pub const EXCEL: AppMask = AppMask(2);
+    pub const PPT: AppMask = AppMask(4);
+    pub const OTHER: AppMask = AppMask(8);
+    /// Always offered (context, ask_user, files...).
+    pub const ALWAYS: AppMask = AppMask(0xFF);
+    /// Union.
+    pub const fn or(self, other: AppMask) -> AppMask {
+        AppMask(self.0 | other.0)
+    }
+    /// True when any bit overlaps.
+    pub const fn intersects(self, other: AppMask) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+/// What a tool returns to the loop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolOutput {
+    /// Text/JSON returned to the model (the loop caps it at the context budget).
+    pub content: String,
+    /// One-line human summary for the step card ("Replaced paragraph 3 (120 chars)").
+    pub summary: String,
+    /// Undo handle for mutating tools.
+    pub undo: Option<oa_office::UndoToken>,
+    /// Excel snapshot bytes to persist with the step (zstd compression is the store's job).
+    pub snapshot: Option<Vec<u8>>,
+}
+
+/// Tool failure. `Retryable` errors are reported back to the model to fix its arguments.
+#[derive(Clone, Debug, thiserror::Error, Serialize, Deserialize)]
+pub enum ToolError {
+    #[error("invalid arguments: {0}")]
+    InvalidArgs(String),
+    #[error("{0}")]
+    Retryable(String),
+    #[error("{0}")]
+    Fatal(String),
+    #[error("denied by user")]
+    Denied,
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// Everything a tool may use while running.
+#[derive(Clone)]
+pub struct ToolContext {
+    pub session: SessionId,
+    pub task: TaskId,
+    pub step: StepId,
+    /// The attached document, if any.
+    pub doc: Option<oa_office::DocSession>,
+    pub doc_app: Option<oa_core::AppKind>,
+    pub office: Option<Arc<dyn oa_office::OfficeDriver>>,
+    pub write_mode: oa_office::WriteMode,
+    pub control: oa_office::RunControl,
+    /// Progress for the step card.
+    pub progress: oa_office::ProgressSink,
+    /// Directories file tools may touch (§6.11.9).
+    pub allowed_dirs: Arc<Vec<std::path::PathBuf>>,
+    /// Services that are not Office-specific (OCR, clipboard, screen capture...).
+    pub services: Arc<dyn HostServices>,
+}
+
+/// Non-Office host capabilities tools can call (implemented by the app).
+pub trait HostServices: Send + Sync {
+    /// OCR of a PNG image; returns plain text with line breaks.
+    fn ocr_png(&self, png: &[u8]) -> Result<String, String>;
+    /// Clipboard text, if any.
+    fn clipboard_text(&self) -> Option<String>;
+    /// Asks the user a clarification question; returns their answer (blocks the task until answered).
+    fn ask_user(&self, task: TaskId, question: &str, options: &[String]) -> Result<String, String>;
+}
+
+/// A callable tool (§10.4).
+pub trait Tool: Send + Sync {
+    /// Namespaced name, e.g. `word.write_text`.
+    fn name(&self) -> &'static str;
+    /// English description for the model (with a short example).
+    fn description(&self) -> &'static str;
+    /// JSON Schema of the arguments (generated with schemars from the args type).
+    fn schema(&self) -> serde_json::Value;
+    fn apps(&self) -> AppMask;
+    /// Risk of this particular call (e.g. save-as-new vs overwrite).
+    fn risk(&self, args: &serde_json::Value) -> Risk;
+    /// Short title for the step card, e.g. "在 Word 中改写第 3 段" (localized by the tool).
+    fn title(&self, args: &serde_json::Value) -> String;
+    /// Executes the tool. Runs on the tokio runtime; must not block for long (Office calls are awaited via the driver).
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>;
+}
+
+/// Events the engine emits; the app maps them onto `oa_core::bus::Event`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentEvent {
+    Text(String),
+    Reasoning(String),
+    ToolStarted { step: StepId, tool: String, title: String, risk: Risk },
+    ToolFinished { step: StepId, ok: bool, summary: String, undo: Option<oa_office::UndoToken> },
+    ApprovalNeeded { request_id: u64, step: StepId, title: String, detail: String, risk: Risk },
+    Plan(Vec<String>),
+    Finished { ok: bool, text: String, reason: FinishReason },
+    Usage { prompt_tokens: u32, completion_tokens: u32, ttft_ms: Option<u64> },
+}
+
+/// Why a task ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishReason {
+    Answered,
+    StepLimit,
+    Cancelled,
+    GuardTripped,
+    Error,
+}

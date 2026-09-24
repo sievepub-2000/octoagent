@@ -1,0 +1,170 @@
+<title>OctoAgent 设计方案</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<style>
+:root{
+  --ground:#F4F5F8; --surface:#FFFFFF; --ink:#141A26; --ink-2:#4A5366; --muted:#788196;
+  --rule:#E1E4EB; --rule-strong:#CBD0DA; --accent:#9A5B00; --accent-soft:#FFF2DA; --accent-line:#F5A623;
+  --code-bg:#EEF0F5; --navy:#0F1522; --navy-ink:#EEF1F7; --navy-muted:#9AA3B6; --glass:#FFFFFF14; --glass-line:#FFFFFF26;
+  --ok:#23734A; --warn:#8A5A00; --bad:#B42318;
+  --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --ground:#0D121C; --surface:#141A26; --ink:#E7EAF1; --ink-2:#B5BCCB; --muted:#8891A4;
+    --rule:#232B3B; --rule-strong:#313A4D; --accent:#F5A623; --accent-soft:#2A2012; --accent-line:#F5A623;
+    --code-bg:#1A2131; --navy:#0A0F18; --ok:#5CC08A; --warn:#E0B04A; --bad:#FF7A70;
+  }
+}
+:root[data-theme="dark"]{
+  --ground:#0D121C; --surface:#141A26; --ink:#E7EAF1; --ink-2:#B5BCCB; --muted:#8891A4;
+  --rule:#232B3B; --rule-strong:#313A4D; --accent:#F5A623; --accent-soft:#2A2012; --accent-line:#F5A623;
+  --code-bg:#1A2131; --navy:#0A0F18; --ok:#5CC08A; --warn:#E0B04A; --bad:#FF7A70;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{background:var(--ground);color:var(--ink);font:15px/1.78 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-underline-offset:3px}
+a:focus-visible,button:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px;border-radius:3px}
+
+/* cover: the product's own glass panel as the page's opening image */
+.cover{background:radial-gradient(1200px 500px at 85% -10%,#1E3A66 0%,transparent 60%),radial-gradient(700px 400px at 10% 120%,#3A2A0F 0%,transparent 60%),var(--navy);color:var(--navy-ink)}
+.cover-in{max-width:1200px;margin:0 auto;padding:56px 28px 44px;display:grid;gap:32px;grid-template-columns:1fr}
+@media (min-width:980px){.cover-in{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);align-items:end}}
+.eyebrow{font:500 12px/1 var(--mono);letter-spacing:.12em;color:var(--navy-muted);text-transform:uppercase;margin:0 0 16px}
+.cover h1{font:700 clamp(30px,4vw,44px)/1.2 var(--sans);margin:0 0 14px;letter-spacing:.01em;text-wrap:balance}
+.cover h1 span{color:#F5A623}
+.cover p.deck{font-size:16px;color:#C9D0DE;max-width:60ch;margin:0 0 18px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;font:12.5px/1.6 var(--mono);color:var(--navy-muted)}
+.meta b{color:var(--navy-ink);font-weight:500}
+.glasscard{background:var(--glass);border:1px solid var(--glass-line);border-radius:14px;padding:18px 20px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 18px 48px #00000055}
+.glasscard h2{font:600 13px/1 var(--mono);letter-spacing:.1em;color:#F5A623;margin:0 0 12px;text-transform:uppercase}
+.glasscard dl{display:grid;grid-template-columns:max-content 1fr;gap:7px 16px;margin:0;font-size:13.5px}
+.glasscard dt{color:var(--navy-muted)}
+.glasscard dd{margin:0;color:var(--navy-ink)}
+
+.shell{max-width:1200px;margin:0 auto;padding:0 28px;display:grid;grid-template-columns:1fr}
+@media (min-width:1080px){.shell{grid-template-columns:250px minmax(0,1fr);gap:48px}}
+nav.toc{display:none}
+@media (min-width:1080px){nav.toc{display:block;position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:36px 0 40px}}
+nav.toc .t{font:500 11px/1 var(--mono);letter-spacing:.14em;color:var(--muted);margin:0 0 12px;text-transform:uppercase}
+nav.toc ol{list-style:none;margin:0;padding:0}
+nav.toc > ol > li{margin:0 0 4px}
+nav.toc a{display:block;text-decoration:none;color:var(--ink-2);font-size:13px;line-height:1.45;padding:4px 10px;border-left:2px solid var(--rule)}
+nav.toc a:hover{color:var(--ink);border-left-color:var(--accent-line)}
+nav.toc a.ch{font-weight:700;color:var(--ink)}
+nav.toc ol ol a{padding-left:20px;font-size:12.5px}
+nav.toc a.active{border-left-color:var(--accent-line);color:var(--ink)}
+
+main{min-width:0;padding:36px 0 96px}
+article{max-width:900px}
+article h1{font:700 26px/1.3 var(--sans);margin:56px 0 10px;padding-top:18px;border-top:1px solid var(--rule-strong);scroll-margin-top:16px;text-wrap:balance}
+article h1:first-child{margin-top:0}
+article h1 .num{font:500 13px/1 var(--mono);color:var(--accent);display:block;margin-bottom:8px;letter-spacing:.08em}
+article h2{font:700 19px/1.4 var(--sans);margin:34px 0 8px;scroll-margin-top:16px}
+article h3{font:700 16px/1.45 var(--sans);margin:24px 0 6px;color:var(--ink)}
+article h4{font:700 14.5px/1.5 var(--sans);margin:18px 0 4px}
+article p,article li{max-width:74ch}
+article p{margin:0 0 12px}
+article ul,article ol{padding-left:22px;margin:0 0 12px}
+article li{margin:3px 0}
+article blockquote{margin:14px 0;padding:10px 16px;border-left:3px solid var(--accent-line);background:var(--accent-soft);border-radius:0 8px 8px 0;color:var(--ink-2)}
+article blockquote p{margin:0}
+code{font:0.86em/1.5 var(--mono);background:var(--code-bg);padding:1px 5px;border-radius:4px;word-break:break-word}
+pre{background:var(--code-bg);border:1px solid var(--rule);border-radius:8px;padding:14px 16px;overflow-x:auto;margin:12px 0 16px}
+pre code{background:none;padding:0;font-size:12.8px;line-height:1.6;word-break:normal;white-space:pre}
+.tw{overflow-x:auto;margin:12px 0 18px;border:1px solid var(--rule);border-radius:8px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:13.4px;line-height:1.6}
+th,td{padding:8px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--rule)}
+tr:last-child td{border-bottom:0}
+thead th{font:500 12px/1.4 var(--sans);letter-spacing:.04em;color:var(--muted);background:var(--ground);white-space:nowrap}
+td code{white-space:nowrap}
+.mermaid-wrap{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:16px;margin:14px 0 20px;overflow-x:auto;text-align:center}
+.mermaid-wrap svg{max-width:100%;height:auto}
+.statusbar{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font:12px/1.5 var(--mono);color:var(--muted);border-top:1px solid var(--rule-strong);margin-top:60px;padding-top:14px}
+</style>
+
+<header class="cover">
+  <div class="cover-in">
+    <div>
+      <p class="eyebrow">OctoAgent · 总体设计方案 · v1.0 开发版</p>
+      <h1>吸附在 Office 旁边的<span>轻量 AI Agent</span></h1>
+      <p class="deck">常驻托盘、磁吸在 Word / Excel / PowerPoint / WPS 窗口侧边，读取正在打开的文档，并像真人一样在窗口里逐字完成编辑。本方案第一章为工程规范，第二章起为产品设计。</p>
+      <div class="meta"><span><b>状态</b> 已确认 · M0 技术验证完成 · 开发中</span><span><b>编写</b> Claude（主导）</span><span><b>日期</b> 2026-09-12</span><span><b>生成</b> __BUILT__</span></div>
+    </div>
+    <aside class="glasscard" aria-label="关键决策">
+      <h2>关键决策</h2>
+      <dl>
+        <dt>语言</dt><dd>Rust 2024（MSVC 工具链）</dd>
+        <dt>界面</dt><dd>Slint 1.17，自绘组件，software 渲染器（ADR-0003）</dd>
+        <dt>视觉</dt><dd>默认毛玻璃·深色，主体玻璃、侧栏实心</dd>
+        <dt>平台</dt><dd>Windows 10 / 11 与 macOS 界面完全一致</dd>
+        <dt>Office</dt><dd>COM 运行时类型库反射；2010–2024 / 365 / WPS</dd>
+        <dt>分工</dt><dd>主导者设计审查测试，子 agent 编码</dd>
+      </dl>
+    </aside>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="toc" aria-label="目录"><p class="t">目录</p><ol id="toc"></ol></nav>
+  <main><article id="doc"><p>正在加载方案内容…</p></article>
+    <div class="statusbar"><span>OctoAgent · D:\cc-workspace\octoagent\docs\design</span><span>源文件：各章 Markdown</span></div>
+  </main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/18.0.12/lib/marked.umd.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/11.15.0/mermaid.min.js"></script>
+<script>
+const CHAPTERS = /*__CHAPTERS__*/[];
+(function () {
+  const doc = document.getElementById('doc');
+  const toc = document.getElementById('toc');
+  const slug = (() => { let n = 0; return () => 's' + (++n); })();
+  doc.innerHTML = CHAPTERS.map(c => marked.parse(c.md, { gfm: true })).join('\n');
+
+  // wide tables scroll inside their own frame
+  doc.querySelectorAll('table').forEach(t => { const w = document.createElement('div'); w.className = 'tw'; t.parentNode.insertBefore(w, t); w.appendChild(t); });
+
+  // chapter headings: "第一章　工程规范" -> numbered eyebrow + title
+  doc.querySelectorAll('h1').forEach(h => {
+    const m = h.textContent.match(/^(第.+?章|附录\s*[A-Z])\s*[　 ]\s*(.+)$/);
+    if (m) h.innerHTML = '<span class="num">' + m[1] + '</span>' + m[2];
+  });
+
+  // table of contents from h1 / h2
+  let current = null;
+  doc.querySelectorAll('h1, h2').forEach(h => {
+    h.id = h.id || slug();
+    const a = document.createElement('a');
+    a.href = '#' + h.id;
+    const label = h.tagName === 'H1' ? h.textContent.replace(/^(第.+?章|附录\s*[A-Z])/, '$1 ').replace(/\s+/g, ' ').trim() : h.textContent;
+    a.textContent = label;
+    const li = document.createElement('li');
+    li.appendChild(a);
+    if (h.tagName === 'H1') { a.className = 'ch'; const sub = document.createElement('ol'); li.appendChild(sub); toc.appendChild(li); current = sub; }
+    else if (current) current.appendChild(li);
+  });
+
+  // mermaid blocks
+  const dark = document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+  doc.querySelectorAll('pre > code.language-mermaid').forEach(code => {
+    const div = document.createElement('div'); div.className = 'mermaid'; div.textContent = code.textContent;
+    const wrap = document.createElement('div'); wrap.className = 'mermaid-wrap'; wrap.appendChild(div);
+    code.parentNode.replaceWith(wrap);
+  });
+  if (window.mermaid) {
+    mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral', securityLevel: 'strict', fontFamily: 'Noto Sans SC, sans-serif' });
+    mermaid.run({ querySelector: '.mermaid' }).catch(() => {});
+  }
+
+  // highlight the section in view
+  const links = [...toc.querySelectorAll('a')];
+  const byId = new Map(links.map(a => [a.getAttribute('href').slice(1), a]));
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { links.forEach(l => l.classList.remove('active')); const a = byId.get(e.target.id); if (a) a.classList.add('active'); } }), { rootMargin: '0px 0px -75% 0px' });
+  doc.querySelectorAll('h1, h2').forEach(h => io.observe(h));
+})();
+</script>

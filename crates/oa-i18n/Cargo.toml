@@ -1,0 +1,24 @@
+[package]
+name = "oa-i18n"
+description = "OctoAgent runtime i18n: gettext PO catalogs, fallback chain, third-party language packs (.oalang)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-core.workspace = true
+serde.workspace = true
+toml.workspace = true
+zip.workspace = true
+semver.workspace = true
+sys-locale.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

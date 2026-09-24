@@ -1,0 +1,23 @@
+[package]
+name = "oa-theme"
+description = "OctoAgent theme engine: design tokens, built-in themes, opacity override, .octheme packs, contrast validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-core.workspace = true
+serde.workspace = true
+toml.workspace = true
+zip.workspace = true
+semver.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

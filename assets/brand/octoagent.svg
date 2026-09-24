@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="OctoAgent">
+  <title>OctoAgent</title>
+  <!-- Blue octopus in the OctoCode family style: round head, two eyes, curled tentacles. -->
+  <defs>
+    <linearGradient id="oa-body" x1="16" y1="8" x2="48" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4C9BFF"/>
+      <stop offset="1" stop-color="#1F63D6"/>
+    </linearGradient>
+  </defs>
+
+  <!-- tentacles: three straight stubs and two outward curls -->
+  <g fill="none" stroke="url(#oa-body)" stroke-width="7.4" stroke-linecap="round">
+    <path d="M22.6 36.5v7.8"/>
+    <path d="M32 36.5v9.6"/>
+    <path d="M41.4 36.5v7.8"/>
+    <path d="M14.6 34.4v6.9a4.9 4.9 0 0 1-4.9 4.9 4.9 4.9 0 0 1-4.9-4.9v-1.7"/>
+    <path d="M49.4 34.4v6.9a4.9 4.9 0 0 0 4.9 4.9 4.9 4.9 0 0 0 4.9-4.9v-1.7"/>
+  </g>
+
+  <!-- head -->
+  <path fill="url(#oa-body)" d="M32 9.2c-10.9 0-19.7 8.3-19.7 18.5v6.6a3.4 3.4 0 0 0 3.4 3.4h32.6a3.4 3.4 0 0 0 3.4-3.4v-6.6C51.7 17.5 42.9 9.2 32 9.2Z"/>
+
+  <!-- eyes -->
+  <g>
+    <circle cx="25.1" cy="26.2" r="5.5" fill="#FFFFFF"/>
+    <circle cx="38.9" cy="26.2" r="5.5" fill="#FFFFFF"/>
+    <circle cx="25.1" cy="26.2" r="2.5" fill="#14315E"/>
+    <circle cx="38.9" cy="26.2" r="2.5" fill="#14315E"/>
+  </g>
+</svg>

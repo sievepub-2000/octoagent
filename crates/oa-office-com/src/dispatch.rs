@@ -1,0 +1,191 @@
+//! Safe late-bound IDispatch wrapper (§8.4). STA-thread only (`IDispatch` is !Send).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use oa_office::OfficeError;
+use serde_json::Value;
+use windows::Win32::System::Com::{DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO, IDispatch};
+use windows::Win32::System::Variant::VARIANT;
+use windows_core::{GUID, HSTRING, PCWSTR};
+
+use crate::hresult::{DISP_E_EXCEPTION, classify};
+use crate::variant::OwnedVariant;
+
+/// DISPID_PROPERTYPUT: the named argument that carries the value of a property put.
+const DISPID_PROPERTYPUT: i32 = -3;
+/// LOCALE_USER_DEFAULT
+const LCID: u32 = 0x0400;
+
+/// A late-bound Office object.
+#[derive(Clone)]
+pub(crate) struct Dispatch {
+    inner: IDispatch,
+    ids: std::rc::Rc<RefCell<HashMap<String, i32>>>,
+}
+
+/// A value returned from Office: plain data or another object.
+pub(crate) enum Out {
+    Value(Value),
+    Object(Dispatch),
+}
+
+impl Out {
+    /// Expect an object (e.g. `Range`), failing with a clear message otherwise.
+    pub(crate) fn object(self, what: &str) -> Result<Dispatch, OfficeError> {
+        match self {
+            Self::Object(d) => Ok(d),
+            Self::Value(v) => Err(OfficeError::Com(format!("{what}: expected an object, got {v}"))),
+        }
+    }
+    /// Expect data; objects become `{"$object": true}`.
+    pub(crate) fn value(self) -> Value {
+        match self {
+            Self::Value(v) => v,
+            Self::Object(_) => serde_json::json!({"$object": true}),
+        }
+    }
+}
+
+/// An argument for a call.
+pub(crate) enum Arg<'a> {
+    Json(&'a Value),
+    Str(&'a str),
+    I32(i32),
+    F64(f64),
+    Bool(bool),
+    Obj(&'a Dispatch),
+    Missing,
+}
+
+impl Arg<'_> {
+    fn to_variant(&self) -> Result<OwnedVariant, OfficeError> {
+        Ok(match self {
+            Arg::Json(v) => OwnedVariant::from_json(v).map_err(OfficeError::InvalidArgument)?,
+            Arg::Str(s) => OwnedVariant::from_str(s),
+            Arg::I32(n) => OwnedVariant::from_i32(*n),
+            Arg::F64(f) => OwnedVariant::from_f64(*f),
+            Arg::Bool(b) => OwnedVariant::from_bool(*b),
+            Arg::Obj(d) => OwnedVariant::from_dispatch(&d.inner),
+            Arg::Missing => OwnedVariant::missing(),
+        })
+    }
+}
+
+impl Dispatch {
+    pub(crate) fn new(inner: IDispatch) -> Self {
+        Self { inner, ids: std::rc::Rc::default() }
+    }
+
+    pub(crate) fn raw(&self) -> &IDispatch {
+        &self.inner
+    }
+
+    fn dispid(&self, name: &str) -> Result<i32, OfficeError> {
+        let key = name.to_ascii_lowercase();
+        if let Some(id) = self.ids.borrow().get(&key) {
+            return Ok(*id);
+        }
+        let wide = HSTRING::from(name);
+        let names = [PCWSTR(wide.as_ptr())];
+        let mut id = 0i32;
+        // SAFETY: `names` holds one valid NUL-terminated wide string that outlives the call; `id` receives one DISPID.
+        unsafe { self.inner.GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, LCID, &mut id) }
+            .map_err(|e| classify(e.code().0, name, None))?;
+        self.ids.borrow_mut().insert(key, id);
+        Ok(id)
+    }
+
+    fn invoke(&self, name: &str, flags: DISPATCH_FLAGS, args: &[Arg<'_>], put: bool) -> Result<Out, OfficeError> {
+        let id = self.dispid(name)?;
+        // COM wants arguments in reverse order.
+        let mut vars: Vec<OwnedVariant> = args.iter().rev().map(Arg::to_variant).collect::<Result<_, _>>()?;
+        let mut put_id = DISPID_PROPERTYPUT;
+        let params = DISPPARAMS {
+            rgvarg: if vars.is_empty() { std::ptr::null_mut() } else { vars.as_mut_ptr().cast::<VARIANT>() },
+            rgdispidNamedArgs: if put { &mut put_id } else { std::ptr::null_mut() },
+            cArgs: u32::try_from(vars.len()).unwrap_or(u32::MAX),
+            cNamedArgs: u32::from(put),
+        };
+        let mut result = OwnedVariant::default();
+        let mut excep = EXCEPINFO::default();
+        let mut arg_err = 0u32;
+        // SAFETY: `params` points at `vars` (OwnedVariant is repr(transparent) over VARIANT) and at
+        // `put_id`, all alive for the duration of the call; out-params point at locals we own.
+        let hr = unsafe {
+            self.inner.Invoke(
+                id,
+                &GUID::zeroed(),
+                LCID,
+                flags,
+                &params,
+                Some(std::ptr::from_mut(&mut result.0)),
+                Some(std::ptr::from_mut(&mut excep)),
+                Some(std::ptr::from_mut(&mut arg_err)),
+            )
+        };
+        if let Err(e) = hr {
+            let code = e.code().0;
+            let detail = if code == DISP_E_EXCEPTION { Some(excep.bstrDescription.to_string()).filter(|s| !s.is_empty()) } else { None };
+            // EXCEPINFO owns BSTRs; windows-rs drops them with the struct.
+            return Err(classify(if code == DISP_E_EXCEPTION && excep.scode != 0 { excep.scode } else { code }, name, detail));
+        }
+        drop(vars);
+        Ok(match result.as_dispatch() {
+            Some(d) => Out::Object(Dispatch::new(d)),
+            None => Out::Value(result.to_json()),
+        })
+    }
+
+    /// Property get (with optional index arguments, e.g. `Paragraphs(3)` → `get("Paragraphs", [3])` then `Item`).
+    pub(crate) fn get(&self, name: &str, args: &[Arg<'_>]) -> Result<Out, OfficeError> {
+        // Collections are both callable and indexable; METHOD|PROPERTYGET matches VBA semantics.
+        self.invoke(name, DISPATCH_FLAGS(DISPATCH_METHOD.0 | DISPATCH_PROPERTYGET.0), args, false)
+    }
+
+    /// Property put.
+    pub(crate) fn put(&self, name: &str, value: Arg<'_>) -> Result<(), OfficeError> {
+        self.invoke(name, DISPATCH_PROPERTYPUT, &[value], true).map(|_| ())
+    }
+
+    /// Method call.
+    pub(crate) fn call(&self, name: &str, args: &[Arg<'_>]) -> Result<Out, OfficeError> {
+        self.invoke(name, DISPATCH_FLAGS(DISPATCH_METHOD.0 | DISPATCH_PROPERTYGET.0), args, false)
+    }
+
+    /// Shorthand: get an object property.
+    pub(crate) fn obj(&self, name: &str) -> Result<Dispatch, OfficeError> {
+        self.get(name, &[])?.object(name)
+    }
+
+    /// Shorthand: get a data property.
+    pub(crate) fn val(&self, name: &str) -> Result<Value, OfficeError> {
+        Ok(self.get(name, &[])?.value())
+    }
+
+    /// Shorthand: get a string property ("" when not a string).
+    pub(crate) fn string(&self, name: &str) -> Result<String, OfficeError> {
+        Ok(self.val(name)?.as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Shorthand: get an integer property (0 when not numeric).
+    pub(crate) fn int(&self, name: &str) -> Result<i64, OfficeError> {
+        let v = self.val(name)?;
+        Ok(v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0))
+    }
+
+    /// Shorthand: get a boolean property.
+    pub(crate) fn boolean(&self, name: &str) -> Result<bool, OfficeError> {
+        Ok(self.val(name)?.as_bool().unwrap_or(false))
+    }
+
+    /// Walk a dotted object path such as `Paragraphs(3).Range` or `Worksheets("Data").Range("A1:B2")`.
+    pub(crate) fn walk(&self, path: &str) -> Result<Dispatch, OfficeError> {
+        let mut cur = self.clone();
+        for seg in crate::path::parse(path).map_err(OfficeError::InvalidArgument)? {
+            let args: Vec<Arg<'_>> = seg.args.iter().map(Arg::Json).collect();
+            cur = cur.get(&seg.name, &args)?.object(&seg.name)?;
+        }
+        Ok(cur)
+    }
+}

@@ -1,0 +1,69 @@
+# Built-in theme: solid-light
+[meta]
+id = "solid-light"
+name = "实心·浅色"
+author = "OctoAgent Team"
+version = "1.0.0"
+base = ""
+app_version = ">=1.0"
+license = "LicenseRef-OctoAgent-Proprietary"
+dark = false
+is_glass = false
+
+[color]
+"surface.glass" = "#F5F7FA"
+"surface.card" = "#FFFFFF"
+"surface.card_hover" = "#EEF2F7"
+"surface.overlay" = "#FFFFFF"
+"surface.sidebar" = "#FFFFFF"
+"border.subtle" = "#0F172A1F"
+"border.strong" = "#0F172A40"
+"text.primary" = "#0F172A"
+"text.secondary" = "#475569"
+"text.muted" = "#5B6779"
+"text.on_accent" = "#1A1204"
+"accent.default" = "#B26500"
+"accent.hover" = "#8F5200"
+"accent.pressed" = "#7A4600"
+"accent.focus" = "#5C3500"
+"status.success" = "#0A7A46"
+"status.warning" = "#8A5A00"
+"status.danger" = "#C43A3A"
+"status.info" = "#1F6FCC"
+"chat.bubble_user" = "#FBE3BC"
+"chat.bubble_agent" = "#FFFFFF"
+"input.bg" = "#FFFFFF"
+"input.border" = "#0F172A26"
+"rail.icon" = "#64748B"
+"rail.icon_active" = "#0F172A"
+"rail.active_bg" = "#F5A62333"
+"tile.word" = "#3B82F6"
+"tile.excel" = "#22A06B"
+"tile.ppt" = "#F0662E"
+"tile.pdf" = "#E5484D"
+"tile.ocr" = "#8B5CF6"
+
+[effect]
+backdrop = "none"
+glass_opacity = 1.0
+noise_opacity = 0.0
+highlight = "#FFFFFF99"
+
+[shape]
+"radius.window" = 0
+"radius.card" = 12
+"radius.control" = 10
+
+[type]
+"family.ui" = "HarmonyOS Sans SC"
+"family.mono" = "JetBrains Mono"
+"size.caption" = 11
+"size.small" = 12
+"size.body" = 14
+"size.title" = 16
+"size.heading" = 18
+
+[motion]
+fast = 120
+normal = 200
+slow = 320

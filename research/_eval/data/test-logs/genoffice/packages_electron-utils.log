@@ -1,0 +1,22 @@
+﻿node.exe : TypeError: fetch failed
+At D:\Octoagent\_eval\scripts\genoffice-tests.ps1:17 char:5
++     & node "$repo\node_modules\vitest\vitest.mjs" run --reporter=json ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (TypeError: fetch failed:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    at node:internal/deps/undici/undici:14976:13
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async FetchDownloader.download (file:///D:/Octoagent/repos/genoffice/node_modules/@electron/get/dist/FetchDownlo
+ader.js:46:30)
+    at async file:///D:/Octoagent/repos/genoffice/node_modules/@electron/get/dist/index.js:158:9
+    at async useAndRemoveDirectory (file:///D:/Octoagent/repos/genoffice/node_modules/@electron/get/dist/utils.js:10:18
+)
+    at async downloadArtifact (file:///D:/Octoagent/repos/genoffice/node_modules/@electron/get/dist/index.js:154:12)
+
+
+
+
+
+
+JSON report written to D:/Octoagent/_eval/data/test-logs/genoffice/packages_electron-utils.json

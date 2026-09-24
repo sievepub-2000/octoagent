@@ -1,0 +1,70 @@
+﻿........................................................................ [  8%]
+............F........................................................... [ 16%]
+......................F................F................................ [ 24%]
+........................................................................ [ 32%]
+........................................................................ [ 40%]
+........................................................................ [ 48%]
+........................................................................ [ 56%]
+........................................................................ [ 64%]
+........................................................................ [ 72%]
+......F................................................................. [ 81%]
+........................................................................ [ 89%]
+........................................................................ [ 97%]
+..F.....................                                                 [100%]
+================================== FAILURES ===================================
+E   AssertionError: assert False
+     +  where False = <built-in method endswith of str object at 0x00000261BE39CFF0>('/mem0/telemetry/oss')
+     +    where <built-in method endswith of str object at 0x00000261BE39CFF0> = 'D:\\Octoagent\\.cache\\mem0\\telemetry\\oss'.endswith
+D:\Octoagent\repos\presenton\servers\fastapi\tests\test_mem0_presentation_memory_service.py:87: AssertionError: assert False
+E   AssertionError: assert False
+     +  where False = <built-in method endswith of str object at 0x00000261BE350DF0>('servers/nextjs/public/vendor/fonts/sans_serif/poppins/Poppins-Regular.ttf')
+     +    where <built-in method endswith of str object at 0x00000261BE350DF0> = 'D:\\Octoagent\\repos\\presenton\\servers\\nextjs\\public\\vendor\\fonts\\sans_serif\\poppins\\Poppins-Regular.ttf'.endswith
+D:\Octoagent\repos\presenton\servers\fastapi\tests\unit\test_asset_ownership_security.py:100: AssertionError: assert False
+E   AssertionError: assert 438 == 384
+     +  where 438 = <built-in function S_IMODE>(33206)
+     +    where <built-in function S_IMODE> = stat.S_IMODE
+     +    and   33206 = os.stat_result(st_mode=33206, st_ino=281474978065992, st_dev=993741198, st_nlink=1, st_uid=0, st_gid=0, st_size=244, st_atime=1789122000, st_mtime=1789122000, st_ctime=1789122000).st_mode
+     +      where os.stat_result(st_mode=33206, st_ino=281474978065992, st_dev=993741198, st_nlink=1, st_uid=0, st_gid=0, st_size=244, st_atime=1789122000, st_mtime=1789122000, st_ctime=1789122000) = stat()
+     +        where stat = WindowsPath('D:/Octoagent/.tmp/pytest-of-Administrator/pytest-0/test_reset_auth_recovers_admin0/userConfig.json').stat
+------------------------------ Captured log call ------------------------------
+WARNING  api.v1.auth.bootstrap:bootstrap.py:79 Recovered bootstrap administrator credentials from environment.
+D:\Octoagent\repos\presenton\servers\fastapi\tests\unit\test_auth_bootstrap.py:109: AssertionError: assert 438 == 384
+E   AssertionError: assert 511 == 493
+     +  where 511 = <built-in function S_IMODE>(16895)
+     +    where <built-in function S_IMODE> = stat.S_IMODE
+     +    and   16895 = os.stat_result(st_mode=16895, st_ino=281474978072769, st_dev=993741198, st_nlink=1, st_uid=0, st_gid=0, st_size=0, st_atime=1789122025, st_mtime=1789122025, st_ctime=1789122025).st_mode
+     +      where os.stat_result(st_mode=16895, st_ino=281474978072769, st_dev=993741198, st_nlink=1, st_uid=0, st_gid=0, st_size=0, st_atime=1789122025, st_mtime=1789122025, st_ctime=1789122025) = stat()
+     +        where stat = WindowsPath('D:/Octoagent/.tmp/pytest-of-Administrator/pytest-0/test_export_task_output_permis0/exports').stat
+D:\Octoagent\repos\presenton\servers\fastapi\tests\unit\test_small_surfaces_coverage.py:560: AssertionError: assert 511 == 493
+E   AssertionError: assert 438 == 384
+     +  where 438 = <built-in function S_IMODE>(33206)
+     +    where <built-in function S_IMODE> = stat.S_IMODE
+     +    and   33206 = os.stat_result(st_mode=33206, st_ino=281474978073728, st_dev=993741198, st_nlink=1, st_uid=0, st_gid=0, st_size=35, st_atime=1789122028, st_mtime=1789122028, st_ctime=1789122028).st_mode
+     +      where os.stat_result(st_mode=33206, st_ino=281474978073728, st_dev=993741198, st_nlink=1, st_uid=0, st_gid=0, st_size=35, st_atime=1789122028, st_mtime=1789122028, st_ctime=1789122028) = stat()
+     +        where stat = WindowsPath('D:/Octoagent/.tmp/pytest-of-Administrator/pytest-0/test_read_secures_existing_con0/userConfig.json').stat
+D:\Octoagent\repos\presenton\servers\fastapi\tests\unit\test_user_config_store.py:34: AssertionError: assert 438 == 384
+============================== warnings summary ===============================
+tests/unit/test_mcp_server_auth.py::test_mcp_upload_tools_publish_complete_input_and_output_schemas
+tests/unit/test_mcp_server_auth.py::test_mcp_tools_follow_presentation_generation_mode[both-expected_tools0]
+tests/unit/test_mcp_server_auth.py::test_mcp_tools_follow_presentation_generation_mode[standard-expected_tools1]
+tests/unit/test_mcp_server_auth.py::test_mcp_tools_follow_presentation_generation_mode[smart-expected_tools2]
+tests/unit/test_mcp_server_auth.py::test_mcp_tools_follow_presentation_generation_mode[invalid-expected_tools3]
+  D:\Octoagent\repos\presenton\servers\fastapi\.venv\Lib\site-packages\fastmcp\server\server.py:2419: FastMCPDeprecationWarning: Passing an httpx.AsyncClient to OpenAPIProvider is deprecated and will be removed in a future release. Pass an httpx2.AsyncClient instead.
+    provider: Provider = OpenAPIProvider(
+
+tests/unit/test_migrations.py::test_upgrade_from_baseline_stamp_skips_existing_theme_column
+tests/unit/test_migrations.py::test_upgrade_from_theme_stamp_skips_existing_template_create_infos_table
+tests/unit/test_migrations.py::test_upgrade_from_template_stamp_skips_existing_chat_history_table
+tests/unit/test_migrations.py::test_consolidated_migration_adds_presentation_version
+tests/unit/test_migrations.py::test_upgrade_from_template_v2_theme_adds_unified_keys_and_task_payload
+  D:\Octoagent\repos\presenton\servers\fastapi\.venv\Lib\site-packages\alembic\ddl\sqlite.py:87: UserWarning: Skipping unsupported ALTER for creation of implicit constraint. Please refer to the batch mode feature which allows for SQLite migrations using a copy-and-move strategy.
+    util.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_mem0_presentation_memory_service.py::TestMem0PresentationMemoryService::test_shared_client_defaults_to_local_llm_without_openai_key
+FAILED tests/unit/test_asset_ownership_security.py::test_server_side_file_resolution_allows_packaged_nextjs_fonts
+FAILED tests/unit/test_auth_bootstrap.py::test_reset_auth_recovers_admin_without_replacing_account
+FAILED tests/unit/test_small_surfaces_coverage.py::test_export_task_output_permissions_are_readable
+FAILED tests/unit/test_user_config_store.py::test_read_secures_existing_config_files_without_changing_contents
+5 failed, 883 passed, 10 warnings in 123.66s (0:02:03)

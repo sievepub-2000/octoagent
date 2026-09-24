@@ -1,0 +1,388 @@
+// D · conversation (§6.6): messages, step cards, approval and plan cards, system lines.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ChatItem } from "../types.slint";
+import { ChatVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import { Button, Card, Divider, EmptyState, IconButton, ProgressBar, Spinner, StatusDot } from "../components/basics.slint";
+import { MdView } from "../components/markdown.slint";
+
+component Bubble inherits Rectangle {
+    in property <bool> user;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: root.user ? Theme.chat-bubble-user : Theme.chat-bubble-agent;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        @children
+    }
+}
+
+component MessageRow inherits VerticalLayout {
+    in property <ChatItem> item;
+    in property <length> bubble-max;
+    spacing: 4px;
+
+    // ── user ──────────────────────────────────────────────────────────
+    if root.item.kind == "user": HorizontalLayout {
+        alignment: end;
+        spacing: 6px;
+        Text { text: root.item.time; font-size: Theme.size-caption; color: Theme.text-muted; vertical-alignment: center; }
+        Text { text: I18n.tr("You", I18n.rev); font-size: Theme.size-caption; color: Theme.text-muted; }
+    }
+    if root.item.kind == "user": HorizontalLayout {
+        alignment: end;
+        Bubble {
+            user: true;
+            max-width: root.bubble-max;
+            Text {
+                text: root.item.text;
+                font-size: Theme.size-body;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // ── agent ─────────────────────────────────────────────────────────
+    if root.item.kind == "agent": HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        VerticalLayout { alignment: center; Icon { name: "bot"; color: Theme.accent; size: 14px; } }
+        Text { text: I18n.tr("Agent", I18n.rev); font-size: Theme.size-caption; color: Theme.text-muted; vertical-alignment: center; }
+        if root.item.model != "": Text { text: root.item.model; font-size: Theme.size-caption; color: Theme.text-muted; vertical-alignment: center; }
+    }
+    if root.item.kind == "agent": HorizontalLayout {
+        alignment: start;
+        Bubble {
+            max-width: root.bubble-max;
+            MdView {
+                blocks: root.item.blocks;
+                streaming: root.item.streaming;
+                link-clicked(l) => { ChatVM.link-clicked(root.item.id, l); }
+            }
+        }
+    }
+    if root.item.kind == "agent" && !root.item.streaming: HorizontalLayout {
+        alignment: start;
+        spacing: 2px;
+        IconButton {
+            icon: "copy"; size: 24px; icon-size: 13px;
+            tooltip: I18n.tr("Copy", I18n.rev);
+            clicked => { ChatVM.item-action(root.item.id, "copy"); }
+        }
+        more := IconButton {
+            icon: "more"; size: 24px; icon-size: 13px;
+            tooltip: I18n.tr("More", I18n.rev);
+            clicked => { ChatVM.item-menu(root.item.id, self.absolute-position.x, self.absolute-position.y); }
+        }
+    }
+
+    // ── step card ─────────────────────────────────────────────────────
+    if root.item.kind == "step": HorizontalLayout {
+        padding-left: 16px;
+        Card {
+            pad: Theme.space-s;
+            VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: Theme.space-s;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 20px; height: 20px;
+                            border-radius: 5px;
+                            background: root.item.app == "word" ? Theme.tile-word
+                                : root.item.app == "excel" ? Theme.tile-excel
+                                : root.item.app == "ppt" ? Theme.tile-ppt
+                                : root.item.app == "pdf" ? Theme.tile-pdf
+                                : root.item.app == "ocr" ? Theme.tile-ocr
+                                : Theme.surface-card-hover;
+                            if root.item.app == "kb": Icon { name: "book"; color: Theme.text-secondary; size: 14px; }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.item.title;
+                            font-size: Theme.size-body;
+                            color: root.item.status == "undone" ? Theme.text-muted : Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                        if root.item.subtitle != "": Text {
+                            text: root.item.subtitle;
+                            font-size: Theme.size-small;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        if root.item.status == "running": HorizontalLayout {
+                            spacing: 4px;
+                            if root.item.typed > 0: Text {
+                                text: root.item.typed;
+                                font-size: Theme.size-caption;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Spinner { size: 14px; }
+                        }
+                        if root.item.status == "done": Icon { name: "check"; color: Theme.status-success; size: 16px; }
+                        if root.item.status == "failed": Icon { name: "x-circle"; color: Theme.status-danger; size: 16px; }
+                        if root.item.status == "paused": Icon { name: "pause"; color: Theme.status-warning; size: 16px; }
+                        if root.item.status == "undone": Icon { name: "undo"; color: Theme.text-muted; size: 16px; }
+                    }
+                }
+                if root.item.status == "running" && root.item.progress >= 0: ProgressBar { value: root.item.progress; }
+                if root.item.status == "failed" && root.item.error-code != "": Text {
+                    text: root.item.error-code + " · " + root.item.error-hint;
+                    font-size: Theme.size-small;
+                    color: Theme.status-danger;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    if root.item.can-undo: Button {
+                        text: I18n.tr("Undo", I18n.rev); variant: "ghost";
+                        clicked => { ChatVM.item-action(root.item.id, "undo"); }
+                    }
+                    if root.item.status == "done" || root.item.status == "failed": Button {
+                        text: I18n.tr("Locate", I18n.rev); variant: "ghost";
+                        clicked => { ChatVM.item-action(root.item.id, "locate"); }
+                    }
+                    if root.item.status == "running": Button {
+                        text: I18n.tr("Pause", I18n.rev); variant: "ghost";
+                        clicked => { ChatVM.item-action(root.item.id, "pause"); }
+                    }
+                    if root.item.status == "paused": Button {
+                        text: I18n.tr("Resume", I18n.rev); variant: "ghost";
+                        clicked => { ChatVM.item-action(root.item.id, "resume"); }
+                    }
+                    if root.item.status == "running" || root.item.status == "paused": Button {
+                        text: I18n.tr("Stop", I18n.rev); variant: "ghost";
+                        clicked => { ChatVM.item-action(root.item.id, "stop"); }
+                    }
+                    if root.item.status == "failed": Button {
+                        text: I18n.tr("Retry", I18n.rev); variant: "ghost";
+                        clicked => { ChatVM.item-action(root.item.id, "retry"); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    detail-btn := IconButton {
+                        icon: "info"; size: 24px; icon-size: 13px;
+                        tooltip: I18n.tr("Details", I18n.rev);
+                        clicked => { ChatVM.item-action(root.item.id, "details"); }
+                    }
+                }
+                if root.item.detail != "": Text {
+                    text: root.item.detail;
+                    font-family: Theme.font-family-mono;
+                    font-size: Theme.size-caption;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // ── approval card ─────────────────────────────────────────────────
+    if root.item.kind == "approval": Rectangle {
+        border-radius: Theme.radius-card;
+        border-width: 1px;
+        border-color: Theme.accent;
+        background: Theme.surface-card;
+        height: approval.preferred-height;
+        approval := VerticalLayout {
+            padding: Theme.space-m;
+            spacing: Theme.space-s;
+            HorizontalLayout {
+                spacing: 6px;
+                Icon { name: "shield"; color: Theme.accent; size: 16px; }
+                Text {
+                    text: I18n.tr("Needs your confirmation", I18n.rev);
+                    font-size: Theme.size-body;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+            Text { text: root.item.title; font-size: Theme.size-body; color: Theme.text-primary; wrap: word-wrap; }
+            if root.item.subtitle != "": Text { text: root.item.subtitle; font-size: Theme.size-small; color: Theme.text-secondary; wrap: word-wrap; }
+            if root.item.status == "pending": HorizontalLayout {
+                spacing: Theme.space-s;
+                Button {
+                    text: I18n.tr("Allow once", I18n.rev); variant: "primary";
+                    clicked => { ChatVM.item-action(root.item.id, "allow-once"); }
+                }
+                Button {
+                    text: I18n.tr("Allow for this session", I18n.rev);
+                    clicked => { ChatVM.item-action(root.item.id, "allow-session"); }
+                }
+                Button {
+                    text: I18n.tr("Deny", I18n.rev); variant: "danger";
+                    clicked => { ChatVM.item-action(root.item.id, "deny"); }
+                }
+            }
+            if root.item.status != "pending": Text {
+                text: root.item.status == "denied" ? I18n.tr("Denied", I18n.rev)
+                    : root.item.status == "allowed-session" ? I18n.tr("Allowed for this session", I18n.rev)
+                    : I18n.tr("Allowed", I18n.rev);
+                font-size: Theme.size-small;
+                color: Theme.text-muted;
+            }
+        }
+    }
+
+    // ── plan card ─────────────────────────────────────────────────────
+    if root.item.kind == "plan": Card {
+        VerticalLayout {
+            spacing: Theme.space-s;
+            Text { text: root.item.title; font-size: Theme.size-body; font-weight: 700; color: Theme.text-primary; }
+            for step[i] in root.item.plan-steps: HorizontalLayout {
+                spacing: 6px;
+                Text { text: (i + 1) + "."; font-size: Theme.size-small; color: Theme.text-muted; }
+                Text { text: step; font-size: Theme.size-small; color: Theme.text-secondary; wrap: word-wrap; horizontal-stretch: 1; }
+            }
+            if root.item.status == "proposed": HorizontalLayout {
+                spacing: Theme.space-s;
+                Button { text: I18n.tr("Start", I18n.rev); variant: "primary"; clicked => { ChatVM.item-action(root.item.id, "plan-start"); } }
+                Button { text: I18n.tr("Edit plan", I18n.rev); clicked => { ChatVM.item-action(root.item.id, "plan-edit"); } }
+                Button { text: I18n.tr("Cancel", I18n.rev); variant: "ghost"; clicked => { ChatVM.item-action(root.item.id, "plan-cancel"); } }
+            }
+        }
+    }
+
+    // ── system line ───────────────────────────────────────────────────
+    if root.item.kind == "system": VerticalLayout {
+        spacing: 2px;
+        Text {
+            text: root.item.text;
+            font-size: Theme.size-small;
+            color: root.item.error-code != "" ? Theme.status-danger : Theme.text-muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.item.error-hint != "": Text {
+            text: root.item.error-hint;
+            font-size: Theme.size-caption;
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.item.error-code != "": HorizontalLayout {
+            alignment: center;
+            spacing: Theme.space-s;
+            Button { text: I18n.tr("Retry", I18n.rev); variant: "ghost"; clicked => { ChatVM.item-action(root.item.id, "retry"); } }
+            Button { text: I18n.tr("Open settings", I18n.rev); variant: "ghost"; clicked => { ChatVM.item-action(root.item.id, "open-settings"); } }
+        }
+    }
+}
+
+export component ChatView inherits VerticalLayout {
+    spacing: Theme.space-s;
+
+    if ChatVM.running || ChatVM.progress >= 0: ProgressBar { value: ChatVM.progress; }
+
+    if ChatVM.paused-banner != "": Rectangle {
+        height: 34px;
+        border-radius: Theme.radius-control;
+        border-width: 1px;
+        border-color: Theme.status-warning;
+        background: Theme.surface-card;
+        HorizontalLayout {
+            padding-left: Theme.space-s;
+            padding-right: 4px;
+            spacing: Theme.space-s;
+            VerticalLayout { alignment: center; Icon { name: "pause"; color: Theme.status-warning; size: 14px; } }
+            Text {
+                text: ChatVM.paused-banner;
+                font-size: Theme.size-small;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                Button { text: I18n.tr("Continue", I18n.rev); variant: "ghost"; clicked => { ChatVM.resume-paused(); } }
+            }
+        }
+    }
+
+    if ChatVM.items.length == 0: VerticalLayout {
+        vertical-stretch: 1;
+        spacing: Theme.space-m;
+        EmptyState {
+            icon: "bot";
+            title: ChatVM.welcome == "" ? I18n.tr("How can I help you today?", I18n.rev) : ChatVM.welcome;
+        }
+        for s in ChatVM.suggestions: Card {
+            hoverable: true;
+            pad: Theme.space-s;
+            clicked => { ChatVM.suggestion-clicked(s.text); }
+            Text { text: s.text; font-size: Theme.size-small; color: Theme.text-secondary; wrap: word-wrap; }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+
+    if ChatVM.items.length > 0: chat-area := Rectangle {
+        vertical-stretch: 1;
+        list := Flickable {
+            width: parent.width;
+            height: parent.height;
+            viewport-height: col.preferred-height;
+            col := VerticalLayout {
+                width: parent.width;
+                spacing: Theme.space-m;
+                padding-top: 2px;
+                padding-bottom: 2px;
+                alignment: start;      // messages keep their natural height (M0 finding)
+
+                if ChatVM.hidden-earlier > 0: Button {
+                    text: I18n.trn("Show {n} earlier message", "Show {n} earlier messages", ChatVM.hidden-earlier, I18n.rev);
+                    variant: "ghost";
+                    clicked => { ChatVM.load-earlier(); }
+                }
+                for item in ChatVM.items: MessageRow {
+                    item: item;
+                    bubble-max: parent.width * 0.9;
+                }
+            }
+        }
+        // Auto-scroll: follow the bottom unless the user scrolled up.
+        property <length> max-scroll: min(0px, list.height - col.preferred-height);
+        property <bool> at-bottom: list.viewport-y <= self.max-scroll + 40px;
+        changed count => { if (chat-area.at-bottom) { list.viewport-y = chat-area.max-scroll; } }
+        property <int> count: ChatVM.items.length;
+
+        if !chat-area.at-bottom: Rectangle {
+            x: parent.width - 40px;
+            y: parent.height - 40px;
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            background: Theme.surface-overlay;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            accessible-role: button;
+            accessible-label: I18n.tr("Jump to the latest message", I18n.rev);
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    Icon { name: "arrow-down"; color: Theme.text-primary; size: 16px; }
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { list.viewport-y = chat-area.max-scroll; }
+            }
+        }
+    }
+}

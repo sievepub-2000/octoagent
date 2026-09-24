@@ -1,0 +1,222 @@
+//! Custom window frame for the panel (the standard Win32 "client-area extension" technique used
+//! by Explorer, Chromium and the Windows app SDK).
+//!
+//! Problem: winit keeps `WS_CAPTION` / `WS_THICKFRAME` on undecorated windows and only hides the
+//! frame inside its own `WM_NCCALCSIZE`. Once an acrylic backdrop is applied, Windows paints that
+//! frame again — a white caption bar plus system buttons appear, and they come back whenever the
+//! window is (de)activated or resized.
+//!
+//! Fix: subclass the window (`SetWindowSubclass`, the documented way to extend a window someone
+//! else owns) and take over the three non-client messages:
+//! * `WM_NCCALCSIZE` → the client area covers the whole window (no frame, no caption);
+//! * `WM_NCPAINT` → nothing to paint;
+//! * `WM_NCACTIVATE` → handled with `lparam = -1`, which tells `DefWindowProc` not to redraw the
+//!   frame on focus changes.
+//!
+//! The styles stay untouched, so `WS_THICKFRAME` keeps native resizing (`drag_resize_window`) and
+//! Aero Snap working.
+
+use oa_core::WindowId;
+use oa_platform::{PResult, PlatformError};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    IsWindow, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
+};
+
+use crate::windows_sys::hwnd_of;
+
+/// Subclass id; unique within the window.
+const SUBCLASS_ID: usize = 0x0CA0;
+
+/// What the hit test needs to know about one panel.
+#[derive(Clone, Copy, Default)]
+struct Chrome {
+    /// Draggable strip in client pixels (see `set_caption_band`).
+    band: Option<RECT>,
+    /// Edges that must not offer a resize grip (see `set_locked_edges`).
+    lock_left: bool,
+    lock_right: bool,
+}
+
+// Per-panel chrome. Thread-local because a window's messages are always handled on the thread that
+// created it, which for the panel is the same UI thread that sets these values.
+thread_local! {
+    static CHROME: std::cell::RefCell<std::collections::HashMap<isize, Chrome>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn with_chrome<T>(hwnd: HWND, f: impl FnOnce(&Chrome) -> T) -> T {
+    CHROME.with(|c| f(c.borrow().get(&(hwnd.0 as isize)).unwrap_or(&Chrome::default())))
+}
+
+fn edit_chrome(window: WindowId, f: impl FnOnce(&mut Chrome)) {
+    let key = hwnd_of(window).0 as isize;
+    CHROME.with(|c| f(c.borrow_mut().entry(key).or_default()));
+}
+
+/// Suppress the resize grip on the left and/or right edge.
+///
+/// Used while docked: the edge flush against the document window must not start a resize, both
+/// because resizing from there fights the docking engine and because the collapse grip drawn on
+/// that edge needs the pixels (§6.3).
+pub fn set_locked_edges(window: WindowId, lock_left: bool, lock_right: bool) {
+    edit_chrome(window, |c| {
+        c.lock_left = lock_left;
+        c.lock_right = lock_right;
+    });
+}
+
+/// Declare which part of the client area acts as the window's caption (title bar).
+///
+/// Inside that rectangle the hit test answers `HTCAPTION`, so Windows runs *its own* move loop:
+/// the window follows the pointer from the first pixel, Aero Snap and double-click-to-maximise
+/// work, and no code of ours is involved in the drag. This is the only way a custom-drawn title
+/// bar behaves exactly like a normal window's.
+///
+/// `rect` is in client pixels relative to the window's top-left corner (`None` clears it). The
+/// buttons drawn in the title bar must stay outside it, or they would become part of the caption
+/// and stop being clickable.
+pub fn set_caption_band(window: WindowId, rect: Option<(i32, i32, i32, i32)>) {
+    edit_chrome(window, |c| {
+        c.band = rect.map(|(left, top, right, bottom)| RECT { left, top, right, bottom });
+    });
+}
+
+/// Forget everything the hit test knows about a window (called when its frame is removed).
+fn clear_chrome(window: WindowId) {
+    let key = hwnd_of(window).0 as isize;
+    CHROME.with(|c| {
+        c.borrow_mut().remove(&key);
+    });
+}
+
+/// Take over the non-client area of `window` so Windows never paints a frame or caption.
+///
+/// Idempotent: installing twice replaces the same subclass entry.
+pub fn install_frameless(window: WindowId) -> PResult<()> {
+    let hwnd = hwnd_of(window);
+    // SAFETY: IsWindow validates the handle; SetWindowSubclass is the documented API for adding a
+    // window procedure to a window owned by another component (here: winit).
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Err(PlatformError::WindowGone(window));
+        }
+        if !SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0).as_bool() {
+            return Err(PlatformError::Os("SetWindowSubclass failed".into()));
+        }
+        // Ask Windows to recompute the frame with the new WM_NCCALCSIZE answer.
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    Ok(())
+}
+
+/// Remove the subclass (used when a panel window is closed).
+pub fn remove_frameless(window: WindowId) {
+    clear_chrome(window);
+    let hwnd = hwnd_of(window);
+    // SAFETY: removing a subclass we installed; a missing entry simply returns false.
+    unsafe {
+        let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
+    }
+}
+
+/// Width of the resize grab band, in physical pixels: the same value Windows uses for a normal
+/// sizing frame (`SM_CXSIZEFRAME + SM_CXPADDEDBORDER`), scaled to the window's DPI.
+///
+/// A normal window puts part of that band outside its visible edge; ours has no frame at all, so
+/// the whole band sits just inside the edge.
+fn sizing_border(hwnd: HWND) -> i32 {
+    // SAFETY: both calls are pure metric queries; a zero DPI means "unknown" and falls back to 96.
+    let (frame, padded, dpi) = unsafe {
+        (
+            GetSystemMetricsForDpi(SM_CXSIZEFRAME, 96),
+            GetSystemMetricsForDpi(SM_CXPADDEDBORDER, 96),
+            GetDpiForWindow(hwnd),
+        )
+    };
+    let base = (frame + padded).clamp(4, 16);
+    let dpi = if dpi == 0 { 96 } else { i32::try_from(dpi).unwrap_or(96) };
+    (base * dpi) / 96
+}
+
+unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        // Client area = window rectangle: keep the proposed rectangle unchanged.
+        WM_NCCALCSIZE if wparam.0 != 0 => {
+            // SAFETY: for `wparam != 0` Windows guarantees `lparam` points at NCCALCSIZE_PARAMS.
+            let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
+            // rgrc[0] is the new window rectangle; leaving it as-is removes the whole frame.
+            let _ = params.rgrc[0];
+            LRESULT(0)
+        }
+        WM_NCPAINT => LRESULT(0),
+        // Give the outer border back to the system so resizing feels exactly like a normal window
+        // (same grab width, same cursors, Aero Snap, double-click-to-maximise on an edge). The
+        // width is the one Windows itself uses for a sizing frame, not a guess.
+        WM_NCHITTEST => {
+            let mut r = RECT::default();
+            // SAFETY: reads the window rectangle of a live window into our local.
+            let got = unsafe { GetWindowRect(hwnd, &raw mut r) };
+            if got.is_err() {
+                // SAFETY: fall back to the default handling.
+                return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            }
+            #[allow(clippy::cast_possible_truncation)] // screen coordinates fit in i32
+            let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+            let border = sizing_border(hwnd);
+            let chrome = with_chrome(hwnd, |c| *c);
+            let left = x < r.left + border && !chrome.lock_left;
+            let right = x >= r.right - border && !chrome.lock_right;
+            let top = y < r.top + border;
+            let bottom = y >= r.bottom - border;
+            let ht = match (top, bottom, left, right) {
+                (true, _, true, _) => HTTOPLEFT,
+                (true, _, _, true) => HTTOPRIGHT,
+                (_, true, true, _) => HTBOTTOMLEFT,
+                (_, true, _, true) => HTBOTTOMRIGHT,
+                (true, ..) => HTTOP,
+                (_, true, ..) => HTBOTTOM,
+                (_, _, true, _) => HTLEFT,
+                (_, _, _, true) => HTRIGHT,
+                // Not on an edge: the title bar drags the window, the rest is ordinary content.
+                _ if chrome.band.is_some_and(|b| {
+                    let (cx, cy) = (x - r.left, y - r.top);
+                    cx >= b.left && cx < b.right && cy >= b.top && cy < b.bottom
+                }) =>
+                {
+                    HTCAPTION
+                }
+                _ => HTCLIENT,
+            };
+            LRESULT(ht as isize)
+        }
+        // `lparam = -1` keeps DefWindowProc from redrawing the (non-existent) frame on focus change.
+        WM_NCACTIVATE => {
+            // SAFETY: chaining to the next window procedure of this subclass chain.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, LPARAM(-1)) }
+        }
+        // SAFETY: everything else goes to winit's own window procedure.
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installing_on_a_dead_window_reports_it() {
+        assert!(matches!(install_frameless(WindowId(0)), Err(PlatformError::WindowGone(_))));
+    }
+}

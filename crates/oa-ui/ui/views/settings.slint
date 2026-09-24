@@ -1,0 +1,377 @@
+// Settings page (§6.11), rendered from `SettingsVM.groups` (ADR-0002 §3): the rows come from
+// the settings schema in Rust, so a new configuration key needs no UI change.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { SettingItem, SettingGroup } from "../types.slint";
+import { Nav, SettingsVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import {
+    Button, Card, Chip, Divider, IconButton, OaSlider, PageHeader, SectionHeader,
+    Select, TextField, Toggle,
+} from "../components/basics.slint";
+
+// One configuration row; also used by the knowledge-base page.
+export component SettingRow inherits VerticalLayout {
+    in property <SettingItem> item;
+    spacing: 2px;
+    opacity: root.item.enabled ? 1.0 : 0.5;
+
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        VerticalLayout {
+            spacing: 1px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 5px;
+                if root.item.modified: VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; }
+                }
+                Text {
+                    text: root.item.label;
+                    font-size: Theme.size-body;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            if root.item.description != "": Text {
+                text: root.item.description;
+                font-size: Theme.size-small;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            if root.item.warning != "": Text {
+                text: root.item.warning;
+                font-size: Theme.size-small;
+                color: Theme.status-warning;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            if root.item.kind == "toggle": Toggle {
+                checked: root.item.value-bool;
+                enabled: root.item.enabled;
+                toggled(v) => { SettingsVM.set-bool(root.item.key, v); }
+            }
+            if root.item.kind == "choice": Select {
+                options: root.item.options;
+                index: root.item.option-index;
+                enabled: root.item.enabled;
+                placeholder: I18n.tr("Automatic", I18n.rev);
+                selected(i) => { SettingsVM.choose(root.item.key, i); }
+            }
+            if root.item.kind == "number": HorizontalLayout {
+                spacing: 4px;
+                TextField {
+                    width: 88px;
+                    text: root.item.value-text;
+                    enabled: root.item.enabled;
+                    accepted(t) => { SettingsVM.set-num(root.item.key, t.to-float()); }
+                }
+                if root.item.unit != "": Text {
+                    text: root.item.unit;
+                    font-size: Theme.size-small;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+            if root.item.kind == "button": Button {
+                text: root.item.value-text;
+                variant: root.item.key == "privacy.clear_all" ? "danger" : "secondary";
+                enabled: root.item.enabled;
+                clicked => { SettingsVM.button(root.item.key); }
+            }
+            if root.item.kind == "list": Button {
+                text: I18n.tr("Edit…", I18n.rev);
+                variant: "ghost";
+                enabled: root.item.enabled;
+                clicked => { SettingsVM.edit-list(root.item.key); }
+            }
+            if root.item.kind == "shortcut": HorizontalLayout {
+                spacing: 4px;
+                Rectangle {
+                    height: 24px;
+                    width: key-cap.preferred-width + 16px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    background: Theme.input-bg;
+                    key-cap := Text {
+                        text: root.item.value-text;
+                        font-family: Theme.font-family-mono;
+                        font-size: Theme.size-small;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Button {
+                    text: I18n.tr("Change", I18n.rev);
+                    variant: "ghost";
+                    clicked => { SettingsVM.record-shortcut(root.item.key); }
+                }
+            }
+        }
+    }
+
+    // Full-width controls sit below the label.
+    if root.item.kind == "slider": HorizontalLayout {
+        spacing: Theme.space-s;
+        OaSlider {
+            horizontal-stretch: 1;
+            value: root.item.value-num;
+            minimum: root.item.min;
+            maximum: root.item.max;
+            step: root.item.step;
+            enabled: root.item.enabled;
+            changed(v) => { SettingsVM.set-num(root.item.key, v); }
+        }
+        Text {
+            text: round(root.item.value-num) + root.item.unit;
+            font-size: Theme.size-small;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            min-width: 56px;
+            horizontal-alignment: right;
+        }
+    }
+    if root.item.kind == "text" || root.item.kind == "secret": TextField {
+        text: root.item.value-text;
+        password: root.item.kind == "secret";
+        enabled: root.item.enabled;
+        placeholder: root.item.kind == "secret" ? root.item.value-text : "";
+        accepted(t) => { SettingsVM.set-text(root.item.key, t); }
+    }
+    if root.item.kind == "info": Text {
+        text: root.item.value-text;
+        font-size: Theme.size-small;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+}
+
+// Theme swatches (§6.12.1) shown at the top of the appearance group.
+component ThemeGrid inherits VerticalLayout {
+    spacing: Theme.space-s;
+    SectionHeader { label: I18n.tr("Theme", I18n.rev); }
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        Flickable {
+            height: 74px;
+            viewport-width: row.preferred-width;
+            row := HorizontalLayout {
+                spacing: Theme.space-s;
+                for t in SettingsVM.themes: Rectangle {
+                    width: 96px;
+                    height: 72px;
+                    border-radius: Theme.radius-card;
+                    border-width: t.selected ? 2px : 1px;
+                    border-color: t.selected ? Theme.accent : Theme.border-subtle;
+                    clip: true;
+                    accessible-role: button;
+                    accessible-label: t.name;
+                    VerticalLayout {
+                        spacing: 0;
+                        Rectangle {
+                            height: 46px;
+                            background: t.swatch-bg;
+                            Rectangle {
+                                x: 10px; y: 10px;
+                                width: 46px; height: 18px;
+                                border-radius: 5px;
+                                background: t.swatch-card;
+                            }
+                            Rectangle {
+                                x: 66px; y: 26px;
+                                width: 12px; height: 12px;
+                                border-radius: 6px;
+                                background: t.swatch-accent;
+                            }
+                        }
+                        Rectangle {
+                            background: Theme.surface-card;
+                            Text {
+                                text: t.name;
+                                font-size: Theme.size-caption;
+                                color: Theme.text-secondary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { SettingsVM.select-theme(t.id); }
+                    }
+                    if !t.builtin: IconButton {
+                        x: parent.width - 22px;
+                        y: 2px;
+                        icon: "trash";
+                        size: 20px;
+                        icon-size: 12px;
+                        tooltip: I18n.tr("Remove", I18n.rev);
+                        clicked => { SettingsVM.uninstall-theme(t.id); }
+                    }
+                }
+                Button {
+                    text: I18n.tr("Install theme…", I18n.rev);
+                    variant: "ghost";
+                    clicked => { SettingsVM.install-theme(); }
+                }
+            }
+        }
+    }
+}
+
+// Installed languages (§6.14) shown at the top of the general group.
+component LanguageList inherits VerticalLayout {
+    spacing: 2px;
+    SectionHeader { label: I18n.tr("Interface language", I18n.rev); }
+    for l in SettingsVM.languages: Rectangle {
+        height: 28px;
+        border-radius: Theme.radius-control;
+        background: lang-ta.has-hover ? Theme.surface-card-hover : transparent;
+        accessible-role: button;
+        accessible-label: l.native-name;
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: Theme.space-s;
+            Text {
+                text: l.native-name;
+                font-size: Theme.size-body;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+            Text {
+                text: l.name;
+                font-size: Theme.size-small;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            if l.completeness < 1.0: Text {
+                text: round(l.completeness * 100) + "%";
+                font-size: Theme.size-small;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+            if !l.builtin: IconButton {
+                icon: "trash";
+                size: 22px;
+                icon-size: 12px;
+                tooltip: I18n.tr("Remove", I18n.rev);
+                clicked => { SettingsVM.uninstall-language(l.locale); }
+            }
+            if l.selected: VerticalLayout {
+                alignment: center;
+                Icon { name: "check"; color: Theme.accent; size: 14px; }
+            }
+        }
+        lang-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { SettingsVM.select-language(l.locale); }
+        }
+    }
+    Button {
+        text: I18n.tr("Install language pack…", I18n.rev);
+        variant: "ghost";
+        clicked => { SettingsVM.install-language(); }
+    }
+}
+
+export component SettingsView inherits VerticalLayout {
+    spacing: Theme.space-s;
+
+    PageHeader {
+        title: I18n.tr("Settings", I18n.rev);
+        back => { Nav.back(); }
+        Button {
+            text: I18n.tr("Import…", I18n.rev);
+            variant: "ghost";
+            clicked => { SettingsVM.import-settings(); }
+        }
+        Button {
+            text: I18n.tr("Export…", I18n.rev);
+            variant: "ghost";
+            clicked => { SettingsVM.export-settings(); }
+        }
+    }
+
+    TextField {
+        icon: "search";
+        placeholder: I18n.tr("Search settings", I18n.rev);
+        text: SettingsVM.query;
+        edited(t) => { SettingsVM.search(t); }
+    }
+
+    // Group chips: tapping one shows just that group (a 400 px panel has no room for a sidebar).
+    Flickable {
+        height: 28px;
+        viewport-width: chips.preferred-width;
+        chips := HorizontalLayout {
+            spacing: 4px;
+            Chip {
+                text: I18n.tr("All", I18n.rev);
+                selected: root.group-filter == "";
+                clicked => { root.group-filter = ""; }
+            }
+            for g in SettingsVM.groups: Chip {
+                text: g.title;
+                icon: g.icon;
+                selected: root.group-filter == g.id;
+                clicked => { root.group-filter = g.id; }
+            }
+        }
+    }
+    property <string> group-filter: "";
+
+    Flickable {
+        vertical-stretch: 1;
+        viewport-height: body.preferred-height;
+        body := VerticalLayout {
+            width: parent.width;
+            spacing: Theme.space-m;
+            alignment: start;
+
+            for g in SettingsVM.groups: VerticalLayout {
+                visible: root.group-filter == "" || root.group-filter == g.id;
+                height: self.visible ? self.preferred-height : 0px;
+                Card {
+                    VerticalLayout {
+                        spacing: Theme.space-m;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Icon { name: g.icon; color: Theme.text-secondary; size: 16px; }
+                            Text {
+                                text: g.title;
+                                font-size: Theme.size-title;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        if g.id == "appearance": ThemeGrid { }
+                        if g.id == "general": LanguageList { }
+                        for item in g.items: SettingRow { item: item; }
+                        Divider { }
+                        HorizontalLayout {
+                            alignment: end;
+                            Button {
+                                text: I18n.tr("Restore defaults", I18n.rev);
+                                variant: "ghost";
+                                clicked => { SettingsVM.reset-group(g.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

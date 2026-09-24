@@ -1,0 +1,69 @@
+# Built-in theme: solid-dark
+[meta]
+id = "solid-dark"
+name = "实心·深色"
+author = "OctoAgent Team"
+version = "1.0.0"
+base = ""
+app_version = ">=1.0"
+license = "LicenseRef-OctoAgent-Proprietary"
+dark = true
+is_glass = false
+
+[color]
+"surface.glass" = "#151B28"
+"surface.card" = "#1E2636"
+"surface.card_hover" = "#263045"
+"surface.overlay" = "#0B0F18"
+"surface.sidebar" = "#111724"
+"border.subtle" = "#FFFFFF24"
+"border.strong" = "#FFFFFF40"
+"text.primary" = "#F2F4F8"
+"text.secondary" = "#A7B0C2"
+"text.muted" = "#8A94AA"
+"text.on_accent" = "#1A1204"
+"accent.default" = "#F5A623"
+"accent.hover" = "#FFB840"
+"accent.pressed" = "#D98E12"
+"accent.focus" = "#FFC861"
+"status.success" = "#3DD68C"
+"status.warning" = "#F5C04A"
+"status.danger" = "#FF6B6B"
+"status.info" = "#5AB0FF"
+"chat.bubble_user" = "#3A2E14"
+"chat.bubble_agent" = "#1E2636"
+"input.bg" = "#0D1220"
+"input.border" = "#FFFFFF24"
+"rail.icon" = "#8F9AB0"
+"rail.icon_active" = "#FFFFFF"
+"rail.active_bg" = "#F5A62329"
+"tile.word" = "#3B82F6"
+"tile.excel" = "#22A06B"
+"tile.ppt" = "#F0662E"
+"tile.pdf" = "#E5484D"
+"tile.ocr" = "#8B5CF6"
+
+[effect]
+backdrop = "none"
+glass_opacity = 1.0
+noise_opacity = 0.0
+highlight = "#FFFFFF14"
+
+[shape]
+"radius.window" = 0
+"radius.card" = 12
+"radius.control" = 10
+
+[type]
+"family.ui" = "HarmonyOS Sans SC"
+"family.mono" = "JetBrains Mono"
+"size.caption" = 11
+"size.small" = 12
+"size.body" = 14
+"size.title" = 16
+"size.heading" = 18
+
+[motion]
+fast = 120
+normal = 200
+slow = 320

@@ -1,0 +1,277 @@
+// OctoAgent main window and system tray.
+
+import { ScrollView, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import {
+    TitleBar, DockStrip, AppTile, ChatBubble, ChatInput,
+    BottomBarButton, RailButton,
+} from "components.slint";
+
+export { Theme }
+
+export struct ChatMessage { role: string, text: string }   // role: "agent" | "user" | "system"
+
+export component AppWindow inherits Window {
+    in-out property <[ChatMessage]> messages;
+    in-out property <string> dock-status: "未吸附";
+    in-out property <bool> docked: false;
+    in-out property <string> theme-name: "glass-dark";
+    in-out property <string> version: "v0.0.1";
+    callback titlebar-pressed();          // Title bar left-button press (Rust calls winit drag_window)
+    callback minimize-clicked();
+    callback close-clicked();             // Rust hides the window to the tray
+    callback dock-clicked();
+    callback undock-clicked();
+    callback send(string);
+    callback theme-selected(string);      // "glass-dark" | "glass-light" | "solid-dark" | "solid-light"
+    callback app-tile-clicked(string);    // "word" | "excel" | "ppt" | "pdf" | "ocr"
+    callback rail-clicked(string);        // "settings" | "files" | "mobile" | "inbox" | "history" | "skills"
+    callback settings-clicked();
+    callback search-clicked();
+
+    title: "OctoAgent";
+    no-frame: true;
+    background: transparent;
+    preferred-width: 400px;
+    preferred-height: 720px;
+    min-width: 340px;
+    min-height: 520px;
+
+    // Make std-widgets follow the light/dark theme: Palette.color-scheme is a
+    // global, so push Theme.dark into it at start-up and on every change.
+    property <bool> is-dark: Theme.dark;
+    init => { Palette.color-scheme = root.is-dark ? ColorScheme.dark : ColorScheme.light; }
+    changed is-dark => { Palette.color-scheme = root.is-dark ? ColorScheme.dark : ColorScheme.light; }
+
+    // Which right-rail entry is selected (local UI state).
+    property <string> active-rail: "settings";
+
+    // Outer rounded panel with a 1px light border; the window background is
+    // transparent so only this shape is visible (system blur shows through
+    // the semi-transparent glass-tint, added by Rust via window-vibrancy).
+    Rectangle {
+        width: parent.width; height: parent.height;
+        border-radius: Theme.radius-window;
+        border-width: 1px;
+        border-color: Theme.glass-border;
+        background: Theme.glass-tint;
+        clip: true;
+
+        HorizontalLayout {
+            spacing: 0;
+            padding: 0;
+
+            // ── Main glass area ────────────────────────────────────────
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                horizontal-stretch: 1;
+
+                TitleBar {
+                    titlebar-pressed => { root.titlebar-pressed(); }
+                    minimize-clicked => { root.minimize-clicked(); }
+                    close-clicked => { root.close-clicked(); }
+                }
+
+                DockStrip {
+                    status: root.dock-status;
+                    docked: root.docked;
+                    undock-clicked => { root.undock-clicked(); }
+                }
+
+                // App shortcuts card.
+                Rectangle {
+                    width: 100%;
+                    border-radius: Theme.radius-card;
+                    background: Theme.glass-card;
+                    border-width: 1px;
+                    border-color: Theme.glass-border;
+                    clip: true;
+                    height: 78px;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 10px;
+                        spacing: 4px;
+
+                        AppTile {
+                            id: "word"; glyph: "W"; label: "Word";
+                            tile-color: Theme.tile-word;
+                            clicked(id) => { root.app-tile-clicked(id); }
+                        }
+                        AppTile {
+                            id: "excel"; glyph: "X"; label: "Excel";
+                            tile-color: Theme.tile-excel;
+                            clicked(id) => { root.app-tile-clicked(id); }
+                        }
+                        AppTile {
+                            id: "ppt"; glyph: "P"; label: "PPT";
+                            tile-color: Theme.tile-ppt;
+                            clicked(id) => { root.app-tile-clicked(id); }
+                        }
+                        AppTile {
+                            id: "pdf"; glyph: "PDF"; label: "PDF";
+                            tile-color: Theme.tile-pdf;
+                            clicked(id) => { root.app-tile-clicked(id); }
+                        }
+                        AppTile {
+                            id: "ocr"; glyph: "OCR"; label: "OCR";
+                            tile-color: Theme.tile-ocr;
+                            clicked(id) => { root.app-tile-clicked(id); }
+                        }
+                    }
+                }
+
+                // Chat area.
+                ScrollView {
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        spacing: 10px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+
+                        for m in messages: ChatBubble {
+                            role: m.role;
+                            text: m.text;
+                            max-bubble-width: parent.width * 0.85;
+                        }
+                    }
+                }
+
+                ChatInput {
+                    send-requested(text) => { root.send(text); }
+                }
+
+                // Bottom bar.
+                HorizontalLayout {
+                    height: 52px;
+                    spacing: 6px;
+
+                    BottomBarButton {
+                        icon: "gear"; label: "设置";
+                        clicked => { root.settings-clicked(); }
+                    }
+                    BottomBarButton {
+                        icon: "pin";
+                        label: root.docked ? "已吸附" : "吸附";
+                        active: root.docked;
+                        clicked => { root.dock-clicked(); }
+                    }
+                    BottomBarButton {
+                        icon: "search"; label: "搜索";
+                        clicked => { root.search-clicked(); }
+                    }
+                }
+            }
+
+            // ── Solid right rail ───────────────────────────────────────
+            Rectangle {
+                width: 56px;
+                background: Theme.sidebar;
+                horizontal-stretch: 0;
+
+                // 1px separator on its left edge.
+                Rectangle {
+                    x: 0; y: 0; width: 1px; height: parent.height;
+                    background: Theme.sidebar-border;
+                }
+
+                VerticalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 8px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    RailButton {
+                        id: "settings"; icon: "gear";
+                        selected: root.active-rail == "settings";
+                        clicked(id) => { root.active-rail = id; root.rail-clicked(id); }
+                    }
+                    RailButton {
+                        id: "files"; icon: "folder";
+                        selected: root.active-rail == "files";
+                        clicked(id) => { root.active-rail = id; root.rail-clicked(id); }
+                    }
+                    RailButton {
+                        id: "mobile"; icon: "phone";
+                        selected: root.active-rail == "mobile";
+                        clicked(id) => { root.active-rail = id; root.rail-clicked(id); }
+                    }
+                    RailButton {
+                        id: "inbox"; icon: "inbox";
+                        selected: root.active-rail == "inbox";
+                        clicked(id) => { root.active-rail = id; root.rail-clicked(id); }
+                    }
+                    RailButton {
+                        id: "history"; icon: "clock";
+                        selected: root.active-rail == "history";
+                        clicked(id) => { root.active-rail = id; root.rail-clicked(id); }
+                    }
+                    RailButton {
+                        id: "skills"; icon: "layers";
+                        selected: root.active-rail == "skills";
+                        clicked(id) => { root.active-rail = id; root.rail-clicked(id); }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Text {
+                        text: root.version;
+                        font-size: 10px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AppTray inherits SystemTrayIcon {
+    callback show-toggle();
+    callback theme-selected(string);
+    callback quit();
+
+    icon: @image-url("icons/tray.svg");
+    tooltip: "OctoAgent";
+    title: "OctoAgent";
+
+    clicked => { root.show-toggle(); }
+
+    Menu {
+        MenuItem {
+            title: "显示/隐藏面板";
+            activated => { root.show-toggle(); }
+        }
+        Menu {
+            title: "主题";
+            MenuItem {
+                title: "毛玻璃·深色";
+                activated => { root.theme-selected("glass-dark"); }
+            }
+            MenuItem {
+                title: "毛玻璃·浅色";
+                activated => { root.theme-selected("glass-light"); }
+            }
+            MenuItem {
+                title: "实心·深色";
+                activated => { root.theme-selected("solid-dark"); }
+            }
+            MenuItem {
+                title: "实心·浅色";
+                activated => { root.theme-selected("solid-light"); }
+            }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: "退出";
+            activated => { root.quit(); }
+        }
+    }
+}

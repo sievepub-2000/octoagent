@@ -1,0 +1,45 @@
+[package]
+name = "octoagent"
+description = "OctoAgent desktop program: assembles services, tray, panels and the UI controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "octoagent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "octoagent"
+path = "src/main.rs"
+
+[dependencies]
+oa-core.workspace = true
+oa-config.workspace = true
+oa-i18n.workspace = true
+oa-theme.workspace = true
+oa-platform.workspace = true
+raw-window-handle.workspace = true
+
+oa-dock.workspace = true
+oa-typing.workspace = true
+oa-office.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+oa-platform-windows.workspace = true
+oa-office-com.workspace = true
+# Only for the one-shot reply channel the Office driver answers on.
+tokio.workspace = true
+oa-telemetry.workspace = true
+oa-ui.workspace = true
+slint.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+time = { workspace = true, features = ["local-offset"] }
+
+[lints]
+workspace = true

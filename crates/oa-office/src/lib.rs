@@ -1,0 +1,265 @@
+//! Office driver contract (§8.2).
+//!
+//! COM objects must never leave their STA thread, so drivers are message based:
+//! callers `submit` an [`OfficeRequest`] and await the reply. The Windows COM
+//! driver (`oa-office-com`) and a future macOS Apple Events driver implement
+//! [`OfficeDriver`]; tools in `oa-tools` only speak these types.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use oa_core::{AppKind, DocKind, WindowRef};
+use serde::{Deserialize, Serialize};
+
+pub mod edit;
+pub mod read;
+
+pub use edit::{BreakKind, CellFormat, EditOp, InsertAt, ParagraphFormat, ShapeRef, Target, TextFormat};
+pub use read::{ReadQuery, ReadResult};
+
+/// Opaque handle of an attached document (index into the driver's session table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DocSession(pub u64);
+
+/// Undo handle returned for every mutating step (§10.8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UndoToken {
+    /// Word `UndoRecord` / PowerPoint `StartNewUndoEntry` group: undo `count` entries.
+    UndoGroup { session: DocSession, label: String, count: u32 },
+    /// Excel snapshot stored by the caller (oa-store) under this id.
+    Snapshot { session: DocSession, snapshot_id: String },
+    /// Nothing to undo (read-only step).
+    None,
+}
+
+/// Facts about an attached document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DocInfo {
+    pub app: AppKind,
+    pub kind: DocKind,
+    pub app_version: String,
+    pub name: String,
+    pub path: Option<String>,
+    pub saved: bool,
+    pub read_only: bool,
+    pub protected_view: bool,
+    /// Word: pages; Excel: sheets; PowerPoint: slides.
+    pub units: u32,
+    /// Word: characters; Excel: used cells of the active sheet; PowerPoint: shapes.
+    pub size_hint: u64,
+}
+
+/// Human-like typing parameters (§9.3), produced from settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TypingProfile {
+    pub cps: u32,
+    pub jitter: f32,
+    pub chunk: TypingChunk,
+    pub instant_threshold: usize,
+    pub pause_on_user_input: bool,
+    pub show_status: bool,
+}
+
+/// Output granularity of typed text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypingChunk {
+    Char,
+    Word,
+    Sentence,
+}
+
+/// How an `Apply` request writes text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum WriteMode {
+    Typed(TypingProfile),
+    Instant,
+}
+
+/// Pause / cancel switch shared between the agent and the STA worker while typing.
+#[derive(Clone, Debug, Default)]
+pub struct RunControl(Arc<AtomicU8>);
+
+impl RunControl {
+    const RUN: u8 = 0;
+    const PAUSE: u8 = 1;
+    const CANCEL: u8 = 2;
+    /// New control in the running state.
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicU8::new(Self::RUN)))
+    }
+    pub fn pause(&self) {
+        let _ = self.0.compare_exchange(Self::RUN, Self::PAUSE, Ordering::SeqCst, Ordering::SeqCst);
+    }
+    pub fn resume(&self) {
+        let _ = self.0.compare_exchange(Self::PAUSE, Self::RUN, Ordering::SeqCst, Ordering::SeqCst);
+    }
+    pub fn cancel(&self) {
+        self.0.store(Self::CANCEL, Ordering::SeqCst);
+    }
+    pub fn is_paused(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == Self::PAUSE
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == Self::CANCEL
+    }
+}
+
+/// Progress callback for long operations (typed writing, bulk writes). Called on the STA thread.
+pub type ProgressSink = Arc<dyn Fn(Progress) + Send + Sync>;
+
+/// Progress report of an `Apply`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Progress {
+    Typing { done_chars: u32, total_chars: u32 },
+    Op { index: u32, total: u32, note: String },
+    PausedByUser,
+}
+
+/// Result of an `Apply`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditReport {
+    pub undo: UndoToken,
+    /// Short English description of what changed (fed back to the model).
+    pub summary: String,
+    pub chars_written: u64,
+    pub cancelled: bool,
+    /// Object-model paths of affected ranges, used by "定位" on step cards.
+    pub affected: Vec<String>,
+    /// Excel only: pre-change snapshot payload the caller must persist to make undo possible.
+    pub snapshot: Option<Vec<u8>>,
+}
+
+/// Generic object-model call (§8.4 `office.invoke`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OmCall {
+    /// Dotted path from the document, e.g. `Paragraphs(3).Range` or `ActiveSheet.Range("A1:B2")`.
+    pub path: String,
+    /// Member to get/put/call on the object at `path`.
+    pub member: String,
+    pub kind: OmCallKind,
+    #[serde(default)]
+    pub args: Vec<serde_json::Value>,
+}
+
+/// Access kind of an `OmCall`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OmCallKind {
+    Get,
+    Put,
+    Call,
+}
+
+/// Documentation of an object-model type obtained by type-library reflection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OmTypeDoc {
+    pub type_name: String,
+    pub members: Vec<OmMemberDoc>,
+}
+
+/// One member of an object-model type.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OmMemberDoc {
+    pub name: String,
+    pub kind: String,
+    pub params: Vec<String>,
+    pub returns: String,
+    pub doc: String,
+}
+
+/// Where `Save` writes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SaveTarget {
+    Save,
+    SaveAs { path: String },
+    ExportPdf { path: String },
+}
+
+/// Requests handled by a driver.
+pub enum OfficeRequest {
+    Attach { window: WindowRef },
+    Create { kind: DocKind, template: Option<String>, visible: bool },
+    Detach { session: DocSession },
+    Info { session: DocSession },
+    Read { session: DocSession, query: ReadQuery },
+    Apply { session: DocSession, ops: Vec<EditOp>, mode: WriteMode, label: String, control: RunControl, progress: ProgressSink },
+    Invoke { session: DocSession, call: OmCall },
+    Describe { session: DocSession, type_name: String },
+    Undo { token: UndoToken, snapshot: Option<Vec<u8>> },
+    Select { session: DocSession, target: Target },
+    Save { session: DocSession, target: SaveTarget },
+}
+
+/// Replies, one variant per request kind.
+#[derive(Debug)]
+pub enum OfficeResponse {
+    Attached { session: DocSession, info: DocInfo },
+    Created { session: DocSession, info: DocInfo, window: Option<WindowRef> },
+    Detached,
+    Info(DocInfo),
+    Read(ReadResult),
+    Applied(EditReport),
+    Invoked(serde_json::Value),
+    Described(OmTypeDoc),
+    Undone,
+    Selected,
+    Saved,
+}
+
+/// Driver errors (§8.7).
+#[derive(Debug, Clone, thiserror::Error, Serialize, Deserialize)]
+pub enum OfficeError {
+    #[error("office is busy (dialog open or cell in edit mode); gave up after {0} ms")]
+    Busy(u64),
+    #[error("connection to the office application was lost")]
+    Disconnected,
+    #[error("document is in protected view")]
+    ProtectedView,
+    #[error("document is read-only: {0}")]
+    ReadOnly(String),
+    #[error("member not available in this office version: {0}")]
+    UnknownMember(String),
+    #[error("blocked by security policy: {0}")]
+    Blocked(String),
+    #[error("office reported an error: {0}")]
+    Com(String),
+    #[error("window is not an attachable office document window")]
+    NotAttachable,
+    #[error("unknown session")]
+    UnknownSession,
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+    #[error("operation not supported by this driver: {0}")]
+    Unsupported(String),
+}
+
+impl oa_core::error::HasErrorCode for OfficeError {
+    fn code(&self) -> oa_core::ErrorCode {
+        use oa_core::error::ErrorDomain::Office;
+        let n = match self {
+            Self::Busy(_) => 1,
+            Self::Disconnected => 2,
+            Self::ProtectedView => 3,
+            Self::UnknownMember(_) => 4,
+            Self::Blocked(_) => 5,
+            Self::ReadOnly(_) => 6,
+            Self::Com(_) => 7,
+            Self::NotAttachable => 8,
+            Self::UnknownSession => 9,
+            Self::InvalidArgument(_) => 10,
+            Self::Unsupported(_) => 11,
+        };
+        oa_core::ErrorCode::new(Office, n)
+    }
+}
+
+/// Reply channel type.
+pub type Reply = tokio::sync::oneshot::Receiver<Result<OfficeResponse, OfficeError>>;
+
+/// A running driver. `submit` never blocks; the work happens on the driver's STA thread(s).
+pub trait OfficeDriver: Send + Sync {
+    fn submit(&self, req: OfficeRequest) -> Reply;
+    /// Applications this driver can attach to on this machine (installed + running detection).
+    fn supported_apps(&self) -> Vec<AppKind>;
+}

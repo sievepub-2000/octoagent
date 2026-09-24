@@ -1,0 +1,24 @@
+[package]
+name = "oa-agent"
+description = "OctoAgent agent core: ReAct loop, tool registry, approval policy, context building, compaction, guards"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-core.workspace = true
+oa-llm.workspace = true
+oa-office.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

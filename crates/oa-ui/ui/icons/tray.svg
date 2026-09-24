@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="OctoAgent">
+  <title>OctoAgent</title>
+  <!-- Tray variant of the brand mark: no sparkles, thicker shapes so it stays readable at 16 px. -->
+  <g fill="none" stroke="#3B8CF5" stroke-width="8.6" stroke-linecap="round">
+    <path d="M21.6 38v8.4"/>
+    <path d="M32 38v10.4"/>
+    <path d="M42.4 38v8.4"/>
+    <path d="M12.4 35.6v7.2a5.4 5.4 0 0 1-10.8 0v-1.4"/>
+    <path d="M51.6 35.6v7.2a5.4 5.4 0 0 0 10.8 0v-1.4"/>
+  </g>
+  <path fill="#3B8CF5" d="M32 6.4c-11.9 0-21.6 9-21.6 20.1v7.2a3.7 3.7 0 0 0 3.7 3.7h35.8a3.7 3.7 0 0 0 3.7-3.7v-7.2C53.6 15.4 43.9 6.4 32 6.4Z"/>
+  <g>
+    <circle cx="24.4" cy="25" r="6.2" fill="#FFFFFF"/>
+    <circle cx="39.6" cy="25" r="6.2" fill="#FFFFFF"/>
+    <circle cx="24.4" cy="25" r="2.9" fill="#0E2A52"/>
+    <circle cx="39.6" cy="25" r="2.9" fill="#0E2A52"/>
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+/target/
+/.tools/
+/.cache/
+/.tmp/
+/research/repos/
+/research/build/
+/research/bench/
+/tools/subagent/runs/
+/dist/
+*.pdb
+metrics.jsonl
+/.data-test/
+/.testdata/
+/spikes/slint-glass/runs/
+/spikes/slint-glass/target/

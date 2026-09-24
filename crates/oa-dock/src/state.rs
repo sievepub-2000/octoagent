@@ -1,0 +1,644 @@
+//! Platform-independent docking state machine (§7.1 – §7.4).
+//!
+//! [`DockInner`] holds all logic: it only talks to the OS through
+//! [`oa_platform::WindowSystem`], so it is fully testable with an in-memory
+//! fake. Event delivery (WinEvent hooks) lives in `win.rs` and feeds
+//! [`DockInner::on_window_event`] / [`DockInner::on_own_move`] on the UI thread.
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use oa_core::bus::{DockSide, DockState};
+use oa_core::{PhysRect, WindowId, WindowRef};
+use oa_platform::{FrameFlags, PResult, WindowFilter, WindowSystem, WindowTracker};
+use oa_platform::{OwnMoveEvent, WindowEvent};
+
+use crate::geometry::{self, MaximizedBehavior, Placement};
+use crate::{DockConfig, DockEvent, Latency, Memory};
+
+/// Which kind of drag is in progress (panel dragged by the user).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    None,
+    /// Drag started while floating; resolve on drop via magnetic snapping.
+    Floating,
+    /// Drag started while docked; undock past the threshold, else snap back.
+    Docked,
+}
+
+/// Everything the engine remembers per successful dock, for restoring the
+/// target after Squeeze mode and for undocking.
+struct DockedInfo {
+    target: WindowRef,
+    side: DockSide,
+    overlay: bool,
+    /// Where the panel currently sits (expected rect).
+    panel_rect: PhysRect,
+    /// Target rect before we squeezed it (Squeeze mode only).
+    squeezed_from: Option<PhysRect>,
+}
+
+/// Platform-independent docking engine. One instance per panel.
+///
+/// Not `Send`/`Sync`: it must live on the thread that owns the panel window
+/// and runs the message loop, because WinEvent callbacks are delivered there.
+pub(crate) struct DockInner {
+    panel: WindowId,
+    windows: Rc<dyn WindowSystem>,
+    tracker: Rc<dyn WindowTracker>,
+    config: DockConfig,
+    on_event: Rc<dyn Fn(DockEvent)>,
+    state: DockState,
+    docked: Option<DockedInfo>,
+    /// Target rect remembered while hidden (minimized / fullscreen), used to
+    /// tell restore from a fullscreen exit.
+    hidden_target_rect: Option<PhysRect>,
+    drag: Drag,
+    /// Panel width in logical pixels (dip), remembered per process.
+    panel_width_dip: i32,
+    /// Folded away next to the target: only the collapse grip stays visible (§7.4).
+    collapsed: bool,
+    memory: Memory,
+    latency_samples: Vec<u64>,
+    target_watch: Option<oa_platform::WatchHandle>,
+    own_watch: Option<oa_platform::WatchHandle>,
+}
+
+/// Follow-the-target repositioning: no activate, no z-order churn (§7.3).
+const FOLLOW_FLAGS: FrameFlags = FrameFlags { no_activate: true, keep_z_order: true };
+
+/// Width of the collapsed panel: the grip drawn by `CollapseRail`, in dip.
+const COLLAPSED_WIDTH_DIP: i32 = 14;
+
+impl DockInner {
+    /// Create the engine in the `Floating` state. Watch handles are installed
+    /// later via [`Self::set_watches`] by the owner (`crate::Dock`).
+    pub(crate) fn new(
+        panel: WindowId,
+        windows: Rc<dyn WindowSystem>,
+        tracker: Rc<dyn WindowTracker>,
+        config: DockConfig,
+        on_event: Rc<dyn Fn(DockEvent)>,
+    ) -> Self {
+        let panel_width_dip = 360;
+        Self {
+            panel,
+            windows,
+            tracker,
+            config,
+            on_event,
+            state: DockState::Floating,
+            docked: None,
+            hidden_target_rect: None,
+            drag: Drag::None,
+            panel_width_dip,
+            collapsed: false,
+            memory: Memory::default(),
+            latency_samples: Vec::new(),
+            target_watch: None,
+            own_watch: None,
+        }
+    }
+
+    /// The tracker this engine was built with (used by `crate::Dock` to install hooks).
+    pub(crate) fn tracker(&self) -> &Rc<dyn WindowTracker> {
+        &self.tracker
+    }
+
+    /// The panel window this engine drives.
+    pub(crate) fn panel(&self) -> WindowId {
+        self.panel
+    }
+
+    /// `(target, side)` when docked, for `Dock::swap_side`.
+    pub(crate) fn docked_target_side(&self) -> Option<(WindowId, DockSide)> {
+        self.docked.as_ref().map(|i| (i.target.id, i.side))
+    }
+
+    /// Install the target watch handle (the hook itself is created by
+    /// `crate::Dock`, which can route events back into this engine).
+    pub(crate) fn attach_target_watch(&mut self, handle: oa_platform::WatchHandle) {
+        self.target_watch = Some(handle);
+    }
+
+    /// Keep the panel's own move/size watch handle alive inside the engine.
+    pub(crate) fn set_own_watch(&mut self, own: Option<oa_platform::WatchHandle>) {
+        self.own_watch = own;
+    }
+
+    pub(crate) fn state(&self) -> DockState {
+        self.state.clone()
+    }
+
+    pub(crate) fn set_config(&mut self, c: DockConfig) {
+        self.config = c;
+    }
+
+    pub(crate) fn memory(&self) -> Memory {
+        self.memory.clone()
+    }
+
+    pub(crate) fn set_memory(&mut self, m: Memory) {
+        self.memory = m;
+    }
+
+    pub(crate) fn latency(&self) -> Latency {
+        let mut sorted = self.latency_samples.clone();
+        sorted.sort_unstable();
+        Latency {
+            samples: sorted.len() as u64,
+            p50_us: geometry::percentile(&sorted, 50.0),
+            p95_us: geometry::percentile(&sorted, 95.0),
+            max_us: sorted.last().copied().unwrap_or(0),
+        }
+    }
+
+    /// Admissible snap targets: everything except our own panel.
+    pub(crate) fn candidates(&self) -> Vec<WindowRef> {
+        let filter = WindowFilter { exclude_pid: Some(self.windows.current_pid()), ..Default::default() };
+        match self.windows.enumerate(&filter) {
+            Ok(list) => list.into_iter().filter(|w| w.id != self.panel).collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "candidate enumeration failed");
+                Vec::new()
+            }
+        }
+    }
+
+    fn emit(&self, ev: DockEvent) {
+        (self.on_event)(ev);
+    }
+
+    fn set_state(&mut self, s: DockState) {
+        if self.state != s {
+            self.state = s.clone();
+            self.emit(DockEvent::State(s));
+        }
+    }
+
+    /// Width the panel should occupy right now: the grip alone while collapsed.
+    fn effective_width_dip(&self) -> i32 {
+        if self.collapsed { COLLAPSED_WIDTH_DIP } else { self.panel_width_dip }
+    }
+
+    fn panel_width_phys(&self, target: WindowId) -> i32 {
+        let f = self.windows.scale_factor(target).unwrap_or(1.0);
+        geometry::scale(self.effective_width_dip(), f).max(1)
+    }
+
+    fn gap_phys(&self, target: WindowId) -> i32 {
+        let f = self.windows.scale_factor(target).unwrap_or(1.0);
+        geometry::scale(self.config.gap_dip, f)
+    }
+
+    fn undock_threshold_phys(&self, target: WindowId) -> i32 {
+        let f = self.windows.scale_factor(target).unwrap_or(1.0);
+        geometry::scale(self.config.undock_threshold_dip, f)
+    }
+
+    fn snap_threshold_phys(&self, target: WindowId) -> i32 {
+        let f = self.windows.scale_factor(target).unwrap_or(1.0);
+        geometry::scale(self.config.snap_threshold_dip, f)
+    }
+
+    /// Clamp the remembered panel width to the configured dip bounds.
+    fn clamp_width(&self, dip: i32) -> i32 {
+        dip.max(self.config.min_width_dip).min(self.config.max_width_dip).max(1)
+    }
+
+    fn clear_docked(&mut self) {
+        self.docked = None;
+        self.hidden_target_rect = None;
+        self.target_watch = None;
+        let _ = self.windows.set_owner(self.panel, None);
+        let _ = self.windows.show(self.panel, true);
+    }
+
+    /// Dock to `target`; `side == None` uses the per-process memory, defaulting
+    /// to the side with more free space (§7.2 step 2).
+    pub(crate) fn dock_to(&mut self, target: WindowId, side: Option<DockSide>) -> PResult<()> {
+        let wref = self.windows.describe(target)?;
+        let mut side = side;
+        if side.is_none() {
+            let key = wref.process.to_lowercase();
+            side = self.memory.side_by_app.get(&key).copied();
+        }
+        let panel_w = self.panel_width_phys(target);
+        let gap = self.gap_phys(target);
+        let work = self.windows.work_area(target)?;
+        let mut target_rect = self.windows.frame(target)?;
+
+        // Squeeze mode: narrow the target to make room, remember its rect.
+        let mut squeezed_from = None;
+        if self.config.maximized == MaximizedBehavior::Squeeze {
+            let needed = match side.unwrap_or(DockSide::Right) {
+                DockSide::Right => target_rect.right() + gap + panel_w,
+                DockSide::Left => target_rect.x - gap - panel_w,
+            };
+            let fits = match side.unwrap_or(DockSide::Right) {
+                DockSide::Right => needed <= work.right(),
+                DockSide::Left => needed >= work.x,
+            };
+            if !fits {
+                let before = target_rect;
+                let new_w = (before.w - panel_w - gap).max(1);
+                let new_x = match side.unwrap_or(DockSide::Right) {
+                    DockSide::Right => before.x,
+                    DockSide::Left => before.right() - new_w,
+                };
+                let squeezed = PhysRect { x: new_x, y: before.y, w: new_w, h: before.h };
+                self.windows.set_frame(target, squeezed, FrameFlags::default())?;
+                squeezed_from = Some(before);
+                target_rect = squeezed;
+            }
+        }
+
+        let Placement { rect, side: used_side, overlay } = geometry::placement(target_rect, work, panel_w, side, gap);
+
+        // Z-order follows the target through the owner mechanism (§7.3).
+        self.windows.set_owner(self.panel, Some(target))?;
+        self.windows.set_frame(self.panel, rect, FOLLOW_FLAGS)?;
+        self.windows.show(self.panel, true)?;
+
+        // Remember side + width per process (lowercased) (§7.2 step 2/5).
+        let key = wref.process.to_lowercase();
+        self.memory.side_by_app.insert(key.clone(), used_side);
+        self.memory.width_by_app.insert(key, self.panel_width_dip);
+
+        self.docked = Some(DockedInfo { target: wref.clone(), side: used_side, overlay, panel_rect: rect, squeezed_from });
+        self.hidden_target_rect = None;
+        self.drag = Drag::None;
+        self.set_state(DockState::Docked { target: wref, side: used_side });
+        Ok(())
+    }
+
+    /// Dock to the current foreground window (the app layer runs the picking
+    /// countdown; the engine just performs the dock).
+    pub(crate) fn dock_to_foreground(&mut self) -> PResult<()> {
+        let fg = self
+            .windows
+            .foreground()?
+            .filter(|w| w.id != self.panel)
+            .ok_or(oa_platform::PlatformError::WindowGone(self.panel))?;
+        self.dock_to(fg.id, None)
+    }
+
+    /// Restore the target rect if we squeezed it, then clear docking.
+    fn restore_target(&mut self) {
+        if let Some(info) = self.docked.as_ref()
+            && let Some(before) = info.squeezed_from
+        {
+            let target = info.target.id;
+            let _ = self.windows.set_frame(target, before, FrameFlags::default());
+        }
+    }
+
+    /// User-requested undock: clear owner, keep the panel where it is.
+    pub(crate) fn undock(&mut self) {
+        self.restore_target();
+        self.clear_docked();
+        self.set_state(DockState::Floating);
+    }
+
+    /// Fold the panel away next to the target (or bring it back), keeping it docked (§7.4).
+    pub(crate) fn set_collapsed(&mut self, on: bool) -> PResult<()> {
+        if self.collapsed == on {
+            return Ok(());
+        }
+        self.collapsed = on;
+        self.reposition()
+    }
+
+    pub(crate) fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    /// Remember a new expanded panel width and re-place the panel.
+    pub(crate) fn set_panel_width(&mut self, dip: i32) -> PResult<()> {
+        self.panel_width_dip = self.clamp_width(dip);
+        self.reposition()
+    }
+
+    /// Re-place the panel for the current width / collapsed state.
+    fn reposition(&mut self) -> PResult<()> {
+        if let Some(info) = self.docked.as_ref() {
+            let target = info.target.id;
+            let panel_w = self.panel_width_phys(target);
+            let gap = self.gap_phys(target);
+            let work = self.windows.work_area(target)?;
+            let mut target_rect = self.windows.frame(target)?;
+            let side = info.side;
+            if self.config.maximized == MaximizedBehavior::Squeeze && info.squeezed_from.is_some() {
+                // Re-squeeze from the original rect with the new width.
+                let Some(before) = info.squeezed_from else { unreachable!("checked above") };
+                let new_w = (before.w - panel_w - gap).max(1);
+                let new_x = match side {
+                    DockSide::Right => before.x,
+                    DockSide::Left => before.right() - new_w,
+                };
+                let squeezed = PhysRect { x: new_x, y: before.y, w: new_w, h: before.h };
+                self.windows.set_frame(target, squeezed, FrameFlags::default())?;
+                target_rect = squeezed;
+                if let Some(info) = self.docked.as_mut() {
+                    info.squeezed_from = Some(before);
+                }
+            }
+            let place = geometry::placement(target_rect, work, panel_w, Some(side), gap);
+            self.windows.set_frame(self.panel, place.rect, FOLLOW_FLAGS)?;
+            if let Some(info) = self.docked.as_mut() {
+                info.panel_rect = place.rect;
+                info.overlay = place.overlay;
+            }
+            if let Ok(w) = self.windows.describe(target) {
+                let key = w.process.to_lowercase();
+                self.memory.width_by_app.insert(key, self.panel_width_dip);
+            }
+        }
+        Ok(())
+    }
+
+    /// Panel width in dip currently in effect.
+    pub(crate) fn panel_width_dip(&self) -> i32 {
+        self.panel_width_dip
+    }
+
+    /// Apply a follow reposition and record latency (§7.3: no queue, no debounce).
+    fn relocate(&mut self, target: WindowId) -> Option<u64> {
+        let info = self.docked.as_ref()?;
+        let panel_w = self.panel_width_phys(target);
+        let gap = self.gap_phys(target);
+        let work = self.windows.work_area(target).ok()?;
+        let target_rect = self.windows.frame(target).ok()?;
+        let place = geometry::placement(target_rect, work, panel_w, Some(info.side), gap);
+        let t0 = Instant::now();
+        if self.windows.set_frame(self.panel, place.rect, FOLLOW_FLAGS).is_err() {
+            return None;
+        }
+        if let Some(info) = self.docked.as_mut() {
+            info.panel_rect = place.rect;
+            info.overlay = place.overlay;
+        }
+        let us = t0.elapsed().as_micros() as u64;
+        self.latency_samples.push(us);
+        Some(us)
+    }
+
+    /// Entry point for target window events (fed by `win.rs` or tests).
+    pub(crate) fn on_window_event(&mut self, ev: WindowEvent) {
+        match ev {
+            WindowEvent::Moved(_) => {
+                let target = match self.docked.as_ref() {
+                    Some(i) => i.target.id,
+                    None => return,
+                };
+                if self.drag == Drag::Docked {
+                    // We are moving the target ourselves to follow the panel; following it back
+                    // would fight the drag.
+                    return;
+                }
+                // Fullscreen detection: the target covers its whole monitor
+                // work area (plus tolerance for borderless windows).
+                if self.config.hide_in_fullscreen {
+                    if let Ok(rect) = self.windows.frame(target) {
+                        if is_fullscreen(&rect, self.windows.work_area(target).ok().as_ref()) {
+                            self.enter_hidden(target);
+                            return;
+                        }
+                    }
+                }
+                match self.state.clone() {
+                    DockState::Docked { .. } => {
+                        if let Some(us) = self.relocate(target) {
+                            self.emit(DockEvent::Followed { us });
+                        }
+                    }
+                    DockState::TargetHidden { .. } => {
+                        // Still hidden; remember the newest rect for restore.
+                        if let Ok(rect) = self.windows.frame(target) {
+                            self.hidden_target_rect = Some(rect);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::Minimized => {
+                if matches!(self.state, DockState::Docked { .. } | DockState::TargetHidden { .. })
+                    && let Some(i) = self.docked.as_ref()
+                {
+                    let t = i.target.id;
+                    self.enter_hidden(t);
+                }
+            }
+            WindowEvent::Restored(rect) => {
+                let target = match self.docked.as_ref() {
+                    Some(i) => i.target.id,
+                    None => return,
+                };
+                if matches!(self.state, DockState::TargetHidden { .. }) {
+                    self.hidden_target_rect = Some(rect);
+                    self.exit_hidden(target);
+                }
+            }
+            WindowEvent::Destroyed => {
+                if matches!(self.state, DockState::Docked { .. } | DockState::TargetHidden { .. }) {
+                    // Keep the panel where it is; just detach (§7.1 Lost).
+                    self.restore_target();
+                    self.clear_docked();
+                    self.set_state(DockState::Lost { reason: "target_closed".into() });
+                }
+            }
+            WindowEvent::Foreground(_) => {
+                // Owner mechanism keeps z-order; nothing to do.
+            }
+        }
+    }
+
+    fn enter_hidden(&mut self, target: WindowId) {
+        if !matches!(self.state, DockState::Docked { .. } | DockState::TargetHidden { .. }) {
+            return;
+        }
+        let Some(info) = self.docked.as_ref() else { return };
+        let wref = info.target.clone();
+        if let Ok(rect) = self.windows.frame(target) {
+            self.hidden_target_rect = Some(rect);
+        }
+        let _ = self.windows.show(self.panel, false);
+        self.set_state(DockState::TargetHidden { target: wref });
+    }
+
+    fn exit_hidden(&mut self, target: WindowId) {
+        if !matches!(self.state, DockState::TargetHidden { .. }) {
+            return;
+        }
+        // Re-check: still fullscreen? stay hidden.
+        if let Ok(rect) = self.windows.frame(target)
+            && let Ok(work) = self.windows.work_area(target)
+            && is_fullscreen(&rect, Some(&work))
+        {
+            return;
+        }
+        if self.relocate(target).is_some() {
+            let _ = self.windows.show(self.panel, true);
+        }
+        if let Some(info) = self.docked.as_ref() {
+            let wref = info.target.clone();
+            let side = info.side;
+            self.hidden_target_rect = None;
+            self.set_state(DockState::Docked { target: wref, side });
+        }
+    }
+
+    /// Panel's own drag loop events (§7.4).
+    pub(crate) fn on_own_move(&mut self, ev: OwnMoveEvent) {
+        match ev {
+            OwnMoveEvent::Started => {
+                self.drag = if self.docked.is_some() { Drag::Docked } else { Drag::Floating };
+            }
+            OwnMoveEvent::Moving(_) => {
+                if self.drag == Drag::Docked {
+                    self.drag_pair();
+                }
+            }
+            OwnMoveEvent::Ended(_) => {
+                let kind = std::mem::replace(&mut self.drag, Drag::None);
+                match kind {
+                    Drag::Docked => {
+                        // Dragging a docked panel moves the pair; it separates them only when the
+                        // user asked for that behaviour (otherwise: the detach button, §7.4).
+                        if self.config.undock_by_drag {
+                            self.check_drag_away();
+                        } else {
+                            self.drag_pair();
+                            self.snap_back();
+                        }
+                    }
+                    Drag::Floating | Drag::None => {
+                        self.try_snap_after_drag();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The user is dragging the docked panel: move the target by the same offset so the two behave
+    /// like one window (§7.4).
+    ///
+    /// A size change is *not* a pair move — resizing the panel while docked only changes the panel
+    /// width, which `set_panel_width` handles.
+    fn drag_pair(&mut self) {
+        let Some(info) = self.docked.as_ref() else { return };
+        let (target, expected) = (info.target.id, info.panel_rect);
+        let Ok(actual) = self.windows.frame(self.panel) else { return };
+        if actual.w != expected.w || actual.h != expected.h {
+            return; // a resize, not a move
+        }
+        let (dx, dy) = (actual.x - expected.x, actual.y - expected.y);
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let Ok(t) = self.windows.frame(target) else { return };
+        let moved = PhysRect { x: t.x + dx, y: t.y + dy, w: t.w, h: t.h };
+        if self.windows.set_frame(target, moved, FOLLOW_FLAGS).is_err() {
+            return;
+        }
+        if let Some(info) = self.docked.as_mut() {
+            info.panel_rect = actual;
+        }
+    }
+
+    /// Put the panel back to the placement the current target rect implies.
+    fn snap_back(&mut self) {
+        let Some(info) = self.docked.as_ref() else { return };
+        let target = info.target.id;
+        let _ = self.relocate(target);
+    }
+
+    /// User finished dragging the floating panel: find the nearest admissible
+    /// edge and dock if within the snap threshold (§7.4). Returns true if docked.
+    pub(crate) fn try_snap_after_drag(&mut self) -> bool {
+        if self.docked.is_some() {
+            return false;
+        }
+        let Ok(panel) = self.windows.frame(self.panel) else { return false };
+        let threshold = self.snap_threshold_phys(self.panel);
+        let mut best: Option<(i32, WindowId, DockSide)> = None;
+        for cand in self.candidates() {
+            let Ok(rect) = self.windows.frame(cand.id) else { continue };
+            let Some(side) = geometry::snap_side(panel, rect, threshold) else { continue };
+            let dist = match side {
+                DockSide::Right => (panel.x - rect.right()).abs(),
+                DockSide::Left => (panel.right() - rect.x).abs(),
+            };
+            if best.as_ref().is_none_or(|(d, _, _)| dist < *d) {
+                best = Some((dist, cand.id, side));
+            }
+        }
+        match best {
+            Some((_, id, side)) => match self.dock_to(id, Some(side)) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(error = %e, "snap-after-drag dock failed");
+                    false
+                }
+            },
+            None => false,
+        }
+    }
+
+    /// User dragged the docked panel: undock past the threshold, else snap back
+    /// to the docked position (§7.4). Returns true if undocked.
+    pub(crate) fn check_drag_away(&mut self) -> bool {
+        let Some(info) = self.docked.as_ref() else { return false };
+        let target = info.target.id;
+        let expected = info.panel_rect;
+        let threshold = self.undock_threshold_phys(target);
+        let actual = match self.windows.frame(self.panel) {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        if geometry::dragged_away(actual, expected, threshold) {
+            self.restore_target();
+            self.clear_docked();
+            self.set_state(DockState::Floating);
+            true
+        } else {
+            // Snap back to the docked position.
+            let _ = self.windows.set_frame(self.panel, expected, FOLLOW_FLAGS);
+            false
+        }
+    }
+
+    /// Move from `Lost` back to `Floating` (the app layer shows the notice
+    /// first, then calls this).
+    pub(crate) fn reset_to_floating(&mut self) {
+        if matches!(self.state, DockState::Lost { .. }) {
+            self.set_state(DockState::Floating);
+        }
+    }
+}
+
+/// Heuristic fullscreen test: the window covers (at least) its monitor's work
+/// area. Borderless fullscreen windows match; maximized windows (which stop at
+/// the taskbar) do not.
+fn is_fullscreen(rect: &PhysRect, work: Option<&PhysRect>) -> bool {
+    let Some(w) = work else { return false };
+    if w.w <= 0 || w.h <= 0 {
+        return false;
+    }
+    // Allow a small tolerance for windows that extend a few px past the screen.
+    let tol = 4;
+    rect.x <= w.x + tol
+        && rect.y <= w.y + tol
+        && rect.right() >= w.right() - tol
+        && rect.bottom() >= w.bottom() - tol
+        && rect.w >= w.w
+        && rect.h >= w.h
+}
+
+impl Drop for DockInner {
+    fn drop(&mut self) {
+        // Best-effort cleanup: restore a squeezed target and detach the owner.
+        self.restore_target();
+        let _ = self.windows.set_owner(self.panel, None);
+    }
+}

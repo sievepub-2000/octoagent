@@ -1,0 +1,29 @@
+﻿fixtures exit=0
+packages/i18n            exit=0    3s files=7 tests=17 pass=17 fail=0 skip=0 failedFiles=0
+packages/electron-utils  exit=1  798s files=32 tests=121 pass=115 fail=6 skip=0 failedFiles=6
+packages/font-metrics    exit=0   16s files=8 tests=16 pass=16 fail=0 skip=0 failedFiles=0
+packages/docx-engine     exit=1  256s files=420 tests=1119 pass=1117 fail=1 skip=1 failedFiles=2
+packages/pdf2docx        exit=0   88s files=420 tests=1119 pass=1117 fail=1 skip=1 failedFiles=2
+packages/html2docx       exit=1    8s files=1 tests=66 pass=0 fail=0 skip=66 failedFiles=1
+packages/file-parse      exit=0   10s files=11 tests=30 pass=30 fail=0 skip=0 failedFiles=0
+packages/pptx-engine     exit=0  162s files=322 tests=882 pass=882 fail=0 skip=0 failedFiles=0
+packages/pptx-render     exit=0   26s files=70 tests=255 pass=255 fail=0 skip=0 failedFiles=0
+packages/ai-search       exit=1    5s files=19 tests=51 pass=50 fail=1 skip=0 failedFiles=2
+packages/agent-core      exit=0    6s files=12 tests=79 pass=79 fail=0 skip=0 failedFiles=0
+packages/ai-provider     exit=0    9s files=61 tests=210 pass=210 fail=0 skip=0 failedFiles=0
+packages/project-store   exit=0    5s files=17 tests=62 pass=62 fail=0 skip=0 failedFiles=0
+packages/ui              exit=0    3s files=2 tests=5 pass=5 fail=0 skip=0 failedFiles=0
+apps/docs                exit=1  616s files=680 tests=1922 pass=1920 fail=2 skip=0 failedFiles=4
+apps/sheets              exit=-1  183s no-json
+apps/shell               exit=1   15s no-json
+apps/slides              exit=1    0s no-json
+apps/pdf                 exit=1    0s no-json
+apps/markdown            exit=1    0s no-json
+apps/html                exit=1    0s no-json
+packages/html2docx       exit=0  198s files=1 failedFiles=0 tests=66 pass=66 fail=0 skip=0
+apps/sheets              exit=1  552s files=219 failedFiles=8 tests=2510 pass=2486 fail=23 skip=1
+apps/shell               exit=0   27s files=21 failedFiles=0 tests=239 pass=239 fail=0 skip=0
+apps/slides              exit=1  170s files=68 failedFiles=1 tests=727 pass=713 fail=1 skip=13
+apps/pdf                 exit=1   83s files=45 failedFiles=1 tests=719 pass=718 fail=1 skip=0
+apps/markdown            exit=0   36s files=15 failedFiles=0 tests=215 pass=213 fail=0 skip=2
+apps/html                exit=0   25s files=14 failedFiles=0 tests=129 pass=128 fail=0 skip=1

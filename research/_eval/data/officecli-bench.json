@@ -1,0 +1,124 @@
+﻿{
+    "cli":  "D:\\cc-workspace\\octoagent\\build\\officecli-win-x64\\officecli.exe",
+    "binaryMB":  31.9,
+    "machine":  "Intel(R) Core(TM) i5-3210M CPU @ 2.50GHz / 16GB",
+    "versionOutput":  "1.0.149",
+    "coldStartMs":  {
+                        "n":  7,
+                        "median":  386.8,
+                        "mean":  391.5,
+                        "min":  382.4,
+                        "max":  412.2
+                    },
+    "createMs":  {
+                     "docx":  1866.8,
+                     "xlsx":  1669.1,
+                     "pptx":  1793.3
+                 },
+    "directAddParagraphMs":  {
+                                 "n":  30,
+                                 "median":  2639.3,
+                                 "mean":  2716.6,
+                                 "min":  2509.7,
+                                 "max":  3485.7
+                             },
+    "directSetCellMs":  {
+                            "n":  30,
+                            "median":  2254.7,
+                            "mean":  2301.5,
+                            "min":  2126.1,
+                            "max":  3051.5
+                        },
+    "openMs":  764.1,
+    "residentAddParagraphMs":  {
+                                   "n":  30,
+                                   "median":  1060.4,
+                                   "mean":  1190.7,
+                                   "min":  996.4,
+                                   "max":  3200.3
+                               },
+    "residentSetCellMs":  {
+                              "n":  30,
+                              "median":  1058.1,
+                              "mean":  1094.4,
+                              "min":  1012.3,
+                              "max":  1516.7
+                          },
+    "residentProcesses":  [
+                              {
+                                  "pid":  14196,
+                                  "wsMB":  46,
+                                  "peakMB":  50
+                              },
+                              {
+                                  "pid":  19208,
+                                  "wsMB":  45,
+                                  "peakMB":  48
+                              }
+                          ],
+    "closeMs":  768.2,
+    "batch":  {
+                  "docx1000Paragraphs":  {
+                                             "ms":  2943.4,
+                                             "code":  0,
+                                             "tail":  "    }\r   }\r }"
+                                         },
+                  "xlsx2001Cells":  {
+                                        "ms":  6551,
+                                        "code":  0,
+                                        "tail":  "    }\r   }\r }"
+                                    },
+                  "pptx30Slides60Items":  {
+                                              "ms":  2409.7,
+                                              "code":  0,
+                                              "tail":  "    }\r   }\r }"
+                                          }
+              },
+    "fileKB":  {
+                   "docx":  14,
+                   "xlsx":  20,
+                   "pptx":  37
+               },
+    "read":  {
+                 "docxOutline":  2972.6,
+                 "docxStats":  1192.6,
+                 "xlsxGetD1":  {
+                                   "ms":  3573.7,
+                                   "out":  "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"matches\": 1,\r\n    \"results\": [\r\n      {\r\n        \"path\": \"/Sheet1/D1\",\r\n        \"type\": \"cell\",\r\n        \"text\": \"1001000\",\r\n        \"preview\": \"D1\",\r\n        \"childCount\": 0,\r\n        \"format\": {\r\n          \"type\": \"Number\",\r\n          \"formula\": \"SUM(B1:B1000)\",\r\n          \"cachedValue\": \"1001000\",\r\n          \"computedValue\": \"1001000\",\r\n          \"evaluated\": true\r\n        },\r\n        \"children\": []\r\n      }\r\n    ]\r\n  }\r\n}"
+                               },
+                 "pptxOutline":  2667.9,
+                 "queryParagraphs":  3552.7
+             },
+    "renderHtmlMs":  {
+                         "docx":  1775,
+                         "xlsx":  1299.2,
+                         "pptx":  1488.5
+                     },
+    "validate":  {
+                     "bench.docx":  {
+                                        "ms":  1203.7,
+                                        "code":  0,
+                                        "out":  "Validation passed: no errors found."
+                                    },
+                     "bench.xlsx":  {
+                                        "ms":  1397.9,
+                                        "code":  0,
+                                        "out":  "Validation passed: no errors found."
+                                    },
+                     "bench.pptx":  {
+                                        "ms":  1594,
+                                        "code":  0,
+                                        "out":  "Validation passed: no errors found."
+                                    },
+                     "direct.docx":  {
+                                         "ms":  3474.8,
+                                         "code":  0,
+                                         "out":  "Validation passed: no errors found."
+                                     },
+                     "resident.docx":  {
+                                           "ms":  3390.5,
+                                           "code":  0,
+                                           "out":  "Validation passed: no errors found."
+                                       }
+                 }
+}

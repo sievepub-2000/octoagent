@@ -1,0 +1,411 @@
+//! OpenAI-compatible `/chat/completions` provider (vLLM, Ollama, DeepSeek,
+//! Qwen, OpenRouter, Azure-OpenAI compat mode, ...).
+//!
+//! Wire format: SSE with `data: {json}` chunks and a final `data: [DONE]`;
+//! streaming tool-call fragments are keyed by `index` and normalized into
+//! [`ChatDelta::ToolCallStart`] / [`ChatDelta::ToolCallArgs`].
+
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use crate::sse::SseEvent;
+use crate::chat_types::{
+    ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream, ModelConfig, Usage,
+};
+use crate::{base64_encode, map_openai_finish};
+use crate::http;
+use crate::LlmError;
+
+/// Client for any OpenAI-compatible chat-completions endpoint.
+pub struct OpenAiModel {
+    cfg: ModelConfig,
+    url: String,
+}
+
+impl OpenAiModel {
+    /// Build from a config; validates the base url.
+    pub fn new(cfg: ModelConfig) -> Result<Self, LlmError> {
+        let url = format!("{}/chat/completions", base(&cfg)?);
+        Ok(Self { cfg, url })
+    }
+
+    /// Boxed stream entry used by `AnyModel` to unify future types.
+    pub(crate) fn stream_boxed(
+        self: &std::sync::Arc<Self>,
+        req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + 'static>,
+    > {
+        let body = build_request(&self.cfg, &req);
+        let headers = auth_headers(&self.cfg);
+        let cfg = self.cfg.clone();
+        let url = self.url.clone();
+        Box::pin(http::stream_deltas(cfg, url, headers, body, cancel, handle_event))
+    }
+}
+
+impl ChatModel for std::sync::Arc<OpenAiModel> {
+    fn config(&self) -> &ModelConfig {
+        &self.cfg
+    }
+
+    fn stream(
+        &self,
+        req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> impl std::future::Future<Output = Result<DeltaStream, LlmError>> + Send {
+        self.stream_boxed(req, cancel)
+    }
+}
+
+fn base(cfg: &ModelConfig) -> Result<String, LlmError> {
+    let b = cfg.base_url.trim_end_matches('/');
+    if b.is_empty() {
+        return Err(LlmError::Protocol("empty base_url".to_string()));
+    }
+    Ok(b.to_string())
+}
+
+fn auth_headers(cfg: &ModelConfig) -> Vec<(&'static str, String)> {
+    match &cfg.api_key {
+        Some(k) if !k.is_empty() => vec![("authorization", format!("Bearer {k}"))],
+        _ => Vec::new(),
+    }
+}
+
+/// Serialize the neutral request into the OpenAI chat-completions body.
+pub(crate) fn build_request(cfg: &ModelConfig, req: &ChatRequest) -> Value {
+    let mut messages: Vec<Value> = Vec::new();
+    // Tool results must follow the assistant tool_calls message; we keep the
+    // transcript order as given (the agent builds it correctly).
+    for m in &req.messages {
+        match m {
+            ChatMessage::System(s) => messages.push(json!({"role": "system", "content": s})),
+            ChatMessage::User(parts) => {
+                let content: Vec<Value> = parts
+                    .iter()
+                    .map(|p| match p {
+                        ContentPart::Text(t) => json!({"type": "text", "text": t}),
+                        ContentPart::ImagePng(b) => json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:image/png;base64,{}", base64_encode(b)) }
+                        }),
+                    })
+                    .collect();
+                messages.push(json!({"role": "user", "content": content}));
+            }
+            ChatMessage::Assistant { text, tool_calls } => {
+                let mut msg = json!({"role": "assistant", "content": text});
+                if !tool_calls.is_empty() {
+                    let tc: Vec<Value> = tool_calls
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id": c.id,
+                                "type": "function",
+                                "function": { "name": c.name, "arguments": c.arguments }
+                            })
+                        })
+                        .collect();
+                    msg["tool_calls"] = Value::Array(tc);
+                }
+                messages.push(msg);
+            }
+            ChatMessage::Tool { call_id, content } => messages.push(json!({
+                "role": "tool", "tool_call_id": call_id, "content": content
+            })),
+        }
+    }
+
+    let mut body = json!({
+        "model": cfg.model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "max_tokens": req.max_tokens.unwrap_or(cfg.max_output_tokens),
+    });
+    let temp = req.temperature.unwrap_or(cfg.temperature);
+    body["temperature"] = json!(temp);
+    if !req.tools.is_empty() {
+        let tools: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                })
+            })
+            .collect();
+        body["tools"] = json!(tools);
+    }
+    body
+}
+
+/// Map one SSE JSON chunk into zero or more deltas.
+pub(crate) fn handle_event(ev: &SseEvent) -> Result<Vec<ChatDelta>, LlmError> {
+    let v: Value =
+        serde_json::from_str(&ev.data).map_err(|e| LlmError::Protocol(format!("bad sse json: {e}")))?;
+    let mut out = Vec::new();
+
+    if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
+        let p = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let c = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+        out.push(ChatDelta::Usage(Usage { prompt_tokens: p, completion_tokens: c }));
+    }
+
+    let Some(choice) = v.get("choices").and_then(Value::as_array).and_then(|a| a.first()) else {
+        return Ok(out);
+    };
+
+    if let Some(delta) = choice.get("delta").filter(|d| !d.is_null()) {
+        if let Some(t) = delta.get("content").and_then(Value::as_str) {
+            if !t.is_empty() {
+                out.push(ChatDelta::Text(t.to_string()));
+            }
+        }
+        if let Some(r) = delta.get("reasoning_content").and_then(Value::as_str) {
+            if !r.is_empty() {
+                out.push(ChatDelta::Reasoning(r.to_string()));
+            }
+        }
+        if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+            for tc in tcs {
+                let index = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let id = tc.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = tc
+                    .get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !id.is_empty() || !name.is_empty() {
+                    out.push(ChatDelta::ToolCallStart { index, id, name });
+                }
+                if let Some(args) = tc
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(Value::as_str)
+                {
+                    if !args.is_empty() {
+                        out.push(ChatDelta::ToolCallArgs { index, fragment: args.to_string() });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+        out.push(ChatDelta::Done(map_openai_finish(fr)));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_types::{Provider, StopReason, ToolCall, ToolSpec, Usage};
+
+    fn cfg() -> ModelConfig {
+        ModelConfig {
+            provider: Provider::OpenAiCompatible,
+            base_url: "http://192.168.10.2:8080/v1".to_string(),
+            model: "qwen3.8-flash-next".to_string(),
+            api_key: None,
+            context_tokens: 131072,
+            max_output_tokens: 1024,
+            temperature: 0.3,
+            timeout: std::time::Duration::from_secs(120),
+            retries: 2,
+            proxy: None,
+        }
+    }
+
+    fn ev(data: &str) -> SseEvent {
+        SseEvent { event: String::new(), data: data.to_string() }
+    }
+
+    #[test]
+    fn request_body_serialization_with_tools_and_image() {
+        let req = ChatRequest {
+            messages: vec![
+                ChatMessage::System("be nice".into()),
+                ChatMessage::User(vec![
+                    ContentPart::Text("look".into()),
+                    ContentPart::ImagePng(vec![0x89, b'P', b'N', b'G']),
+                ]),
+                ChatMessage::Assistant {
+                    text: String::new(),
+                    tool_calls: vec![ToolCall {
+                        id: "c1".into(),
+                        name: "word.read".into(),
+                        arguments: "{\"n\":1}".into(),
+                    }],
+                },
+                ChatMessage::Tool { call_id: "c1".into(), content: "ok".into() },
+            ],
+            tools: vec![ToolSpec {
+                name: "word.read".into(),
+                description: "read".into(),
+                parameters: json!({"type": "object"}),
+            }],
+            temperature: None,
+            max_tokens: Some(99),
+        };
+        let body = build_request(&cfg(), &req);
+        assert_eq!(body["model"], "qwen3.8-flash-next");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert_eq!(body["max_tokens"], 99);
+        let msgs = body["messages"].as_array().expect("array");
+        assert_eq!(msgs[0]["role"], "system");
+        // user parts
+        assert_eq!(msgs[1]["content"][0]["type"], "text");
+        assert_eq!(
+            msgs[1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw=="
+        );
+        // assistant tool_calls
+        assert_eq!(msgs[2]["tool_calls"][0]["id"], "c1");
+        assert_eq!(msgs[2]["tool_calls"][0]["function"]["name"], "word.read");
+        assert_eq!(msgs[2]["tool_calls"][0]["function"]["arguments"], "{\"n\":1}");
+        // tool result
+        assert_eq!(msgs[3]["role"], "tool");
+        assert_eq!(msgs[3]["tool_call_id"], "c1");
+        // tools
+        assert_eq!(body["tools"][0]["function"]["name"], "word.read");
+        assert_eq!(body["tools"][0]["function"]["parameters"]["type"], "object");
+    }
+
+    #[test]
+    fn text_stream_events() {
+        let d = handle_event(&ev(
+            r#"{"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}"#,
+        ))
+        .expect("ok");
+        assert_eq!(d, vec![ChatDelta::Text("Hi".into())]);
+    }
+
+    #[test]
+    fn reasoning_delta() {
+        let d = handle_event(&ev(
+            r#"{"choices":[{"delta":{"reasoning_content":"hmm"},"finish_reason":null}]}"#,
+        ))
+        .expect("ok");
+        assert_eq!(d, vec![ChatDelta::Reasoning("hmm".into())]);
+    }
+
+    #[test]
+    fn fragmented_tool_calls_in_order() {
+        let d1 = handle_event(&ev(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_9","function":{"name":"excel.read_range","arguments":""}}]},"finish_reason":null}]}"#,
+        ))
+        .expect("ok");
+        assert_eq!(
+            d1,
+            vec![ChatDelta::ToolCallStart {
+                index: 0,
+                id: "call_9".into(),
+                name: "excel.read_range".into()
+            }]
+        );
+        let d2 = handle_event(&ev(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"sheet\":\"S1\""}}]},"finish_reason":null}]}"#,
+        ))
+        .expect("ok");
+        assert_eq!(
+            d2,
+            vec![ChatDelta::ToolCallArgs { index: 0, fragment: "{\"sheet\":\"S1\"".into() }]
+        );
+        let d3 = handle_event(&ev(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        ))
+        .expect("ok");
+        assert_eq!(
+            d3,
+            vec![
+                ChatDelta::ToolCallArgs { index: 0, fragment: "}".into() },
+                ChatDelta::Done(StopReason::ToolCalls)
+            ]
+        );
+    }
+
+    #[test]
+    fn usage_and_finish_reason() {
+        let d = handle_event(&ev(
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#,
+        ))
+        .expect("ok");
+        assert_eq!(
+            d,
+            vec![
+                ChatDelta::Usage(Usage { prompt_tokens: 10, completion_tokens: 5 }),
+                ChatDelta::Done(StopReason::MaxTokens)
+            ]
+        );
+    }
+
+    #[test]
+    fn usage_only_chunk_without_choices() {
+        let d = handle_event(&ev(
+            r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}"#,
+        ))
+        .expect("ok");
+        assert_eq!(d, vec![ChatDelta::Usage(Usage { prompt_tokens: 1, completion_tokens: 2 })]);
+    }
+
+    #[test]
+    fn bad_json_is_protocol_error() {
+        let e = handle_event(&ev("{oops")).expect_err("should fail");
+        assert!(matches!(e, LlmError::Protocol(_)));
+    }
+
+    #[tokio::test]
+    async fn model_builds_and_reports_config() {
+        let m = std::sync::Arc::new(OpenAiModel::new(cfg()).expect("model"));
+        assert_eq!(m.config().model, "qwen3.8-flash-next");
+    }
+
+    #[test]
+    fn auth_header_present_only_with_key() {
+        assert!(auth_headers(&cfg()).is_empty());
+        let mut c = cfg();
+        c.api_key = Some("sk-test".into());
+        let h = auth_headers(&c);
+        assert_eq!(h[0].0, "authorization");
+        assert_eq!(h[0].1, "Bearer sk-test");
+    }
+
+    #[tokio::test]
+    async fn full_stream_aggregates_to_valid_json() {
+        // Simulate the pump end-to-end via sse parser + handle_event + collect.
+        let raw = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"\"}}]}}]}\n\n\
+                   data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"a\\\"\"}}]}}]}\n\n\
+                   data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":2}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n\
+                   data: [DONE]\n\n";
+        let mut parser = crate::sse::SseParser::new();
+        parser.push_str(raw);
+        let mut deltas: Vec<Result<ChatDelta, LlmError>> = Vec::new();
+        while let Some(e) = parser.next_event() {
+            if e.is_done() {
+                break;
+            }
+            for d in handle_event(&e).expect("handle") {
+                deltas.push(Ok(d));
+            }
+        }
+        let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
+        let resp = crate::collect(stream, |_| {}).await.expect("collect");
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].id, "c1");
+        assert_eq!(resp.tool_calls[0].arguments, "{\"a\":2}");
+        let parsed: Value = serde_json::from_str(&resp.tool_calls[0].arguments).expect("valid json");
+        assert_eq!(parsed["a"], 2);
+        assert_eq!(resp.stop, Some(StopReason::ToolCalls));
+    }
+}

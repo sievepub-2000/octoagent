@@ -1,0 +1,1435 @@
+//! PowerPoint editing (§8.2): turn [`EditOp`]s into PowerPoint object-model calls.
+//!
+//! Every batch is preceded by `Application.StartNewUndoEntry`, so the whole step collapses into one
+//! entry in PowerPoint's undo stack — one Ctrl+Z for the user. That is why the batch is applied
+//! here rather than one operation at a time from the agent: the grouping only holds for calls that
+//! follow the same `StartNewUndoEntry`.
+//!
+//! Only documented members are used (Microsoft's PowerPoint VBA reference): `Slides.Add`,
+//! `Slide.MoveTo`, `Slide.Duplicate`, `Shapes.AddTextbox`, `Shapes.AddShape`, `Shapes.AddLine`,
+//! `Shapes.AddPicture`, `Shapes.AddTable`, `Shapes.Placeholders`, `Slide.NotesPage`,
+//! `TextRange.InsertAfter` / `InsertBefore` / `Replace`, `Presentation.ApplyTheme`,
+//! `Presentation.PageSetup`, `SlideMaster.HeadersFooters`, `DocumentWindow.View.GotoSlide`.
+//!
+//! PowerPoint's booleans are `msoTriState` integers where true is **-1**, so every boolean written
+//! back into the object model goes through [`mso`]; tri-states read back go through
+//! [`crate::ppt::tri_state`].
+//!
+//! Text can be written either instantly or at a human rhythm; the pacing lives in
+//! [`crate::typing`], and the closure passed to it is the one object-model call that appends to a
+//! text range. That keeps "how fast" and "where" separate.
+
+use std::cell::RefCell;
+
+use oa_office::{
+    EditOp, EditReport, InsertAt, OfficeError, ParagraphFormat, ShapeRef, Target, TextFormat, UndoToken,
+};
+
+use crate::dispatch::{Arg, Dispatch};
+use crate::ppt::tri_state;
+use crate::session::{ApplyCtx, Session};
+
+/// `MsoTriState`: PowerPoint's true is -1, not 1.
+const MSO_TRUE: i32 = -1;
+const MSO_FALSE: i32 = 0;
+/// `MsoTextOrientation.msoTextOrientationHorizontal`.
+const MSO_TEXT_HORIZONTAL: i32 = 1;
+/// `MsoOrientation`.
+const MSO_ORIENT_HORIZONTAL: i32 = 1;
+const MSO_ORIENT_VERTICAL: i32 = 2;
+/// `PpSlideLayout.ppLayoutText` — the title-and-content layout every template defines, and the
+/// layout an unrecognised name falls back to.
+const PP_LAYOUT_TEXT: i32 = 2;
+/// `PpTextStyleType`.
+const PP_DEFAULT_STYLE: i32 = 1;
+const PP_TITLE_STYLE: i32 = 2;
+const PP_BODY_STYLE: i32 = 3;
+/// `PpBulletType`.
+const PP_BULLET_UNNUMBERED: i32 = 1;
+const PP_BULLET_NUMBERED: i32 = 2;
+/// The notes body is `NotesPage.Shapes.Placeholders(2)`; placeholder 1 is the slide thumbnail.
+const NOTES_BODY_PLACEHOLDER: i32 = 2;
+/// Slide size in points when `PageSetup` cannot be read: PowerPoint's own 4:3 default.
+const DEFAULT_SLIDE_WIDTH: f64 = 720.0;
+const DEFAULT_SLIDE_HEIGHT: f64 = 540.0;
+/// Upper bound on replacements inside one shape. `TextRange.Replace` is driven by a cursor we
+/// advance ourselves, and a replacement that contains the search text would otherwise loop for
+/// ever; stopping is better than hanging the Office process.
+const MAX_REPLACEMENTS_PER_SHAPE: usize = 500;
+
+/// Convert a Rust boolean into the `msoTriState` PowerPoint expects.
+fn mso(on: bool) -> i32 {
+    if on { MSO_TRUE } else { MSO_FALSE }
+}
+
+/// A 1-based index as the `i32` COM wants.
+fn idx(n: u32) -> i32 {
+    i32::try_from(n.max(1)).unwrap_or(1)
+}
+
+/// Apply a batch of operations as one undo entry.
+pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
+    // `Application.StartNewUndoEntry` closes whatever entry was open and starts a fresh one; every
+    // automation call after it accumulates into that entry until the next call. Unlike Word's
+    // `UndoRecord` there is nothing to close afterwards, so an early exit cannot leave a group open.
+    let _ = s.application.call("StartNewUndoEntry", &[]);
+
+    let mut chars = 0u64;
+    let mut affected = Vec::new();
+    let mut cancelled = false;
+
+    for op in ops {
+        if ctx.control.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let outcome = one(s, op, ctx)?;
+        chars += outcome.chars;
+        cancelled |= outcome.cancelled;
+        if let Some(where_) = outcome.affected {
+            affected.push(where_);
+        }
+        if cancelled {
+            break;
+        }
+    }
+
+    Ok(EditReport {
+        undo: UndoToken::UndoGroup { session: s.id, label: ctx.label.to_owned(), count: 1 },
+        summary: summarize(ops, chars),
+        chars_written: chars,
+        cancelled,
+        affected,
+        snapshot: None,
+    })
+}
+
+/// Undo a batch.
+///
+/// PowerPoint's object model has **no** `Presentation.Undo` — Word's `Document.Undo` has no
+/// counterpart here. The only undo member PowerPoint exposes is the grouping call
+/// `Application.StartNewUndoEntry`, which [`apply`] makes before the batch so that everything the
+/// batch did is a single entry. Rolling that entry back is therefore a UI command, not an
+/// object-model operation, and the documented way to raise a UI command is Office's
+/// `CommandBars.ExecuteMso("Undo")` (Office 2010 and later), with the older
+/// `CommandBars.FindControl(Id:=128).Execute` as the fallback for earlier builds.
+///
+/// Both fail when the Undo command is disabled — nothing left to undo, a dialog is open, a slide is
+/// in edit mode — and neither reports *what* it undid. A failure is therefore surfaced as
+/// `Unsupported` with the reason instead of returning `Ok` and letting the caller believe the
+/// document was restored.
+pub(crate) fn undo(s: &Session, token: &UndoToken) -> Result<(), OfficeError> {
+    let count = match token {
+        UndoToken::UndoGroup { count, .. } => (*count).max(1),
+        _ => 1,
+    };
+    let bars = s.application.obj("CommandBars").map_err(|e| {
+        OfficeError::Unsupported(format!(
+            "PowerPoint has no programmatic undo and its command bars are unavailable, so this step cannot be rolled back automatically — press Ctrl+Z in PowerPoint ({e})"
+        ))
+    })?;
+    for _ in 0..count {
+        // `ExecuteMso` takes the control's idMso; "Undo" is the ribbon's undo command.
+        if bars.call("ExecuteMso", &[Arg::Str("Undo")]).is_ok() {
+            continue;
+        }
+        // Pre-2010 fallback: command bar control 128 is Undo on the Standard toolbar.
+        let legacy = bars
+            .call("FindControl", &[Arg::Missing, Arg::I32(128)])
+            .and_then(|o| o.object("FindControl"))
+            .and_then(|c| c.call("Execute", &[]).map(|_| ()));
+        if legacy.is_err() {
+            return Err(OfficeError::Unsupported(
+                "PowerPoint refused the undo command (there may be nothing left to undo, or a dialog is open); press Ctrl+Z in PowerPoint to roll this step back".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What one operation did.
+struct Outcome {
+    chars: u64,
+    cancelled: bool,
+    /// Human-readable location, for the step card's "locate" button.
+    affected: Option<String>,
+}
+
+impl Outcome {
+    fn at(where_: impl Into<String>) -> Outcome {
+        Outcome { chars: 0, cancelled: false, affected: Some(where_.into()) }
+    }
+}
+
+fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeError> {
+    match op {
+        // ---- slides ----
+        EditOp::AddSlide { after, layout, title, body, notes } => {
+            add_slide(s, *after, layout, title.as_deref(), body, notes.as_deref(), ctx)
+        }
+        EditOp::DeleteSlide { index } => {
+            slide_at(s, *index)?.call("Delete", &[])?;
+            Ok(Outcome::at(format!("slide {index}")))
+        }
+        EditOp::MoveSlide { from, to } => {
+            // A destination past the end is what "move it to the back" looks like from an agent, so
+            // it is clamped rather than refused; `from` still has to exist.
+            let count = u32::try_from(slide_count(s)?).unwrap_or(1).max(1);
+            let to = (*to).clamp(1, count);
+            // `Slide.MoveTo(toPos)` renumbers the deck around the moved slide.
+            slide_at(s, *from)?.call("MoveTo", &[Arg::I32(idx(to))])?;
+            Ok(Outcome::at(format!("slide {to}")))
+        }
+        EditOp::DuplicateSlide { index } => {
+            // `Slide.Duplicate` returns a SlideRange holding the copy, which lands right after the
+            // original — that position is what the step card should point at.
+            slide_at(s, *index)?.call("Duplicate", &[])?;
+            Ok(Outcome::at(format!("slide {}", index.saturating_add(1))))
+        }
+        EditOp::SetNotes { slide, notes } => {
+            set_notes(&slide_at(s, *slide)?, notes)?;
+            Ok(Outcome { chars: notes.chars().count() as u64, cancelled: false, affected: Some(format!("notes of slide {slide}")) })
+        }
+        EditOp::ApplyDesign { theme_path, font } => {
+            apply_design(s, theme_path.as_deref(), font.as_deref())?;
+            Ok(Outcome::at("the whole deck"))
+        }
+
+        // ---- shapes ----
+        EditOp::AddTextBox { slide, text, left_pt, top_pt, width_pt, height_pt, format } => {
+            add_text_box(s, *slide, text, [*left_pt, *top_pt, *width_pt, *height_pt], format.as_ref(), ctx)
+        }
+        EditOp::AddShape { slide, shape, left_pt, top_pt, width_pt, height_pt, fill } => {
+            add_shape(s, *slide, shape, [*left_pt, *top_pt, *width_pt, *height_pt], fill.as_deref())
+        }
+
+        // ---- text ----
+        EditOp::WriteText { target, at, text, style, format } => {
+            write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx)
+        }
+        EditOp::Delete { target } => {
+            delete(s, target)?;
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::FormatText { target, format } => {
+            format_text(&text_range_of(s, target)?, format)?;
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::FormatParagraph { target, format } => {
+            format_paragraph(&text_range_of(s, target)?, format)?;
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::ApplyStyle { target, style } => {
+            apply_style(s, &text_range_of(s, target)?, style)?;
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::ListFormat { target, numbered } => {
+            list_format(&text_range_of(s, target)?, *numbered)?;
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::FindReplace { find, replace, match_case, whole_word, all } => {
+            let hits = find_replace(s, find, replace, *match_case, *whole_word, *all)?;
+            Ok(Outcome {
+                chars: hits * replace.chars().count() as u64,
+                cancelled: false,
+                affected: Some(format!("“{find}” ({hits} replaced)")),
+            })
+        }
+
+        // ---- slide furniture ----
+        EditOp::InsertTable { target, rows, header, style, .. } => {
+            insert_table(s, target, rows, *header, style.as_deref())?;
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::InsertImage { target, path, width_pt, .. } => {
+            insert_image(s, target, path, *width_pt)?;
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::HeaderFooter { header, footer, page_numbers } => {
+            header_footer(s, header.as_deref(), footer.as_deref(), *page_numbers)?;
+            Ok(Outcome::at("footer / slide numbers"))
+        }
+        EditOp::PageSetup { orientation, paper, .. } => {
+            page_setup(s, orientation.as_deref(), paper.as_deref())?;
+            Ok(Outcome::at("slide size"))
+        }
+        EditOp::Comment { target, text } => {
+            comment(s, target, text)?;
+            Ok(Outcome::at(describe(target)))
+        }
+
+        // ---- not a PowerPoint concept ----
+        EditOp::InsertBreak { .. } => Err(OfficeError::Unsupported(
+            "slides have no page, section or column breaks — add a slide instead".into(),
+        )),
+        EditOp::InsertToc { .. } => Err(OfficeError::Unsupported(
+            "PowerPoint has no table-of-contents field — build an agenda slide from the slide titles instead".into(),
+        )),
+        EditOp::TrackChanges { .. } => Err(OfficeError::Unsupported(
+            "PowerPoint does not track revisions; use comments to mark up a deck".into(),
+        )),
+        other => Err(OfficeError::Unsupported(format!("PowerPoint cannot do this operation: {other:?}"))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slides and shapes
+// ---------------------------------------------------------------------------
+
+fn slide_count(s: &Session) -> Result<i64, OfficeError> {
+    s.document.obj("Slides")?.int("Count")
+}
+
+/// One slide by its 1-based index, refusing an index the deck does not have.
+///
+/// PowerPoint answers an out-of-range `Slides.Item` with a bare "invalid request" HRESULT, which
+/// tells the agent nothing; the bound is checked here so the message can name what was asked for.
+fn slide_at(s: &Session, index: u32) -> Result<Dispatch, OfficeError> {
+    let slides = s.document.obj("Slides")?;
+    let count = slides.int("Count").unwrap_or(0);
+    if index < 1 || i64::from(index) > count {
+        return Err(OfficeError::InvalidArgument(format!(
+            "there is no slide {index}; this presentation has {count} slides"
+        )));
+    }
+    slides.call("Item", &[Arg::I32(idx(index))])?.object("Item")
+}
+
+/// One shape of a slide, by 1-based index or by name.
+///
+/// `Shapes.Item` accepts either, which is why the agent may name a shape it read back from
+/// `office.read` without knowing its position.
+fn shape_on(slide: &Dispatch, shape: &ShapeRef) -> Result<Dispatch, OfficeError> {
+    let shapes = slide.obj("Shapes")?;
+    match shape {
+        ShapeRef::Index(n) => {
+            let count = shapes.int("Count").unwrap_or(0);
+            if *n < 1 || i64::from(*n) > count {
+                return Err(OfficeError::InvalidArgument(format!(
+                    "there is no shape {n} on this slide; it has {count} shapes"
+                )));
+            }
+            shapes.call("Item", &[Arg::I32(idx(*n))])?.object("Item")
+        }
+        ShapeRef::Name(name) => shapes
+            .call("Item", &[Arg::Str(name)])
+            .and_then(|o| o.object("Item"))
+            .map_err(|_| OfficeError::InvalidArgument(format!("no shape called “{name}” on this slide"))),
+    }
+}
+
+/// The shape a target denotes.
+fn shape_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
+    match target {
+        Target::Shape { slide, shape } => shape_on(&slide_at(s, *slide)?, shape),
+        Target::Slide { index } => main_text_shape(&slide_at(s, *index)?),
+        // `DocumentWindow.Selection.ShapeRange` is the documented way from a selection to shapes;
+        // a text selection reports the shape it lives in, so one path covers both.
+        Target::Selection => s
+            .window
+            .obj("Selection")?
+            .obj("ShapeRange")?
+            .call("Item", &[Arg::I32(1)])?
+            .object("Item")
+            .map_err(|_| OfficeError::InvalidArgument("nothing is selected in PowerPoint".into())),
+        other => Err(OfficeError::Unsupported(format!("PowerPoint has no such location: {other:?}"))),
+    }
+}
+
+/// The shape "write into this slide" means.
+///
+/// Placeholder 2 is the body/content on every built-in layout that has one and placeholder 1 is the
+/// title, so the body is the natural target; a blank layout has no placeholders at all and the
+/// first shape that can hold text is then the only sensible guess.
+fn main_text_shape(slide: &Dispatch) -> Result<Dispatch, OfficeError> {
+    let shapes = slide.obj("Shapes")?;
+    if let Ok(placeholders) = shapes.obj("Placeholders") {
+        let count = placeholders.int("Count").unwrap_or(0);
+        for i in [2, 1] {
+            if count < i64::from(i) {
+                continue;
+            }
+            if let Ok(p) = placeholders.call("Item", &[Arg::I32(i)]).and_then(|o| o.object("Item")) {
+                return Ok(p);
+            }
+        }
+    }
+    let count = shapes.int("Count").unwrap_or(0);
+    for i in 1..=count {
+        let Ok(shape) = shapes.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            continue;
+        };
+        if tri_state(&shape, "HasTextFrame") {
+            return Ok(shape);
+        }
+    }
+    Err(OfficeError::InvalidArgument(
+        "this slide has no placeholder or text box to write into — add a text box first".into(),
+    ))
+}
+
+/// The `TextRange` a target denotes.
+fn text_range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
+    let shape = shape_of(s, target)?;
+    // Asking a picture or a line for its TextFrame raises; `HasTextFrame` is the documented guard.
+    if !tri_state(&shape, "HasTextFrame") {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{} cannot hold text",
+            describe(target)
+        )));
+    }
+    shape.obj("TextFrame")?.obj("TextRange")
+}
+
+/// Slide width and height in points, used to place shapes an operation did not position itself.
+fn slide_size(s: &Session) -> (f64, f64) {
+    let Ok(setup) = s.document.obj("PageSetup") else {
+        return (DEFAULT_SLIDE_WIDTH, DEFAULT_SLIDE_HEIGHT);
+    };
+    let width = setup.int("SlideWidth").unwrap_or(0);
+    let height = setup.int("SlideHeight").unwrap_or(0);
+    (
+        if width > 0 { width as f64 } else { DEFAULT_SLIDE_WIDTH },
+        if height > 0 { height as f64 } else { DEFAULT_SLIDE_HEIGHT },
+    )
+}
+
+/// Short description of a target, for the step card.
+fn describe(target: &Target) -> String {
+    match target {
+        Target::Selection => "the selection".into(),
+        Target::Slide { index } => format!("slide {index}"),
+        Target::Shape { slide, shape: ShapeRef::Index(n) } => format!("shape {n} on slide {slide}"),
+        Target::Shape { slide, shape: ShapeRef::Name(name) } => format!("“{name}” on slide {slide}"),
+        other => format!("{other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Writing text
+// ---------------------------------------------------------------------------
+
+/// PowerPoint ends a paragraph with `\r`; a bare `\n` shows up as a stray glyph.
+fn ppt_text(text: &str) -> String {
+    text.replace("\r\n", "\r").replace('\n', "\r")
+}
+
+/// Write `text` into a `TextRange` at the requested rhythm and position.
+///
+/// Each chunk is inserted after the range the previous chunk returned rather than after the
+/// original range: `TextRange.InsertAfter` hands back the range of what it just inserted, so
+/// chaining on that is what keeps successive chunks in order instead of re-inserting at one spot.
+/// An insertion *before* the range can only anchor once — the first chunk goes in with
+/// `InsertBefore` and the rest chain after it, otherwise the text would come out reversed.
+fn type_into(range: &Dispatch, text: &str, at: InsertAt, ctx: &ApplyCtx<'_>) -> Result<crate::typing::Typed, OfficeError> {
+    let text = ppt_text(text);
+    if at == InsertAt::Replace {
+        // Setting Text to "" is the documented way to empty a range; Delete would remove the
+        // paragraph mark with it and merge the placeholder into the next one.
+        range.put("Text", Arg::Str(""))?;
+    }
+    let cursor = RefCell::new(range.clone());
+    let mut anchor_before = matches!(at, InsertAt::Before | InsertAt::Start);
+    crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, |chunk| {
+        let member = if anchor_before { "InsertBefore" } else { "InsertAfter" };
+        let inserted = cursor.borrow().call(member, &[Arg::Str(chunk)])?.object(member)?;
+        *cursor.borrow_mut() = inserted;
+        anchor_before = false;
+        Ok(())
+    })
+}
+
+/// Write text into the shape a target denotes, optionally styled and formatted.
+fn write_text(
+    s: &Session,
+    target: &Target,
+    at: InsertAt,
+    text: &str,
+    style: Option<&str>,
+    format: Option<&TextFormat>,
+    ctx: &ApplyCtx<'_>,
+) -> Result<Outcome, OfficeError> {
+    let range = text_range_of(s, target)?;
+    let typed = type_into(&range, text, at, ctx)?;
+    // Style and format apply to the shape's whole text: PowerPoint ranges are addressed by
+    // character offset, and re-deriving the offsets of what was just typed would break the moment
+    // the user edits the slide mid-batch. A shape is the unit a deck is formatted in anyway.
+    if let Some(style) = style {
+        apply_style(s, &range, style)?;
+    }
+    if let Some(format) = format {
+        format_text(&range, format)?;
+    }
+    Ok(Outcome { chars: typed.chars, cancelled: typed.cancelled, affected: Some(describe(target)) })
+}
+
+/// Delete what a target denotes: a whole slide, or one shape.
+fn delete(s: &Session, target: &Target) -> Result<(), OfficeError> {
+    match target {
+        Target::Slide { index } => slide_at(s, *index)?.call("Delete", &[]).map(|_| ()),
+        other => shape_of(s, other)?.call("Delete", &[]).map(|_| ()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+fn format_text(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError> {
+    let font = range.obj("Font")?;
+    if let Some(name) = &format.font {
+        font.put("Name", Arg::Str(name))?;
+        // `Name` only covers the Latin run; CJK characters keep the theme's East Asian face until
+        // `NameFarEast` is set too, which is why "use this font" otherwise appears to do nothing on
+        // a Chinese deck. Older builds lack the property, so a failure is not fatal.
+        let _ = font.put("NameFarEast", Arg::Str(name));
+    }
+    if let Some(size) = format.size {
+        font.put("Size", Arg::F64(f64::from(size)))?;
+    }
+    if let Some(bold) = format.bold {
+        font.put("Bold", Arg::I32(mso(bold)))?;
+    }
+    if let Some(italic) = format.italic {
+        font.put("Italic", Arg::I32(mso(italic)))?;
+    }
+    if let Some(underline) = format.underline {
+        font.put("Underline", Arg::I32(mso(underline)))?;
+    }
+    if let Some(color) = &format.color {
+        if let Some(bgr) = bgr_of(color) {
+            // `Font.Color` is a ColorFormat; the number lives on its `RGB` property and is stored
+            // blue-green-red, the same reversed order Word uses.
+            font.obj("Color")?.put("RGB", Arg::I32(bgr))?;
+        }
+    }
+    // `format.highlight` is Word's marker pen. PowerPoint exposes highlighting only through the
+    // newer TextRange2 object and only in Microsoft 365 builds, so the request is dropped rather
+    // than failing an otherwise good batch over a cosmetic property.
+    Ok(())
+}
+
+/// `#RRGGBB` → PowerPoint's BGR integer.
+///
+/// Office stores colours blue-green-red: `#FF0000` (red) becomes `0x0000FF`. Writing the value the
+/// other way round silently paints the wrong colour, which is why this is its own tested function.
+fn bgr_of(color: &str) -> Option<i32> {
+    let hex = color.trim().trim_start_matches('#');
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = i32::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = i32::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = i32::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((b << 16) | (g << 8) | r)
+}
+
+fn format_paragraph(range: &Dispatch, format: &ParagraphFormat) -> Result<(), OfficeError> {
+    let paragraphs = range.obj("ParagraphFormat")?;
+    if let Some(alignment) = &format.alignment {
+        paragraphs.put("Alignment", Arg::I32(alignment_code(alignment)))?;
+    }
+    if let Some(line) = format.line_spacing {
+        // `LineRuleWithin = msoTrue` makes SpaceWithin a multiple of single spacing; msoFalse would
+        // make the same number mean points, which is not what the field promises.
+        paragraphs.put("LineRuleWithin", Arg::I32(MSO_TRUE))?;
+        paragraphs.put("SpaceWithin", Arg::F64(f64::from(line)))?;
+    }
+    if let Some(before) = format.space_before_pt {
+        paragraphs.put("LineRuleBefore", Arg::I32(MSO_FALSE))?;
+        paragraphs.put("SpaceBefore", Arg::F64(f64::from(before)))?;
+    }
+    if let Some(after) = format.space_after_pt {
+        paragraphs.put("LineRuleAfter", Arg::I32(MSO_FALSE))?;
+        paragraphs.put("SpaceAfter", Arg::F64(f64::from(after)))?;
+    }
+    // `first_line_indent_chars` and `left_indent_pt` are Word's ruler indents. A PowerPoint
+    // paragraph is indented by its outline level (`TextRange.IndentLevel`), and the ruler margins
+    // live on the text frame rather than the range, so there is no documented member that means
+    // "indent this paragraph by N points" — the request is left alone instead of approximated.
+    Ok(())
+}
+
+/// `PpParagraphAlignment` for the alignment names an agent uses.
+fn alignment_code(alignment: &str) -> i32 {
+    match alignment.trim().to_ascii_lowercase().as_str() {
+        "center" | "centre" => 2,
+        "right" => 3,
+        "justify" | "both" => 4,
+        "distribute" => 5,
+        _ => 1,
+    }
+}
+
+/// Bulleted / numbered list, or plain text when `numbered` is `None`.
+fn list_format(range: &Dispatch, numbered: Option<bool>) -> Result<(), OfficeError> {
+    let bullet = range.obj("ParagraphFormat")?.obj("Bullet")?;
+    match numbered {
+        // `Bullet.Type = ppBulletNone` is rejected on some builds; hiding the bullet is the
+        // documented way to turn a list back into plain paragraphs.
+        None => bullet.put("Visible", Arg::I32(MSO_FALSE))?,
+        Some(false) => {
+            bullet.put("Type", Arg::I32(PP_BULLET_UNNUMBERED))?;
+            bullet.put("Visible", Arg::I32(MSO_TRUE))?;
+        }
+        Some(true) => {
+            bullet.put("Type", Arg::I32(PP_BULLET_NUMBERED))?;
+            bullet.put("Visible", Arg::I32(MSO_TRUE))?;
+        }
+    }
+    Ok(())
+}
+
+/// Apply a "style" by name.
+///
+/// PowerPoint has no named text styles — there is no `TextRange.Style`. What it does have is the
+/// slide master's text styles, which is where a deck's real title/body typography is defined, so a
+/// style name is resolved to one of those and its level-1 font is copied onto the range. That makes
+/// "apply the title style" mean the deck's own title look rather than a font this code invented.
+fn apply_style(s: &Session, range: &Dispatch, style: &str) -> Result<(), OfficeError> {
+    let Some(kind) = text_style_id(style) else {
+        return Err(OfficeError::InvalidArgument(format!(
+            "PowerPoint has no style called “{style}”; it only knows the slide master's title, body and default text styles"
+        )));
+    };
+    let source = s
+        .document
+        .obj("SlideMaster")?
+        .call("TextStyles", &[Arg::I32(kind)])?
+        .object("TextStyles")?
+        .obj("Levels")?
+        .call("Item", &[Arg::I32(1)])?
+        .object("Item")?
+        .obj("Font")?;
+    let font = range.obj("Font")?;
+    if let Ok(name) = source.string("Name") {
+        if !name.is_empty() {
+            font.put("Name", Arg::Str(&name))?;
+        }
+    }
+    if let Ok(size) = source.int("Size") {
+        if size > 0 {
+            font.put("Size", Arg::F64(size as f64))?;
+        }
+    }
+    if let Ok(bold) = source.int("Bold") {
+        font.put("Bold", Arg::I32(i32::try_from(bold).unwrap_or(MSO_FALSE)))?;
+    }
+    Ok(())
+}
+
+/// `PpTextStyleType` for the style names an agent uses.
+fn text_style_id(style: &str) -> Option<i32> {
+    let id = match style.trim().to_ascii_lowercase().as_str() {
+        "title" | "heading" | "heading 1" | "h1" => PP_TITLE_STYLE,
+        "body" | "content" | "text" | "normal" | "bullet" => PP_BODY_STYLE,
+        "default" => PP_DEFAULT_STYLE,
+        _ => return None,
+    };
+    Some(id)
+}
+
+// ---------------------------------------------------------------------------
+// Slide operations
+// ---------------------------------------------------------------------------
+
+/// `Slides.Add(Index, Layout)`, then fill the title, body and notes.
+///
+/// `after` is a position, not an identity: the new slide is inserted *at* `after + 1`, and a
+/// missing `after` appends. Title and body go through the typing executor so a new slide can be
+/// built at a human rhythm like any other text.
+fn add_slide(
+    s: &Session,
+    after: Option<u32>,
+    layout: &str,
+    title: Option<&str>,
+    body: &[String],
+    notes: Option<&str>,
+    ctx: &ApplyCtx<'_>,
+) -> Result<Outcome, OfficeError> {
+    let slides = s.document.obj("Slides")?;
+    let count = slides.int("Count").unwrap_or(0);
+    let position = match after {
+        Some(n) => i64::from(n).clamp(0, count) + 1,
+        None => count + 1,
+    };
+    let position = i32::try_from(position).unwrap_or(1);
+    let slide = slides
+        .call("Add", &[Arg::I32(position), Arg::I32(layout_code(layout))])?
+        .object("Add")?;
+
+    let mut chars = 0u64;
+    let mut cancelled = false;
+
+    if let Some(title) = title {
+        // `Shapes.HasTitle` / `Shapes.Title` is the documented route to the title placeholder and
+        // works on layouts whose title is not placeholder 1.
+        let shapes = slide.obj("Shapes")?;
+        let holder = if tri_state(&shapes, "HasTitle") {
+            shapes.obj("Title").ok()
+        } else {
+            None
+        };
+        if let Some(range) = holder.and_then(|h| h.obj("TextFrame").ok()).and_then(|f| f.obj("TextRange").ok()) {
+            let typed = type_into(&range, title, InsertAt::Replace, ctx)?;
+            chars += typed.chars;
+            cancelled |= typed.cancelled;
+        }
+    }
+
+    if !body.is_empty() && !cancelled {
+        // One bullet per entry: PowerPoint splits a placeholder into paragraphs on `\r`.
+        let text = body.join("\r");
+        let range = body_range(s, &slide)?;
+        let typed = type_into(&range, &text, InsertAt::Replace, ctx)?;
+        chars += typed.chars;
+        cancelled |= typed.cancelled;
+    }
+
+    if let Some(notes) = notes {
+        set_notes(&slide, notes)?;
+        chars += notes.chars().count() as u64;
+    }
+
+    Ok(Outcome { chars, cancelled, affected: Some(format!("slide {position}")) })
+}
+
+/// The range body text goes into: the content placeholder, or a text box standing in for it.
+///
+/// "Blank" and "title only" layouts have no body placeholder, and an agent that asks for body text
+/// on one of them means it — silently dropping the text would be the worst answer, so a text box
+/// covering the usual content area is created instead.
+fn body_range(s: &Session, slide: &Dispatch) -> Result<Dispatch, OfficeError> {
+    let shapes = slide.obj("Shapes")?;
+    if let Some(range) = placeholder_body_range(&shapes) {
+        return Ok(range);
+    }
+    let (width, height) = slide_size(s);
+    let box_ = shapes
+        .call(
+            "AddTextbox",
+            &[
+                Arg::I32(MSO_TEXT_HORIZONTAL),
+                Arg::F64(width * 0.10),
+                Arg::F64(height * 0.28),
+                Arg::F64(width * 0.80),
+                Arg::F64(height * 0.60),
+            ],
+        )?
+        .object("AddTextbox")?;
+    box_.obj("TextFrame")?.obj("TextRange")
+}
+
+/// The content placeholder's text range, when the layout has one. Every step is fallible on a
+/// layout without a body, which is why the whole lookup answers with `None` rather than an error.
+fn placeholder_body_range(shapes: &Dispatch) -> Option<Dispatch> {
+    let placeholders = shapes.obj("Placeholders").ok()?;
+    if placeholders.int("Count").unwrap_or(0) < 2 {
+        return None;
+    }
+    let body = placeholders.call("Item", &[Arg::I32(2)]).ok()?.object("Item").ok()?;
+    if !tri_state(&body, "HasTextFrame") {
+        return None;
+    }
+    body.obj("TextFrame").ok()?.obj("TextRange").ok()
+}
+
+/// `PpSlideLayout` for the layout names an agent uses.
+///
+/// An unknown name falls back to `ppLayoutText` rather than failing: a deck with a slide in the
+/// wrong layout is recoverable, a batch that aborted halfway is not.
+fn layout_code(layout: &str) -> i32 {
+    match layout.trim().to_ascii_lowercase().as_str() {
+        "title" | "title slide" | "cover" => 1,
+        "two content" | "two column text" | "comparison" | "two column" => 3,
+        "table" => 4,
+        "title only" => 11,
+        "blank" | "empty" => 12,
+        "large object" | "picture" | "full image" => 15,
+        "object" | "content only" => 16,
+        "vertical text" => 25,
+        _ => PP_LAYOUT_TEXT,
+    }
+}
+
+/// `Slide.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text`.
+///
+/// Notes are set in one go rather than typed: they are not visible during a presentation-building
+/// session, so pacing them would only cost the user time.
+fn set_notes(slide: &Dispatch, notes: &str) -> Result<(), OfficeError> {
+    let placeholder = slide
+        .obj("NotesPage")?
+        .obj("Shapes")?
+        .obj("Placeholders")?
+        .call("Item", &[Arg::I32(NOTES_BODY_PLACEHOLDER)])?
+        .object("Item")
+        .map_err(|_| OfficeError::InvalidArgument("this slide's notes page has no notes placeholder".into()))?;
+    placeholder.obj("TextFrame")?.obj("TextRange")?.put("Text", Arg::Str(&ppt_text(notes)))?;
+    Ok(())
+}
+
+/// Theme and/or deck-wide font.
+fn apply_design(s: &Session, theme_path: Option<&str>, font: Option<&str>) -> Result<(), OfficeError> {
+    if let Some(path) = theme_path {
+        // `Presentation.ApplyTheme` takes a .thmx; `ApplyTemplate` takes a .potx/.pot. Both are
+        // documented and an agent handed "a theme file" cannot be expected to know which it has,
+        // so the second is tried when the first refuses the file.
+        if s.document.call("ApplyTheme", &[Arg::Str(path)]).is_err() {
+            s.document.call("ApplyTemplate", &[Arg::Str(path)]).map_err(|e| {
+                OfficeError::InvalidArgument(format!("PowerPoint could not apply “{path}” as a theme or a template: {e}"))
+            })?;
+        }
+    }
+    if let Some(font) = font {
+        // The master's text styles decide the typography of everything that is still on-theme, and
+        // the shapes already on the slides carry their own font, so both have to be set for "use
+        // this font" to be true of the deck a user looks at.
+        if let Ok(master) = s.document.obj("SlideMaster") {
+            for kind in [PP_TITLE_STYLE, PP_BODY_STYLE, PP_DEFAULT_STYLE] {
+                let _ = set_style_font(&master, kind, font);
+            }
+        }
+        let slides = s.document.obj("Slides")?;
+        let count = slides.int("Count").unwrap_or(0);
+        for i in 1..=count {
+            let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+                continue;
+            };
+            set_slide_font(&slide, font);
+        }
+    }
+    Ok(())
+}
+
+/// Font of every outline level of one slide-master text style.
+fn set_style_font(master: &Dispatch, kind: i32, font: &str) -> Result<(), OfficeError> {
+    let levels = master
+        .call("TextStyles", &[Arg::I32(kind)])?
+        .object("TextStyles")?
+        .obj("Levels")?;
+    let count = levels.int("Count").unwrap_or(0);
+    for level in 1..=count {
+        let Ok(f) = levels
+            .call("Item", &[Arg::I32(i32::try_from(level).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+            .and_then(|l| l.obj("Font"))
+        else {
+            continue;
+        };
+        let _ = f.put("Name", Arg::Str(font));
+        let _ = f.put("NameFarEast", Arg::Str(font));
+    }
+    Ok(())
+}
+
+/// Font of every text-bearing shape on one slide. Failures are skipped: a deck usually holds a few
+/// shapes (pictures, groups) that have no font, and one of them must not abort the whole design.
+fn set_slide_font(slide: &Dispatch, font: &str) {
+    let Ok(shapes) = slide.obj("Shapes") else { return };
+    let count = shapes.int("Count").unwrap_or(0);
+    for i in 1..=count {
+        let Ok(shape) = shapes.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            continue;
+        };
+        if !tri_state(&shape, "HasTextFrame") {
+            continue;
+        }
+        let Ok(f) = shape.obj("TextFrame").and_then(|t| t.obj("TextRange")).and_then(|r| r.obj("Font")) else {
+            continue;
+        };
+        let _ = f.put("Name", Arg::Str(font));
+        let _ = f.put("NameFarEast", Arg::Str(font));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shape operations
+// ---------------------------------------------------------------------------
+
+/// `Shapes.AddTextbox(msoTextOrientationHorizontal, Left, Top, Width, Height)`, then the text.
+fn add_text_box(
+    s: &Session,
+    slide: u32,
+    text: &str,
+    geometry: [f32; 4],
+    format: Option<&TextFormat>,
+    ctx: &ApplyCtx<'_>,
+) -> Result<Outcome, OfficeError> {
+    let [left, top, width, height] = geometry;
+    let shape = slide_at(s, slide)?
+        .obj("Shapes")?
+        .call(
+            "AddTextbox",
+            &[
+                Arg::I32(MSO_TEXT_HORIZONTAL),
+                Arg::F64(f64::from(left)),
+                Arg::F64(f64::from(top)),
+                Arg::F64(f64::from(width)),
+                Arg::F64(f64::from(height)),
+            ],
+        )?
+        .object("AddTextbox")?;
+    let range = shape.obj("TextFrame")?.obj("TextRange")?;
+    // The box starts empty, so Replace and End are the same thing here; Replace keeps the call
+    // honest if PowerPoint ever hands back a box with placeholder text.
+    let typed = type_into(&range, text, InsertAt::Replace, ctx)?;
+    if let Some(format) = format {
+        format_text(&range, format)?;
+    }
+    Ok(Outcome { chars: typed.chars, cancelled: typed.cancelled, affected: Some(format!("slide {slide}")) })
+}
+
+/// `Shapes.AddShape(Type, Left, Top, Width, Height)` — or `Shapes.AddLine` for a line, which
+/// `AddShape` cannot make (there is no `MsoAutoShapeType` for one).
+fn add_shape(s: &Session, slide: u32, shape: &str, geometry: [f32; 4], fill: Option<&str>) -> Result<Outcome, OfficeError> {
+    let [left, top, width, height] = geometry;
+    let Some(kind) = shape_kind(shape) else {
+        return Err(OfficeError::InvalidArgument(format!(
+            "“{shape}” is not a shape PowerPoint knows by that name; try rectangle, rounded rectangle, oval, diamond, triangle, arrow, chevron, star, line or a flowchart shape"
+        )));
+    };
+    let shapes = slide_at(s, slide)?.obj("Shapes")?;
+    let drawn = match kind {
+        ShapeKind::Auto(code) => shapes
+            .call(
+                "AddShape",
+                &[
+                    Arg::I32(code),
+                    Arg::F64(f64::from(left)),
+                    Arg::F64(f64::from(top)),
+                    Arg::F64(f64::from(width)),
+                    Arg::F64(f64::from(height)),
+                ],
+            )?
+            .object("AddShape")?,
+        // `AddLine(BeginX, BeginY, EndX, EndY)`: the box the caller described becomes the line's
+        // diagonal, which is the only reading of width/height a line has.
+        ShapeKind::Line => shapes
+            .call(
+                "AddLine",
+                &[
+                    Arg::F64(f64::from(left)),
+                    Arg::F64(f64::from(top)),
+                    Arg::F64(f64::from(left + width)),
+                    Arg::F64(f64::from(top + height)),
+                ],
+            )?
+            .object("AddLine")?,
+    };
+    if let Some(color) = fill {
+        let Some(bgr) = bgr_of(color) else {
+            return Err(OfficeError::InvalidArgument(format!("“{color}” is not a #RRGGBB colour")));
+        };
+        match kind {
+            // A line has no interior; its colour lives on `Line.ForeColor`.
+            ShapeKind::Line => drawn.obj("Line")?.obj("ForeColor")?.put("RGB", Arg::I32(bgr))?,
+            ShapeKind::Auto(_) => {
+                let fill_format = drawn.obj("Fill")?;
+                fill_format.obj("ForeColor")?.put("RGB", Arg::I32(bgr))?;
+                // A shape whose fill was turned off keeps the new colour invisible.
+                fill_format.put("Visible", Arg::I32(MSO_TRUE))?;
+            }
+        }
+    }
+    Ok(Outcome::at(format!("slide {slide}")))
+}
+
+/// How a named shape is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShapeKind {
+    /// `MsoAutoShapeType` for `Shapes.AddShape`.
+    Auto(i32),
+    /// `Shapes.AddLine` — a straight connector, which is not an auto shape.
+    Line,
+}
+
+/// Shape names an agent uses → how to draw them.
+///
+/// Deliberately a small, documented set: an `MsoAutoShapeType` guessed wrong draws a silently wrong
+/// picture, so an unknown name is refused (see [`add_shape`]) rather than approximated.
+fn shape_kind(shape: &str) -> Option<ShapeKind> {
+    let code = match shape.trim().to_ascii_lowercase().as_str() {
+        "line" | "straight line" => return Some(ShapeKind::Line),
+        "rectangle" | "rect" | "box" | "square" => 1,
+        "parallelogram" => 2,
+        "trapezoid" => 3,
+        "diamond" | "rhombus" => 4,
+        "rounded rectangle" | "round rectangle" | "rounded rect" => 5,
+        "octagon" => 6,
+        "triangle" | "isosceles triangle" => 7,
+        "right triangle" => 8,
+        "oval" | "ellipse" | "circle" => 9,
+        "hexagon" => 10,
+        "cross" | "plus" => 11,
+        "pentagon" | "regular pentagon" => 12,
+        "cylinder" | "can" => 13,
+        "cube" => 14,
+        "arrow" | "right arrow" => 33,
+        "left arrow" => 34,
+        "up arrow" => 35,
+        "down arrow" => 36,
+        "left right arrow" | "double arrow" => 37,
+        "chevron" => 52,
+        "star" | "5 point star" | "five point star" => 92,
+        "flowchart process" | "process" => 61,
+        "flowchart decision" | "decision" => 63,
+        _ => return None,
+    };
+    Some(ShapeKind::Auto(code))
+}
+
+/// `Shapes.AddTable(NumRows, NumColumns, Left, Top, Width, Height)`, then fill the cells.
+fn insert_table(
+    s: &Session,
+    target: &Target,
+    rows: &[Vec<String>],
+    header: bool,
+    style: Option<&str>,
+) -> Result<(), OfficeError> {
+    if rows.is_empty() {
+        return Err(OfficeError::InvalidArgument("a table needs at least one row".into()));
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let slide = slide_of(s, target)?;
+    let (width, height) = slide_size(s);
+    let shape = slide
+        .obj("Shapes")?
+        .call(
+            "AddTable",
+            &[
+                Arg::I32(i32::try_from(rows.len()).unwrap_or(1)),
+                Arg::I32(i32::try_from(columns).unwrap_or(1)),
+                Arg::F64(width * 0.10),
+                Arg::F64(height * 0.28),
+                Arg::F64(width * 0.80),
+                // PowerPoint grows a table to fit its text, so the height asked for is only a
+                // starting point; asking for less than the content needs is the safer direction.
+                Arg::F64(height * 0.10),
+            ],
+        )?
+        .object("AddTable")?;
+    let table = shape.obj("Table")?;
+    for (r, row) in rows.iter().enumerate() {
+        for (c, value) in row.iter().enumerate() {
+            if value.is_empty() {
+                continue;
+            }
+            let cell = table
+                .call("Cell", &[Arg::I32(i32::try_from(r + 1).unwrap_or(1)), Arg::I32(i32::try_from(c + 1).unwrap_or(1))])?
+                .object("Cell")?;
+            cell.obj("Shape")?.obj("TextFrame")?.obj("TextRange")?.put("Text", Arg::Str(&ppt_text(value)))?;
+        }
+    }
+    // `Table.FirstRow` is the header-row switch of the table style, which is how PowerPoint (unlike
+    // Word) expresses "the first row is a header".
+    let _ = table.put("FirstRow", Arg::I32(mso(header)));
+    if let Some(style) = style {
+        // `Table.ApplyStyle` identifies a style by its GUID, not by the human name a model would
+        // produce, so a name simply does not match anything and is left to fail quietly.
+        let _ = table.call("ApplyStyle", &[Arg::Str(style)]);
+    }
+    Ok(())
+}
+
+/// `Shapes.AddPicture(FileName, LinkToFile, SaveWithDocument, Left, Top)`.
+fn insert_image(s: &Session, target: &Target, path: &str, width_pt: Option<f32>) -> Result<(), OfficeError> {
+    let slide = slide_of(s, target)?;
+    let (slide_width, slide_height) = slide_size(s);
+    let picture = slide
+        .obj("Shapes")?
+        .call(
+            "AddPicture",
+            &[
+                Arg::Str(path),
+                // Not linked and saved with the document: a deck that is mailed around must not
+                // break because the image lives on this machine.
+                Arg::I32(MSO_FALSE),
+                Arg::I32(MSO_TRUE),
+                Arg::F64(slide_width * 0.15),
+                Arg::F64(slide_height * 0.25),
+            ],
+        )?
+        .object("AddPicture")?;
+    if let Some(width) = width_pt {
+        // Lock the aspect ratio first, so setting the width scales the height with it.
+        let _ = picture.put("LockAspectRatio", Arg::I32(MSO_TRUE));
+        picture.put("Width", Arg::F64(f64::from(width)))?;
+        // Re-centre: the placement above assumed a full-width picture.
+        let _ = picture.put("Left", Arg::F64((slide_width - f64::from(width)) / 2.0));
+    }
+    Ok(())
+}
+
+/// The slide a target names, for operations that live on a slide rather than a shape.
+fn slide_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
+    match target {
+        Target::Slide { index } | Target::Shape { slide: index, .. } => slide_at(s, *index),
+        // `DocumentWindow.View.Slide` is the slide the user is looking at, which is what "here"
+        // means when no slide was named.
+        Target::Selection => s.window.obj("View")?.obj("Slide"),
+        other => Err(OfficeError::Unsupported(format!("PowerPoint has no such location: {other:?}"))),
+    }
+}
+
+/// Replace text across every shape of every slide.
+///
+/// PowerPoint has no presentation-wide Find: `TextRange.Replace(FindWhat, ReplaceWhat, After,
+/// MatchCase, WholeWords)` works on one range, so the deck is walked shape by shape. Returns how
+/// many replacements were made.
+fn find_replace(
+    s: &Session,
+    find: &str,
+    replace: &str,
+    match_case: bool,
+    whole_word: bool,
+    all: bool,
+) -> Result<u64, OfficeError> {
+    if find.is_empty() {
+        return Err(OfficeError::InvalidArgument("nothing to find".into()));
+    }
+    let slides = s.document.obj("Slides")?;
+    let slide_count = slides.int("Count").unwrap_or(0);
+    let mut hits = 0u64;
+    for i in 1..=slide_count {
+        let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            continue;
+        };
+        let Ok(shapes) = slide.obj("Shapes") else { continue };
+        let shape_count = shapes.int("Count").unwrap_or(0);
+        for j in 1..=shape_count {
+            let Ok(shape) = shapes.call("Item", &[Arg::I32(i32::try_from(j).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+                continue;
+            };
+            if !tri_state(&shape, "HasTextFrame") {
+                continue;
+            }
+            let Ok(range) = shape.obj("TextFrame").and_then(|f| f.obj("TextRange")) else { continue };
+            hits += replace_in(&range, find, replace, match_case, whole_word, all)?;
+            if hits > 0 && !all {
+                return Ok(hits);
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// Replacements inside one text range.
+fn replace_in(
+    range: &Dispatch,
+    find: &str,
+    replace: &str,
+    match_case: bool,
+    whole_word: bool,
+    all: bool,
+) -> Result<u64, OfficeError> {
+    let mut after = 0i32;
+    let mut hits = 0u64;
+    for _ in 0..MAX_REPLACEMENTS_PER_SHAPE {
+        // `Replace` answers with the replaced text, or Nothing when there is no match left — which
+        // arrives here as a value rather than an object.
+        let Ok(found) = range
+            .call(
+                "Replace",
+                &[
+                    Arg::Str(find),
+                    Arg::Str(replace),
+                    Arg::I32(after),
+                    Arg::I32(mso(match_case)),
+                    Arg::I32(mso(whole_word)),
+                ],
+            )
+            .and_then(|o| o.object("Replace"))
+        else {
+            break;
+        };
+        hits += 1;
+        if !all {
+            break;
+        }
+        // Resume past what was just written, so a replacement containing the search text is not
+        // found again. `TextRange.Start` is 1-based and `After` is "search after this position".
+        let start = found.int("Start").unwrap_or(0);
+        let length = found.int("Length").unwrap_or(0);
+        let next = i32::try_from(start + length - 1).unwrap_or(after + 1);
+        after = if next > after { next } else { after + 1 };
+    }
+    Ok(hits)
+}
+
+/// Footer text and slide numbers, via `HeadersFooters`.
+///
+/// A slide has no header — only notes pages and handouts do — so `header` is applied to the notes
+/// master instead of being dropped, and `page_numbers` means the slide number placeholder.
+fn header_footer(s: &Session, header: Option<&str>, footer: Option<&str>, page_numbers: bool) -> Result<(), OfficeError> {
+    if footer.is_some() || page_numbers {
+        let hf = s.document.obj("SlideMaster")?.obj("HeadersFooters")?;
+        if let Some(text) = footer {
+            let f = hf.obj("Footer")?;
+            f.put("Text", Arg::Str(text))?;
+            f.put("Visible", Arg::I32(mso(!text.is_empty())))?;
+        }
+        if page_numbers {
+            hf.obj("SlideNumber")?.put("Visible", Arg::I32(MSO_TRUE))?;
+        }
+    }
+    if let Some(text) = header {
+        let h = s.document.obj("NotesMaster")?.obj("HeadersFooters")?.obj("Header")?;
+        h.put("Text", Arg::Str(text))?;
+        h.put("Visible", Arg::I32(mso(!text.is_empty())))?;
+    }
+    Ok(())
+}
+
+/// Slide size and orientation. Slides have no margins, so `margins_cm` has nothing to map to.
+fn page_setup(s: &Session, orientation: Option<&str>, paper: Option<&str>) -> Result<(), OfficeError> {
+    let setup = s.document.obj("PageSetup")?;
+    if let Some(paper) = paper {
+        let Some(code) = slide_size_code(paper) else {
+            return Err(OfficeError::InvalidArgument(format!(
+                "“{paper}” is not a slide size; try 16:9, 4:3, a4, a3, letter or ledger"
+            )));
+        };
+        setup.put("SlideSize", Arg::I32(code))?;
+    }
+    if let Some(orientation) = orientation {
+        let code = if orientation.trim().eq_ignore_ascii_case("portrait") {
+            MSO_ORIENT_VERTICAL
+        } else {
+            MSO_ORIENT_HORIZONTAL
+        };
+        setup.put("SlideOrientation", Arg::I32(code))?;
+    }
+    Ok(())
+}
+
+/// `PpSlideSizeType` for the sizes an agent asks for.
+///
+/// Word's paper names and PowerPoint's slide sizes overlap only partly, and the two that matter
+/// most for a deck — 16:9 and 4:3 — are not paper at all.
+fn slide_size_code(paper: &str) -> Option<i32> {
+    let code = match paper.trim().to_ascii_lowercase().as_str() {
+        "4:3" | "on screen" | "on-screen" | "standard" => 1,
+        "letter" => 2,
+        "a4" => 3,
+        "overhead" => 5,
+        "banner" => 6,
+        "ledger" => 8,
+        "a3" => 9,
+        "b4" => 12,
+        "b5" => 13,
+        "16:9" | "widescreen" | "wide" => 15,
+        "16:10" => 16,
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// `Slide.Comments.Add(Left, Top, Author, AuthorInitials, Text)` — PowerPoint 2010 and later.
+fn comment(s: &Session, target: &Target, text: &str) -> Result<(), OfficeError> {
+    let slide = slide_of(s, target)?;
+    let (width, _) = slide_size(s);
+    slide.obj("Comments")?.call(
+        "Add",
+        &[
+            // Top-right of the slide: a comment marker parked over the content hides it.
+            Arg::F64(width * 0.85),
+            Arg::F64(20.0),
+            Arg::Str("OctoAgent"),
+            Arg::Str("OA"),
+            Arg::Str(text),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Reveal a target in the window (the step card's "locate" button).
+///
+/// `DocumentWindow.View.GotoSlide` has to come first: `Shape.Select` only works on the slide the
+/// window is actually showing.
+pub(crate) fn select(s: &Session, target: &Target) -> Result<(), OfficeError> {
+    match target {
+        Target::Slide { index } => {
+            slide_at(s, *index)?;
+            s.window.obj("View")?.call("GotoSlide", &[Arg::I32(idx(*index))])?;
+        }
+        Target::Shape { slide, shape } => {
+            let slide_obj = slide_at(s, *slide)?;
+            let shape_obj = shape_on(&slide_obj, shape)?;
+            s.window.obj("View")?.call("GotoSlide", &[Arg::I32(idx(*slide))])?;
+            shape_obj.call("Select", &[])?;
+        }
+        // The selection is already where the user is looking; there is nothing to reveal.
+        Target::Selection => {}
+        other => return Err(OfficeError::Unsupported(format!("PowerPoint has no such location: {other:?}"))),
+    }
+    Ok(())
+}
+
+/// One-line description of a batch, shown on the step card and fed back to the model.
+fn summarize(ops: &[EditOp], chars: u64) -> String {
+    if ops.len() == 1 {
+        return match &ops[0] {
+            EditOp::WriteText { .. } => format!("wrote {chars} characters"),
+            EditOp::AddSlide { layout, .. } => format!("added a “{layout}” slide"),
+            EditOp::AddTextBox { slide, .. } => format!("added a text box to slide {slide}"),
+            EditOp::AddShape { shape, slide, .. } => format!("drew a {shape} on slide {slide}"),
+            EditOp::SetNotes { slide, .. } => format!("wrote the notes of slide {slide}"),
+            EditOp::DeleteSlide { index } => format!("deleted slide {index}"),
+            EditOp::MoveSlide { from, to } => format!("moved slide {from} to position {to}"),
+            EditOp::DuplicateSlide { index } => format!("duplicated slide {index}"),
+            EditOp::FindReplace { find, .. } => format!("replaced “{find}”"),
+            EditOp::ApplyStyle { style, .. } => format!("applied the style “{style}”"),
+            EditOp::InsertTable { rows, .. } => format!("inserted a {}-row table", rows.len()),
+            other => op_name(other).to_owned(),
+        };
+    }
+    format!("{} changes, {chars} characters written", ops.len())
+}
+
+/// Operation name without its payload, for summaries.
+fn op_name(op: &EditOp) -> &'static str {
+    match op {
+        EditOp::WriteText { .. } => "wrote text",
+        EditOp::Delete { .. } => "deleted a shape",
+        EditOp::FormatText { .. } => "formatted text",
+        EditOp::FormatParagraph { .. } => "formatted paragraphs",
+        EditOp::ApplyStyle { .. } => "applied a style",
+        EditOp::ListFormat { .. } => "changed list formatting",
+        EditOp::FindReplace { .. } => "replaced text",
+        EditOp::InsertTable { .. } => "inserted a table",
+        EditOp::InsertImage { .. } => "inserted an image",
+        EditOp::HeaderFooter { .. } => "set the footer",
+        EditOp::PageSetup { .. } => "changed the slide size",
+        EditOp::Comment { .. } => "added a comment",
+        EditOp::AddSlide { .. } => "added a slide",
+        EditOp::AddTextBox { .. } => "added a text box",
+        EditOp::AddShape { .. } => "drew a shape",
+        EditOp::SetNotes { .. } => "wrote speaker notes",
+        EditOp::DeleteSlide { .. } => "deleted a slide",
+        EditOp::MoveSlide { .. } => "moved a slide",
+        EditOp::DuplicateSlide { .. } => "duplicated a slide",
+        EditOp::ApplyDesign { .. } => "applied a design",
+        _ => "changed the presentation",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_names_map_to_powerpoint_constants() {
+        assert_eq!(layout_code("title"), 1, "ppLayoutTitle");
+        assert_eq!(layout_code("Title Slide"), 1);
+        assert_eq!(layout_code("text"), 2, "ppLayoutText");
+        assert_eq!(layout_code("title and content"), 2, "the unknown-name fallback is the content layout");
+        assert_eq!(layout_code("two content"), 3, "ppLayoutTwoColumnText");
+        assert_eq!(layout_code("  BLANK  "), 12, "ppLayoutBlank, trimmed and case-insensitive");
+        assert_eq!(layout_code("title only"), 11, "ppLayoutTitleOnly");
+        assert_eq!(layout_code("something nobody defined"), PP_LAYOUT_TEXT, "an unknown layout must not abort the batch");
+    }
+
+    #[test]
+    fn shape_names_map_to_auto_shape_types() {
+        assert_eq!(shape_kind("rectangle"), Some(ShapeKind::Auto(1)), "msoShapeRectangle");
+        assert_eq!(shape_kind("Rounded Rectangle"), Some(ShapeKind::Auto(5)), "msoShapeRoundedRectangle");
+        assert_eq!(shape_kind("oval"), Some(ShapeKind::Auto(9)), "msoShapeOval");
+        assert_eq!(shape_kind("circle"), Some(ShapeKind::Auto(9)), "a circle is an oval to PowerPoint");
+        assert_eq!(shape_kind("arrow"), Some(ShapeKind::Auto(33)), "msoShapeRightArrow");
+        assert_eq!(shape_kind("right arrow"), Some(ShapeKind::Auto(33)));
+        assert_eq!(shape_kind(" LINE "), Some(ShapeKind::Line), "a line is drawn by AddLine, not AddShape");
+        assert_eq!(shape_kind("dodecahedron"), None, "an unknown name must be refused, not guessed");
+    }
+
+    #[test]
+    fn colors_are_converted_to_office_byte_order() {
+        // #FF0000 is red: Office stores BGR, so red ends up in the low byte.
+        assert_eq!(bgr_of("#FF0000"), Some(0x0000_00FF));
+        assert_eq!(bgr_of("#0000FF"), Some(0x00FF_0000));
+        assert_eq!(bgr_of("00FF00"), Some(0x0000_FF00), "the leading # is optional");
+        assert_eq!(bgr_of("#FFFFFF"), Some(0x00FF_FFFF));
+        assert_eq!(bgr_of("#12345"), None, "five digits is not a colour");
+        assert_eq!(bgr_of("nonsense"), None);
+    }
+
+    #[test]
+    fn tri_states_are_minus_one_for_true() {
+        // The whole point of `mso`: PowerPoint reads 1 as "mixed", not as "true".
+        assert_eq!(mso(true), -1);
+        assert_eq!(mso(false), 0);
+    }
+
+    #[test]
+    fn alignment_names_map_to_paragraph_alignments() {
+        assert_eq!(alignment_code("center"), 2, "ppAlignCenter");
+        assert_eq!(alignment_code("Centre"), 2, "the British spelling is the same request");
+        assert_eq!(alignment_code("right"), 3, "ppAlignRight");
+        assert_eq!(alignment_code("justify"), 4, "ppAlignJustify");
+        assert_eq!(alignment_code("anything else"), 1, "ppAlignLeft is the default");
+    }
+
+    #[test]
+    fn style_names_map_to_slide_master_text_styles() {
+        assert_eq!(text_style_id("title"), Some(PP_TITLE_STYLE));
+        assert_eq!(text_style_id("Heading 1"), Some(PP_TITLE_STYLE));
+        assert_eq!(text_style_id("body"), Some(PP_BODY_STYLE));
+        assert_eq!(text_style_id("default"), Some(PP_DEFAULT_STYLE));
+        assert_eq!(text_style_id("Heading 7"), None, "PowerPoint has no outline styles beyond title and body");
+    }
+
+    #[test]
+    fn slide_sizes_cover_both_paper_and_screen_ratios() {
+        assert_eq!(slide_size_code("16:9"), Some(15), "ppSlideSizeOnScreen16x9");
+        assert_eq!(slide_size_code("Widescreen"), Some(15));
+        assert_eq!(slide_size_code("4:3"), Some(1), "ppSlideSizeOnScreen");
+        assert_eq!(slide_size_code("a4"), Some(3), "ppSlideSizeA4Paper");
+        assert_eq!(slide_size_code("a3"), Some(9), "ppSlideSizeA3Paper");
+        assert_eq!(slide_size_code("foolscap"), None);
+    }
+
+    #[test]
+    fn newlines_become_powerpoint_paragraph_marks() {
+        // A bare \n shows up as a stray glyph inside a text range.
+        assert_eq!(ppt_text("a\r\nb\nc"), "a\rb\rc");
+        assert_eq!(ppt_text("no breaks"), "no breaks");
+    }
+
+    #[test]
+    fn targets_describe_themselves_for_the_step_card() {
+        assert_eq!(describe(&Target::Slide { index: 3 }), "slide 3");
+        assert_eq!(describe(&Target::Shape { slide: 2, shape: ShapeRef::Index(4) }), "shape 4 on slide 2");
+        assert_eq!(
+            describe(&Target::Shape { slide: 1, shape: ShapeRef::Name("Title 1".into()) }),
+            "“Title 1” on slide 1"
+        );
+        assert_eq!(describe(&Target::Selection), "the selection");
+    }
+
+    #[test]
+    fn a_batch_summary_says_what_happened() {
+        let write = EditOp::WriteText {
+            target: Target::Slide { index: 1 },
+            at: InsertAt::End,
+            text: "x".into(),
+            style: None,
+            format: None,
+        };
+        assert_eq!(summarize(std::slice::from_ref(&write), 12), "wrote 12 characters");
+        let add = EditOp::AddSlide { after: None, layout: "blank".into(), title: None, body: Vec::new(), notes: None };
+        assert_eq!(summarize(&[add], 0), "added a “blank” slide");
+        let mv = EditOp::MoveSlide { from: 4, to: 1 };
+        assert_eq!(summarize(&[mv], 0), "moved slide 4 to position 1");
+        let design = EditOp::ApplyDesign { theme_path: None, font: Some("Noto Sans".into()) };
+        assert_eq!(summarize(&[design], 0), "applied a design", "an op without its own phrasing falls back to its name");
+        assert_eq!(summarize(&[write.clone(), write], 5), "2 changes, 5 characters written");
+    }
+
+    #[test]
+    fn one_based_indices_never_reach_com_as_zero() {
+        // PowerPoint collections are 1-based; a 0 would be an error rather than "the first one".
+        assert_eq!(idx(0), 1);
+        assert_eq!(idx(1), 1);
+        assert_eq!(idx(7), 7);
+        assert_eq!(idx(u32::MAX), 1, "an index COM cannot express falls back to the first item");
+    }
+}

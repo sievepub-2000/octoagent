@@ -1,0 +1,15 @@
+//! OctoAgent application: service assembly and the UI controller.
+//!
+//! The controller owns every service and fills the view-model globals of `oa-ui`
+//! (ADR-0002); the UI itself holds no business state. Start-up order (§4.4):
+//! command line → single instance → paths & settings → logging → language →
+//! renderer → panel + tray → services → event loop.
+
+pub mod bridge;
+pub mod cli;
+pub mod i18n;
+pub mod reading;
+pub mod startup;
+pub mod writer;
+
+pub use startup::run;

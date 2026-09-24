@@ -1,0 +1,103 @@
+// C · app shortcut tiles (§6.5). Generic letters on colored squares — no third-party marks.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { TilesVM } from "../vm.slint";
+import { Badge } from "../components/basics.slint";
+
+component Tile inherits Rectangle {
+    in property <string> id;
+    in property <string> glyph;
+    in property <string> label;
+    in property <int> windows;
+    in property <bool> active;
+    in property <bool> compact;
+    callback clicked(length, length);
+    callback context(length, length);
+
+    horizontal-stretch: 1;
+    property <color> tint: root.id == "word" ? Theme.tile-word
+        : root.id == "excel" ? Theme.tile-excel
+        : root.id == "ppt" ? Theme.tile-ppt
+        : root.id == "pdf" ? Theme.tile-pdf
+        : Theme.tile-ocr;
+    accessible-role: button;
+    accessible-label: I18n.trf("{0}: new or open document", root.label, I18n.rev);
+    accessible-action-default => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
+
+    VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        HorizontalLayout {
+            alignment: center;
+            square := Rectangle {
+                width: root.compact ? 36px : 44px;
+                height: self.width;
+                border-radius: Theme.radius-control;
+                background: ta.has-hover ? root.tint.brighter(0.18) : root.tint;
+                border-width: root.active ? 2px : 0px;
+                border-color: Theme.accent;
+                drop-shadow-blur: ta.has-hover ? 10px : 0px;
+                drop-shadow-color: root.tint.transparentize(0.5);
+                animate background { duration: Theme.motion-fast; }
+                Text {
+                    text: root.glyph;
+                    font-size: root.glyph.character-count > 1 ? 12px : 20px;
+                    font-weight: 700;
+                    color: #ffffff;   // part of the tile artwork, not chrome
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.windows > 0: Badge {
+                    count: root.windows;
+                    x: parent.width - self.width + 4px;
+                    y: -4px;
+                }
+            }
+        }
+        if !root.compact: Text {
+            text: root.label;
+            font-size: Theme.size-small;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                root.context(root.absolute-position.x, root.absolute-position.y + root.height);
+            }
+        }
+    }
+}
+
+export component TileBar inherits Rectangle {
+    in property <bool> compact;
+    height: root.compact ? 58px : 78px;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.surface-card;
+    clip: true;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 8px;
+        spacing: 4px;
+        for t in TilesVM.tiles: Tile {
+            id: t.id;
+            glyph: t.glyph;
+            label: t.label;
+            windows: t.windows;
+            active: t.active;
+            compact: root.compact;
+            visible: t.visible;
+            clicked(x, y) => { TilesVM.tile-clicked(t.id, x, y); }
+            context(x, y) => { TilesVM.tile-context(t.id, x, y); }
+        }
+    }
+}

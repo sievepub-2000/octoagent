@@ -1,0 +1,198 @@
+// E · composer (§6.7): attachments, multi-line input, tool row, send/stop.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ChatVM, ComposerVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import { Chip, IconButton, ProgressBar, TextArea } from "../components/basics.slint";
+
+export component Composer inherits Rectangle {
+    forward-focus: input;
+    // The window cannot forward focus here (the composer sits inside a conditional element), so
+    // the input takes it when the composer appears.
+    init => { input.focus(); }
+
+    // Key codes forwarded by TextArea (modifiers: shift=1, ctrl=2, alt=4, meta=8).
+    function handle-key(text: string, mods: int) -> bool {
+        if (text == "\n") {
+            // Enter sends unless Shift is held; with `ctrl-enter-sends` the roles are swapped.
+            if (ComposerVM.ctrl-enter-sends) {
+                if (mod(floor(mods / 2), 2) == 1) { root.send(); return true; }
+                return false;
+            }
+            if (mod(mods, 2) == 1) { return false; }   // Shift+Enter: newline
+            root.send();
+            return true;
+        }
+        if (text == Key.Escape && ChatVM.running) { ComposerVM.stop(); return true; }
+        if (ComposerVM.text == "" && text == Key.UpArrow) { ComposerVM.text = ComposerVM.history-prev(); return true; }
+        if (ComposerVM.text == "" && text == Key.DownArrow) { ComposerVM.text = ComposerVM.history-next(); return true; }
+        if (text == "v" && mod(floor(mods / 2), 2) == 1) { return ComposerVM.paste-image(); }
+        return false;
+    }
+    function send() {
+        if (ComposerVM.text != "" && ComposerVM.enabled && !ComposerVM.reading && !ChatVM.running) {
+            ComposerVM.send(ComposerVM.text);
+            ComposerVM.text = "";
+        }
+    }
+
+    height: body.preferred-height;
+    body := VerticalLayout {
+        spacing: Theme.space-s;
+
+        if ComposerVM.attachments.length > 0: HorizontalLayout {
+            spacing: 4px;
+            for a in ComposerVM.attachments: Chip {
+                text: a.name;
+                icon: a.kind == "kb" ? "book" : a.kind == "session" ? "clock" : "file";
+                closable: true;
+                close => { ComposerVM.remove-attachment(a.id); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        // While the attached document is being read the composer is locked and this bar says how
+        // far the read has got — a large file takes a while and silence would read as a freeze.
+        if ComposerVM.reading: VerticalLayout {
+            spacing: 3px;
+            HorizontalLayout {
+                Text {
+                    text: ComposerVM.read-label;
+                    font-size: Theme.size-small;
+                    color: Theme.text-secondary;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Text {
+                    text: round(ComposerVM.read-progress * 100) + "%";
+                    font-size: Theme.size-small;
+                    color: Theme.text-secondary;
+                }
+            }
+            ProgressBar { value: ComposerVM.read-progress; thickness: 3px; }
+        }
+
+        Rectangle {
+            height: frame.preferred-height;
+            frame := VerticalLayout {
+                spacing: Theme.space-s;
+
+                input := TextArea {
+                    text <=> ComposerVM.text;
+                    placeholder: ComposerVM.reading
+                        ? I18n.tr("Reading the document — one moment…", I18n.rev)
+                        : I18n.tr("Type an instruction…", I18n.rev);
+                    enabled: ComposerVM.enabled && !ComposerVM.reading;
+                    min-h: 44px;
+                    max-h: 140px;
+                    key(t, m) => { return root.handle-key(t, m); }
+                }
+
+                HorizontalLayout {
+                    spacing: 2px;
+                    height: 32px;
+                    VerticalLayout {
+                        alignment: center;
+                        attach := IconButton {
+                            icon: "paperclip";
+                            size: 28px;
+                            icon-size: 16px;
+                            tooltip: I18n.tr("Attach", I18n.rev);
+                            clicked => { ComposerVM.attach-menu(self.absolute-position.x, self.absolute-position.y); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        at := IconButton {
+                            icon: "at";
+                            size: 28px;
+                            icon-size: 16px;
+                            tooltip: I18n.tr("Reference", I18n.rev);
+                            clicked => { ComposerVM.at-menu(self.absolute-position.x, self.absolute-position.y); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        if ComposerVM.skill == "": skill-btn := IconButton {
+                            icon: "bolt";
+                            size: 28px;
+                            icon-size: 16px;
+                            tooltip: I18n.tr("Skill", I18n.rev);
+                            clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
+                        }
+                        if ComposerVM.skill != "": skill-chip := Chip {
+                            text: ComposerVM.skill;
+                            icon: "bolt";
+                            selected: true;
+                            clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        typed := Chip {
+                            text: ComposerVM.typed-mode ? I18n.trf("Typed · {0}/s", ComposerVM.cps, I18n.rev) : I18n.tr("Instant", I18n.rev);
+                            icon: ComposerVM.typed-mode ? "keyboard" : "bolt";
+                            clicked => { ComposerVM.toggle-typed(); }
+                        }
+                        TouchArea {
+                            width: 0px;   // right click on the chip adjusts the speed
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                    ComposerVM.cps-menu(typed.absolute-position.x, typed.absolute-position.y);
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        model := Chip {
+                            text: ComposerVM.model-short;
+                            icon: "chevron-down";
+                            clicked => { ComposerVM.model-menu(self.absolute-position.x, self.absolute-position.y); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        send-btn := Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 18px;
+                            property <bool> can-send: ComposerVM.text != "" && ComposerVM.enabled && !ComposerVM.reading;
+                            background: ChatVM.running ? Theme.status-danger
+                                : (send-ta.has-hover && self.can-send ? Theme.accent-hover : Theme.accent);
+                            opacity: ChatVM.running || self.can-send ? 1.0 : 0.4;
+                            accessible-role: button;
+                            accessible-label: ChatVM.running ? I18n.tr("Stop", I18n.rev) : I18n.tr("Send", I18n.rev);
+                            accessible-action-default => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
+                            animate background { duration: Theme.motion-fast; }
+                            VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        name: ChatVM.running ? "stop" : "send";
+                                        color: Theme.text-on-accent;
+                                        size: 18px;
+                                    }
+                                }
+                            }
+                            send-ta := TouchArea {
+                                enabled: ChatVM.running || send-btn.can-send;
+                                mouse-cursor: pointer;
+                                clicked => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
+                            }
+                        }
+                    }
+                }
+                if ComposerVM.text.character-count > 4000: Text {
+                    text: ComposerVM.text.character-count;
+                    font-size: Theme.size-caption;
+                    color: Theme.text-muted;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+    }
+}

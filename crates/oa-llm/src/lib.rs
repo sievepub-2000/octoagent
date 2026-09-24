@@ -1,0 +1,307 @@
+//! OctoAgent model access layer (§11): OpenAI-compatible and Anthropic
+//! streaming chat with normalized tool calls.
+//!
+//! Public surface: [`ChatModel`] + [`collect`] + [`client`] + [`probe`].
+//! Providers translate between the neutral [`ChatRequest`] / [`ChatDelta`]
+//! types and their wire formats; the transport (retries, timeouts, proxy,
+//! cancellation, SSE parsing) lives in `http.rs`.
+
+pub mod anthropic;
+pub mod openai;
+pub mod sse;
+
+mod error;
+pub(crate) mod http;
+#[path = "types.rs"]
+pub(crate) mod chat_types;
+
+pub use error::LlmError;
+
+/// Neutral chat types; re-exported at the crate root (definitions in `types.rs`).
+pub use chat_types::{
+    ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream,
+    ModelConfig, Provider, StopReason, ToolCall, ToolSpec, Usage,
+};
+pub(crate) use chat_types::{base64_encode, map_anthropic_stop, map_openai_finish};
+
+use futures_util::StreamExt;
+use tokio_util::sync::CancellationToken;
+
+/// Drain a stream into a response, calling `on_delta` for each item
+/// (used for live UI updates).
+pub async fn collect(
+    stream: DeltaStream,
+    mut on_delta: impl FnMut(&ChatDelta) + Send,
+) -> Result<ChatResponse, LlmError> {
+    let start = std::time::Instant::now();
+    futures_util::pin_mut!(stream);
+    let mut resp = ChatResponse::default();
+    // Partial tool calls keyed by stream index: (id, name, args).
+    let mut partial: Vec<(String, String, String)> = Vec::new();
+    let mut first_seen = false;
+
+    while let Some(item) = stream.next().await {
+        let delta = item?;
+        if !first_seen {
+            first_seen = true;
+            resp.ttft_ms = Some(start.elapsed().as_millis() as u64);
+        }
+        on_delta(&delta);
+        match delta {
+            ChatDelta::Text(t) => resp.text.push_str(&t),
+            ChatDelta::Reasoning(t) => resp.reasoning.push_str(&t),
+            ChatDelta::ToolCallStart { index, id, name } => {
+                let slot = index as usize;
+                if partial.len() <= slot {
+                    partial.resize(slot + 1, (String::new(), String::new(), String::new()));
+                }
+                if !id.is_empty() {
+                    partial[slot].0 = id;
+                }
+                if !name.is_empty() {
+                    partial[slot].1 = name;
+                }
+            }
+            ChatDelta::ToolCallArgs { index, fragment } => {
+                let slot = index as usize;
+                if partial.len() <= slot {
+                    partial.resize(slot + 1, (String::new(), String::new(), String::new()));
+                }
+                partial[slot].2.push_str(&fragment);
+            }
+            ChatDelta::Usage(u) => resp.usage = u,
+            ChatDelta::Done(s) => resp.stop = Some(s),
+        }
+    }
+
+    resp.tool_calls = partial
+        .into_iter()
+        .map(|(id, name, arguments)| ToolCall { id, name, arguments })
+        .collect();
+    Ok(resp)
+}
+
+/// Build the right client for a config.
+pub fn client(cfg: ModelConfig) -> Result<AnyModel, LlmError> {
+    Ok(match cfg.provider {
+        Provider::OpenAiCompatible => {
+            AnyModel::OpenAi(std::sync::Arc::new(openai::OpenAiModel::new(cfg)?))
+        }
+        Provider::Anthropic => {
+            AnyModel::Anthropic(std::sync::Arc::new(anthropic::AnthropicModel::new(cfg)?))
+        }
+    })
+}
+
+/// The concrete client behind [`client`].
+pub enum AnyModel {
+    /// OpenAI-compatible endpoint.
+    OpenAi(std::sync::Arc<openai::OpenAiModel>),
+    /// Anthropic Messages endpoint.
+    Anthropic(std::sync::Arc<anthropic::AnthropicModel>),
+}
+
+impl ChatModel for AnyModel {
+    fn config(&self) -> &ModelConfig {
+        match self {
+            Self::OpenAi(m) => m.config(),
+            Self::Anthropic(m) => m.config(),
+        }
+    }
+
+    fn stream(
+        &self,
+        req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> impl std::future::Future<Output = Result<DeltaStream, LlmError>> + Send {
+        // Both branches return the same boxed future type, so the match is
+        // monomorphic and the returned future stays `Send`.
+        match self {
+            Self::OpenAi(m) => m.stream_boxed(req, cancel),
+            Self::Anthropic(m) => m.stream_boxed(req, cancel),
+        }
+    }
+}
+
+/// Minimal connectivity probe for the settings page "测试连接": returns
+/// latency and whether tools work.
+pub async fn probe(model: &AnyModel) -> Result<ProbeResult, LlmError> {
+    let start = std::time::Instant::now();
+    let models = list_models(model.config()).await.unwrap_or_default();
+
+    // One tiny tool-calling round trip.
+    let req = ChatRequest {
+        messages: vec![
+            ChatMessage::System("You are a connectivity test. Always call the tool.".to_string()),
+            ChatMessage::User(vec![ContentPart::Text("Say hello using the tool.".to_string())]),
+        ],
+        tools: vec![ToolSpec {
+            name: "noop".to_string(),
+            description: "Do nothing; connectivity test.".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }],
+        temperature: Some(0.0),
+        max_tokens: Some(64),
+    };
+    let cancel = CancellationToken::new();
+    let tools_ok = match model.stream(req, cancel).await {
+        Ok(stream) => match collect(stream, |_| {}).await {
+            Ok(resp) => !resp.tool_calls.is_empty() || resp.stop == Some(StopReason::ToolCalls),
+            Err(_) => false,
+        },
+        Err(_) => false,
+    };
+    Ok(ProbeResult { latency_ms: start.elapsed().as_millis() as u64, models, tools_ok })
+}
+
+/// Result of [`probe`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeResult {
+    /// Total probe latency in milliseconds.
+    pub latency_ms: u64,
+    /// Model ids reported by the endpoint (empty if unsupported).
+    pub models: Vec<String>,
+    /// Whether a tool-calling request round-tripped.
+    pub tools_ok: bool,
+}
+
+/// `GET {base_url}/models` (OpenAI-compatible only); Anthropic has no such
+/// endpoint so an empty list is returned.
+async fn list_models(cfg: &ModelConfig) -> Result<Vec<String>, LlmError> {
+    if cfg.provider != Provider::Anthropic {
+        let client = http::build_client(cfg)?;
+        let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
+        let mut rb = client.get(&url).timeout(cfg.timeout);
+        if let Some(key) = &cfg.api_key {
+            rb = rb.bearer_auth(key);
+        }
+        let resp = rb.send().await.map_err(|e| http::map_reqwest_error(&e))?;
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::from_status(status, &body, cfg.api_key.as_deref()));
+        }
+        let v: serde_json::Value =
+            resp.json().await.map_err(|e| LlmError::Protocol(e.to_string()))?;
+        if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+            return Ok(arr
+                .iter()
+                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_string))
+                .collect());
+        }
+    }
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oa_core::error::HasErrorCode;
+
+    #[test]
+    fn base64_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+    }
+
+    #[test]
+    fn finish_reason_maps() {
+        assert_eq!(map_openai_finish("stop"), StopReason::EndTurn);
+        assert_eq!(map_openai_finish("tool_calls"), StopReason::ToolCalls);
+        assert_eq!(map_openai_finish("length"), StopReason::MaxTokens);
+        assert_eq!(
+            map_openai_finish("content_filter"),
+            StopReason::Other("content_filter".into())
+        );
+        assert_eq!(map_anthropic_stop("end_turn"), StopReason::EndTurn);
+        assert_eq!(map_anthropic_stop("tool_use"), StopReason::ToolCalls);
+        assert_eq!(map_anthropic_stop("max_tokens"), StopReason::MaxTokens);
+        assert_eq!(map_anthropic_stop("pause_turn"), StopReason::Other("pause_turn".into()));
+    }
+
+    #[tokio::test]
+    async fn collect_aggregates_text_usage_ttft() {
+        let deltas = vec![
+            Ok(ChatDelta::Text("Hel".into())),
+            Ok(ChatDelta::Text("lo".into())),
+            Ok(ChatDelta::Reasoning("think".into())),
+            Ok(ChatDelta::Usage(Usage { prompt_tokens: 3, completion_tokens: 2 })),
+            Ok(ChatDelta::Done(StopReason::EndTurn)),
+        ];
+        let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let s2 = seen.clone();
+        let resp = collect(stream, move |_| {
+            *s2.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        })
+        .await
+        .expect("collect ok");
+        assert_eq!(resp.text, "Hello");
+        assert_eq!(resp.reasoning, "think");
+        assert_eq!(resp.usage, Usage { prompt_tokens: 3, completion_tokens: 2 });
+        assert_eq!(resp.stop, Some(StopReason::EndTurn));
+        assert!(resp.ttft_ms.is_some());
+        assert_eq!(*seen.lock().unwrap_or_else(|e| e.into_inner()), 5);
+    }
+
+    #[tokio::test]
+    async fn collect_aggregates_fragmented_tool_calls() {
+        let deltas = vec![
+            Ok(ChatDelta::ToolCallStart { index: 0, id: "call_1".into(), name: "word.read".into() }),
+            Ok(ChatDelta::ToolCallArgs { index: 0, fragment: "{\"a\"".into() }),
+            Ok(ChatDelta::ToolCallArgs { index: 0, fragment: ":1}".into() }),
+            Ok(ChatDelta::ToolCallStart { index: 1, id: "call_2".into(), name: "b".into() }),
+            Ok(ChatDelta::ToolCallArgs { index: 1, fragment: "{}".into() }),
+            Ok(ChatDelta::Done(StopReason::ToolCalls)),
+        ];
+        let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
+        let resp = collect(stream, |_| {}).await.expect("collect ok");
+        assert_eq!(
+            resp.tool_calls,
+            vec![
+                ToolCall {
+                    id: "call_1".into(),
+                    name: "word.read".into(),
+                    arguments: "{\"a\":1}".into()
+                },
+                ToolCall { id: "call_2".into(), name: "b".into(), arguments: "{}".into() },
+            ]
+        );
+        assert_eq!(resp.stop, Some(StopReason::ToolCalls));
+    }
+
+    #[tokio::test]
+    async fn collect_propagates_error() {
+        let deltas =
+            vec![Ok(ChatDelta::Text("x".into())), Err(LlmError::Protocol("bad".into()))];
+        let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
+        let e = collect(stream, |_| {}).await.expect_err("should fail");
+        assert_eq!(e.code().number, 2);
+    }
+
+    #[test]
+    fn client_dispatches_by_provider() {
+        let cfg = ModelConfig {
+            provider: Provider::OpenAiCompatible,
+            base_url: "http://192.168.10.2:8080/v1".to_string(),
+            model: "qwen3.8-flash-next".to_string(),
+            api_key: None,
+            context_tokens: 131072,
+            max_output_tokens: 4096,
+            temperature: 0.3,
+            timeout: std::time::Duration::from_secs(120),
+            retries: 2,
+            proxy: None,
+        };
+        let m = client(cfg.clone()).expect("openai client");
+        assert!(matches!(m, AnyModel::OpenAi(_)));
+        assert_eq!(m.config().model, "qwen3.8-flash-next");
+        let cfg2 = ModelConfig { provider: Provider::Anthropic, ..cfg.clone() };
+        assert!(matches!(client(cfg2).expect("anthropic client"), AnyModel::Anthropic(_)));
+        let bad = ModelConfig { base_url: String::new(), ..cfg };
+        assert!(client(bad).is_err());
+    }
+}

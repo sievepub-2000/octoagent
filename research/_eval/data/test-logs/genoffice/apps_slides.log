@@ -1,0 +1,10 @@
+﻿node.exe : Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+At D:\cc-workspace\octoagent\_eval\scripts\genoffice-tests.ps1:24 char:5
++     & node "$repo\node_modules\vitest\vitest.mjs" run --reporter=json ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Not implemented...vas npm package:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+JSON report written to D:/cc-workspace/octoagent/_eval/data/test-logs/genoffice/apps_slides.json

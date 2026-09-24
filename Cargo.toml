@@ -1,0 +1,114 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+exclude = ["spikes", "research", "target"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "LicenseRef-OctoAgent-Proprietary"
+authors = ["OctoAgent Team"]
+publish = false
+
+# ---------------------------------------------------------------------------
+# Dependency versions are declared once here (§1.5.8); members use `x.workspace = true`.
+# ---------------------------------------------------------------------------
+[workspace.dependencies]
+# internal
+oa-core = { path = "crates/oa-core" }
+oa-config = { path = "crates/oa-config" }
+oa-i18n = { path = "crates/oa-i18n" }
+oa-theme = { path = "crates/oa-theme" }
+oa-store = { path = "crates/oa-store" }
+oa-telemetry = { path = "crates/oa-telemetry" }
+oa-platform = { path = "crates/oa-platform" }
+oa-platform-windows = { path = "crates/oa-platform-windows" }
+oa-dock = { path = "crates/oa-dock" }
+oa-office = { path = "crates/oa-office" }
+oa-office-com = { path = "crates/oa-office-com" }
+oa-typing = { path = "crates/oa-typing" }
+oa-llm = { path = "crates/oa-llm" }
+oa-agent = { path = "crates/oa-agent" }
+oa-tools = { path = "crates/oa-tools" }
+oa-ui = { path = "crates/oa-ui" }
+oa-ipc = { path = "crates/oa-ipc" }
+oa-kb = { path = "crates/oa-kb" }
+
+# third party
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+schemars = "1"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde", "local-offset"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+tracing-appender = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio-util = "0.7"
+futures-util = "0.3"
+# native-tls = SChannel (Windows) / Security.framework (macOS): OS certificate store, no aws-lc (CMake/NASM) build deps.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "http2", "system-proxy", "charset"] }
+eventsource-stream = "0.2"
+rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite_migration = "2"
+keyring = "4"
+directories = "6"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+semver = "1"
+sys-locale = "0.3"
+parking_lot = "0.12"
+regex = "1"
+sha2 = "0.11"
+hex = "0.4"
+interprocess = "2"
+slint = { version = "=1.17.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-femtovg", "accessibility", "raw-window-handle-06", "unstable-winit-030", "system-tray"] }
+slint-build = "=1.17.1"
+raw-window-handle = "0.6"
+window-vibrancy = "0.8"
+global-hotkey = "0.8"
+uiautomation = "0.25"
+windows = "0.62"
+windows-core = "0.62"
+dom_smoothie = "0.18"
+htmd = "0.5"
+pdf-extract = "0.12"
+text-splitter = "0.32"
+pulldown-cmark = { version = "0.13", default-features = false }
+encoding_rs = "0.8"
+url = "2"
+mime_guess = "2"
+proptest = "1"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "allow"   # fields/variants need no boilerplate docs; public types/traits/fns are enforced in L2 review (§1.5.2)
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+undocumented_unsafe_blocks = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1        # keep dependencies (Slint, femtovg) usable in debug builds

@@ -1,0 +1,18 @@
+[package]
+name = "oa-typing"
+description = "OctoAgent human-like typing planner: chunking and pacing (pure, no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-core.workspace = true
+oa-office.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,131 @@
+// Toasts (bottom, non-blocking) and the modal confirmation dialog.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ToastVM, DialogVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import { Button } from "basics.slint";
+
+export component ToastLayer inherits Rectangle {
+    // Transparent and click-through: only the cards themselves have touch areas.
+    VerticalLayout {
+        x: 12px;
+        y: parent.height - self.preferred-height - 12px;
+        width: parent.width - 24px;
+        spacing: Theme.space-s;
+        alignment: end;
+        for t in ToastVM.toasts: Rectangle {
+            height: row.preferred-height + 2 * Theme.space-s;
+            background: Theme.surface-overlay;
+            border-radius: Theme.radius-card;
+            border-width: 1px;
+            border-color: t.kind == "error" ? Theme.status-danger
+                : t.kind == "warning" ? Theme.status-warning
+                : t.kind == "success" ? Theme.status-success
+                : Theme.border-strong;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000047;   // shadow tint, not a themed surface
+            row := HorizontalLayout {
+                padding: Theme.space-s;
+                spacing: Theme.space-s;
+                VerticalLayout {
+                    alignment: start;
+                    Icon {
+                        name: t.kind == "error" ? "x-circle" : t.kind == "warning" ? "warning" : t.kind == "success" ? "check" : "info";
+                        color: t.kind == "error" ? Theme.status-danger
+                            : t.kind == "warning" ? Theme.status-warning
+                            : t.kind == "success" ? Theme.status-success
+                            : Theme.status-info;
+                        size: 16px;
+                    }
+                }
+                Text {
+                    text: t.text;
+                    font-size: Theme.size-small;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                if t.action != "": VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: t.action;
+                        variant: "ghost";
+                        clicked => { ToastVM.action(t.id); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        icon: "close";
+                        variant: "ghost";
+                        clicked => { ToastVM.dismiss(t.id); }
+                    }
+                }
+            }
+            TouchArea { }   // swallow clicks on the card itself
+        }
+    }
+}
+
+export component ConfirmLayer inherits Rectangle {
+    visible: DialogVM.confirm.visible;
+    background: #00000066;   // modal scrim; intentionally a fixed dim, not a theme surface
+
+    TouchArea { }   // block everything behind the dialog
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(parent.width - 32px, 320px);
+        height: body.preferred-height + 2 * Theme.space-l;
+        background: Theme.surface-overlay;
+        border-radius: Theme.radius-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #00000066;
+
+        body := VerticalLayout {
+            padding: Theme.space-l;
+            spacing: Theme.space-m;
+            Text {
+                text: DialogVM.confirm.title;
+                font-size: Theme.size-title;
+                font-weight: 700;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+            Text {
+                text: DialogVM.confirm.body;
+                font-size: Theme.size-body;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: Theme.space-s;
+                alignment: end;
+                Button {
+                    text: DialogVM.confirm.cancel == "" ? I18n.tr("Cancel", I18n.rev) : DialogVM.confirm.cancel;
+                    clicked => { DialogVM.answered(DialogVM.confirm.token, false); }
+                }
+                Button {
+                    text: DialogVM.confirm.ok == "" ? I18n.tr("OK", I18n.rev) : DialogVM.confirm.ok;
+                    variant: DialogVM.confirm.danger ? "danger" : "primary";
+                    clicked => { DialogVM.answered(DialogVM.confirm.token, true); }
+                }
+            }
+        }
+    }
+
+    changed shown => { if (DialogVM.confirm.visible) { keys.focus(); } }
+    property <bool> shown: DialogVM.confirm.visible;
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { DialogVM.answered(DialogVM.confirm.token, false); return accept; }
+            if (e.text == Key.Return) { DialogVM.answered(DialogVM.confirm.token, true); return accept; }
+            return reject;
+        }
+    }
+}

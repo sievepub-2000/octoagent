@@ -1,0 +1,30 @@
+// Runtime translation (ADR-0001). Rust installs the handlers (oa_ui::i18n::bind) backed by
+// `oa_i18n::I18n`; `rev` is passed as an argument so every binding re-evaluates when Rust
+// bumps it after a language switch or language-pack install.
+//
+// Usage:   text: I18n.tr("Send", I18n.rev);
+//          text: I18n.trf("Docked: {0}", root.doc-name, I18n.rev);
+//          text: I18n.trn("{n} page", "{n} pages", root.count, I18n.rev);
+// msgids are English source strings; `xtask i18n-extract` scans these calls to build octoagent.pot.
+// The default handlers (used before Rust binds, and in the live previewer) return the msgid.
+
+export global I18n {
+    in property <int> rev;
+    in property <string> locale: "en-US";
+    in property <bool> rtl: false;                                    // P2: mirrored layout
+
+    pure callback tr(msgid: string, rev: int) -> string;
+    pure callback trc(ctx: string, msgid: string, rev: int) -> string;
+    // "{0}" replaced with arg0 after translation.
+    pure callback trf(msgid: string, arg0: string, rev: int) -> string;
+    // "{0}", "{1}" replaced after translation.
+    pure callback trf2(msgid: string, arg0: string, arg1: string, rev: int) -> string;
+    // Plural form chosen by the catalog's rule; "{n}" replaced with n.
+    pure callback trn(singular: string, plural: string, n: int, rev: int) -> string;
+
+    tr(msgid, rev) => { return msgid; }
+    trc(ctx, msgid, rev) => { return msgid; }
+    trf(msgid, arg0, rev) => { return msgid; }
+    trf2(msgid, arg0, arg1, rev) => { return msgid; }
+    trn(singular, plural, n, rev) => { return n == 1 ? singular : plural; }
+}

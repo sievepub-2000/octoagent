@@ -1,0 +1,1186 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: OctoAgent 1.0\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/octoagent/src/bridge/settings.rs:125
+msgid "\"Click target\" countdown"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:195
+msgid "0 = forever"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:105
+msgid "0% = opaque, 100% = clearest. Applies to every theme, including installed ones"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:112
+msgid "100%"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:112
+msgid "110%"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:112
+msgid "125%"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:112
+msgid "90%"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:223 crates/oa-ui/ui/shell/rail.slint:106
+msgid "About OctoAgent"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:109
+msgid "Accent color"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:104
+msgid "Acrylic"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:71
+msgid "Advanced & diagnostics"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:62 crates/oa-ui/ui/views/chat.slint:57
+msgid "Agent"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:88 crates/oa-ui/ui/views/settings.slint:320
+msgid "All"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:224
+msgid "Allow for this session"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:220
+msgid "Allow once"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:159
+msgid "Allow simulated keyboard input"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:235
+msgid "Allowed"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:234
+msgid "Allowed for this session"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:92
+msgid "Also set by dragging the panel edge; the size is remembered between runs"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:131
+msgid "Always plan"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:110
+msgid "Amber"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:171
+msgid "Analyze read-only"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:185
+msgid "Anonymous usage statistics"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:115
+msgid "App tiles"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:60
+msgid "Appearance"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:139
+msgid "Appended to the system prompt of every task"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:128
+msgid "Approval policy"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:169
+msgid "Ask after each task"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:187
+msgid "Ask before sending"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:165
+msgid "Ask every time"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:171
+msgid "Ask to enable editing"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/composer.slint:75
+msgid "Attach"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:104 apps/octoagent/src/bridge/settings.rs:119 apps/octoagent/src/bridge/settings.rs:163 apps/octoagent/src/bridge/settings.rs:223 crates/oa-ui/ui/views/settings.slint:63
+msgid "Automatic"
+msgstr ""
+
+#: crates/oa-ui/ui/components/basics.slint:370
+msgid "Back to the conversation"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:103
+msgid "Backdrop effect"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:104
+msgid "Blur"
+msgstr ""
+
+#: crates/oa-ui/ui/components/overlays.slint:109 crates/oa-ui/ui/shell/dockstrip.slint:67 crates/oa-ui/ui/views/chat.slint:256
+msgid "Cancel"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:179
+msgid "Capture and recognize text"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:112
+msgid "Change"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:155
+msgid "Character"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:206
+msgid "Check"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:222
+msgid "Check for updates"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:202
+msgid "Check for updates automatically"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:206
+msgid "Check now"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:136
+msgid "Choose manually"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:216
+msgid "Chunk size"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:193
+msgid "Clear all local data"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:193
+msgid "Clear…"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:37
+msgid "Click the target window… {0}"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/titlebar.slint:111
+msgid "Close"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:89
+msgid "Close button"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:113
+msgid "Comfortable"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:113
+msgid "Compact"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:210
+msgid "Compile wiki pages after adding sources"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:190
+msgid "Confirm before moving or deleting files"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:189
+msgid "Confirm before saving or overwriting"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:129
+msgid "Confirm dangerous operations only"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:129
+msgid "Confirm every step"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:133
+msgid "Context budget"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:313
+msgid "Continue"
+msgstr ""
+
+#: crates/oa-ui/ui/components/markdown.slint:67 crates/oa-ui/ui/views/chat.slint:76
+msgid "Copy"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:186
+msgid "Crash reports"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:174
+msgid "Ctrl+Enter"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:205
+msgid "Current version"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:68
+msgid "Data & storage"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:197
+msgid "Data folder"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:209
+msgid "Default location for new knowledge bases"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:144
+msgid "Default model"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:119
+msgid "Default side"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:151
+msgid "Default write mode"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:190
+msgid "Deleted files always go to the Recycle Bin"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:233
+msgid "Denied"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:113
+msgid "Density"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:228
+msgid "Deny"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:220
+msgid "Detailed logs for 24 hours"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:179
+msgid "Details"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:220
+msgid "Diagnostic mode"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:199
+msgid "Disk usage"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:58
+msgid "Dock"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:122
+msgid "Dock automatically"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:177 crates/oa-ui/ui/app.slint:205
+msgid "Dock to current window"
+msgstr ""
+
+#: crates/oa-ui/ui/i18n.slint:6
+msgid "Docked: {0}"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:33
+msgid "Docked: {0} · {1}"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:61
+msgid "Docking"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:188
+msgid "Document content is always redacted"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:134
+msgid "Document read limit per call"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:170
+msgid "Documents in Protected View"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:211
+msgid "Download images of web pages"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:118
+msgid "Drag-away distance to undock"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:255
+msgid "Edit plan"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:164
+msgid "Edit Word documents with track changes"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:88
+msgid "Edit…"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:215
+msgid "Embedding model"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:110
+msgid "Emerald"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:209
+msgid "Empty = Documents\\OctoAgent\\KB"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:147
+msgid "Empty = follow system"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:215
+msgid "Empty = full-text search only"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:174
+msgid "Enter"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:167
+msgid "Excel snapshot limit"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:200
+msgid "Export all conversations"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:225
+msgid "Export diagnostic package"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:200 apps/octoagent/src/bridge/settings.rs:225 crates/oa-ui/ui/views/settings.slint:300
+msgid "Export…"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:217
+msgid "External converter command"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:218
+msgid "External knowledge bases (MCP)"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:140
+msgid "External MCP servers"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:139
+msgid "Extra instructions"
+msgstr ""
+
+#: crates/oa-i18n/tests/i18n_tests.rs:84 crates/oa-i18n/tests/i18n_tests.rs:85
+msgid "file"
+msgid_plural "files"
+msgstr[0] ""
+msgstr[1] ""
+
+#: apps/octoagent/src/bridge/settings.rs:138
+msgid "Fixed"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:121
+msgid "Float over it"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:191
+msgid "Folders the agent may access"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:74 crates/oa-ui/ui/app.slint:218
+msgid "Follow system"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:101
+msgid "Follow system light / dark"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:217
+msgid "For example markitdown"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:129
+msgid "Fully automatic (in-document edits only)"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:59
+msgid "General"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:105
+msgid "Glass transparency"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:213
+msgid "Glass · Dark"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:214
+msgid "Glass · Light"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:183
+msgid "Global search"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:124
+msgid "Hide during full screen or slide show"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:90
+msgid "Hide to tray"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:217
+msgid "High contrast"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:193
+msgid "History, snapshots, caches and settings"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:323
+msgid "How can I help you today?"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:151
+msgid "Human-like typing"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:295
+msgid "Import…"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:204
+msgid "Install downloaded updates when quitting"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:282
+msgid "Install language pack…"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:221
+msgid "Install theme…"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:151 crates/oa-ui/ui/shell/composer.slint:108
+msgid "Instant"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:233
+msgid "Interface language"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:214
+msgid "Intranet hosts allowed for fetching"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:374
+msgid "Jump to the latest message"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:195
+msgid "Keep history for"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:187
+msgid "Keep on this computer"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/titlebar.slint:95
+msgid "Keep on top"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:196
+msgid "Keep snapshots for"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:98
+msgid "Keep undocked panel on top"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:208 apps/octoagent/src/bridge/settings.rs:70
+msgid "Knowledge base"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:119
+msgid "Left"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:208
+msgid "Let the agent search and maintain local knowledge bases"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:136
+msgid "Load automatically"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:214
+msgid "Local and private addresses are blocked otherwise"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:141
+msgid "Local named pipe, token required"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:157
+msgid "Locate"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/titlebar.slint:31
+msgid "Main menu"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:121
+msgid "Make room beside it"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/bottombar.slint:58
+msgid "Manage"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:135
+msgid "Maximum attachment size"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:212
+msgid "Maximum file size"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:91
+msgid "Maximum open panels"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:132
+msgid "Maximum tool steps per task"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:213
+msgid "Maximum web page size"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:104
+msgid "Mica (Windows 11)"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:163
+msgid "Microsoft Office"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/titlebar.slint:103
+msgid "Minimize"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:143
+msgid "Model profiles"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/titlebar.slint:63
+msgid "Model: {0}"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:63
+msgid "Models"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:81
+msgid "More"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:219
+msgid "More themes…"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:143
+msgid "Name, provider, base URL, model, API key, limits"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:208
+msgid "Needs your confirmation"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:192
+msgid "Network addresses the agent may access"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:131
+msgid "Never plan"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:169
+msgid "Never save automatically"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:162
+msgid "New documents use"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:178 crates/oa-ui/ui/app.slint:204
+msgid "New panel"
+msgstr ""
+
+#: crates/oa-i18n/tests/i18n_tests.rs:24
+msgid "No such key"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:263 apps/octoagent/src/bridge/settings.rs:104
+msgid "None"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:38
+msgid "Not docked · drag to a window edge or click Dock"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:74 apps/octoagent/src/bridge/settings.rs:88 apps/octoagent/src/bridge/settings.rs:123 apps/octoagent/src/bridge/settings.rs:165
+msgid "Off"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:141
+msgid "Offer OctoAgent tools over MCP"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:65
+msgid "Office"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:172
+msgid "Office call timeout"
+msgstr ""
+
+#: crates/oa-ui/ui/components/overlays.slint:113
+msgid "OK"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:74 apps/octoagent/src/bridge/settings.rs:165
+msgid "On"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:88
+msgid "Only approvals and errors"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:123
+msgid "Only listed programs"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:198 apps/octoagent/src/bridge/settings.rs:224
+msgid "Open"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:198
+msgid "Open data folder"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:224
+msgid "Open log folder"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:182 crates/oa-ui/ui/views/chat.slint:282
+msgid "Open settings"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:223
+msgid "OpenGL"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:126
+msgid "Other dockable programs"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:154
+msgid "Output granularity"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:95
+msgid "Panel height"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:92
+msgid "Panel width"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:161
+msgid "Pause"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:207
+msgid "Pause all agents"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:157
+msgid "Pause when I type or click in the document"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:166
+msgid "Per step"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:166
+msgid "Per task"
+msgstr ""
+
+#: apps/octoagent/src/bridge/chat.rs:259
+msgid "Plan"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:131
+msgid "Plan complex tasks first"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:130
+msgid "Planning"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:203
+msgid "Preview"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:67
+msgid "Privacy & security"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:126
+msgid "Process names and what OctoAgent may do with them"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:147
+msgid "Proxy"
+msgstr ""
+
+#: crates/oa-i18n/tests/pack_tests.rs:38 crates/oa-ui/ui/app.slint:225
+msgid "Quit"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:90
+msgid "Quit OctoAgent"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:218
+msgid "RAGFlow, Dify, SiYuan …"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:88
+msgid "Re-read document"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:36
+msgid "Read-only · {0}"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:35
+msgid "Reading document…"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:227
+msgid "Rebuild"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:227
+msgid "Rebuild Office object-model cache"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:188
+msgid "Redact logs"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:225
+msgid "Redacted"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:114
+msgid "Reduce motion"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/composer.slint:85
+msgid "Reference"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:173
+msgid "Refresh context when returning to the document"
+msgstr ""
+
+#: crates/oa-ui/ui/components/basics.slint:267 crates/oa-ui/ui/views/settings.slint:216 crates/oa-ui/ui/views/settings.slint:268
+msgid "Remove"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:222
+msgid "Renderer"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:137
+msgid "Reply language"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:145
+msgid "Request timeout"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:226
+msgid "Reset"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:226
+msgid "Reset window positions"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:367
+msgid "Restore defaults"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:165
+msgid "Resume"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:207
+msgid "Resume all agents"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:146
+msgid "Retries"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:173 crates/oa-ui/ui/views/chat.slint:281
+msgid "Retry"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:153
+msgid "Rhythm naturalness"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:119
+msgid "Right"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:110
+msgid "Rose"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:138
+msgid "Same as my message"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:138
+msgid "Same as the interface"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:169
+msgid "Save automatically"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:168
+msgid "Saving"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/bottombar.slint:59
+msgid "Search"
+msgstr ""
+
+#: crates/oa-ui/ui/views/settings.slint:308
+msgid "Search settings"
+msgstr ""
+
+#: crates/oa-i18n/tests/i18n_tests.rs:19 crates/oa-i18n/tests/i18n_tests.rs:21 crates/oa-i18n/tests/i18n_tests.rs:33 crates/oa-i18n/tests/pack_tests.rs:36 crates/oa-i18n/tests/pack_tests.rs:136 crates/oa-ui/ui/i18n.slint:5
+msgid "Send"
+msgstr ""
+
+#: crates/oa-i18n/tests/i18n_tests.rs:26
+msgctxt "menu"
+msgid "Send"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:187
+msgid "Send automatically"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:174
+msgid "Send with"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:148
+msgid "Sends a minimal request and reports latency and tool support"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:155
+msgid "Sentence"
+msgstr ""
+
+#: crates/oa-i18n/tests/i18n_tests.rs:22 crates/oa-ui/ui/shell/bottombar.slint:57 crates/oa-ui/ui/views/settings.slint:292
+msgid "Settings"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:221
+msgid "Settings…"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:66
+msgid "Shortcuts"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:158
+msgid "Show \"OctoAgent is typing\" in the Office status bar"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:176 crates/oa-ui/ui/app.slint:203
+msgid "Show / hide panel"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:99
+msgid "Show model badge in the title bar"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:221
+msgid "Show performance metrics"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:348
+msgid "Show {n} earlier message"
+msgid_plural "Show {n} earlier messages"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/oa-ui/ui/shell/composer.slint:95
+msgid "Skill"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:136
+msgid "Skills"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:110
+msgid "Sky blue"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:117
+msgid "Snap distance"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:223
+msgid "Software"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:215
+msgid "Solid · Dark"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:216
+msgid "Solid · Light"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:203
+msgid "Stable"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:254
+msgid "Start"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:86
+msgid "Start in the tray only"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:85
+msgid "Start with Windows"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/composer.slint:141 crates/oa-ui/ui/views/chat.slint:169
+msgid "Stop"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:180
+msgid "Stop current task"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:78
+msgid "Switch side"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:156
+msgid "Switch to instant above"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:101
+msgid "Switches between Glass · Dark and Glass · Light automatically"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:87
+msgid "System notifications"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:222
+msgid "Takes effect after restart"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:34
+msgid "Target minimized"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:149
+msgid "Test"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:148
+msgid "Test connection"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:111
+msgid "Text size"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:238
+msgid "The agent is not connected yet (milestone M4)."
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:212 crates/oa-ui/ui/views/settings.slint:159
+msgid "Theme"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/composer.slint:59
+msgid "Type an instruction…"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/composer.slint:108
+msgid "Typed · {0}/s"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:64
+msgid "Typing"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:152
+msgid "Typing speed"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:153
+msgid "Undo"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:166
+msgid "Undo granularity"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:181
+msgid "Undo last agent change"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/dockstrip.slint:102
+msgid "Undock"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:203
+msgid "Update channel"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:69
+msgid "Updates"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:108
+msgid "Use the theme's own transparency"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:159
+msgid "Used only when the object model is unavailable; briefly takes focus"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:95
+msgid "Used when the panel is not docked (docked panels follow the target window)"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:110
+msgid "Violet"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:123
+msgid "When an Office document opens"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:120
+msgid "When the target is maximized"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:115
+msgid "Which tiles are shown and in what order"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:155
+msgid "Word"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs:163
+msgid "WPS Office"
+msgstr ""
+
+#: crates/oa-ui/ui/views/chat.slint:36
+msgid "You"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/tiles.slint:25
+msgid "{0}: new or open document"
+msgstr ""
+
+#: crates/oa-ui/ui/i18n.slint:7
+msgid "{n} page"
+msgid_plural "{n} pages"
+msgstr[0] ""
+msgstr[1] ""

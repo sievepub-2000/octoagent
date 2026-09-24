@@ -1,0 +1,140 @@
+// A · title bar (§6.3): menu, wordmark, model badge, pin, minimize, close.
+//
+// Dragging is done by Windows itself: the strip between the menu button and the right-hand button
+// group is reported to Rust as the window's caption (`ShellVM.caption-band`), and the platform
+// layer answers `HTCAPTION` there. That is the same code path a normal window uses, so the window
+// follows the pointer from the first pixel and Aero Snap works. Nothing in this file starts a drag.
+//
+// Consequence for the layout: every clickable control must sit *outside* that strip, which is why
+// the model badge is grouped with the window buttons on the right instead of floating mid-bar.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ShellVM } from "../vm.slint";
+import { IconButton, StatusDot, Spinner } from "../components/basics.slint";
+
+export component TitleBar inherits Rectangle {
+    height: 40px;
+
+    // The draggable strip, in window coordinates. Reported whenever it moves or resizes.
+    property <length> band-x: menu-btn.absolute-position.x + menu-btn.width;
+    property <length> band-w: max(0px, right-group.absolute-position.x - self.band-x);
+    property <length> band-y: root.absolute-position.y;
+    function publish() {
+        ShellVM.caption-band(root.band-x, root.band-y, root.band-w, root.height);
+    }
+    changed band-x => { root.publish(); }
+    changed band-w => { root.publish(); }
+    changed band-y => { root.publish(); }
+    // `changed` only observes local properties, so mirror the global one.
+    property <int> tick: ShellVM.caption-tick;
+    changed tick => { root.publish(); }
+    init => { root.publish(); }
+
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        padding-left: 2px;
+        padding-right: 2px;
+
+        VerticalLayout {
+            alignment: center;
+            menu-btn := IconButton {
+                icon: "menu";
+                tooltip: I18n.tr("Main menu", I18n.rev);
+                clicked => { ShellVM.main-menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icons/logo.svg");
+                width: 22px;
+                height: 22px;
+                image-fit: contain;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: "OCTOAGENT";
+            font-size: Theme.size-title;
+            font-weight: 700;
+            letter-spacing: 1px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }   // the draggable strip covers this gap
+
+        right-group := HorizontalLayout {
+            spacing: Theme.space-s;
+            if ShellVM.show-model-badge: VerticalLayout {
+                alignment: center;
+                badge := Rectangle {
+                    height: 22px;
+                    width: badge-row.preferred-width;
+                    border-radius: Theme.radius-pill;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    background: badge-ta.has-hover ? Theme.surface-card-hover : Theme.surface-card;
+                    accessible-role: button;
+                    accessible-label: I18n.trf("Model: {0}", ShellVM.model.name, I18n.rev);
+                    badge-row := HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        spacing: 5px;
+                        alignment: center;
+                        VerticalLayout {
+                            alignment: center;
+                            if ShellVM.model.busy: Spinner { size: 10px; }
+                            if !ShellVM.model.busy: StatusDot { status: ShellVM.model.health; size: 7px; }
+                        }
+                        Text {
+                            text: ShellVM.model.name;
+                            font-size: Theme.size-caption;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    badge-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ShellVM.model-menu(badge.absolute-position.x, badge.absolute-position.y + badge.height); }
+                    }
+                }
+            }
+            // Docked: give up the document window (stop following it and stop writing into it).
+            if ShellVM.docked: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "unlink";
+                    tooltip: I18n.tr("Detach from this window", I18n.rev);
+                    clicked => { ShellVM.detach(); }
+                }
+            }
+            if !ShellVM.docked: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "pin";
+                    active: ShellVM.topmost;
+                    tooltip: I18n.tr("Keep on top", I18n.rev);
+                    clicked => { ShellVM.toggle-topmost(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "minimize";
+                    tooltip: I18n.tr("Minimize", I18n.rev);
+                    clicked => { ShellVM.minimize(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "close";
+                    tooltip: I18n.tr("Close", I18n.rev);
+                    clicked => { ShellVM.close(); }
+                }
+            }
+        }
+    }
+}

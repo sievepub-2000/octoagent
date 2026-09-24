@@ -1,0 +1,62 @@
+﻿[
+    {
+        "repo":  "genoffice",
+        "firstCommit":  "2026-08-02",
+        "commits":  129,
+        "commits30d":  90,
+        "commits90d":  129,
+        "authors":  18,
+        "tags":  24,
+        "codeLoc":  704126,
+        "locByLang":  "TypeScript=641345; CSS=35898; Rust=16733; Markdown=10080; JavaScript=7933; Python=1169; HTML=633; C#=315; Swift=100",
+        "testFiles":  926,
+        "testLoc":  166106,
+        "workflows":  1,
+        "windowsCiWorkflows":  ""
+    },
+    {
+        "repo":  "OfficeCLI",
+        "firstCommit":  "2026-03-15",
+        "commits":  6109,
+        "commits30d":  58,
+        "commits90d":  1801,
+        "authors":  19,
+        "tags":  150,
+        "codeLoc":  310053,
+        "locByLang":  "C#=260443; Shell=28675; Markdown=25248; Python=19735; JavaScript=948; PowerShell=191; TypeScript=61",
+        "testFiles":  0,
+        "testLoc":  0,
+        "workflows":  6,
+        "windowsCiWorkflows":  "build.yml,sdk-smoke.yml"
+    },
+    {
+        "repo":  "AionUi",
+        "firstCommit":  "2025-08-07",
+        "commits":  5988,
+        "commits30d":  75,
+        "commits90d":  424,
+        "authors":  138,
+        "tags":  275,
+        "codeLoc":  269160,
+        "locByLang":  "TypeScript=254513; Markdown=28854; CSS=6071; JavaScript=5070; HTML=1604; Shell=1428; PowerShell=474",
+        "testFiles":  671,
+        "testLoc":  103216,
+        "workflows":  14,
+        "windowsCiWorkflows":  "build-and-release.yml,build-manual.yml,pack-web-cli.yml,pr-checks-docs.yml,pr-checks.yml"
+    },
+    {
+        "repo":  "presenton",
+        "firstCommit":  "2025-05-10",
+        "commits":  2779,
+        "commits30d":  257,
+        "commits90d":  1124,
+        "authors":  28,
+        "tags":  83,
+        "codeLoc":  195445,
+        "locByLang":  "TypeScript=111875; Python=75581; JavaScript=7178; Markdown=3220; CSS=729; Shell=68; HTML=14",
+        "testFiles":  111,
+        "testLoc":  26351,
+        "workflows":  5,
+        "windowsCiWorkflows":  ""
+    }
+]

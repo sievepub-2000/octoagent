@@ -1,0 +1,189 @@
+// One popup menu for the whole panel (ADR-0002): Rust fills `MenuVM.entries` and opens it.
+
+import { Theme } from "../theme.slint";
+import { MenuEntry } from "../types.slint";
+import { MenuVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import { Divider, SectionHeader, OaSlider } from "basics.slint";
+
+export component PopupMenuLayer inherits Rectangle {
+    // Sits above the pages; only takes input while a menu is open.
+    visible: MenuVM.open;
+    property <length> row-h: 30px;
+    property <length> menu-w: max(MenuVM.min-width, 200px);
+    property <length> menu-h: min(root.height - 16px, list.preferred-height + 10px);
+    // Keep the card inside the panel.
+    property <length> menu-x: min(max(4px, MenuVM.x), max(4px, root.width - root.menu-w - 4px));
+    property <length> menu-y: min(max(4px, MenuVM.y), max(4px, root.height - root.menu-h - 4px));
+
+    // Click-outside closes.
+    TouchArea {
+        clicked => {
+            MenuVM.open = false;
+            MenuVM.closed();
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                MenuVM.open = false;
+                MenuVM.closed();
+            }
+        }
+    }
+
+    card := Rectangle {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: root.menu-w;
+        height: root.menu-h;
+        background: Theme.surface-overlay;
+        border-radius: Theme.radius-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000059;   // shadow tint, not a themed surface
+        clip: true;
+
+        Flickable {
+            x: 4px; y: 5px;
+            width: parent.width - 8px;
+            height: parent.height - 10px;
+            viewport-height: list.preferred-height;
+            list := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                for entry[i] in MenuVM.entries: Rectangle {
+                    height: entry.kind == "separator" ? 9px
+                        : (entry.kind == "slider" ? 46px : root.row-h);
+                    border-radius: Theme.radius-control;
+                    background: entry.kind == "item" || entry.kind == "check" || entry.kind == "submenu"
+                        ? (row-ta.has-hover && entry.enabled ? Theme.surface-card-hover
+                           : (root.highlight == i ? Theme.surface-card : transparent))
+                        : transparent;
+
+                    if entry.kind == "separator": VerticalLayout {
+                        alignment: center;
+                        Divider { }
+                    }
+                    if entry.kind == "header": HorizontalLayout {
+                        padding-left: 8px + entry.depth * 12px;
+                        padding-right: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            SectionHeader { label: entry.label; }
+                        }
+                    }
+                    // A value the user drags inside the menu (transparency): label + reading on
+                    // one line, the track below. The menu deliberately stays open while dragging.
+                    if entry.kind == "slider": VerticalLayout {
+                        padding-left: 8px + entry.depth * 12px;
+                        padding-right: 8px;
+                        padding-top: 4px;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            Text {
+                                text: entry.label;
+                                font-size: Theme.size-small;
+                                color: Theme.text-secondary;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                // The slider's own value, not `entry.value`: the menu is not
+                                // rebuilt while dragging, so the entry would show a stale reading.
+                                text: round(slider.value) + "%";
+                                font-size: Theme.size-small;
+                                color: Theme.text-primary;
+                            }
+                        }
+                        slider := OaSlider {
+                            value: entry.value;
+                            minimum: 0;
+                            maximum: 100;
+                            step: 1;
+                            enabled: entry.enabled;
+                            changed(v) => { MenuVM.slider-changed(entry.id, round(v)); }
+                        }
+                    }
+                    if entry.kind != "separator" && entry.kind != "header" && entry.kind != "slider": HorizontalLayout {
+                        padding-left: 8px + entry.depth * 12px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            // Check column keeps labels aligned whether or not an entry is checkable.
+                            Rectangle {
+                                width: 14px;
+                                height: 14px;
+                                if entry.kind == "check" && entry.checked: Icon { name: "check"; color: Theme.accent; size: 14px; }
+                            }
+                        }
+                        Text {
+                            text: entry.label;
+                            font-size: Theme.size-body;
+                            color: entry.enabled ? Theme.text-primary : Theme.text-muted;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        if entry.shortcut != "": Text {
+                            text: entry.shortcut;
+                            font-size: Theme.size-small;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                        if entry.kind == "submenu": VerticalLayout {
+                            alignment: center;
+                            Icon { name: "chevron-right"; color: Theme.text-secondary; size: 14px; }
+                        }
+                    }
+                    row-ta := TouchArea {
+                        // A slider row owns its own dragging; a row-wide touch area would eat it.
+                        enabled: entry.enabled && entry.kind != "separator" && entry.kind != "header"
+                            && entry.kind != "slider";
+                        mouse-cursor: pointer;
+                        clicked => { root.activate(i); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Keyboard: ↑/↓ move the highlight over selectable entries, Enter activates, Esc closes.
+    property <int> highlight: -1;
+    changed open-flag => { root.highlight = -1; if (MenuVM.open) { keys.focus(); } }
+    property <bool> open-flag: MenuVM.open;
+
+    function selectable(i: int) -> bool {
+        return MenuVM.entries[i].enabled
+            && MenuVM.entries[i].kind != "separator"
+            && MenuVM.entries[i].kind != "header"
+            && MenuVM.entries[i].kind != "slider";
+    }
+    function step(delta: int) {
+        root.highlight = mod(root.highlight + delta + MenuVM.entries.length, MenuVM.entries.length);
+    }
+    // Slint has no loops in functions: step up to four times to skip separators / headers /
+    // disabled entries (menus never have longer runs of non-selectable rows).
+    function move(delta: int) {
+        root.step(delta);
+        if (!root.selectable(root.highlight)) { root.step(delta); }
+        if (!root.selectable(root.highlight)) { root.step(delta); }
+        if (!root.selectable(root.highlight)) { root.step(delta); }
+    }
+    function activate(i: int) {
+        if (!root.selectable(i)) { return; }
+        if (MenuVM.entries[i].kind != "submenu") { MenuVM.open = false; }
+        MenuVM.activated(MenuVM.entries[i].id);
+    }
+
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { MenuVM.open = false; MenuVM.closed(); return accept; }
+            if (e.text == Key.DownArrow) { root.move(1); return accept; }
+            if (e.text == Key.UpArrow) { root.move(-1); return accept; }
+            if (e.text == Key.Return && root.highlight >= 0) { root.activate(root.highlight); return accept; }
+            return reject;
+        }
+    }
+}

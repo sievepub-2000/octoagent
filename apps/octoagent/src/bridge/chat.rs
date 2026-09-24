@@ -1,0 +1,379 @@
+//! Conversation bridge (§6.6): keeps one panel's `ChatVM.items` model in sync with bus events.
+//!
+//! The model is append-mostly; rows are addressed by id (user/agent/step/approval/plan/system).
+//! Agent text streams into the current agent bubble; a tool step closes the bubble so later text
+//! starts a new bubble below the step card, matching the order in which things happened.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use oa_core::bus::{Event, StepStatus};
+use oa_core::{StepId, TaskId};
+use oa_ui::i18n::Translator;
+use oa_ui::{ChatItem, MdBlock};
+use slint::{Model, ModelRc, SharedString, VecModel};
+
+/// Markdown → blocks function (provided by `oa_ui::markdown`).
+pub type MdFn = fn(&str) -> Vec<MdBlock>;
+
+struct Streaming {
+    task: TaskId,
+    item: String,
+    markdown: String,
+    dirty: bool,
+}
+
+/// One panel's conversation list.
+pub struct ChatModel {
+    items: Rc<VecModel<ChatItem>>,
+    rows: HashMap<String, usize>,
+    streaming: Option<Streaming>,
+    bubble_seq: u32,
+    md: MdFn,
+    model_name: String,
+}
+
+fn strings(v: &[String]) -> ModelRc<SharedString> {
+    ModelRc::from(Rc::new(VecModel::from(v.iter().map(SharedString::from).collect::<Vec<_>>())))
+}
+
+fn blocks(v: Vec<MdBlock>) -> ModelRc<MdBlock> {
+    ModelRc::from(Rc::new(VecModel::from(v)))
+}
+
+/// Local wall-clock label "HH:MM".
+fn time_label() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    format!("{:02}:{:02}", now.hour(), now.minute())
+}
+
+/// App tile id for a tool name ("word.write_text" → "word").
+pub fn app_of_tool(tool: &str) -> &'static str {
+    match tool.split('.').next().unwrap_or("") {
+        "word" => "word",
+        "excel" => "excel",
+        "ppt" => "ppt",
+        "pdf" => "pdf",
+        "ocr" => "ocr",
+        "kb" => "kb",
+        _ => "",
+    }
+}
+
+impl ChatModel {
+    pub fn new(md: MdFn) -> ChatModel {
+        ChatModel { items: Rc::new(VecModel::default()), rows: HashMap::new(), streaming: None, bubble_seq: 0, md, model_name: String::new() }
+    }
+
+    /// Model to assign to `ChatVM.items`.
+    pub fn model(&self) -> ModelRc<ChatItem> {
+        ModelRc::from(self.items.clone())
+    }
+
+    /// Model short name shown on agent bubbles.
+    pub fn set_model_name(&mut self, name: &str) {
+        name.clone_into(&mut self.model_name);
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.row_count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn clear(&mut self) {
+        self.items.set_vec(Vec::new());
+        self.rows.clear();
+        self.streaming = None;
+    }
+
+    pub fn item(&self, id: &str) -> Option<ChatItem> {
+        self.rows.get(id).and_then(|&r| self.items.row_data(r))
+    }
+
+    fn push(&mut self, item: ChatItem) {
+        let id = item.id.to_string();
+        self.items.push(item);
+        self.rows.insert(id, self.items.row_count() - 1);
+    }
+
+    fn update(&mut self, id: &str, f: impl FnOnce(&mut ChatItem)) {
+        if let Some(&row) = self.rows.get(id) {
+            if let Some(mut it) = self.items.row_data(row) {
+                f(&mut it);
+                self.items.set_row_data(row, it);
+            }
+        }
+    }
+
+    /// Append the user's message; returns its id.
+    pub fn push_user(&mut self, id: &str, text: &str, attachments: &[String]) {
+        self.close_bubble();
+        self.push(ChatItem {
+            id: id.into(),
+            kind: "user".into(),
+            text: text.into(),
+            attachments: strings(attachments),
+            time: time_label().into(),
+            ..Default::default()
+        });
+    }
+
+    /// Append a system line (errors carry a code and a hint).
+    pub fn push_system(&mut self, text: &str, error_code: &str, hint: &str) {
+        self.close_bubble();
+        self.bubble_seq += 1;
+        self.push(ChatItem {
+            id: format!("sys-{}", self.bubble_seq).into(),
+            kind: "system".into(),
+            text: text.into(),
+            error_code: error_code.into(),
+            error_hint: hint.into(),
+            time: time_label().into(),
+            ..Default::default()
+        });
+    }
+
+    /// Change a step / approval / plan status (e.g. after the user clicks a button).
+    pub fn set_status(&mut self, id: &str, status: &str) {
+        self.update(id, |it| it.status = status.into());
+    }
+
+    /// Finish the streaming bubble (no caret, final render).
+    fn close_bubble(&mut self) {
+        if let Some(s) = self.streaming.take() {
+            let b = (self.md)(&s.markdown);
+            self.update(&s.item, |it| {
+                it.blocks = blocks(b);
+                it.streaming = false;
+            });
+        }
+    }
+
+    /// Re-render the streaming bubble if new text arrived. Call once per frame (≤ 60 Hz) —
+    /// Markdown parsing per delta would be wasteful for fast token streams.
+    pub fn flush(&mut self) {
+        let Some(s) = self.streaming.as_mut() else { return };
+        if !s.dirty {
+            return;
+        }
+        s.dirty = false;
+        let (item, b, text) = (s.item.clone(), (self.md)(&s.markdown), s.markdown.clone());
+        self.update(&item, |it| {
+            it.blocks = blocks(b);
+            it.text = text.into();
+        });
+    }
+
+    fn append_text(&mut self, task: TaskId, delta: &str) {
+        let same = self.streaming.as_ref().is_some_and(|s| s.task == task);
+        if !same {
+            self.close_bubble();
+            self.bubble_seq += 1;
+            let id = format!("agent-{task}-{}", self.bubble_seq);
+            self.push(ChatItem {
+                id: id.clone().into(),
+                kind: "agent".into(),
+                streaming: true,
+                model: self.model_name.clone().into(),
+                time: time_label().into(),
+                ..Default::default()
+            });
+            self.streaming = Some(Streaming { task, item: id, markdown: String::new(), dirty: false });
+        }
+        if let Some(s) = self.streaming.as_mut() {
+            s.markdown.push_str(delta);
+            s.dirty = true;
+        }
+    }
+
+    /// Apply one bus event. Returns true when the list changed in a way that should scroll.
+    pub fn apply(&mut self, ev: &Event, t: &dyn Translator) -> bool {
+        match ev {
+            Event::AssistantDelta { task, text } => {
+                self.append_text(*task, text);
+                true
+            }
+            Event::ToolStarted { step, tool, title, .. } => {
+                self.close_bubble();
+                self.push(ChatItem {
+                    id: step_id(*step).into(),
+                    kind: "step".into(),
+                    title: title.as_str().into(),
+                    app: app_of_tool(tool).into(),
+                    status: "running".into(),
+                    progress: -1.0,
+                    detail: tool.as_str().into(),
+                    time: time_label().into(),
+                    ..Default::default()
+                });
+                true
+            }
+            Event::ToolProgress { step, done, total, note } => {
+                #[allow(clippy::cast_precision_loss)] // progress ratio for display only
+                let p = if *total > 0 { *done as f32 / *total as f32 } else { -1.0 };
+                let typed = i32::try_from(*done).unwrap_or(i32::MAX);
+                let note = note.clone();
+                self.update(&step_id(*step), |it| {
+                    it.progress = p;
+                    it.typed = typed;
+                    if !note.is_empty() {
+                        it.subtitle = note.into();
+                    }
+                });
+                false
+            }
+            Event::StepFinished { step, status, summary, undoable } => {
+                let st = step_status(*status);
+                let (summary, undoable) = (summary.clone(), *undoable);
+                self.update(&step_id(*step), |it| {
+                    it.status = st.into();
+                    it.progress = if st == "done" { 1.0 } else { it.progress };
+                    if !summary.is_empty() {
+                        it.subtitle = summary.into();
+                    }
+                    it.can_undo = undoable && st == "done";
+                });
+                false
+            }
+            Event::ApprovalRequested { request_id, title, detail, risk, .. } => {
+                self.close_bubble();
+                self.push(ChatItem {
+                    id: format!("approval-{request_id}").into(),
+                    kind: "approval".into(),
+                    title: title.as_str().into(),
+                    subtitle: format!("{detail}\n{}", t.trc("risk", risk)).trim().into(),
+                    status: "pending".into(),
+                    time: time_label().into(),
+                    ..Default::default()
+                });
+                true
+            }
+            Event::PlanProposed { task, steps } => {
+                self.close_bubble();
+                self.push(ChatItem {
+                    id: format!("plan-{task}").into(),
+                    kind: "plan".into(),
+                    title: t.tr("Plan").into(),
+                    plan_steps: strings(steps),
+                    status: "proposed".into(),
+                    time: time_label().into(),
+                    ..Default::default()
+                });
+                true
+            }
+            Event::TaskFinished { .. } => {
+                self.close_bubble();
+                false
+            }
+            Event::Notice { text } => {
+                self.push_system(text, "", "");
+                true
+            }
+            Event::Error { error } => {
+                let code = error.code.to_string();
+                let text = localized_or(t.trc("error", &code), &code, &error.message);
+                let hint = localized_or(t.trc("error-hint", &code), &code, "");
+                self.push_system(&text, &code, &hint);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Use the translation when one exists (the translator returns the msgid itself when missing).
+fn localized_or(translated: String, msgid: &str, fallback: &str) -> String {
+    if translated == msgid { fallback.to_owned() } else { translated }
+}
+
+/// Row id of a step card.
+pub fn step_id(step: StepId) -> String {
+    format!("step-{step}")
+}
+
+fn step_status(s: StepStatus) -> &'static str {
+    match s {
+        StepStatus::Running => "running",
+        StepStatus::Paused => "paused",
+        StepStatus::Done => "done",
+        StepStatus::Failed => "failed",
+        StepStatus::Undone => "undone",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Id;
+    impl Translator for Id {
+        fn tr(&self, m: &str) -> String {
+            m.to_owned()
+        }
+        fn trc(&self, _: &str, m: &str) -> String {
+            m.to_owned()
+        }
+        fn trn(&self, s: &str, p: &str, n: u64) -> String {
+            if n == 1 { s.to_owned() } else { p.to_owned() }
+        }
+        fn locale(&self) -> String {
+            "en-US".into()
+        }
+        fn revision(&self) -> u32 {
+            0
+        }
+    }
+
+    fn md(s: &str) -> Vec<MdBlock> {
+        vec![MdBlock { kind: "para".into(), text: s.into(), ..Default::default() }]
+    }
+
+    #[test]
+    fn deltas_stream_into_one_bubble_and_steps_split_bubbles() {
+        let mut c = ChatModel::new(md);
+        let task = TaskId::new();
+        let step = StepId::new();
+        c.push_user("u1", "hi", &[]);
+        c.apply(&Event::AssistantDelta { task, text: "Hel".into() }, &Id);
+        c.apply(&Event::AssistantDelta { task, text: "lo".into() }, &Id);
+        c.flush();
+        assert_eq!(c.len(), 2);
+        let agent = c.items.row_data(1).unwrap();
+        assert_eq!(agent.text, "Hello");
+        assert!(agent.streaming);
+        c.apply(&Event::ToolStarted { task, step, tool: "word.write_text".into(), title: "Write".into() }, &Id);
+        let closed = c.items.row_data(1).unwrap();
+        assert!(!closed.streaming);
+        assert_eq!(closed.blocks.row_count(), 1);
+        c.apply(&Event::ToolProgress { step, done: 5, total: 10, note: String::new() }, &Id);
+        c.apply(&Event::StepFinished { step, status: StepStatus::Done, summary: "ok".into(), undoable: true }, &Id);
+        let s = c.item(&step_id(step)).unwrap();
+        assert_eq!((s.status.as_str(), s.app.as_str(), s.can_undo), ("done", "word", true));
+        assert!((s.progress - 1.0).abs() < f32::EPSILON);
+        c.apply(&Event::AssistantDelta { task, text: "Done.".into() }, &Id);
+        assert_eq!(c.len(), 4, "text after a step opens a new bubble");
+        c.apply(&Event::TaskFinished { task, ok: true }, &Id);
+        assert!(!c.items.row_data(3).unwrap().streaming);
+    }
+
+    #[test]
+    fn approval_plan_error_rows() {
+        let mut c = ChatModel::new(md);
+        let task = TaskId::new();
+        c.apply(&Event::ApprovalRequested { request_id: 7, task, title: "Save".into(), detail: "overwrite a.docx".into(), risk: "save_file".into() }, &Id);
+        c.apply(&Event::PlanProposed { task, steps: vec!["a".into(), "b".into()] }, &Id);
+        let err = oa_core::OaError { code: oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::Office, 12), message: "busy".into() };
+        c.apply(&Event::Error { error: err }, &Id);
+        assert_eq!(c.item("approval-7").unwrap().status, "pending");
+        assert_eq!(c.item(&format!("plan-{task}")).unwrap().plan_steps.row_count(), 2);
+        let sys = c.items.row_data(2).unwrap();
+        assert_eq!(sys.kind, "system");
+        assert_eq!(sys.text, "busy", "untranslated error falls back to the message");
+        assert!(sys.error_code.starts_with("OA-"));
+        c.set_status("approval-7", "denied");
+        assert_eq!(c.item("approval-7").unwrap().status, "denied");
+    }
+}

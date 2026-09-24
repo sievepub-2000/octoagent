@@ -1,0 +1,42 @@
+// A2 · collapse rail (§6.3): the slim grip on the edge that faces the docked document window.
+//
+// Clicking it folds the panel away so only this strip stays beside the document, and clicking it
+// again brings the panel back. It sits on whichever edge faces the target, so a panel docked on the
+// document's left and one docked on its right are mirror images of each other — left-handed and
+// right-handed users get the same behaviour (§6.3, requirement F3).
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ShellVM } from "../vm.slint";
+import { Icons } from "../icons.slint";
+
+export component CollapseRail inherits Rectangle {
+    // Which side of the *panel* this rail is on: "left" when the document is to our left.
+    in property <string> edge: "left";
+    width: 14px;
+    background: ta.has-hover ? Theme.surface-card-hover : Theme.surface-card;
+    accessible-role: button;
+    accessible-label: ShellVM.collapsed ? I18n.tr("Expand the panel", I18n.rev) : I18n.tr("Collapse the panel", I18n.rev);
+    accessible-action-default => { ShellVM.toggle-collapse(); }
+
+    // A chevron pointing the way the panel will move: towards the document when expanded,
+    // away from it when collapsed.
+    Path {
+        width: 10px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Icons.path(
+            (root.edge == "left") == !ShellVM.collapsed ? "chevron-left" : "chevron-right");
+        stroke: ta.has-hover ? Theme.accent : Theme.text-muted;
+        stroke-width: 2px;
+        fill: transparent;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { ShellVM.toggle-collapse(); }
+    }
+}

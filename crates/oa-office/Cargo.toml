@@ -1,0 +1,19 @@
+[package]
+name = "oa-office"
+description = "OctoAgent Office driver contract: sessions, read queries, edit operations, undo, typed writing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,120 @@
+// Renders the Markdown blocks Rust produced (ADR-0002 §4): `StyledText` covers paragraphs,
+// lists and quotes; headings, code blocks, tables and rules are drawn here.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { MdBlock } from "../types.slint";
+import { Divider, IconButton } from "basics.slint";
+
+export component MdView inherits VerticalLayout {
+    in property <[MdBlock]> blocks;
+    in property <bool> streaming;
+    in property <color> text-color: Theme.text-primary;
+    // "copy:<code>" for the copy button of a code block, otherwise the clicked link target.
+    callback link-clicked(string);
+
+    spacing: Theme.space-s;
+
+    for b in root.blocks: VerticalLayout {
+        if b.kind == "para": StyledText {
+            text: b.styled;
+            default-color: root.text-color;
+            default-font-size: Theme.size-body;
+            link-color: Theme.accent;
+            link-clicked(l) => { root.link-clicked(l); }
+        }
+        if b.kind == "quote": HorizontalLayout {
+            spacing: Theme.space-s;
+            Rectangle { width: 3px; background: Theme.accent; }
+            StyledText {
+                text: b.styled;
+                default-color: Theme.text-secondary;
+                default-font-size: Theme.size-body;
+                link-color: Theme.accent;
+                link-clicked(l) => { root.link-clicked(l); }
+            }
+        }
+        if b.kind == "h1" || b.kind == "h2" || b.kind == "h3": Text {
+            text: b.text;
+            font-size: b.kind == "h1" ? Theme.size-heading : b.kind == "h2" ? Theme.size-title : Theme.size-body;
+            font-weight: 700;
+            color: root.text-color;
+            wrap: word-wrap;
+        }
+        if b.kind == "hr": Divider { }
+        if b.kind == "code": Rectangle {
+            background: Theme.input-bg;
+            border-radius: Theme.radius-control;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            height: code-body.preferred-height + 2 * Theme.space-s;
+            code-body := VerticalLayout {
+                padding: Theme.space-s;
+                spacing: 2px;
+                HorizontalLayout {
+                    height: b.lang == "" ? 0px : 16px;
+                    spacing: Theme.space-s;
+                    if b.lang != "": Text {
+                        text: b.lang;
+                        font-size: Theme.size-caption;
+                        color: Theme.text-muted;
+                        horizontal-stretch: 1;
+                    }
+                    if b.lang != "": IconButton {
+                        icon: "copy";
+                        size: 18px;
+                        icon-size: 12px;
+                        tooltip: I18n.tr("Copy", I18n.rev);
+                        clicked => { root.link-clicked("copy:" + b.text); }
+                    }
+                }
+                Flickable {
+                    height: code-text.preferred-height;
+                    viewport-width: max(self.width, code-text.preferred-width);
+                    code-text := Text {
+                        text: b.text;
+                        font-family: Theme.font-family-mono;
+                        font-size: Theme.size-small;
+                        color: root.text-color;
+                        wrap: no-wrap;
+                    }
+                }
+            }
+        }
+        if b.kind == "table": Rectangle {
+            border-radius: Theme.radius-control;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            height: table-body.preferred-height;
+            clip: true;
+            table-body := VerticalLayout {
+                for r in b.cols > 0 ? floor(b.cells.length / b.cols) : 0: VerticalLayout {
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 8px;
+                        for c in b.cols: Text {
+                            text: b.cells[r * b.cols + c];
+                            font-size: Theme.size-small;
+                            font-weight: r == 0 ? 700 : 400;
+                            color: r == 0 ? Theme.text-primary : Theme.text-secondary;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if r == 0: Divider { }
+                }
+            }
+        }
+    }
+
+    // Caret while the answer is still streaming.
+    if root.streaming: Rectangle {
+        width: 2px;
+        height: Theme.size-body;
+        background: Theme.accent;
+        opacity: mod(animation-tick() / 1000ms, 1.0) < 0.5 ? 1.0 : 0.0;
+    }
+}

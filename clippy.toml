@@ -1,0 +1,5 @@
+# unwrap/expect/panic are idiomatic in tests; production code keeps the workspace deny (§1.5.4).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true

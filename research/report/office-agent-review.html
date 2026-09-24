@@ -1,0 +1,539 @@
+<title>Office AI Agent 横评</title>
+<meta name="description" content="GenOffice（opengenoffice）与 OfficeCLI、AionUi、Presenton 的 Windows 实测与源码评估">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&display=swap">
+<style>
+:root{
+  --ground:#FAFAF7; --surface:#FFFFFF; --ink:#1C2230; --ink-2:#4A5163; --muted:#737A8A;
+  --rule:#E4E3DD; --rule-strong:#CFCEC6; --accent:#A3336B; --accent-soft:#F7E8EF; --accent-ink:#8A2A5A;
+  --bar-context:#C5C8D1; --good:#2E7D4F; --good-soft:#E6F2EA; --warn:#9A6414; --warn-soft:#FBF0DC;
+  --crit:#B3261E; --crit-soft:#FBE7E5; --code-bg:#F1F0EA;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;
+  --sans:"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --ground:#12151C; --surface:#171B24; --ink:#E7E8EC; --ink-2:#B7BBC6; --muted:#8C92A2;
+    --rule:#262B37; --rule-strong:#343A48; --accent:#CC6A9C; --accent-soft:#2A1B24; --accent-ink:#E08DB6;
+    --bar-context:#3B4252; --good:#62BC8A; --good-soft:#15291E; --warn:#D9A441; --warn-soft:#2B2214;
+    --crit:#E36B62; --crit-soft:#2E1716; --code-bg:#1E2330;
+  }
+}
+:root[data-theme="dark"]{
+  --ground:#12151C; --surface:#171B24; --ink:#E7E8EC; --ink-2:#B7BBC6; --muted:#8C92A2;
+  --rule:#262B37; --rule-strong:#343A48; --accent:#CC6A9C; --accent-soft:#2A1B24; --accent-ink:#E08DB6;
+  --bar-context:#3B4252; --good:#62BC8A; --good-soft:#15291E; --warn:#D9A441; --warn-soft:#2B2214;
+  --crit:#E36B62; --crit-soft:#2E1716; --code-bg:#1E2330;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{background:var(--ground);color:var(--ink);font:15px/1.75 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--accent-ink);text-underline-offset:3px}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+code{font:0.86em/1.4 var(--mono);background:var(--code-bg);padding:1px 5px;border-radius:3px;word-break:break-word}
+.num,td.n{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+.shell{display:grid;grid-template-columns:1fr;max-width:1180px;margin:0 auto;padding:0 24px}
+@media (min-width:1080px){.shell{grid-template-columns:200px minmax(0,1fr);gap:56px}}
+nav.toc{display:none}
+@media (min-width:1080px){
+  nav.toc{display:block;position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:48px 0 32px}
+}
+nav.toc p{font:500 11px/1 var(--sans);letter-spacing:.14em;color:var(--muted);margin:0 0 14px}
+nav.toc ol{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+nav.toc a{display:block;padding:5px 10px;border-left:2px solid var(--rule);color:var(--ink-2);text-decoration:none;font-size:13.5px;line-height:1.45}
+nav.toc a:hover{border-left-color:var(--accent);color:var(--ink)}
+
+main{min-width:0;padding:48px 0 96px}
+header.masthead{padding-bottom:28px;border-bottom:1px solid var(--rule-strong);margin-bottom:8px}
+.eyebrow{font:500 12px/1 var(--mono);letter-spacing:.08em;color:var(--muted);margin:0 0 18px;text-transform:uppercase}
+h1{font:700 clamp(30px,4.2vw,44px)/1.2 var(--serif);margin:0 0 14px;text-wrap:balance;letter-spacing:.01em}
+h1 ins{text-decoration:none;color:var(--accent);border-bottom:3px solid var(--accent)}
+.deck{font-size:17px;color:var(--ink-2);max-width:62ch;margin:0 0 22px}
+.meta{display:flex;flex-wrap:wrap;gap:8px 22px;font:13px/1.5 var(--mono);color:var(--muted)}
+.meta b{color:var(--ink-2);font-weight:500}
+
+section{padding-top:44px}
+h2{font:700 25px/1.3 var(--serif);margin:0 0 6px;text-wrap:balance;scroll-margin-top:24px}
+h2 .sec{font:500 13px/1 var(--mono);color:var(--accent);margin-right:10px;vertical-align:3px}
+h3{font:700 18px/1.4 var(--sans);margin:30px 0 8px;scroll-margin-top:24px}
+.lede{color:var(--ink-2);max-width:68ch;margin:0 0 18px}
+p{max-width:68ch;margin:0 0 12px}
+
+/* verdict strip: four projects as one composed object */
+.verdicts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));border:1px solid var(--rule-strong);border-radius:6px;background:var(--surface);margin-top:18px}
+.verdict{padding:18px 18px 16px;border-right:1px solid var(--rule);display:grid;grid-template-rows:auto auto 1fr auto;gap:6px}
+.verdict:last-child{border-right:0}
+@media (max-width:959px){.verdict{border-right:0;border-bottom:1px solid var(--rule)}.verdict:last-child{border-bottom:0}}
+.verdict .role{font:500 11.5px/1.3 var(--sans);letter-spacing:.1em;color:var(--muted)}
+.verdict .name{font:700 20px/1.25 var(--serif)}
+.verdict .why{font-size:13.5px;color:var(--ink-2);line-height:1.65}
+.verdict .score{display:flex;align-items:baseline;gap:8px;border-top:1px dashed var(--rule);padding-top:10px;margin-top:4px}
+.verdict .score b{font:500 26px/1 var(--mono);font-variant-numeric:tabular-nums}
+.verdict .score span{font-size:12px;color:var(--muted)}
+.verdict.lead .score b{color:var(--accent)}
+
+/* key findings as tracked-change insertions */
+.findings{list-style:none;margin:22px 0 0;padding:0;display:grid;gap:10px}
+.findings li{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:start;max-width:78ch}
+.findings li p{margin:0}
+
+.pill{display:inline-flex;align-items:center;gap:4px;font:500 11.5px/1 var(--sans);padding:4px 8px;border-radius:999px;white-space:nowrap;letter-spacing:.02em}
+.pill.good{color:var(--good);background:var(--good-soft)}
+.pill.warn{color:var(--warn);background:var(--warn-soft)}
+.pill.crit{color:var(--crit);background:var(--crit-soft)}
+.pill.info{color:var(--accent-ink);background:var(--accent-soft)}
+
+.table-wrap{overflow-x:auto;margin:14px 0 8px;border:1px solid var(--rule);border-radius:6px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;line-height:1.55}
+th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--rule)}
+tr:last-child td{border-bottom:0}
+thead th{font:500 12px/1.4 var(--sans);letter-spacing:.06em;color:var(--muted);background:var(--ground);white-space:nowrap;position:sticky;top:0}
+td.n,th.n{text-align:right;white-space:nowrap}
+tr.total td{font-weight:700;background:var(--ground)}
+td .sub{display:block;font-size:12px;color:var(--muted)}
+.hl{color:var(--accent-ink);font-weight:700}
+
+/* finding lists inside project sections */
+.facts{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px}
+.facts li{display:grid;grid-template-columns:66px 1fr;gap:12px;align-items:baseline;max-width:82ch}
+.facts li > .pill{justify-self:start}
+.project{border-top:1px solid var(--rule);margin-top:28px;padding-top:6px}
+.project h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.project h3 small{font:400 13px/1.4 var(--mono);color:var(--muted)}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px;font-size:13.5px;margin:6px 0 10px;max-width:82ch}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0}
+
+/* charts */
+figure.chart{margin:18px 0 10px;padding:18px 18px 14px;border:1px solid var(--rule);border-radius:6px;background:var(--surface);max-width:820px}
+figure.chart figcaption{font:700 14px/1.4 var(--sans);margin-bottom:4px}
+figure.chart .cap-sub{font:400 12.5px/1.5 var(--sans);color:var(--muted);margin-bottom:14px}
+.bars{display:grid;grid-template-columns:minmax(120px,190px) 1fr;column-gap:14px;row-gap:10px;align-items:center}
+.bars .lab{font-size:13px;color:var(--ink-2);text-align:right;line-height:1.35}
+.track{position:relative;height:18px}
+.grid-lines{position:absolute;inset:0;pointer-events:none}
+.grid-lines i{position:absolute;top:-4px;bottom:-4px;width:1px;background:var(--rule)}
+.bar{position:absolute;left:0;top:2px;height:14px;background:var(--bar-context);border-radius:0 4px 4px 0;min-width:2px}
+.bar.accent{background:var(--accent)}
+.bar-val{position:absolute;top:0;font:500 12px/18px var(--mono);font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap;padding-left:8px}
+.axis{grid-column:2;position:relative;height:18px;font:11px/18px var(--mono);color:var(--muted)}
+.axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.axis span:first-child{transform:none}
+.axis span:last-child{transform:translateX(-100%)}
+.hit{position:absolute;inset:-4px 0;cursor:default}
+.tip{position:fixed;z-index:5;pointer-events:none;background:var(--ink);color:var(--ground);font:12.5px/1.5 var(--sans);padding:6px 9px;border-radius:4px;max-width:280px;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+
+.callout{border-left:3px solid var(--accent);background:var(--accent-soft);padding:12px 16px;border-radius:0 6px 6px 0;margin:16px 0;max-width:78ch;font-size:14px}
+.callout p{margin:0}
+ol.todo{margin:10px 0 0;padding-left:22px;max-width:78ch;display:grid;gap:8px}
+footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--rule-strong);font-size:12.5px;color:var(--muted)}
+footer code{font-size:.92em}
+</style>
+
+<div class="shell">
+<nav class="toc" aria-label="目录">
+  <p>目录</p>
+  <ol>
+    <li><a href="#verdict">结论</a></li>
+    <li><a href="#selection">选型过程</a></li>
+    <li><a href="#overview">总览对比</a></li>
+    <li><a href="#projects">逐项详评</a></li>
+    <li><a href="#engines">Office 引擎与版本</a></li>
+    <li><a href="#features">功能数量</a></li>
+    <li><a href="#tests">Windows 实测</a></li>
+    <li><a href="#security">安全与隐私</a></li>
+    <li><a href="#scores">综合评分</a></li>
+    <li><a href="#advice">选型建议</a></li>
+    <li><a href="#method">方法与复现</a></li>
+  </ol>
+</nav>
+
+<main>
+<header class="masthead">
+  <p class="eyebrow">octoagent · 评估报告 · 2026-09-11</p>
+  <h1>GenOffice 与三款同类 Office Agent 的 <ins>Windows</ins> 横评</h1>
+  <p class="deck">"opengenoffice" 指的是 Genspark 开源的 GenOffice。本报告在一台真实的 Windows 机器上拉取、构建并实测了它和 GitHub 上排名靠前的三个 Office AI Agent 项目，逐条核对源码、测试和 Office 兼容性。</p>
+  <div class="meta">
+    <span><b>系统</b> Windows 10 LTSC 2021 · 19044</span>
+    <span><b>CPU</b> i5-3210M · 4 线程 · 16 GB</span>
+    <span><b>Office</b> Professional 2021 · 16.0.20326</span>
+    <span><b>目录</b> D:\cc-workspace\octoagent</span>
+  </div>
+</header>
+
+<section id="verdict">
+  <h2><span class="sec">§0</span>结论</h2>
+  <p class="lede">四个项目不是同一类东西：GenOffice 是给<b>人</b>用的 AI 办公套件，OfficeCLI 是给 <b>Agent</b> 用的 Office 引擎，AionUi 是多 Agent 协作台，Presenton 专门生成 PPT。按场景选，而不是只看总分。</p>
+  <div class="verdicts">
+    <div class="verdict lead">
+      <span class="role">主评估对象 · AI 办公套件</span>
+      <span class="name">GenOffice</span>
+      <span class="why">六个编辑器 + 统一 AI 面板，原生 OOXML、字节级保真。Windows 上 10,094 个用例通过 99.65%。</span>
+      <span class="score"><b>7.85</b><span>/ 10 · 6.5k★</span></span>
+    </div>
+    <div class="verdict">
+      <span class="role">Windows 性能最佳 · Agent 引擎</span>
+      <span class="name">OfficeCLI</span>
+      <span class="why">.NET 10 单文件、常驻命名管道进程；batch 每项约 3 ms，产物全部通过 Office 2021 校验。</span>
+      <span class="score"><b>7.80</b><span>/ 10 · 30.4k★</span></span>
+    </div>
+    <div class="verdict">
+      <span class="role">综合排名 #2 · 多 Agent 协作台</span>
+      <span class="name">AionUi</span>
+      <span class="why">20+ 个 CLI Agent、Team 模式、IM 远程控制；Office 能力完全调用 OfficeCLI。</span>
+      <span class="score"><b>7.65</b><span>/ 10 · 32.8k★</span></span>
+    </div>
+    <div class="verdict">
+      <span class="role">综合排名 #3 · AI 生成 PPT</span>
+      <span class="name">Presenton</span>
+      <span class="why">16 个模型 Provider、REST + MCP、可自托管；只能做 PPT，隐私默认设置激进。</span>
+      <span class="score"><b>6.00</b><span>/ 10 · 10.2k★</span></span>
+    </div>
+  </div>
+
+  <ul class="findings">
+    <li><span class="pill info">定义</span><p>GitHub 上有一个同名 fork <b>OpenGenOffice</b>（<code>sergedoub/open-genoffice</code>，12★）：一个人维护、基于上游 v0.4 的快照，8 月 8 日后停更。上游已经到 v0.9.431，<b>建议以上游为准</b>；只有它用 <code>safeStorage</code> 加密密钥这一点值得借鉴。</p></li>
+    <li><span class="pill good">实测</span><p>GenOffice 的 35 个 Windows 失败逐条归因后，只有 <b>1 个是真实的 Windows 缺陷</b>：PDF 生成文件名时 <code>basename()</code> 会把 <code>a:</code> 当成盘符截掉。</p></li>
+    <li><span class="pill warn">代理</span><p>在 Clash 的 fake-ip 模式下，域名会被解析到 198.18.x.x，GenOffice 的 SSRF 防护会把远程图片（包括 AI 生成的图片）当成内网地址拦截掉，国内 Windows 用户很可能遇到。</p></li>
+    <li><span class="pill crit">风险</span><p>AionUi 检测不到 OfficeCLI 时，会用 <code>irm … | iex</code> 安装<b>未锁定版本</b>的 latest；Presenton 默认开启 Mixpanel，而且是 <b>100% 会话录屏、文本不打码</b>。</p></li>
+  </ul>
+</section>
+
+<section id="selection">
+  <h2><span class="sec">§1</span>选型过程</h2>
+  <p class="lede">用 GitHub API 按 18 组关键词实时检索（<code>topic:ai-office</code>、office agent、office mcp、cowork desktop agent 等），只保留"Office 文档 + AI Agent"直接相关的项目。第一步挑"支持 Windows 且性能最好"的一个，第二步在其余候选里按综合能力和排名再挑两个。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>项目</th><th class="n">★</th><th>形态</th><th>Windows</th><th>结论</th></tr></thead>
+    <tbody>
+      <tr><td>iOfficeAI/AionUi</td><td class="n">32,750</td><td>桌面 Cowork 应用（多 Agent + Office 助手）</td><td>安装包 x64 / arm64</td><td><span class="pill good">入选 · 综合 #2</span></td></tr>
+      <tr><td>iOfficeAI/OfficeCLI</td><td class="n">30,434</td><td>面向 Agent 的 Office CLI + MCP</td><td>原生 exe · Windows CI</td><td><span class="pill good">入选 · 性能最佳</span></td></tr>
+      <tr><td>presenton/presenton</td><td class="n">10,167</td><td>AI 生成 PPT + API</td><td>桌面 exe</td><td><span class="pill good">入选 · 综合 #3</span></td></tr>
+      <tr><td>genspark-ai/genoffice</td><td class="n">6,476</td><td>全功能 AI 办公套件</td><td>安装包 x64 / arm64</td><td><span class="pill info">主评估对象</span></td></tr>
+      <tr><td>dtyq/magic</td><td class="n">5,026</td><td>服务端 AI 生产力平台</td><td>只能服务端部署</td><td>不是桌面 Office Agent</td></tr>
+      <tr><td>icip-cas/PPTAgent</td><td class="n">5,017</td><td>学术 PPT 生成框架</td><td>只是库</td><td>只做 PPT，研究原型</td></tr>
+      <tr><td>GongRzhe/Office-Word-MCP-Server</td><td class="n">2,105</td><td>Word MCP（python-docx）</td><td>支持</td><td>单一格式，2025-12 后停更</td></tr>
+      <tr><td>ranuts/document</td><td class="n">1,932</td><td>OnlyOffice WASM 编辑器</td><td>浏览器</td><td>没有 Agent</td></tr>
+      <tr><td>criptogus/HermesOffice</td><td class="n">559</td><td>AI 办公套件（GenOffice 的同类）</td><td>没有发行版</td><td>星数少，没有 Release</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="overview">
+  <h2><span class="sec">§2</span>总览对比</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>维度</th><th>GenOffice</th><th>OfficeCLI</th><th>AionUi + AionCore</th><th>Presenton</th></tr></thead>
+    <tbody>
+      <tr><td>形态</td><td>Electron 套件（6 个编辑器 + 外壳）</td><td>单文件 CLI + 内置 MCP</td><td>Electron 应用 + Rust 后端</td><td>FastAPI + Next.js，Docker 或 Electron</td></tr>
+      <tr><td>★ / Fork</td><td class="num">6,477 / 865</td><td class="num">30,435 / 2,077</td><td class="num">32,750 / 3,372</td><td class="num">10,167 / 1,569</td></tr>
+      <tr><td>首次提交</td><td class="num">2026-08-02</td><td class="num">2026-03-15</td><td class="num">2025-08-07</td><td class="num">2025-05-10</td></tr>
+      <tr><td>近 30 / 90 天提交</td><td class="num">90 / 129</td><td class="num">58 / 1,801</td><td class="num">75 / 424</td><td class="num">257 / 1,124</td></tr>
+      <tr><td>作者</td><td class="num">18</td><td class="num">19</td><td class="num">138</td><td class="num">28</td></tr>
+      <tr><td>最新版本</td><td class="num">v0.9.431</td><td class="num">v1.0.149</td><td class="num">v2.2.2 / core v0.2.2</td><td class="num">v0.9.10-beta</td></tr>
+      <tr><td>累计下载（Windows）</td><td class="num">6.9 万（4.4 万）</td><td class="num">45.3 万（15.3 万）</td><td class="num">73.7 万（14.6 万）</td><td class="num">0.4 万（0.24 万）<span class="sub">主要从官网分发</span></td></tr>
+      <tr><td>有效代码行</td><td class="num">≈ 70.4 万</td><td class="num">≈ 31 万</td><td class="num">≈ 26.9 万 + Rust</td><td class="num">≈ 19.5 万</td></tr>
+      <tr><td>测试文件</td><td class="num">926</td><td class="num"><span class="hl">0</span><span class="sub">测试工程未公开</span></td><td class="num">671</td><td class="num">111</td></tr>
+      <tr><td>CI（含 Windows）</td><td class="num">1（<span class="hl">0</span>）</td><td class="num">6（2）</td><td class="num">14（5）</td><td class="num">5（<span class="hl">0</span>）</td></tr>
+      <tr><td>darwin : win32 分支</td><td class="num">53 : 29</td><td class="num">50 处 Windows 分支</td><td class="num">49 : 59</td><td class="num">1 : 0</td></tr>
+      <tr><td>许可</td><td>Apache-2.0（<code>ee/</code> 除外）</td><td>Apache-2.0</td><td>Apache-2.0</td><td>Apache-2.0（导出核心单独分发）</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="projects">
+  <h2><span class="sec">§3</span>逐项详评</h2>
+
+  <div class="project">
+    <h3>GenOffice <small>genspark-ai/genoffice · d2b898f</small></h3>
+    <dl class="kv">
+      <dt>架构</dt><dd>7 个 Electron 应用共用 14 个 TS 引擎包，另有一个 Rust 写的 <code>.xlsx</code> 旁路进程；渲染进程全部开启 <code>sandbox + contextIsolation</code></dd>
+      <dt>文档引擎</dt><dd>自研 <code>docx-engine</code>：块树锚定原始 XML，只把改动过的块拼回 <code>word/document.xml</code>，其余 zip 条目按字节原样复制</dd>
+      <dt>Agent</dt><dd>自研 ReAct 循环：最多 100 轮，相同回合连续 3 次、全错回合连续 8 次都会中止；超过 256 KB 用 LLM 压缩上下文；第一次改动前拍快照，可一键回滚</dd>
+      <dt>工具</dt><dd>Docs 33 · Sheets 18 · Slides 18 · PDF 45 · Markdown 8 · HTML 8 = 130（去重 99）；<b>不支持 MCP</b></dd>
+    </dl>
+    <ul class="facts">
+      <li><span class="pill good">亮点</span><span>Slides 的排版脚本用 Acorn 解析，再由受限 AST 解释器执行（不经过 eval/VM），有语句数、调用深度和正则步数上限；保存流程专门处理了 Windows 杀软锁文件（重试 → 原地复制 → 可本地化报错）。</span></li>
+      <li><span class="pill crit">缺陷</span><span><code>apps/pdf/src/main/generated-output.ts:13</code> 先 <code>basename()</code> 再清洗，Windows 上"Q3: Summary"这种文件名会被截断成"Summary"。</span></li>
+      <li><span class="pill warn">Windows</span><span>CI 只有 Ubuntu；根目录 <code>dev</code> 脚本用 POSIX 写法设置环境变量，cmd 下起不来；<code>install-electron</code> 不走系统代理，<code>npm ci</code> 在代理环境里失败（本次复现）。</span></li>
+      <li><span class="pill warn">安全</span><span>BYOK 密钥明文存在 <code>userData/ai-settings.json</code>，还会通过 IPC 下发到渲染进程；官方构建默认开启使用统计（按文档不含文档内容）。</span></li>
+      <li><span class="pill info">治理</span><span>129 次提交里有 26 次"Sync snapshot"，核心开发在私有仓库；最近合入的社区 PR（#275 的 CSV 测试、#249 的拼写检查）带进了与平台无关的失败。</span></li>
+    </ul>
+  </div>
+
+  <div class="project">
+    <h3>OpenGenOffice <small>sergedoub/open-genoffice · 7 次提交</small></h3>
+    <ul class="facts">
+      <li><span class="pill info">改动</span><span>在上游 2026-08-03 的快照上，加了 OpenRouter / Anthropic / OpenAI 的 BYOK，<b>用 <code>safeStorage</code> 加密密钥</b>，按文档记住模型路由，并加了 Windows 签名发布流程。</span></li>
+      <li><span class="pill warn">状态</span><span>8 月 8 日后停更，v0.4.0 安装包只下载了 69 次；上游此后已经自带 17 个模型槽位，这个 fork 不建议使用。</span></li>
+    </ul>
+  </div>
+
+  <div class="project">
+    <h3>OfficeCLI <small>iOfficeAI/OfficeCLI · 1f0fd193</small></h3>
+    <dl class="kv">
+      <dt>架构</dt><dd>.NET 10，<code>PublishSingleFile + SelfContained + Trimmed</code>（剪裁后仍是 JIT）；依赖只有 DocumentFormat.OpenXml 3.4.1 和 System.CommandLine</dd>
+      <dt>常驻模式</dt><dd>每个文档一个后台进程，DOM 常驻内存，命令经命名管道转发；自适应自动保存（2–10 s），空闲 12 分钟释放文件</dd>
+      <dt>面向 Agent</dt><dd>28 个命令、内置 MCP Server、11 个 skill、batch 原子执行（失败整批回滚）、HTML 渲染闭环</dd>
+    </dl>
+    <ul class="facts">
+      <li><span class="pill good">实测</span><span>从源码构建出 31.9 MB 的 exe，和官方一致；产物全部通过 OpenXML 校验，Office 2021 打开后逐项一致；设置 <code>OFFICECLI_SKIP_UPDATE=1</code> 后没有往用户目录写任何文件。</span></li>
+      <li><span class="pill crit">测试</span><span>公开仓库<b>没有单元测试</b>：<code>officecli.slnx</code> 引用了 <code>tests/OfficeCli.Tests</code>，但它被刻意移出了版本控制（<code>d8e76309</code>）。</span></li>
+      <li><span class="pill warn">更新</span><span>默认静默自动更新，从 <code>d.officecli.ai</code> 下载，只校验同源的 SHA256SUMS，没有签名；企业环境建议关闭并锁定版本。</span></li>
+      <li><span class="pill warn">保真</span><span>空白 docx 里没有 Heading1 样式定义，<code>style=Heading1</code> 就成了悬空引用，Word 显示为"正文"，而且没有告警。</span></li>
+    </ul>
+  </div>
+
+  <div class="project">
+    <h3>AionUi + AionCore <small>iOfficeAI/AionUi · 6744099b ｜ AionCore · f11be91</small></h3>
+    <dl class="kv">
+      <dt>架构</dt><dd>AionUi 仓库是 Electron 37.10.3 的前端；Agent 引擎、助手、技能、Office 服务都在 <b>AionCore</b>（Rust，27 个 crate），构建时下载预编译的 <code>aioncore.exe</code></dd>
+      <dt>Office</dt><dd><code>aionui-office</code> 调用 OfficeCLI 做 watch 预览和 PPT→JSON；Word→Markdown 调用外部 pandoc；Excel→JSON 用 calamine</dd>
+      <dt>Agent</dt><dd>内置 aionrs + 23 个外部 CLI Agent（ACP 协议），Team 模式、Cron、WebUI 和 5 个 IM 远程通道</dd>
+    </dl>
+    <ul class="facts">
+      <li><span class="pill good">Windows</span><span>四个项目里 Windows 工程化最好：5 个 CI 工作流带 Windows，还有专门的安装器冒烟测试（重启管理器、自锁、失败弹窗）。</span></li>
+      <li><span class="pill crit">供应链</span><span>检测不到 officecli 时执行 <code>powershell -ExecutionPolicy Bypass -Command "irm https://d.officecli.ai/install.ps1 | iex"</code>，失败后回退到 GitHub main 分支，<b>不锁版本</b>。</span></li>
+      <li><span class="pill warn">治理</span><span>核心仓库 AionCore 只有 102★，issue 和 PR 却有 92 个；AionUi 积压了 888 个；本次按你的选择只做了静态分析。</span></li>
+    </ul>
+  </div>
+
+  <div class="project">
+    <h3>Presenton <small>presenton/presenton · 07f1b5b0</small></h3>
+    <dl class="kv">
+      <dt>架构</dt><dd>FastAPI（Python 3.11）+ Next.js 16.2.6 + Electron 42.2.0；桌面版用 PyInstaller 打包，另带 Chromium 149 和 ImageMagick</dd>
+      <dt>流程</dt><dd>提示词或文档 → 大纲 → 按模板布局生成幻灯片 → 用 presenton-export 核心导出可编辑的 PPTX / PDF</dd>
+    </dl>
+    <ul class="facts">
+      <li><span class="pill good">实测</span><span>后端 pytest 在 Windows 上 <b>883 通过 / 5 失败</b>（123.7 s）。</span></li>
+      <li><span class="pill crit">Windows</span><span>3 个失败是真实问题：<code>userConfig.json</code>（存 API Key）等文件预期是 0600 / 0755，Windows 上 <code>chmod</code> 实际上不生效；另外 2 个是测试写死了 <code>/</code>。</span></li>
+      <li><span class="pill crit">隐私</span><span>Mixpanel 默认开启，状态接口出错时也默认开启（fail-open）；开启后是 <code>record_sessions_percent: 100</code> + <code>record_mask_text_selector: ''</code> + <code>record_canvas: true</code>。</span></li>
+      <li><span class="pill warn">可审计</span><span><code>presenton/presenton-export</code> 仓库里只有一个 72 字节的 README，核心以 0.2 MB 的 tgz 分发，没有提交历史，也没有 LICENSE。</span></li>
+    </ul>
+  </div>
+</section>
+
+<section id="engines">
+  <h2><span class="sec">§4</span>各项目 Agent 所加载的 Office 引擎与版本</h2>
+  <p class="lede">四个项目都<b>不依赖</b>本机安装的 Microsoft Office；只有 OfficeCLI 会在 Windows 上"检测到 Word / PowerPoint 就用它们做原生截图和导出 PDF"，这是可选增强。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>项目</th><th>Word .docx</th><th>Excel .xlsx</th><th>PowerPoint .pptx</th><th>PDF / 其它</th><th>运行时</th></tr></thead>
+    <tbody>
+      <tr><td><b>GenOffice</b><span class="sub">v0.9.431</span></td><td>自研 docx-engine；Tiptap 3.31 / ProseMirror 1.25</td><td>Univer 0.25.1 + Rust：calamine 0.36.0 · IronCalc 0.7.1</td><td>自研 pptx-engine / pptx-render；HarfBuzz 1.5 · Konva 9.3</td><td>PDFium 2.15.0 · pdf.js 6.2.108 · pdf-lib 1.17.1；自研 pdf2docx / html2docx</td><td>Electron 43.3.0 · React 19.2</td></tr>
+      <tr><td><b>OpenGenOffice</b><span class="sub">v0.4.0</span></td><td colspan="4">和上游 2026-08-03 的快照一致</td><td>同左</td></tr>
+      <tr><td><b>OfficeCLI</b><span class="sub">v1.0.149</span></td><td>Open XML SDK 3.4.1（ECMA-376 / ISO 29500，覆盖 Office 2007–365）</td><td>同一个 SDK + 自研公式引擎（387 个函数）+ 透视表</td><td>同一个 SDK + 动画 / morph / 3D 模板</td><td>自研 HTML/SVG 渲染；可调用本机 Word / PowerPoint；插件支持 .doc / .hwpx / .pdf</td><td>.NET 10（SDK 10.0.401 构建）</td></tr>
+      <tr><td><b>AionUi</b><span class="sub">v2.2.2 · core v0.2.2</span></td><td>OfficeCLI（运行时安装 latest）；pandoc；docx 9.5.1 · mammoth 1.11</td><td>OfficeCLI；calamine；xlsx-republish 0.20.3</td><td>OfficeCLI（morph-ppt 技能）；pptx2json 0.0.10 · officeparser 5.2.2</td><td>pdf 技能；文件预览</td><td>Electron 37.10.3 + Rust</td></tr>
+      <tr><td><b>Presenton</b><span class="sub">v0.9.10-beta</span></td><td>—（只作为素材输入）</td><td>—</td><td>presenton-export core v1.0.30；python-pptx 1.0.2 解析模板</td><td>Chromium 149.0.7827.196 · ImageMagick · pdfplumber 0.11.9</td><td>Python 3.11 · FastAPI 0.136 · Electron 42.2.0</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="features">
+  <h2><span class="sec">§5</span>功能数量统计</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>项目</th><th>统计口径</th><th class="n">数量</th><th>明细</th></tr></thead>
+    <tbody>
+      <tr><td rowspan="4"><b>GenOffice</b></td><td>编辑器</td><td class="n">6</td><td>Docs / Sheets / Slides / PDF / Markdown / HTML + 外壳</td></tr>
+      <tr><td>Agent 工具</td><td class="n">130 <span class="sub">去重 99</span></td><td>Docs 33 · Sheets 18 · Slides 18 · PDF 45 · Markdown 8 · HTML 8</td></tr>
+      <tr><td>模型接入槽位</td><td class="n">17</td><td>Genspark、Claude、OpenAI、Gemini、DeepSeek、Kimi、GLM、Qwen、Doubao、MiniMax、Grok、Mistral、OpenRouter、OpenCode Zen / Go、Codex、自定义</td></tr>
+      <tr><td>界面语言</td><td class="n">20</td><td>中文、英文、日文、韩文、阿拉伯文等</td></tr>
+      <tr><td rowspan="5"><b>OfficeCLI</b></td><td>CLI 主命令</td><td class="n">28</td><td>另有 install / skills / mcp / config</td></tr>
+      <tr><td>可操作的元素类型</td><td class="n">121</td><td>docx 46 · xlsx 41 · pptx 34（另有 30 个共享定义）</td></tr>
+      <tr><td>Excel 函数</td><td class="n">387</td><td>包括动态数组溢出、金融、统计函数</td></tr>
+      <tr><td>内置技能</td><td class="n">11</td><td>docx、xlsx、pptx、morph-ppt、morph-ppt-3d、pitch-deck、dashboard、financial-model、academic-paper、word-form 等</td></tr>
+      <tr><td>发布平台</td><td class="n">8</td><td>Windows / macOS / Linux / Alpine × x64 / arm64</td></tr>
+      <tr><td rowspan="4"><b>AionUi</b></td><td>内置助手</td><td class="n">21</td><td>其中 Office 类 10 个（Word、PPT、Excel、Morph PPT、3D Morph、Pitch Deck、Dashboard、学术论文、财务模型、Word 表单）</td></tr>
+      <tr><td>内置技能</td><td class="n">22</td><td>officecli / morph 系 10 个 + pdf 1 个</td></tr>
+      <tr><td>外部 CLI Agent</td><td class="n">23</td><td>README 列出的数量，含内置 aionrs；ACP 注册表另有 12 个可通过 npx 拉起</td></tr>
+      <tr><td>远程通道</td><td class="n">6</td><td>WebUI + Telegram / 飞书 / 钉钉 / 企业微信 / 微信</td></tr>
+      <tr><td rowspan="4"><b>Presenton</b></td><td>LLM Provider</td><td class="n">16</td><td>Ollama、LM Studio、OpenAI、Gemini、Vertex、Azure、Bedrock、Anthropic、OpenRouter、Codex 等</td></tr>
+      <tr><td>图片 / 搜索来源</td><td class="n">8 / 7</td><td>Pexels、Pixabay、DALL·E 3、ComfyUI…… / Tavily、Exa、Brave、Serper、SearXNG……</td></tr>
+      <tr><td>内置模板</td><td class="n">10</td><td>dynamic、editorial、executive、general、modern、momentum、mosaic、standard、swift、verdant</td></tr>
+      <tr><td>REST 路由 / MCP 工具</td><td class="n">107 / 7</td><td>MCP 工具由 OpenAPI 自动映射</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="tests">
+  <h2><span class="sec">§6</span>Windows 实测</h2>
+  <p class="lede">这台机器的 CPU 是 2012 年的 i5-3210M，绝对耗时请按 3–5 倍折算到现代 CPU，但各项之间的相对比例是可比的。所有依赖、缓存和 TEMP 都放在项目目录内。</p>
+
+  <h3 id="t-genoffice">GenOffice：21 个 workspace，10,094 个用例</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Workspace</th><th class="n">文件</th><th class="n">用例</th><th class="n">通过</th><th class="n">失败</th><th class="n">跳过</th></tr></thead>
+    <tbody>
+      <tr><td>apps/docs</td><td class="n">203</td><td class="n">1,922</td><td class="n">1,920</td><td class="n">2</td><td class="n">0</td></tr>
+      <tr><td>apps/sheets</td><td class="n">219</td><td class="n">2,510</td><td class="n">2,486</td><td class="n">23</td><td class="n">1</td></tr>
+      <tr><td>apps/slides</td><td class="n">68</td><td class="n">727</td><td class="n">713</td><td class="n">1</td><td class="n">13</td></tr>
+      <tr><td>apps/pdf</td><td class="n">45</td><td class="n">719</td><td class="n">718</td><td class="n">1</td><td class="n">0</td></tr>
+      <tr><td>apps/markdown · html · shell</td><td class="n">50</td><td class="n">583</td><td class="n">580</td><td class="n">0</td><td class="n">3</td></tr>
+      <tr><td>packages/docx-engine</td><td class="n">109</td><td class="n">1,119</td><td class="n">1,117</td><td class="n">1</td><td class="n">1</td></tr>
+      <tr><td>packages/pptx-engine · pptx-render</td><td class="n">95</td><td class="n">1,137</td><td class="n">1,137</td><td class="n">0</td><td class="n">0</td></tr>
+      <tr><td>packages/pdf2docx · html2docx</td><td class="n">48</td><td class="n">786</td><td class="n">779</td><td class="n">0</td><td class="n">7</td></tr>
+      <tr><td>packages/agent-core · ai-provider · ai-search</td><td class="n">24</td><td class="n">340</td><td class="n">339</td><td class="n">1</td><td class="n">0</td></tr>
+      <tr><td>packages/electron-utils</td><td class="n">10</td><td class="n">121</td><td class="n">115</td><td class="n">6</td><td class="n">0</td></tr>
+      <tr><td>其余 5 个包</td><td class="n">9</td><td class="n">130</td><td class="n">130</td><td class="n">0</td><td class="n">0</td></tr>
+      <tr class="total"><td>合计（通过率 99.65%）</td><td class="n">880</td><td class="n">10,094</td><td class="n">10,034</td><td class="n">35</td><td class="n">25</td></tr>
+    </tbody>
+  </table></div>
+
+  <figure class="chart" aria-labelledby="fail-cap">
+    <figcaption id="fail-cap">35 个失败的归因</figcaption>
+    <div class="cap-sub">每一条都对照源码和机器空闲时的复跑结果核实过。强调色标出的是真实的 Windows 缺陷。</div>
+    <div class="bars" data-max="25">
+      <span class="lab">测试环境缺失</span>
+      <div class="track"><div class="bar" style="width:92%"></div><span class="bar-val" style="left:92%">23</span><span class="hit" data-tip="没有 cargo 导致 Rust 旁路进程不存在（19 个）；本机代理的 fake-ip 触发 SSRF 拦截（4 个）"></span></div>
+      <span class="lab">测试写死 POSIX 假设</span>
+      <div class="track"><div class="bar" style="width:16%"></div><span class="bar-val" style="left:16%">4</span><span class="hit" data-tip="路径期望 /work（Windows 上是 \work）2 个；用 chmod 0o555 模拟锁目录 2 个"></span></div>
+      <span class="lab">CPU 争用超时</span>
+      <div class="track"><div class="bar" style="width:16%"></div><span class="bar-val" style="left:16%">4</span><span class="hit" data-tip="docs 加密、保护对话框、2000 层嵌套表格、10 万次写入：机器空闲时复跑全部通过"></span></div>
+      <span class="lab">上游缺陷（与平台无关）</span>
+      <div class="track"><div class="bar" style="width:8%"></div><span class="bar-val" style="left:8%">2</span><span class="hit" data-tip="#275 的 CSV 测试期望值违反 RFC 4180；slides 拼写检查偏好（#249）回归"></span></div>
+      <span class="lab">Windows 平台差异</span>
+      <div class="track"><div class="bar" style="width:4%"></div><span class="bar-val" style="left:4%">1</span><span class="hit" data-tip="Genspark 密钥文件用 0600 写入，NTFS 上实际是 0666"></span></div>
+      <span class="lab"><b>真实 Windows 缺陷</b></span>
+      <div class="track"><div class="bar accent" style="width:4%"></div><span class="bar-val" style="left:4%">1</span><span class="hit" data-tip="PDF 生成文件名时 basename() 把 a: 当成盘符截掉"></span></div>
+      <div class="axis"><span style="left:0">0</span><span style="left:20%">5</span><span style="left:40%">10</span><span style="left:60%">15</span><span style="left:80%">20</span><span style="left:100%">25</span></div>
+    </div>
+  </figure>
+
+  <h3 id="t-officecli">OfficeCLI：从源码构建的 win-x64 exe</h3>
+  <figure class="chart" aria-labelledby="lat-cap">
+    <figcaption id="lat-cap">单项操作耗时（对数刻度）</figcaption>
+    <div class="cap-sub">逐条调用 CLI 时，时间主要花在 .NET 进程启动和管道往返上；batch 把成本压到了毫秒级。</div>
+    <div class="bars">
+      <span class="lab">逐条命令 · 直接模式</span>
+      <div class="track"><div class="grid-lines"><i style="left:25%"></i><i style="left:50%"></i><i style="left:75%"></i></div><div class="bar" style="width:85.5%"></div><span class="bar-val" style="left:85.5%">2,639 ms</span><span class="hit" data-tip="add paragraph，OFFICECLI_NO_AUTO_RESIDENT=1，30 次取中位数"></span></div>
+      <span class="lab">逐条命令 · 常驻模式</span>
+      <div class="track"><div class="grid-lines"><i style="left:25%"></i><i style="left:50%"></i><i style="left:75%"></i></div><div class="bar" style="width:75.6%"></div><span class="bar-val" style="left:75.6%">1,060 ms</span><span class="hit" data-tip="add paragraph，经命名管道发给常驻进程，30 次取中位数"></span></div>
+      <span class="lab">batch · Excel 每项</span>
+      <div class="track"><div class="grid-lines"><i style="left:25%"></i><i style="left:50%"></i><i style="left:75%"></i></div><div class="bar accent" style="width:13%"></div><span class="bar-val" style="left:13%">3.3 ms</span><span class="hit" data-tip="2001 项（1000 个数值 + 1000 个公式 + SUM）共 6.55 s"></span></div>
+      <span class="lab">batch · Word 每项</span>
+      <div class="track"><div class="grid-lines"><i style="left:25%"></i><i style="left:50%"></i><i style="left:75%"></i></div><div class="bar accent" style="width:11.6%"></div><span class="bar-val" style="left:11.6%">2.9 ms</span><span class="hit" data-tip="1000 个段落共 2.94 s，一次保存"></span></div>
+      <div class="axis"><span style="left:0">1 ms</span><span style="left:25%">10 ms</span><span style="left:50%">100 ms</span><span style="left:75%">1 s</span><span style="left:100%">10 s</span></div>
+    </div>
+  </figure>
+  <div class="table-wrap"><table>
+    <thead><tr><th>场景</th><th class="n">结果</th><th>备注</th></tr></thead>
+    <tbody>
+      <tr><td>冷启动 <code>--version</code></td><td class="n">387 ms</td><td>7 次取中位数</td></tr>
+      <tr><td><code>create</code> docx / xlsx / pptx</td><td class="n">1.87 / 1.67 / 1.79 s</td><td></td></tr>
+      <tr><td>逐条 <code>set cell</code>：直接 / 常驻</td><td class="n">2,255 / 1,058 ms</td><td>常驻模式快 2.1–2.5 倍</td></tr>
+      <tr><td><code>open</code> / <code>close</code></td><td class="n">764 / 768 ms</td><td></td></tr>
+      <tr><td>batch PPT 30 页 + 30 个形状</td><td class="n">2.41 s</td><td></td></tr>
+      <tr><td>读取：outline / stats / query 1000 段</td><td class="n">2.97 / 1.19 / 3.55 s</td><td></td></tr>
+      <tr><td>渲染 HTML：docx / xlsx / pptx</td><td class="n">1.78 / 1.30 / 1.49 s</td><td></td></tr>
+      <tr><td><code>validate</code>（OpenXML 架构）</td><td class="n">5 / 5 通过</td><td>1.2–3.5 s</td></tr>
+      <tr><td>常驻进程内存</td><td class="n">45–50 MB</td><td>每个打开的文档</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="t-office">用 Microsoft Office 2021 做兼容性校验</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>文件</th><th>程序</th><th class="n">打开</th><th>读回结果</th><th>结论</th></tr></thead>
+    <tbody>
+      <tr><td>bench.docx</td><td>Word 16.0</td><td class="n">2.43 s</td><td>1,000 段 · 20 页 · 首段文本正确</td><td><span class="pill warn">样式悬空</span></td></tr>
+      <tr><td>direct / resident.docx</td><td>Word 16.0</td><td class="n">0.21 / 0.32 s</td><td>各 30 段 · 1 页</td><td><span class="pill good">一致</span></td></tr>
+      <tr><td>bench.xlsx</td><td>Excel 16.0</td><td class="n">1.66 s</td><td>A1:D1000；D1 缓存值 = 重算值 = 1,001,000；B10 = 20</td><td><span class="pill good">一致</span></td></tr>
+      <tr><td>bench.pptx</td><td>PowerPoint 16.0</td><td class="n">0.57 s</td><td>30 页 · 60 个形状 · 文本正确</td><td><span class="pill good">一致</span></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="t-presenton">Presenton 后端</h3>
+  <p><span class="num">883</span> 通过 / <span class="num">5</span> 失败 / <span class="num">123.7 s</span>（99.4%）。3 个失败是 Windows 上权限加固失效，2 个是测试写死了 <code>/</code> 分隔符。AionUi 按你的选择只做了静态分析，没有运行测试。</p>
+</section>
+
+<section id="security">
+  <h2><span class="sec">§7</span>安全与隐私</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>项目</th><th>主要风险</th><th>严重度</th><th>建议</th></tr></thead>
+    <tbody>
+      <tr><td>GenOffice</td><td>BYOK 密钥明文 JSON 并下发到渲染进程；0600 在 NTFS 上无效；默认开启使用统计</td><td><span class="pill warn">中</span></td><td>改用 <code>safeStorage</code>；企业部署关闭统计</td></tr>
+      <tr><td>OfficeCLI</td><td>静默自动更新，只有同源 SHA256、没有签名；不带参数运行会自动安装并写入各 Agent 目录；在线拉取 mermaid</td><td><span class="pill warn">中</span></td><td><code>officecli config autoUpdate false</code>，锁定版本，自己托管二进制</td></tr>
+      <tr><td>AionUi</td><td><code>irm | iex</code> + ExecutionPolicy Bypass 安装 latest；后端二进制来自另一个仓库；Sentry</td><td><span class="pill crit">高</span></td><td>预装并锁定 OfficeCLI 放进 PATH；审计 AionCore 版本</td></tr>
+      <tr><td>Presenton</td><td>100% 会话录屏、不打码、fail-open、默认开启；Windows 上权限加固失效；导出核心没有公开源码历史</td><td><span class="pill crit">高</span></td><td>设置 <code>DISABLE_ANONYMOUS_TRACKING=true</code>；服务器上用 Docker 部署；审计 tgz</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="scores">
+  <h2><span class="sec">§8</span>综合评分</h2>
+  <p class="lede">权重：Windows 支持与性能 25%，Office 文档能力与保真度 25%，Agent 能力 20%，工程质量 15%，安全隐私 10%，社区活跃度 5%。</p>
+  <figure class="chart" aria-labelledby="score-cap">
+    <figcaption id="score-cap">加权总分（满分 10）</figcaption>
+    <div class="cap-sub">GenOffice 和 OfficeCLI 只差 0.05，但两者是互补关系，不是替代关系。</div>
+    <div class="bars">
+      <span class="lab">GenOffice</span>
+      <div class="track"><div class="grid-lines"><i style="left:20%"></i><i style="left:40%"></i><i style="left:60%"></i><i style="left:80%"></i></div><div class="bar accent" style="width:78.5%"></div><span class="bar-val" style="left:78.5%">7.85</span><span class="hit" data-tip="Windows 7.0 · Office 9.0 · Agent 8.5 · 工程 8.0 · 安全 6.0 · 社区 7.0"></span></div>
+      <span class="lab">OfficeCLI</span>
+      <div class="track"><div class="grid-lines"><i style="left:20%"></i><i style="left:40%"></i><i style="left:60%"></i><i style="left:80%"></i></div><div class="bar accent" style="width:78%"></div><span class="bar-val" style="left:78%">7.80</span><span class="hit" data-tip="Windows 9.0 · Office 8.0 · Agent 8.0 · 工程 6.0 · 安全 6.0 · 社区 9.0"></span></div>
+      <span class="lab">AionUi</span>
+      <div class="track"><div class="grid-lines"><i style="left:20%"></i><i style="left:40%"></i><i style="left:60%"></i><i style="left:80%"></i></div><div class="bar accent" style="width:76.5%"></div><span class="bar-val" style="left:76.5%">7.65</span><span class="hit" data-tip="Windows 8.5 · Office 7.0 · Agent 9.0 · 工程 7.0 · 安全 4.5 · 社区 9.5"></span></div>
+      <span class="lab">Presenton</span>
+      <div class="track"><div class="grid-lines"><i style="left:20%"></i><i style="left:40%"></i><i style="left:60%"></i><i style="left:80%"></i></div><div class="bar accent" style="width:60%"></div><span class="bar-val" style="left:60%">6.00</span><span class="hit" data-tip="Windows 5.5 · Office 6.0 · Agent 6.5 · 工程 7.0 · 安全 4.0 · 社区 7.5"></span></div>
+      <div class="axis"><span style="left:0">0</span><span style="left:20%">2</span><span style="left:40%">4</span><span style="left:60%">6</span><span style="left:80%">8</span><span style="left:100%">10</span></div>
+    </div>
+  </figure>
+  <div class="table-wrap"><table>
+    <thead><tr><th>维度（权重）</th><th class="n">GenOffice</th><th class="n">OfficeCLI</th><th class="n">AionUi</th><th class="n">Presenton</th></tr></thead>
+    <tbody>
+      <tr><td>Windows 支持与性能（25%）</td><td class="n">7.0</td><td class="n"><b>9.0</b></td><td class="n">8.5</td><td class="n">5.5</td></tr>
+      <tr><td>Office 文档能力与保真度（25%）</td><td class="n"><b>9.0</b></td><td class="n">8.0</td><td class="n">7.0</td><td class="n">6.0</td></tr>
+      <tr><td>Agent 能力（20%）</td><td class="n">8.5</td><td class="n">8.0</td><td class="n"><b>9.0</b></td><td class="n">6.5</td></tr>
+      <tr><td>工程质量（15%）</td><td class="n"><b>8.0</b></td><td class="n">6.0</td><td class="n">7.0</td><td class="n">7.0</td></tr>
+      <tr><td>安全隐私（10%）</td><td class="n"><b>6.0</b></td><td class="n"><b>6.0</b></td><td class="n">4.5</td><td class="n">4.0</td></tr>
+      <tr><td>社区活跃度（5%）</td><td class="n">7.0</td><td class="n">9.0</td><td class="n"><b>9.5</b></td><td class="n">7.5</td></tr>
+      <tr class="total"><td>加权总分</td><td class="n">7.85</td><td class="n">7.80</td><td class="n">7.65</td><td class="n">6.00</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="advice">
+  <h2><span class="sec">§9</span>选型建议</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>需求场景</th><th>推荐</th><th>理由</th></tr></thead>
+    <tbody>
+      <tr><td>给员工一个开箱即用、离线可编辑的 AI 办公套件</td><td><b>GenOffice</b></td><td>六个编辑器 + 统一 AI 面板，原生格式、字节级保真，可以接自己的模型</td></tr>
+      <tr><td>让现有 Agent 在 Windows 上批量生成、修改 Office 文件</td><td><b>OfficeCLI</b></td><td>单文件、不依赖 Office，batch 每项约 3 ms，MCP 一键接入，产物能通过 Office 校验</td></tr>
+      <tr><td>桌面多 Agent 协作台，顺带生成 Word / PPT / Excel</td><td><b>AionUi</b></td><td>23+ 个 Agent 统一管理，支持 Team、Cron、IM 远程控制</td></tr>
+      <tr><td>只需要私有化的 AI 生成 PPT 服务或 API</td><td><b>Presenton</b></td><td>16 个 Provider、10 套模板、REST + MCP；<b>必须关闭遥测</b></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>如果 octoagent 要在 GenOffice 基础上做 Windows 版本</h3>
+  <ol class="todo">
+    <li>在 <code>ci.yml</code> 里加一个 <code>windows-latest</code> 测试任务。本次已经证明 99.65% 的用例能在 Windows 上直接通过，剩下的问题靠它持续暴露。</li>
+    <li>修复 <code>generated-output.ts:13</code>：先清洗非法字符，再取 basename。</li>
+    <li>密钥改用 <code>safeStorage</code> 加密（参考 OpenGenOffice），不再下发到渲染进程。</li>
+    <li>SSRF 防护支持 fake-ip 代理：把 198.18.0.0/15 做成可配置的放行项。</li>
+    <li>开发脚本改用 <code>cross-env</code>；<code>install-electron</code> 支持 <code>HTTPS_PROXY</code>。</li>
+    <li>在 Windows 上补齐 Rust 旁路进程的构建（MSVC + cargo），并跑 sheets 的兼容性闸门。</li>
+    <li>可选：接入 OfficeCLI 作为 MCP 通道，让外部 Agent 也能读写同一批文档。</li>
+  </ol>
+</section>
+
+<section id="method">
+  <h2><span class="sec">§10</span>方法与复现</h2>
+  <p>所有文件都在 <code>D:\cc-workspace\octoagent</code>：<code>repos/</code>（6 个仓库）、<code>_eval/scripts/</code>（检索、元数据、代码指标、测试、基准、COM 校验脚本）、<code>_eval/data/</code>（原始 JSON 和测试日志）、<code>build/</code>（OfficeCLI 构建产物）、<code>bench/</code>、<code>.tools/</code>（node / uv / python / dotnet）、<code>.cache/</code>、<code>report/</code>。</p>
+  <div class="callout"><p><b>局限</b>：AionUi 按你的选择只做了静态分析；GenOffice 的 Rust 旁路进程需要 cargo，没有构建；没有接入真实大模型做端到端的 Agent 任务评测（需要 API Key 和费用），Agent 能力的结论来自源码和测试。</p></div>
+  <footer>octoagent · 2026-09-11 · 数据来源：GitHub REST API、各仓库 HEAD 源码、本机 Windows 实测。Markdown 版本：<code>report/Office-AI-Agent评估报告.md</code></footer>
+</section>
+</main>
+</div>
+<div class="tip" id="tip" hidden></div>
+<script>
+(function(){
+  var tip=document.getElementById('tip');
+  function show(e){var t=e.currentTarget.getAttribute('data-tip');if(!t)return;tip.textContent=t;tip.hidden=false;move(e)}
+  function move(e){var x=e.clientX+14,y=e.clientY+14;var w=tip.offsetWidth,h=tip.offsetHeight;if(x+w>innerWidth-8)x=e.clientX-w-14;if(y+h>innerHeight-8)y=e.clientY-h-14;tip.style.left=x+'px';tip.style.top=y+'px'}
+  function hide(){tip.hidden=true}
+  document.querySelectorAll('.hit').forEach(function(el){
+    el.setAttribute('tabindex','0');el.setAttribute('role','img');el.setAttribute('aria-label',el.getAttribute('data-tip'));
+    el.addEventListener('mouseenter',show);el.addEventListener('mousemove',move);el.addEventListener('mouseleave',hide);
+    el.addEventListener('focus',function(){var r=el.getBoundingClientRect();show({currentTarget:el,clientX:r.left+r.width/2,clientY:r.bottom})});
+    el.addEventListener('blur',hide);
+  });
+})();
+</script>

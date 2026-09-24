@@ -1,0 +1,389 @@
+//! Shared HTTP transport: client construction (proxy rules), retry loop,
+//! timeout + cancellation handling and the SSE -> ChatDelta pump.
+
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+
+use crate::sse::{SseEvent, SseParser};
+use crate::chat_types::{ChatDelta, DeltaStream, ModelConfig};
+use crate::LlmError;
+
+/// Backoff delays between retries (task card: 0.5s, 2s, 5s).
+const BACKOFF: [Duration; 3] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(5)];
+
+/// First-byte (response headers) deadline.
+const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Max characters of an error body kept for diagnostics.
+const ERROR_BODY_CAP: usize = 512;
+
+/// Build a reqwest client honouring the proxy rules:
+/// - explicit `cfg.proxy` wins (all traffic through it);
+/// - otherwise keep reqwest's default behavior (system/env proxy, which
+///   already honours the `NO_PROXY` env var) and additionally add a
+///   never-proxy matcher for loopback / LAN hosts.
+pub(crate) fn build_client(cfg: &ModelConfig) -> Result<reqwest::Client, LlmError> {
+    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+    match &cfg.proxy {
+        Some(p) => {
+            // Explicit proxy: route everything through it (no system proxy).
+            let proxy =
+                reqwest::Proxy::all(p).map_err(|e| LlmError::Protocol(format!("invalid proxy: {e}")))?;
+            builder = builder.proxy(proxy);
+        }
+        None => {
+            // Custom matcher: never proxy local/LAN hosts; everything else
+            // falls back to the system/env proxy via `try_from_env`.
+            let sys = system_proxy_url();
+            let proxy = reqwest::Proxy::custom(move |url: &reqwest::Url| {
+                if is_local_host(url.host_str().unwrap_or("")) {
+                    None
+                } else {
+                    sys.clone()
+                }
+            });
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build().map_err(|e| LlmError::Network(format!("http client: {e}")))
+}
+
+/// System/env proxy for the current process (if any), resolved once.
+fn system_proxy_url() -> Option<reqwest::Url> {
+    static SYS: std::sync::OnceLock<Option<reqwest::Url>> = std::sync::OnceLock::new();
+    SYS.get_or_init(|| {
+        // Read env vars the same way reqwest's system-proxy support does:
+        // HTTPS_PROXY / ALL_PROXY (lowercase fallbacks included).
+        for k in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            if let Ok(v) = std::env::var(k) {
+                if let Ok(u) = v.trim().parse::<reqwest::Url>() {
+                    return Some(u);
+                }
+            }
+        }
+        None
+    })
+    .clone()
+}
+
+/// Loopback / private-LAN hosts must never go through a proxy.
+pub(crate) fn is_local_host(host: &str) -> bool {
+    let h = host.trim_matches(['[', ']']);
+    if h == "localhost" || h == "::1" {
+        return true;
+    }
+    if h.parse::<std::net::Ipv4Addr>().is_ok_and(|v4| {
+        let o = v4.octets();
+        o[0] == 127 || (o[0] == 192 && o[1] == 168) || o[0] == 10
+    }) {
+        return true;
+    }
+    false
+}
+
+/// Map a reqwest error to an [`LlmError`] (never contains the api key).
+pub(crate) fn map_reqwest_error(e: &reqwest::Error) -> LlmError {
+    if e.is_timeout() {
+        LlmError::Timeout
+    } else if e.is_status() {
+        let status = e.status().map(|s| s.as_u16()).unwrap_or(0);
+        if status == 401 || status == 403 {
+            LlmError::Unauthorized
+        } else {
+            LlmError::Http { status, body: truncate(&e.to_string(), ERROR_BODY_CAP) }
+        }
+    } else {
+        LlmError::Network(truncate(&e.to_string(), ERROR_BODY_CAP))
+    }
+}
+
+fn truncate(s: &str, cap: usize) -> String {
+    s.chars().take(cap).collect()
+}
+
+/// POST `body` to `url`, stream the SSE response and map each event through
+/// `handle`. Retries (connect failure / 429 / 5xx) happen only before any
+/// delta was produced. The whole exchange is bounded by `cfg.timeout`; the
+/// wait for response headers additionally by [`FIRST_BYTE_TIMEOUT`].
+pub(crate) async fn stream_deltas(
+    cfg: ModelConfig,
+    url: String,
+    headers: Vec<(&'static str, String)>,
+    body: serde_json::Value,
+    cancel: CancellationToken,
+    handle: fn(&SseEvent) -> Result<Vec<ChatDelta>, LlmError>,
+) -> Result<DeltaStream, LlmError> {
+    let secret = cfg.api_key.clone();
+    let client = build_client(&cfg)?;
+    let deadline = tokio::time::Instant::now() + cfg.timeout;
+    let body_text = serde_json::to_string(&body)
+        .map_err(|e| LlmError::Protocol(format!("serialize request: {e}")))?;
+
+    let mut attempt = 0u32;
+    let resp = loop {
+        if cancel.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        match try_open(&client, &cfg, &url, &headers, &body_text, &cancel, deadline).await {
+            Ok(resp) => break resp,
+            Err(e) => {
+                if !e.is_retryable() || attempt >= cfg.retries {
+                    return Err(e);
+                }
+                let delay = BACKOFF[(attempt as usize).min(BACKOFF.len() - 1)];
+                tracing::warn!(attempt, error = %e, "llm request failed before data; retrying");
+                attempt += 1;
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+                    _ = tokio::time::sleep_until(deadline) => return Err(LlmError::Timeout),
+                }
+            }
+        }
+    };
+
+    let pump = Pump {
+        resp,
+        parser: SseParser::new(),
+        ready: std::collections::VecDeque::new(),
+        deadline,
+        secret,
+        cancel,
+        finished: false,
+        handle,
+    };
+    Ok(Box::pin(futures_util::stream::unfold(pump, |mut st| async move {
+        st.next_delta().await.map(|r| (r, st))
+    })))
+}
+
+/// State carried between stream polls.
+struct Pump {
+    resp: reqwest::Response,
+    parser: SseParser,
+    ready: std::collections::VecDeque<ChatDelta>,
+    deadline: tokio::time::Instant,
+    secret: Option<String>,
+    cancel: CancellationToken,
+    finished: bool,
+    handle: fn(&SseEvent) -> Result<Vec<ChatDelta>, LlmError>,
+}
+
+impl Pump {
+    async fn next_delta(&mut self) -> Option<Result<ChatDelta, LlmError>> {
+        if self.finished {
+            return None;
+        }
+        loop {
+            if let Some(d) = self.ready.pop_front() {
+                return Some(Ok(d));
+            }
+            if self.parser.done_seen() {
+                self.finished = true;
+                return None;
+            }
+            // Try to parse another complete event out of the buffer.
+            while let Some(ev) = self.parser.next_event() {
+                if ev.is_done() {
+                    self.finished = true;
+                    break;
+                }
+                match (self.handle)(&ev) {
+                    Ok(deltas) => self.ready.extend(deltas),
+                    Err(e) => {
+                        self.finished = true;
+                        self.ready.clear();
+                        return Some(Err(e));
+                    }
+                }
+            }
+            if self.finished {
+                // `[DONE]` seen: flush anything queued then stop.
+                if let Some(d) = self.ready.pop_front() {
+                    return Some(Ok(d));
+                }
+                return None;
+            }
+            // Need more bytes from the wire.
+            match self.next_chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Ok(text) = String::from_utf8(chunk) {
+                        self.parser.push_str(&text);
+                    } else {
+                        self.finished = true;
+                        return Some(Err(LlmError::Protocol(
+                            "invalid utf8 in sse stream".to_string(),
+                        )));
+                    }
+                }
+                Ok(None) => {
+                    // Transport ended cleanly; dispatch a trailing event.
+                    self.parser.finish();
+                    while let Some(ev) = self.parser.next_event() {
+                        if ev.is_done() {
+                            break;
+                        }
+                        match (self.handle)(&ev) {
+                            Ok(deltas) => self.ready.extend(deltas),
+                            Err(e) => {
+                                self.finished = true;
+                                self.ready.clear();
+                                return Some(Err(e));
+                            }
+                        }
+                    }
+                    self.finished = true;
+                    if let Some(d) = self.ready.pop_front() {
+                        return Some(Ok(d));
+                    }
+                    return None;
+                }
+                Err(e) => {
+                    self.finished = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, LlmError> {
+        let _ = &self.secret; // secret kept only so it can scrub error bodies
+        if self.cancel.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        let remaining = self.deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(LlmError::Timeout);
+        }
+        let chunk = tokio::select! {
+            c = self.resp.chunk() => {
+                // Convert to owned Vec<u8> so we do not depend on the bytes crate.
+                c.map(|b| b.map(|b| b.to_vec())).map_err(|e| map_reqwest_error(&e))?
+            }
+            _ = self.cancel.cancelled() => return Err(LlmError::Cancelled),
+            _ = tokio::time::sleep_until(self.deadline) => return Err(LlmError::Timeout),
+        };
+        Ok(chunk)
+    }
+}
+
+/// One attempt: send the request, check status, return the response
+/// (headers received = "first byte").
+async fn try_open(
+    client: &reqwest::Client,
+    cfg: &ModelConfig,
+    url: &str,
+    headers: &[(&'static str, String)],
+    body: &str,
+    cancel: &CancellationToken,
+    deadline: tokio::time::Instant,
+) -> Result<reqwest::Response, LlmError> {
+    let mut rb = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .body(body.to_string());
+    for (k, v) in headers {
+        rb = rb.header(*k, v);
+    }
+    let first = FIRST_BYTE_TIMEOUT.min(remaining(deadline));
+    if first.is_zero() {
+        return Err(LlmError::Timeout);
+    }
+    let resp = tokio::select! {
+        r = tokio::time::timeout(first, rb.send()) => {
+            match r {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(e)) => return Err(map_reqwest_error(&e)),
+                Err(_) => return Err(LlmError::Timeout),
+            }
+        }
+        _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+    };
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let body_text = read_error_body(resp).await;
+        return Err(LlmError::from_status(status, &body_text, cfg.api_key.as_deref()));
+    }
+    Ok(resp)
+}
+
+fn remaining(deadline: tokio::time::Instant) -> Duration {
+    deadline.saturating_duration_since(tokio::time::Instant::now())
+}
+
+async fn read_error_body(resp: reqwest::Response) -> String {
+    match tokio::time::timeout(Duration::from_secs(5), resp.text()).await {
+        Ok(Ok(t)) => t,
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_types::Provider;
+
+    fn cfg_with(proxy: Option<String>) -> ModelConfig {
+        ModelConfig {
+            provider: Provider::OpenAiCompatible,
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            model: "m".to_string(),
+            api_key: None,
+            context_tokens: 1024,
+            max_output_tokens: 64,
+            temperature: 0.2,
+            timeout: Duration::from_secs(30),
+            retries: 1,
+            proxy,
+        }
+    }
+
+    #[test]
+    fn client_builds_without_proxy() {
+        assert!(build_client(&cfg_with(None)).is_ok());
+    }
+
+    #[test]
+    fn stream_deltas_needs_valid_base() {
+        // A bogus url must fail fast (protocol error) without touching the
+        // network.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("rt");
+        let r = rt.block_on(stream_deltas(
+            cfg_with(None),
+            "not-a-url".to_string(),
+            Vec::new(),
+            serde_json::json!({}),
+            CancellationToken::new(),
+            |_| Ok(Vec::new()),
+        ));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn client_builds_with_explicit_proxy() {
+        assert!(build_client(&cfg_with(Some("http://127.0.0.1:3128".to_string()))).is_ok());
+    }
+
+    #[test]
+    fn invalid_proxy_is_protocol_error() {
+        let e = build_client(&cfg_with(Some("not a url".to_string()))).expect_err("should fail");
+        assert!(matches!(e, LlmError::Protocol(_)));
+    }
+
+    #[test]
+    fn local_host_detection() {
+        assert!(is_local_host("localhost"));
+        assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("127.5.5.5"));
+        assert!(is_local_host("192.168.10.2"));
+        assert!(is_local_host("10.1.2.3"));
+        assert!(is_local_host("::1"));
+        assert!(is_local_host("[::1]"));
+        assert!(!is_local_host("8.8.8.8"));
+        assert!(!is_local_host("api.openai.com"));
+        assert!(!is_local_host("11.0.0.1")); // 10.*, not 11.*
+        assert!(!is_local_host("192.169.1.1"));
+    }
+}

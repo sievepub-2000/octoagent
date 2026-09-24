@@ -1,0 +1,368 @@
+// Reusable OctoAgent UI components. All colors / radii / font sizes come
+// from the Theme global only — no hardcoded values.
+// Hover state always comes from a TouchArea (`ta.has-hover`); Rectangle has none.
+
+import { TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import {
+    IconMenu, IconMinimize, IconClose, IconGear, IconFolder, IconPhone,
+    IconInbox, IconClock, IconLayers, IconSearch, IconPin, IconSend, IconBot,
+} from "icons.slint";
+
+// Small square icon button used in the title bar.
+export component IconButton inherits Rectangle {
+    in property <string> kind: "menu";   // "menu" | "minimize" | "close"
+    in property <color> icon-color: Theme.text-secondary;
+    in property <length> size: 30px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius-control;
+    background: ta.has-hover ? Theme.glass-card-hover : transparent;
+
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            if root.kind == "menu": IconMenu { color: root.icon-color; size: 18px; }
+            if root.kind == "minimize": IconMinimize { color: root.icon-color; size: 18px; }
+            if root.kind == "close": IconClose { color: root.icon-color; size: 18px; }
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Window title bar: menu icon + wordmark on the left, min/close on the right.
+// A left-button press on the bar background asks Rust to start a native drag;
+// buttons are later siblings, so their TouchAreas win the hit test.
+export component TitleBar inherits Rectangle {
+    callback titlebar-pressed();
+    callback menu-clicked();
+    callback minimize-clicked();
+    callback close-clicked();
+
+    height: 40px;
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.titlebar-pressed();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            IconButton { kind: "menu"; clicked => { root.menu-clicked(); } }
+        }
+        Text {
+            text: "OCTOAGENT";
+            font-size: Theme.font-title;
+            font-weight: 700;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            letter-spacing: 1px;
+        }
+        Rectangle { horizontal-stretch: 1; }   // transparent: the drag TouchArea below receives presses here
+        VerticalLayout {
+            alignment: center;
+            IconButton { kind: "minimize"; clicked => { root.minimize-clicked(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton { kind: "close"; clicked => { root.close-clicked(); } }
+        }
+    }
+}
+
+// Dock status strip: status dot + text; "解除" appears while docked.
+export component DockStrip inherits Rectangle {
+    in property <string> status: "未吸附";
+    in property <bool> docked: false;
+    callback undock-clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.glass-border;
+    background: Theme.glass-card;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.docked ? Theme.accent : Theme.text-muted;
+            }
+        }
+        Text {
+            text: root.status;
+            font-size: Theme.font-small;
+            color: root.docked ? Theme.text-primary : Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.docked: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 22px;
+                width: undock-label.preferred-width + 16px;
+                border-radius: Theme.radius-control;
+                border-width: 1px;
+                border-color: Theme.glass-border;
+                background: undock-ta.has-hover ? Theme.glass-card-hover : transparent;
+                undock-label := Text {
+                    text: "解除";
+                    font-size: Theme.font-small;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                undock-ta := TouchArea { clicked => { root.undock-clicked(); } }
+            }
+        }
+    }
+}
+
+// One app shortcut tile: colored rounded square with a bold generic letter and
+// a label underneath. No third-party trademark graphics.
+export component AppTile inherits Rectangle {
+    in property <string> id;             // "word" | "excel" | "ppt" | "pdf" | "ocr"
+    in property <string> glyph: "W";
+    in property <string> label: "Word";
+    in property <color> tile-color: Theme.tile-word;
+    callback clicked(string);
+
+    horizontal-stretch: 1;
+
+    VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: Theme.radius-control;
+                background: ta.has-hover ? root.tile-color.brighter(0.18) : root.tile-color;
+                drop-shadow-blur: ta.has-hover ? 10px : 0px;
+                drop-shadow-color: root.tile-color.transparentize(0.5);
+                Text {
+                    text: root.glyph;
+                    font-size: root.glyph.character-count > 1 ? 12px : 20px;
+                    font-weight: 700;
+                    color: #ffffff;   // glyph on the colored tile is part of the tile artwork, not chrome
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.font-small;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.id); }
+    }
+}
+
+// Bubble body shared by agent/user rows.
+component Bubble inherits Rectangle {
+    in property <string> text;
+    in property <bool> is-user;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.glass-border;
+    background: root.is-user ? Theme.bubble-user : Theme.bubble-agent;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        Text {
+            text: root.text;
+            font-size: Theme.font-body;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Chat message: agent left with a bot icon, user right, system centered.
+export component ChatBubble inherits Rectangle {
+    in property <string> role: "agent";  // "agent" | "user" | "system"
+    in property <string> text: "";
+    in property <length> max-bubble-width: 300px;
+
+    VerticalLayout {
+        spacing: 4px;
+        if root.role == "system": Text {
+            text: root.text;
+            font-size: Theme.font-small;
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.role == "agent": HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            VerticalLayout { alignment: center; IconBot { color: Theme.accent; size: 16px; } }
+            Text { text: "Agent"; font-size: Theme.font-small; color: Theme.text-muted; vertical-alignment: center; }
+        }
+        if root.role == "agent": HorizontalLayout {
+            alignment: start;
+            Bubble { text: root.text; is-user: false; max-width: root.max-bubble-width; }
+        }
+        if root.role == "user": HorizontalLayout {
+            alignment: end;
+            Text { text: "User"; font-size: Theme.font-small; color: Theme.text-muted; }
+        }
+        if root.role == "user": HorizontalLayout {
+            alignment: end;
+            Bubble { text: root.text; is-user: true; max-width: root.max-bubble-width; }
+        }
+    }
+}
+
+// Multi-line chat input: Enter sends, Shift+Enter inserts a newline.
+export component ChatInput inherits Rectangle {
+    callback send-requested(string);
+
+    height: 76px;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.input-border;
+    background: Theme.input-bg;
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 8px;
+        input := TextEdit {
+            font-size: Theme.font-body;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            key-pressed(event) => {
+                if (event.text == Key.Return && !event.modifiers.shift) {
+                    if (self.text != "") {
+                        root.send-requested(self.text);
+                    }
+                    self.text = "";
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        VerticalLayout {
+            alignment: end;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: send-ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout { alignment: center; IconSend { color: Theme.accent-text; size: 18px; } }
+                }
+                send-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if (input.text != "") {
+                            root.send-requested(input.text);
+                        }
+                        input.text = "";
+                    }
+                }
+            }
+        }
+    }
+    // Placeholder drawn over the empty editor (TextEdit has no placeholder in the fluent style).
+    if input.text == "" && !input.has-focus: Text {
+        x: 18px;
+        y: 14px;
+        text: "输入指令，Enter 发送…";
+        font-size: Theme.font-body;
+        color: Theme.text-muted;
+    }
+}
+
+// Bottom bar button: icon on top, label below.
+export component BottomBarButton inherits Rectangle {
+    in property <string> label: "";
+    in property <string> icon: "gear";   // "gear" | "pin" | "search"
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 48px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-control;
+    background: ta.has-hover ? Theme.glass-card-hover : transparent;
+
+    property <color> tint: root.active ? Theme.accent : Theme.text-secondary;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        HorizontalLayout {
+            alignment: center;
+            if root.icon == "gear": IconGear { color: root.tint; size: 20px; }
+            if root.icon == "pin": IconPin { color: root.tint; size: 20px; }
+            if root.icon == "search": IconSearch { color: root.tint; size: 20px; }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.font-small;
+            color: root.tint;
+            horizontal-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Right-rail button: 40x40 icon button with hover and selected states.
+export component RailButton inherits Rectangle {
+    in property <string> id;             // "settings" | "files" | ...
+    in property <string> icon: "gear";   // gear | folder | phone | inbox | clock | layers
+    in property <bool> selected: false;
+    callback clicked(string);
+
+    width: 40px;
+    height: 40px;
+    border-radius: Theme.radius-control;
+    background: root.selected ? Theme.sidebar-active-bg : (ta.has-hover ? Theme.glass-card-hover : transparent);
+
+    property <color> tint: root.selected ? Theme.sidebar-icon-active : Theme.sidebar-icon;
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            if root.icon == "gear": IconGear { color: root.tint; size: 22px; }
+            if root.icon == "folder": IconFolder { color: root.tint; size: 22px; }
+            if root.icon == "phone": IconPhone { color: root.tint; size: 22px; }
+            if root.icon == "inbox": IconInbox { color: root.tint; size: 22px; }
+            if root.icon == "clock": IconClock { color: root.tint; size: 22px; }
+            if root.icon == "layers": IconLayers { color: root.tint; size: 22px; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.id); }
+    }
+}

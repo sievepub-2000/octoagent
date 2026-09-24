@@ -1,0 +1,128 @@
+// G · right rail (§6.9): solid, always visible, 56 px wide.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, ShellVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import { Badge, StatusDot } from "../components/basics.slint";
+
+component RailButton inherits Rectangle {
+    in property <string> id;
+    in property <string> icon;
+    in property <string> label;
+    in property <int> badge;
+
+    width: 40px;
+    height: 40px;
+    border-radius: Theme.radius-control;
+    property <bool> selected: root.id == "quick" ? Nav.overlay == "quick-settings" : Nav.page == root.id;
+    background: root.selected ? Theme.rail-active-bg : (ta.has-hover ? Theme.surface-card-hover : transparent);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.activate(); }
+    animate background { duration: Theme.motion-fast; }
+
+    function activate() {
+        if (root.id == "quick") {
+            Nav.overlay = Nav.overlay == "quick-settings" ? "" : "quick-settings";
+        } else {
+            Nav.go(root.id);
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Icon {
+                name: root.icon;
+                color: root.selected ? Theme.rail-icon-active : Theme.rail-icon;
+                size: 22px;
+            }
+        }
+    }
+    if root.badge > 0: Badge {
+        count: root.badge;
+        x: parent.width - self.width - 2px;
+        y: 2px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activate(); }
+    }
+}
+
+export component Rail inherits Rectangle {
+    width: 56px;
+    horizontal-stretch: 0;
+    background: Theme.surface-sidebar;
+
+    Rectangle {   // 1px separator on the glass side
+        x: 0; y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border-subtle;
+    }
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: Theme.space-s;
+        alignment: start;
+
+        for item in ShellVM.rail: RailButton {
+            id: item.id;
+            icon: item.icon;
+            label: I18n.tr(item.label, I18n.rev);
+            badge: item.badge;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            alignment: center;
+            health := Rectangle {
+                width: 20px;
+                height: 20px;
+                accessible-role: button;
+                accessible-label: ShellVM.health-detail;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        StatusDot { status: ShellVM.health; }
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ShellVM.health-clicked(); }
+                }
+            }
+        }
+        version := Rectangle {
+            height: 16px;
+            accessible-role: button;
+            accessible-label: I18n.tr("About OctoAgent", I18n.rev);
+            Text {
+                text: "v" + ShellVM.version;
+                font-size: 10px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if ShellVM.update-available: Rectangle {
+                x: parent.width - 6px;
+                y: 1px;
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: Theme.accent;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Nav.go("about"); }
+            }
+        }
+    }
+}

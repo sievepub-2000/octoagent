@@ -1,0 +1,19 @@
+[package]
+name = "oa-ui"
+description = "OctoAgent Slint UI: panel window, tray, view-model globals, theme/i18n binding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+slint.workspace = true
+oa-theme.workspace = true
+pulldown-cmark.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[lints]
+workspace = true

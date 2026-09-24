@@ -1,0 +1,190 @@
+// OctoAgent panel window (§6.2) and tray icon (§6.10).
+// Layout only: every region is a component that reads its view-model global (vm.slint).
+// Main area = glass (Theme.surface-glass over the system backdrop); right rail = solid.
+
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { I18n } from "i18n.slint";
+import { Icons, Icon } from "icons.slint";
+import {
+    MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
+    SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
+    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog,
+} from "types.slint";
+import {
+    Nav, ShellVM, MenuVM, DockVM, TilesVM, ChatVM, ComposerVM, SettingsVM, QuickVM, KbVM,
+    HistoryVM, InboxVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
+} from "vm.slint";
+import { TitleBar } from "shell/titlebar.slint";
+import { DockStrip } from "shell/dockstrip.slint";
+import { TileBar } from "shell/tiles.slint";
+import { Composer } from "shell/composer.slint";
+import { BottomBar } from "shell/bottombar.slint";
+import { Rail } from "shell/rail.slint";
+import { CollapseRail } from "shell/collapse.slint";
+import { Button, Card } from "components/basics.slint";   // keeps the library compiled even while pages are stubs
+import { MdView } from "components/markdown.slint";
+import { PopupMenuLayer } from "components/menu.slint";
+import { ToastLayer, ConfirmLayer } from "components/overlays.slint";
+import { ChatView } from "views/chat.slint";
+import { SettingsView } from "views/settings.slint";
+import { QuickSettings } from "views/quick.slint";
+import { DocInfoOverlay } from "views/docinfo.slint";
+import { KbView } from "views/kb.slint";
+import { HistoryView } from "views/history.slint";
+import { InboxView } from "views/inbox.slint";
+import { ManageView } from "views/manage.slint";
+import { SearchView } from "views/search.slint";
+import { FilesView } from "views/files.slint";
+import { SkillsView } from "views/skills.slint";
+import { AboutView } from "views/about.slint";
+import { MobileView } from "views/mobile.slint";
+
+// Re-export everything Rust needs (generated types live in the crate root).
+export {
+    Theme, I18n, Icons, Nav, ShellVM, MenuVM, DockVM, TilesVM, ChatVM, ComposerVM, SettingsVM, QuickVM, KbVM,
+    HistoryVM, InboxVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
+    MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
+    SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
+    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog,
+}
+
+export component AppWindow inherits Window {
+    title: "OctoAgent";
+    no-frame: true;
+    background: transparent;
+    // Freely resizable: the user can drag any edge or corner (the frame is drawn by us, so the
+    // hot zones below ask winit to start a native resize). The last size is remembered in
+    // `ui.panel_width` / `ui.panel_height`; while docked the height follows the target (§6.2).
+    preferred-width: 400px;
+    preferred-height: 720px;
+    // Minimums: the solid rail is always 56 px and the glass area needs 304 px for the tile row;
+    // vertically the title bar, dock strip, tiles, one message, the composer and the bottom bar fit.
+    // Collapsed next to a document, only the 14 px grip is drawn, so the minimum drops to it.
+    min-width: ShellVM.collapsed ? 14px : 400px;
+    min-height: ShellVM.collapsed ? 80px : 540px;
+    default-font-family: Theme.font-family-ui;
+    default-font-size: Theme.size-body;
+
+    // std-widgets follow the theme's light/dark flag.
+    property <bool> is-dark: Theme.dark;
+    init => { Palette.color-scheme = root.is-dark ? ColorScheme.dark : ColorScheme.light; }
+    changed is-dark => { Palette.color-scheme = root.is-dark ? ColorScheme.dark : ColorScheme.light; }
+
+    // Remember the size the user dragged the window to.
+    changed width => { ShellVM.size-changed(root.width / 1px, root.height / 1px); }
+    changed height => { ShellVM.size-changed(root.width / 1px, root.height / 1px); }
+
+    // Keyboard: Esc stops the task / closes overlays; F6 cycles regions (handled in Rust via key events).
+    // The composer claims focus itself (it lives inside a conditional element now, so the window
+    // cannot name it as its `forward-focus` target).
+
+    frame := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        // Corners touching the docked target are square so the panel sits flush (§6.2).
+        border-top-left-radius: ShellVM.docked && ShellVM.docked-side == "right" ? 0 : Theme.radius-window;
+        border-bottom-left-radius: ShellVM.docked && ShellVM.docked-side == "right" ? 0 : Theme.radius-window;
+        border-top-right-radius: ShellVM.docked && ShellVM.docked-side == "left" ? 0 : Theme.radius-window;
+        border-bottom-right-radius: ShellVM.docked && ShellVM.docked-side == "left" ? 0 : Theme.radius-window;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        background: Theme.surface-glass;
+        clip: true;
+
+        HorizontalLayout {
+            spacing: 0;
+            padding: 0;
+
+            // ── collapse grip, on the edge facing the document ─────────
+            // Docked on the document's right → the document is to our left, so the grip is too.
+            if ShellVM.docked && ShellVM.docked-side == "right": CollapseRail { edge: "left"; }
+
+            // ── main glass area ────────────────────────────────────────
+            if !ShellVM.collapsed: main := VerticalLayout {
+                horizontal-stretch: 1;
+                padding: Theme.space-l;
+                padding-top: Theme.space-s;
+                spacing: Theme.space-m;
+
+                TitleBar { }
+                if Nav.page == "chat": DockStrip { }
+                if Nav.page == "chat": TileBar { compact: ShellVM.compact; }
+
+                // Page area.
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 80px;
+                    if Nav.page == "chat": ChatView { width: 100%; height: 100%; }
+                    if Nav.page == "settings": SettingsView { width: 100%; height: 100%; }
+                    if Nav.page == "kb": KbView { width: 100%; height: 100%; }
+                    if Nav.page == "history": HistoryView { width: 100%; height: 100%; }
+                    if Nav.page == "inbox": InboxView { width: 100%; height: 100%; }
+                    if Nav.page == "manage": ManageView { width: 100%; height: 100%; }
+                    if Nav.page == "search": SearchView { width: 100%; height: 100%; }
+                    if Nav.page == "files": FilesView { width: 100%; height: 100%; }
+                    if Nav.page == "skills": SkillsView { width: 100%; height: 100%; }
+                    if Nav.page == "about": AboutView { width: 100%; height: 100%; }
+                    if Nav.page == "mobile": MobileView { width: 100%; height: 100%; }
+                }
+
+                composer := Composer { visible: Nav.page == "chat"; height: Nav.page == "chat" ? self.preferred-height : 0; }
+                BottomBar { compact: ShellVM.compact; }
+            }
+
+            // ── solid rail ─────────────────────────────────────────────
+            if !ShellVM.collapsed: Rail { }
+
+            // Mirror image when docked on the document's left side (F3: same feel for both hands).
+            if ShellVM.docked && ShellVM.docked-side == "left": CollapseRail { edge: "right"; }
+        }
+
+        // Floating layers (above pages, below menus).
+        if Nav.overlay == "quick-settings": QuickSettings { }
+        if Nav.overlay == "doc-info": DocInfoOverlay { }
+        ToastLayer { }
+        ConfirmLayer { }
+        PopupMenuLayer { }
+    }
+
+
+}
+
+// Tray icon (§6.10). Labels are translated through I18n; theme / model submenus are
+// fixed-size in Slint, so dynamic lists are shown via the panel's own menus instead.
+export component AppTray inherits SystemTrayIcon {
+    callback activate(id: string);   // "toggle" | "new-panel" | "dock-foreground" | "pause-all" | "theme:<id>" | "settings" | "update" | "about" | "quit"
+    in property <string> tip: "OctoAgent";
+    in property <bool> paused: false;
+
+    icon: @image-url("icons/tray.svg");
+    tooltip: root.tip;
+    title: "OctoAgent";
+    clicked => { root.activate("toggle"); }
+
+    Menu {
+        MenuItem { title: I18n.tr("Show / hide panel", I18n.rev); activated => { root.activate("toggle"); } }
+        MenuItem { title: I18n.tr("New panel", I18n.rev); activated => { root.activate("new-panel"); } }
+        MenuItem { title: I18n.tr("Dock to current window", I18n.rev); activated => { root.activate("dock-foreground"); } }
+        MenuItem {
+            title: root.paused ? I18n.tr("Resume all agents", I18n.rev) : I18n.tr("Pause all agents", I18n.rev);
+            activated => { root.activate("pause-all"); }
+        }
+        MenuSeparator { }
+        Menu {
+            title: I18n.tr("Theme", I18n.rev);
+            MenuItem { title: I18n.tr("Glass · Dark", I18n.rev); activated => { root.activate("theme:glass-dark"); } }
+            MenuItem { title: I18n.tr("Glass · Light", I18n.rev); activated => { root.activate("theme:glass-light"); } }
+            MenuItem { title: I18n.tr("Solid · Dark", I18n.rev); activated => { root.activate("theme:solid-dark"); } }
+            MenuItem { title: I18n.tr("Solid · Light", I18n.rev); activated => { root.activate("theme:solid-light"); } }
+            MenuItem { title: I18n.tr("High contrast", I18n.rev); activated => { root.activate("theme:high-contrast"); } }
+            MenuItem { title: I18n.tr("Follow system", I18n.rev); activated => { root.activate("theme:system"); } }
+            MenuItem { title: I18n.tr("More themes…", I18n.rev); activated => { root.activate("theme:more"); } }
+        }
+        MenuItem { title: I18n.tr("Settings…", I18n.rev); activated => { root.activate("settings"); } }
+        MenuItem { title: I18n.tr("Check for updates", I18n.rev); activated => { root.activate("update"); } }
+        MenuItem { title: I18n.tr("About OctoAgent", I18n.rev); activated => { root.activate("about"); } }
+        MenuSeparator { }
+        MenuItem { title: I18n.tr("Quit", I18n.rev); activated => { root.activate("quit"); } }
+    }
+}

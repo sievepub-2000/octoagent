@@ -1,0 +1,1520 @@
+//! Start-up sequence and the panel controller (§4.4).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use oa_config::{Paths, SettingsStore};
+use oa_core::settings::Settings;
+use oa_i18n::I18n;
+use oa_ui::{AppWindow, ChatVM, ComposerVM, Nav, SettingsVM, ShellVM};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::bridge::chat::ChatModel;
+use crate::bridge::settings as settings_ui;
+use crate::cli::{self, Args, Print};
+use crate::i18n::{Tr, apply_language};
+
+/// Program entry (called by `main`).
+///
+/// `--help` / `--version` / argument errors are the only places that write to the console:
+/// everything else goes through `tracing` (§1.10).
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+pub fn run() -> Result<()> {
+    let args = match cli::parse(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("octoagent: {e}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
+    match args.print {
+        Some(Print::Help) => {
+            println!("{}", cli::USAGE);
+            return Ok(());
+        }
+        Some(Print::Version) => {
+            println!("OctoAgent {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        None => {}
+    }
+    start(args)
+}
+
+fn start(args: Args) -> Result<()> {
+    let paths = match &args.data_dir {
+        Some(dir) => Paths::under(dir), // portable mode / tests (same layout as OA_DATA_DIR)
+        None => Paths::resolve().context("resolving the data directories")?,
+    };
+    paths.ensure().context("creating the data directories")?;
+
+    let store = SettingsStore::new(paths.settings_file());
+    let (settings, warnings) = store.load().context("loading settings.toml")?;
+
+    let _log = oa_telemetry::init(&oa_telemetry::LogConfig {
+        logs_dir: paths.logs_dir.clone(),
+        level: if settings.advanced.diagnostic_mode { "debug".into() } else { "info".into() },
+        diagnostic: settings.advanced.diagnostic_mode,
+        also_stderr: cfg!(debug_assertions),
+        retain_days: 7,
+    })
+    .context("starting the log subscriber")?;
+    let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let _ = oa_telemetry::prune_logs(&paths.logs_dir, 7, (today.year(), today.month() as u32, u32::from(today.day())));
+    for w in &warnings {
+        tracing::warn!("settings: {w}");
+    }
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), data = %paths.data_dir.display(), "OctoAgent starting");
+
+    let i18n = Arc::new(I18n::new(paths.languages_dir.clone()));
+    let locale = apply_language(&i18n, &settings.general.language);
+    tracing::info!(%locale, "language selected");
+
+    select_renderer(args.renderer.as_deref(), &settings);
+
+    let app = AppWindow::new().context("creating the panel window")?;
+    let ctl = Controller::new(app.as_weak(), store, settings, Arc::clone(&i18n), paths);
+    ctl.install(&app);
+
+    let tray = oa_ui::AppTray::new().context("creating the tray icon")?;
+    oa_ui::i18n::bind_global(&tray.global::<oa_ui::I18n>(), Rc::new(Tr(Arc::clone(&i18n))));
+    ctl.install_tray(&tray);
+    tray.show().context("showing the tray icon")?;
+
+    let start_hidden = args.start_hidden.unwrap_or(ctl.settings().general.start_hidden);
+    if start_hidden {
+        tracing::info!("starting hidden (tray only)");
+    } else {
+        app.show().context("showing the panel")?;
+    }
+
+    // The window (and its HWND) only exists once the event loop runs: re-apply theme-dependent
+    // window effects there (M0 finding).
+    {
+        let weak = app.as_weak();
+        let ctl2 = Rc::clone(&ctl);
+        slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
+            if let Some(app) = weak.upgrade() {
+                ctl2.apply_theme(&app);
+                ctl2.install_dock(&app);
+                ctl2.refresh_dock();
+                // Ask the title bar to report its draggable strip: its own `init` ran before the
+                // controller connected the callback, so the first report was lost.
+                let vm = app.global::<ShellVM>();
+                vm.set_caption_tick(vm.get_caption_tick() + 1);
+            }
+        });
+    }
+
+    // The subclass survives style changes, but the window may be recreated (hide/show): re-install
+    // the custom frame periodically; it is a cheap no-op when it is already in place.
+    #[cfg(windows)]
+    let caption_watch = {
+        let weak = app.as_weak();
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(400), move || {
+            if let Some(app) = weak.upgrade() {
+                if let Some(id) = panel_window_id(&app) {
+                    let _ = oa_platform_windows::install_frameless(id);
+                    oa_platform_windows::windows_sys::strip_caption(id);
+                }
+            }
+        });
+        timer
+    };
+
+    slint::run_event_loop_until_quit().context("running the event loop")?;
+    #[cfg(windows)]
+    drop(caption_watch);
+    tracing::info!("event loop finished");
+    Ok(())
+}
+
+/// Pick the renderer (ADR-0003): software by default, OpenGL only on request.
+fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
+    let from_settings = match settings.advanced.renderer {
+        oa_core::settings::Renderer::OpenGL => "opengl",
+        oa_core::settings::Renderer::Software => "software",
+        oa_core::settings::Renderer::Auto => "auto",
+    };
+    let choice = cli_choice.unwrap_or(from_settings);
+    let renderer = match choice {
+        "opengl" => "femtovg",
+        _ => "software",
+    };
+    match slint::BackendSelector::new().renderer_name(renderer.to_owned()).select() {
+        Ok(()) => tracing::info!(renderer, "renderer selected"),
+        Err(e) => tracing::warn!(renderer, "renderer selection failed ({e}); using the default"),
+    }
+}
+
+/// Mutable application state shared by the UI callbacks (UI thread only).
+struct State {
+    settings: Settings,
+    dirty: bool,
+    themes: oa_theme::ThemeRegistry,
+}
+
+/// Owns the services and wires the view-model globals of one panel.
+/// Translate a message with one `{0}` placeholder.
+fn tr1(i18n: &Arc<I18n>, msgid: &str, a0: &str) -> String {
+    use oa_ui::i18n::Translator as _;
+    oa_ui::i18n::format(&Tr(Arc::clone(i18n)).tr(msgid), &[("0", a0)])
+}
+
+/// Translate a message with `{0}` and `{1}` placeholders.
+fn tr2(i18n: &Arc<I18n>, msgid: &str, a0: &str, a1: &str) -> String {
+    use oa_ui::i18n::Translator as _;
+    oa_ui::i18n::format(&Tr(Arc::clone(i18n)).tr(msgid), &[("0", a0), ("1", a1)])
+}
+
+/// A document read in flight.
+struct ActiveRead {
+    /// Window being read; a second dock to the same window must not restart it.
+    target: oa_core::WindowId,
+    /// Document name, for the progress label and the chat note.
+    name: String,
+    /// Dropping this cancels the worker.
+    #[allow(dead_code)] // held for its Drop
+    handle: crate::reading::Reading,
+}
+
+pub struct Controller {
+    window: slint::Weak<AppWindow>,
+    store: SettingsStore,
+    state: RefCell<State>,
+    i18n: Arc<I18n>,
+    paths: Paths,
+    chat: RefCell<ChatModel>,
+    /// Docking engine; created once the panel window exists (Windows only).
+    #[cfg(windows)]
+    dock: RefCell<Option<oa_dock::Dock>>,
+    #[cfg(not(windows))]
+    dock: RefCell<Option<()>>,
+    /// Seconds left of the "click the target window" countdown (0 = not picking).
+    pick_countdown: std::cell::Cell<u32>,
+    /// Keeps the countdown timer alive.
+    pick_timer: RefCell<Option<slint::Timer>>,
+    /// The writing session currently typing into the docked window, if any (§9.4).
+    writer: RefCell<Option<Rc<crate::writer::Writer>>>,
+    /// Keeps the "waiting for Office to create a document" poll alive.
+    new_doc_timer: RefCell<Option<slint::Timer>>,
+    /// The document read running right now, if any (FR-DOCK-08).
+    reading: RefCell<Option<ActiveRead>>,
+    /// Drains the reading worker's channel on the UI thread.
+    read_timer: RefCell<Option<slint::Timer>>,
+    /// Text of the attached document, as last read. Empty when nothing is attached.
+    document_text: RefCell<String>,
+}
+
+impl Controller {
+    fn new(window: slint::Weak<AppWindow>, store: SettingsStore, settings: Settings, i18n: Arc<I18n>, paths: Paths) -> Rc<Controller> {
+        let themes = oa_theme::ThemeRegistry::new(paths.themes_dir.clone());
+        let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
+        Rc::new(Controller {
+            window,
+            store,
+            state: RefCell::new(State { settings, dirty: false, themes }),
+            i18n,
+            paths,
+            chat,
+            dock: RefCell::new(None),
+            pick_countdown: std::cell::Cell::new(0),
+            pick_timer: RefCell::new(None),
+            writer: RefCell::new(None),
+            new_doc_timer: RefCell::new(None),
+            reading: RefCell::new(None),
+            read_timer: RefCell::new(None),
+            document_text: RefCell::new(String::new()),
+        })
+    }
+
+    fn settings(&self) -> std::cell::Ref<'_, Settings> {
+        std::cell::Ref::map(self.state.borrow(), |s| &s.settings)
+    }
+
+    /// Connect every global this controller serves.
+    fn install(self: &Rc<Self>, app: &AppWindow) {
+        oa_ui::i18n::bind(app, Rc::new(Tr(Arc::clone(&self.i18n))));
+        app.global::<ShellVM>().set_version(SharedString::from(env!("CARGO_PKG_VERSION")));
+
+        let this = Rc::clone(self);
+        app.global::<Nav>().on_navigate(move |page| {
+            tracing::debug!(%page, "navigate");
+            this.refresh_page(&page);
+        });
+
+        self.install_shell(app);
+        {
+            let this = Rc::clone(self);
+            app.global::<oa_ui::MenuVM>().on_activated(move |id| this.on_menu(&id));
+            let this = Rc::clone(self);
+            app.global::<oa_ui::MenuVM>().on_slider_changed(move |id, value| this.on_menu_slider(&id, value));
+        }
+        self.install_chat(app);
+        self.install_tiles(app);
+        self.install_settings_page(app);
+        self.apply_theme(app);
+        self.refresh_settings(app);
+    }
+
+    /// Title bar and window chrome (§6.3).
+    fn install_shell(self: &Rc<Self>, app: &AppWindow) {
+        let vm = app.global::<ShellVM>();
+        let weak = self.window.clone();
+        vm.on_caption_band(move |x, y, w, h| {
+            if let Some(app) = weak.upgrade() {
+                set_caption_band(&app, x, y, w, h);
+            }
+        });
+        let weak = self.window.clone();
+        vm.on_minimize(move || {
+            if let Some(app) = weak.upgrade() {
+                set_minimized(&app);
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_close(move || this.close_panel());
+        let this = Rc::clone(self);
+        vm.on_main_menu(move |x, y| this.open_main_menu(x, y));
+        let this = Rc::clone(self);
+        vm.on_toggle_topmost(move || {
+            let next = !this.state.borrow().settings.ui.floating_topmost;
+            this.edit("ui.floating_topmost", settings_ui::Edit::Bool(next));
+            if let Some(app) = this.window.upgrade() {
+                app.global::<ShellVM>().set_topmost(next);
+                set_topmost(&app, next);
+            }
+        });
+        // Edge / corner hot zones start a native resize; the resulting size is remembered.
+        let weak = self.window.clone();
+        vm.on_resize_pressed(move |edge| {
+            if let Some(app) = weak.upgrade() {
+                start_resize(&app, &edge);
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_size_changed(move |w, h| this.remember_size(w, h));
+        let this = Rc::clone(self);
+        vm.on_toggle_collapse(move || this.toggle_collapse());
+        let this = Rc::clone(self);
+        vm.on_detach(move || this.detach());
+        let this = Rc::clone(self);
+        vm.on_about(move || {
+            if let Some(app) = this.window.upgrade() {
+                app.global::<Nav>().invoke_go(SharedString::from("about"));
+            }
+        });
+    }
+
+    /// Docking: engine + dock strip (§6.4, §7). Called once the panel window exists.
+    #[cfg(windows)]
+    fn install_dock(self: &Rc<Self>, app: &AppWindow) {
+        let Some(panel) = panel_window_id(app) else { return };
+        if self.dock.borrow().is_some() {
+            return;
+        }
+        let platform = oa_platform_windows::platform();
+        let windows: Rc<dyn oa_platform::WindowSystem> = Rc::new(oa_platform_windows::WinWindows);
+        let tracker: Rc<dyn oa_platform::WindowTracker> = Rc::new(oa_dock::win::WinTracker::new(Arc::clone(&platform.windows)));
+        let this = Rc::clone(self);
+        let config = self.dock_config();
+        match oa_dock::Dock::new(
+            panel,
+            windows,
+            tracker,
+            config,
+            Box::new(move |ev| this.on_dock_event(&ev)),
+        ) {
+            Ok(dock) => {
+                dock.set_memory(self.dock_memory());
+                // The engine places the panel at this width while docked; keep it in sync with the
+                // window the user sized (§6.2).
+                let width = i32::try_from(self.state.borrow().settings.ui.panel_width).unwrap_or(400);
+                if let Err(e) = dock.set_panel_width(width) {
+                    tracing::debug!("initial panel width: {e}");
+                }
+                *self.dock.borrow_mut() = Some(dock);
+                tracing::info!(width, "docking engine ready");
+            }
+            Err(e) => tracing::warn!("docking engine unavailable: {e}"),
+        }
+
+        let vm = app.global::<oa_ui::DockVM>();
+        let this = Rc::clone(self);
+        vm.on_dock_menu(move |x, y| this.open_dock_menu(x, y));
+        let this = Rc::clone(self);
+        vm.on_undock(move || {
+            if let Some(d) = this.dock.borrow().as_ref() {
+                d.undock();
+            }
+            this.refresh_dock();
+        });
+        let this = Rc::clone(self);
+        vm.on_swap_side(move || {
+            if let Some(d) = this.dock.borrow().as_ref() {
+                if let Err(e) = d.swap_side() {
+                    tracing::warn!("swap side: {e}");
+                }
+            }
+            this.refresh_dock();
+        });
+        let this = Rc::clone(self);
+        vm.on_cancel_pick(move || this.cancel_pick());
+        vm.on_refresh(move || tracing::info!("re-read document: waiting for the Office layer (M3)"));
+        let _ = platform;
+    }
+
+    #[cfg(not(windows))]
+    fn install_dock(self: &Rc<Self>, _app: &AppWindow) {}
+
+    /// Engine configuration from settings (§6.11.3).
+    fn dock_config(&self) -> oa_dock::DockConfig {
+        use oa_core::settings::MaximizedBehavior as M;
+        let s = self.state.borrow();
+        oa_dock::DockConfig {
+            snap_threshold_dip: i32::try_from(s.settings.dock.snap_threshold).unwrap_or(24),
+            undock_threshold_dip: i32::try_from(s.settings.dock.undock_threshold).unwrap_or(48),
+            // A docked panel and its document move as one unit; separating them is the detach
+            // button's job, not a drag's (§7.4).
+            undock_by_drag: false,
+            gap_dip: 0,
+            maximized: match s.settings.dock.maximized_behavior {
+                M::Squeeze => oa_dock::geometry::MaximizedBehavior::Squeeze,
+                M::Overlay => oa_dock::geometry::MaximizedBehavior::Overlay,
+            },
+            hide_in_fullscreen: s.settings.dock.hide_in_fullscreen,
+            min_width_dip: 360,
+            max_width_dip: 1200,
+        }
+    }
+
+    /// Remembered dock side per application (`dock.side_by_app`).
+    fn dock_memory(&self) -> oa_dock::Memory {
+        use oa_core::settings::DockSideSetting as D;
+        let s = self.state.borrow();
+        let mut m = oa_dock::Memory::default();
+        for (process, side) in &s.settings.dock.side_by_app {
+            let side = match side {
+                D::Left => oa_core::bus::DockSide::Left,
+                D::Right | D::Auto => oa_core::bus::DockSide::Right,
+            };
+            m.side_by_app.insert(process.to_lowercase(), side);
+        }
+        m
+    }
+
+    /// Engine notifications (same thread): update the strip and the window shape.
+    fn on_dock_event(self: &Rc<Self>, ev: &oa_dock::DockEvent) {
+        match ev {
+            oa_dock::DockEvent::State(state) => {
+                tracing::info!(?state, "dock state");
+                self.apply_dock_state(state);
+            }
+            oa_dock::DockEvent::Followed { us } => tracing::trace!(us, "followed"),
+        }
+    }
+
+    fn apply_dock_state(self: &Rc<Self>, state: &oa_core::bus::DockState) {
+        let Some(app) = self.window.upgrade() else { return };
+        let info = crate::bridge::dock::info_of(state, self.pick_countdown.get());
+        let docked = info.state == "docked" || info.state == "minimized" || info.state == "readonly";
+        let side = info.side.to_string();
+        app.global::<oa_ui::DockVM>().set_info(info);
+        app.global::<ShellVM>().set_docked(docked);
+        app.global::<ShellVM>().set_docked_side(SharedString::from(side.clone()));
+        if !docked {
+            app.global::<ShellVM>().set_collapsed(false);
+        }
+        // The edge flush against the document carries the collapse grip, so it must not act as a
+        // resize border (§6.3); the free edge keeps its grip. A collapsed panel is *all* grip —
+        // both of its 8 px borders would cover it, so neither resizes.
+        #[cfg(windows)]
+        if let Some(id) = panel_window_id(&app) {
+            let collapsed = app.global::<ShellVM>().get_collapsed();
+            let (left, right) = (docked && side == "right", docked && side == "left");
+            oa_platform_windows::set_locked_edges(id, collapsed || left, collapsed || right);
+        }
+        // Remember the side per application so the next dock reuses it.
+        if let oa_core::bus::DockState::Docked { target, side } = state {
+            self.remember_dock_side(&target.process, *side);
+            self.start_reading(target);
+        } else {
+            // Undocking drops the document, and with it any read still in flight.
+            self.stop_reading();
+        }
+        self.reclip(&Some(app));
+    }
+
+    /// Read the newly attached document (FR-DOCK-08): the next instruction is about it, so the
+    /// composer stays locked until the read finishes.
+    fn start_reading(self: &Rc<Self>, target: &oa_core::WindowRef) {
+        // Re-docking the same window mid-read must not start a second worker.
+        if self.reading.borrow().as_ref().is_some_and(|r| r.target == target.id) {
+            return;
+        }
+        self.stop_reading();
+        let Some(app) = self.window.upgrade() else { return };
+        let name = crate::bridge::dock::document_name(target);
+        let vm = app.global::<oa_ui::ComposerVM>();
+        vm.set_reading(true);
+        vm.set_read_progress(0.0);
+        vm.set_read_label(SharedString::from(tr1(&self.i18n, "Reading {0}…", &name)));
+
+        let office = {
+            let st = self.state.borrow();
+            crate::reading::OfficeAccess {
+                timeout_ms: st.settings.office.com_timeout_s.saturating_mul(1000),
+                prefer_wps: matches!(
+                    st.settings.office.preferred_suite,
+                    oa_core::settings::PreferredSuite::Wps
+                ),
+            }
+        };
+        let (handle, rx) = crate::reading::start(
+            Arc::clone(&oa_platform_windows::platform().reader),
+            target.clone(),
+            office,
+        );
+        // Drain the worker's channel on the UI thread. 50 ms keeps the bar smooth without
+        // spinning; the timer stops itself once the read has finished or failed.
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(50), move || {
+            while let Ok(event) = rx.try_recv() {
+                let finished = !matches!(event, crate::reading::ReadEvent::Progress(_));
+                this.on_read_event(&event);
+                if finished {
+                    this.read_timer.borrow_mut().take();
+                    return;
+                }
+            }
+        });
+        *self.read_timer.borrow_mut() = Some(timer);
+        *self.reading.borrow_mut() = Some(ActiveRead { target: target.id, name, handle });
+    }
+
+    /// Cancel a read in flight and unlock the composer.
+    fn stop_reading(self: &Rc<Self>) {
+        if self.reading.borrow_mut().take().is_some() {
+            if let Some(app) = self.window.upgrade() {
+                app.global::<oa_ui::ComposerVM>().set_reading(false);
+            }
+        }
+    }
+
+    fn on_read_event(self: &Rc<Self>, event: &crate::reading::ReadEvent) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<oa_ui::ComposerVM>();
+        let name = self.reading.borrow().as_ref().map(|r| r.name.clone()).unwrap_or_default();
+        match event {
+            crate::reading::ReadEvent::Progress(p) => vm.set_read_progress(p.clamp(0.0, 1.0)),
+            crate::reading::ReadEvent::Done { text, truncated } => {
+                vm.set_read_progress(1.0);
+                vm.set_reading(false);
+                let chars = text.chars().count();
+                self.document_text.replace(text.clone());
+                let note = if *truncated {
+                    tr2(&self.i18n, "Read {0} — the first {1} characters are attached.", &name, &chars.to_string())
+                } else if chars == 0 {
+                    tr1(&self.i18n, "{0} is empty — anything written goes in at the cursor.", &name)
+                } else {
+                    tr2(&self.i18n, "Read {0} — {1} characters attached.", &name, &chars.to_string())
+                };
+                self.chat.borrow_mut().push_system(&note, "", "");
+                tracing::info!(document = %name, chars, truncated, "document read");
+            }
+            crate::reading::ReadEvent::Failed(why) => {
+                vm.set_reading(false);
+                self.document_text.replace(String::new());
+                let note = tr2(&self.i18n, "Could not read {0}: {1}", &name, why);
+                self.chat.borrow_mut().push_system(&note, "", "");
+                tracing::warn!(document = %name, why, "document read failed");
+            }
+        }
+    }
+
+    fn remember_dock_side(self: &Rc<Self>, process: &str, side: oa_core::bus::DockSide) {
+        use oa_core::settings::DockSideSetting as D;
+        let value = match side {
+            oa_core::bus::DockSide::Left => D::Left,
+            oa_core::bus::DockSide::Right => D::Right,
+        };
+        let mut st = self.state.borrow_mut();
+        let key = process.to_lowercase();
+        if st.settings.dock.side_by_app.get(&key) != Some(&value) {
+            st.settings.dock.side_by_app.insert(key, value);
+            st.dirty = true;
+        }
+    }
+
+    /// Tiles: create a new document of that kind and dock to it (§6.5, requirement F5).
+    fn install_tiles(self: &Rc<Self>, app: &AppWindow) {
+        let this = Rc::clone(self);
+        app.global::<oa_ui::TilesVM>().on_tile_clicked(move |id, _x, _y| this.tile_activated(&id));
+    }
+
+    fn tile_activated(self: &Rc<Self>, id: &str) {
+        use oa_core::DocKind;
+        match id {
+            "word" => self.new_document(DocKind::Word),
+            "excel" => self.new_document(DocKind::Excel),
+            "ppt" => self.new_document(DocKind::PowerPoint),
+            // No object model, so no `Create` request: start the program and dock to the window
+            // it opens. The effect the user sees is the same as for Office.
+            "notepad" => self.new_editor_document("notepad.exe"),
+            // `write.exe` is Windows' own alias for WordPad and is the only one on the PATH —
+            // `wordpad.exe` lives under "Program Files\Windows NT\Accessories" and is gone
+            // entirely on Windows 11 24H2 and later.
+            "wordpad" => self.new_editor_document("write.exe"),
+            other => {
+                tracing::info!(tile = other, "tile has no action yet");
+                let note = self.i18n.tr("That tile is not connected yet.");
+                self.chat.borrow_mut().push_system(&note, "", "");
+            }
+        }
+    }
+
+    /// Create a document through the application's own object model, then dock to its window.
+    ///
+    /// The driver answers on a worker thread, so the reply is polled from the UI thread rather
+    /// than awaited — the panel must stay responsive while Office starts up (that can take
+    /// seconds on a cold start).
+    #[cfg(windows)]
+    fn new_document(self: &Rc<Self>, kind: oa_core::DocKind) {
+        use oa_office::{OfficeDriver, OfficeRequest};
+        let timeout_s = self.state.borrow().settings.office.com_timeout_s;
+        let prefer_wps = matches!(self.state.borrow().settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
+        let driver = oa_office_com::ComDriver::new(timeout_s.saturating_mul(1000), prefer_wps);
+        // Windows that already exist: anything new belongs to the document we are creating.
+        let before = self.dockable_ids();
+        let mut reply = driver.submit(OfficeRequest::Create { kind, template: None, visible: true });
+        {
+            let note = self.i18n.tr("Creating a document…");
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), move || {
+            match reply.try_recv() {
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                    if std::time::Instant::now() > deadline {
+                        this.new_doc_timer.borrow_mut().take();
+                        let note = this.i18n.tr("The application did not answer in time.");
+                        this.chat.borrow_mut().push_system(&note, "", "");
+                    }
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    this.new_doc_timer.borrow_mut().take();
+                }
+                Ok(result) => {
+                    this.new_doc_timer.borrow_mut().take();
+                    this.on_document_created(&result, &before);
+                }
+            }
+            // Keep the driver alive for as long as the session exists.
+            let _ = &driver;
+        });
+        *self.new_doc_timer.borrow_mut() = Some(timer);
+    }
+
+    #[cfg(not(windows))]
+    fn new_document(self: &Rc<Self>, _kind: oa_core::DocKind) {}
+
+    /// Start a plain text editor and dock to the window it opens.
+    ///
+    /// Notepad and WordPad have no object model, so there is nothing to ask for a document —
+    /// launching them *is* "new blank document". The new window is found by diffing the dockable
+    /// windows, exactly as the Office path does when `Window.Hwnd` is unavailable.
+    #[cfg(windows)]
+    fn new_editor_document(self: &Rc<Self>, exe: &str) {
+        let before = self.dockable_ids();
+        // WordPad ships as `wordpad.exe` on the PATH on every supported Windows; Notepad likewise.
+        // A failure here is almost always "the program was removed from this edition of Windows".
+        if let Err(e) = std::process::Command::new(exe).spawn() {
+            tracing::warn!(exe, "could not start the editor: {e}");
+            let note = tr1(&self.i18n, "Could not start {0}.", exe);
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        }
+        {
+            let note = self.i18n.tr("Creating a document…");
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
+        // Poll for the window: a cold start takes a moment, and the process exists before its
+        // window does.
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), move || {
+            if let Some(id) = this.dockable_ids().into_iter().find(|id| !before.contains(id)) {
+                this.new_doc_timer.borrow_mut().take();
+                this.dock_to_id(id);
+                return;
+            }
+            if std::time::Instant::now() > deadline {
+                this.new_doc_timer.borrow_mut().take();
+                let note = this.i18n.tr("The application did not answer in time.");
+                this.chat.borrow_mut().push_system(&note, "", "");
+            }
+        });
+        *self.new_doc_timer.borrow_mut() = Some(timer);
+    }
+
+    #[cfg(not(windows))]
+    fn new_editor_document(self: &Rc<Self>, _exe: &str) {}
+
+    /// Ids of the dockable windows that exist right now.
+    #[cfg(windows)]
+    fn dockable_ids(self: &Rc<Self>) -> Vec<u64> {
+        self.dock.borrow().as_ref().map_or_else(Vec::new, |d| d.candidates().iter().map(|w| w.id.0).collect())
+    }
+
+    /// The driver answered: dock to the window it reported, or to whichever window appeared.
+    #[cfg(windows)]
+    fn on_document_created(
+        self: &Rc<Self>,
+        result: &Result<oa_office::OfficeResponse, oa_office::OfficeError>,
+        before: &[u64],
+    ) {
+        use oa_office::OfficeResponse;
+        match result {
+            Ok(OfficeResponse::Created { info, window, .. }) => {
+                tracing::info!(name = %info.name, "document created");
+                // `Window.Hwnd` is missing before Office 2013, so fall back to the window that
+                // appeared while we were waiting.
+                let id = window.as_ref().map(|w| w.id.0).or_else(|| self.dockable_ids().into_iter().find(|id| !before.contains(id)));
+                match id {
+                    Some(id) => self.dock_to_id(id),
+                    None => {
+                        let note = self.i18n.tr("The document was created, but its window could not be found.");
+                        self.chat.borrow_mut().push_system(&note, "", "");
+                    }
+                }
+            }
+            Ok(other) => tracing::warn!(?other, "unexpected reply to Create"),
+            Err(e) => {
+                tracing::warn!("create document: {e}");
+                self.chat.borrow_mut().push_system(&format!("{e}"), "", "");
+            }
+        }
+    }
+
+    /// Collapse grip: fold the panel away beside the document, or bring it back (§6.3).
+    ///
+    /// The panel stays docked either way — only its width changes, so the document keeps its size
+    /// and position.
+    #[cfg(windows)]
+    fn toggle_collapse(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let applied = {
+            let dock = self.dock.borrow();
+            let Some(dock) = dock.as_ref() else { return };
+            let next = !dock.collapsed();
+            // Slint must know first: the window's minimum width depends on it, and a 14 px window
+            // is refused while the expanded minimum of 400 px is still in force.
+            app.global::<ShellVM>().set_collapsed(next);
+            match dock.set_collapsed(next) {
+                Ok(()) => next,
+                Err(e) => {
+                    tracing::warn!("collapse: {e}");
+                    app.global::<ShellVM>().set_collapsed(!next);
+                    return;
+                }
+            }
+        };
+        // Re-applies the locked edges for the new state (a collapsed panel locks both).
+        self.refresh_dock();
+        tracing::info!(collapsed = applied, "panel collapse toggled");
+    }
+
+    #[cfg(not(windows))]
+    fn toggle_collapse(self: &Rc<Self>) {}
+
+    /// Detach: give the document window back (§7.4). Stops following it, releases the z-order tie
+    /// and abandons any writing session — the panel becomes an ordinary floating window again.
+    fn detach(self: &Rc<Self>) {
+        if let Some(writer) = self.writer.borrow_mut().take() {
+            writer.stop();
+        }
+        if let Some(app) = self.window.upgrade() {
+            app.global::<ShellVM>().set_collapsed(false);
+        }
+        #[cfg(windows)]
+        if let Some(dock) = self.dock.borrow().as_ref() {
+            let _ = dock.set_collapsed(false);
+            dock.undock();
+        }
+        self.refresh_dock();
+        let note = self.i18n.tr("Detached: the document window is yours again.");
+        self.chat.borrow_mut().push_system(&note, "", "");
+    }
+
+    /// Refresh the strip from the engine's current state.
+    fn refresh_dock(self: &Rc<Self>) {
+        let state = self.dock.borrow().as_ref().map(oa_dock::Dock::state);
+        if let Some(state) = state {
+            self.apply_dock_state(&state);
+        }
+    }
+
+    /// ≡ button: themes, transparency, and the pages that are not on the rail.
+    fn open_main_menu(self: &Rc<Self>, x: f32, y: f32) {
+        let Some(app) = self.window.upgrade() else { return };
+        let entries = {
+            let st = self.state.borrow();
+            let themes: Vec<(String, String)> =
+                st.themes.list().into_iter().map(|m| (m.id, m.name)).collect();
+            crate::bridge::menu::main_menu(&st.settings, &themes, &Tr(Arc::clone(&self.i18n)))
+        };
+        let vm = app.global::<oa_ui::MenuVM>();
+        vm.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
+        vm.set_x(x);
+        vm.set_y(y);
+        vm.set_open(true);
+    }
+
+    /// A slider inside the menu moved. The menu stays open so the change can be seen while
+    /// dragging, and the value is persisted like any other setting.
+    fn on_menu_slider(self: &Rc<Self>, id: &str, value: i32) {
+        if id != crate::bridge::menu::TRANSPARENCY_ID {
+            tracing::debug!(slider = id, "menu slider is not wired");
+            return;
+        }
+        // The same path as the settings page: apply → persist → re-theme, so the two controls
+        // can never drift apart.
+        #[allow(clippy::cast_precision_loss)] // 0..=100 is exact in f32
+        self.edit("theme.glass_opacity", settings_ui::Edit::Num(value.clamp(0, 100) as f32));
+    }
+
+    /// "Dock" button: pick by click, or choose from the list of open windows.
+    fn open_dock_menu(self: &Rc<Self>, x: f32, y: f32) {
+        let Some(app) = self.window.upgrade() else { return };
+        let candidates = self.dock.borrow().as_ref().map(oa_dock::Dock::candidates).unwrap_or_default();
+        let tr = Tr(Arc::clone(&self.i18n));
+        let entries = crate::bridge::dock::dock_menu(&candidates, &tr);
+        let vm = app.global::<oa_ui::MenuVM>();
+        vm.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
+        vm.set_x(x);
+        vm.set_y(y);
+        vm.set_open(true);
+    }
+
+    /// "Click the window to dock to…": counts down, then docks to whatever is in front (§6.4).
+    fn start_pick(self: &Rc<Self>) {
+        let secs = self.state.borrow().settings.dock.pick_countdown_s.max(1);
+        self.pick_countdown.set(secs);
+        self.show_picking();
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), move || {
+            let left = this.pick_countdown.get().saturating_sub(1);
+            this.pick_countdown.set(left);
+            if left > 0 {
+                this.show_picking();
+                return;
+            }
+            this.pick_timer.borrow_mut().take();
+            this.dock_to_foreground();
+        });
+        *self.pick_timer.borrow_mut() = Some(timer);
+    }
+
+    fn show_picking(self: &Rc<Self>) {
+        let state = oa_core::bus::DockState::Picking { secs_left: self.pick_countdown.get() };
+        self.apply_dock_state(&state);
+    }
+
+    fn cancel_pick(self: &Rc<Self>) {
+        self.pick_timer.borrow_mut().take();
+        self.pick_countdown.set(0);
+        self.refresh_dock();
+    }
+
+    #[cfg(windows)]
+    fn dock_to_foreground(self: &Rc<Self>) {
+        let result = self.dock.borrow().as_ref().map(oa_dock::Dock::dock_to_foreground);
+        match result {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                tracing::warn!("dock to foreground: {e}");
+                self.chat.borrow_mut().push_system(&self.i18n.tr("Could not dock to that window."), "", "");
+            }
+            None => {}
+        }
+        self.refresh_dock();
+    }
+
+    #[cfg(not(windows))]
+    fn dock_to_foreground(self: &Rc<Self>) {}
+
+    /// Dock to a window chosen from the menu.
+    #[cfg(windows)]
+    fn dock_to_id(self: &Rc<Self>, id: u64) {
+        let result = self.dock.borrow().as_ref().map(|d| d.dock_to(oa_core::WindowId(id), None));
+        if let Some(Err(e)) = result {
+            tracing::warn!("dock to {id}: {e}");
+        }
+        self.refresh_dock();
+    }
+
+    #[cfg(not(windows))]
+    fn dock_to_id(self: &Rc<Self>, _id: u64) {}
+
+    /// One entry of the shared popup menu was chosen (ADR-0002 §2).
+    fn on_menu(self: &Rc<Self>, id: &str) {
+        if id == "dock:pick" {
+            self.start_pick();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix(crate::bridge::dock::PICK_PREFIX) {
+            if let Ok(window) = rest.parse::<u64>() {
+                self.dock_to_id(window);
+                return;
+            }
+        }
+        if let Some(theme) = id.strip_prefix("theme:") {
+            if theme != "transparency" {
+                self.edit("theme.id", settings_ui::Edit::Text(theme.to_owned()));
+            }
+            return;
+        }
+        if let Some(page) = id.strip_prefix("page:") {
+            if let Some(app) = self.window.upgrade() {
+                app.global::<Nav>().invoke_go(SharedString::from(page));
+            }
+            return;
+        }
+        if id == "app:quit" {
+            self.quit();
+            return;
+        }
+        tracing::info!(menu = id, "menu action is not implemented yet");
+    }
+
+    /// Conversation and composer. The agent loop lands in M4; until then a message is echoed
+    /// with a system note so the whole UI path (models, streaming, scrolling) is exercised.
+    fn install_chat(self: &Rc<Self>, app: &AppWindow) {
+        let chat = app.global::<ChatVM>();
+        chat.set_items(self.chat.borrow().model());
+        chat.set_suggestions(ModelRc::from(Rc::new(VecModel::from(
+            ["Summarize the open document", "Fix the formatting of this file", "Build a table from these notes"]
+                .into_iter()
+                .map(|s| oa_ui::Suggestion { text: self.i18n.tr(s).into() })
+                .collect::<Vec<_>>(),
+        ))));
+
+        let this = Rc::clone(self);
+        app.global::<ComposerVM>().on_send(move |text| this.send_message(&text));
+        let this = Rc::clone(self);
+        app.global::<ComposerVM>().on_stop(move || this.write_action("stop"));
+        let this = Rc::clone(self);
+        app.global::<ChatVM>().on_suggestion_clicked(move |text| {
+            if let Some(app) = this.window.upgrade() {
+                app.global::<ComposerVM>().set_text(text);
+            }
+        });
+        // Step-card buttons: pause / continue / stop the writing session (§9.5).
+        let this = Rc::clone(self);
+        app.global::<ChatVM>().on_item_action(move |_id, action| this.write_action(&action));
+        let this = Rc::clone(self);
+        app.global::<ChatVM>().on_resume_paused(move || this.write_action("resume"));
+    }
+
+    fn send_message(self: &Rc<Self>, text: &str) {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        {
+            let mut chat = self.chat.borrow_mut();
+            let id = format!("user-{}", chat.len());
+            chat.push_user(&id, &text, &[]);
+        }
+        // The agent loop lands in M4. Until then, a message sent while docked exercises the whole
+        // writing path end to end: plan → keyboard channel → step card → pause on user input.
+        if self.docked_target().is_some() {
+            self.write_into_target(&text);
+        } else {
+            let note = self.i18n.tr("Dock to a document window first — then a message is typed into it.");
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
+    }
+
+    /// The window the panel is docked to, if the engine reports one.
+    fn docked_target(self: &Rc<Self>) -> Option<oa_core::WindowRef> {
+        match self.dock.borrow().as_ref().map(oa_dock::Dock::state) {
+            Some(oa_core::bus::DockState::Docked { target, .. }) => Some(target),
+            _ => None,
+        }
+    }
+
+    /// Type `text` into the docked window, human-like, with a step card (§9.2 keyboard channel).
+    #[cfg(windows)]
+    fn write_into_target(self: &Rc<Self>, text: &str) {
+        let Some(target) = self.docked_target() else { return };
+        // One session at a time: stop the previous one before starting another.
+        if let Some(old) = self.writer.borrow_mut().take() {
+            old.stop();
+        }
+        let (profile, seed) = {
+            let s = self.state.borrow();
+            // The window id seeds the rhythm, so the same document keeps the same "handwriting".
+            (oa_typing::profile_of(&s.settings.typing), target.id.0)
+        };
+        let plan = oa_typing::plan(text, &profile, seed);
+        let total = plan.iter().map(|c| c.text.chars().count()).sum::<usize>();
+        let (task, step) = (oa_core::TaskId::new(), oa_core::StepId::new());
+        let title = oa_ui::i18n::format(
+            &self.i18n.tr("Writing into {doc}"),
+            &[("doc", &crate::bridge::dock::document_name(&target))],
+        );
+        {
+            let mut chat = self.chat.borrow_mut();
+            chat.apply(
+                &oa_core::bus::Event::ToolStarted { task, step, tool: "text.type".into(), title },
+                &Tr(Arc::clone(&self.i18n)),
+            );
+        }
+        let this = Rc::clone(self);
+        let platform = oa_platform_windows::platform();
+        let writer = crate::writer::Writer::start(
+            crate::writer::WriteJob {
+                input: Arc::clone(&platform.input),
+                windows: Arc::clone(&platform.windows),
+                target: target.id,
+                target_pid: target.pid,
+                step,
+                chunks: plan,
+                pause_on_user_input: profile.pause_on_user_input,
+            },
+            Box::new(move |p| this.on_write_progress(step, total, &p)),
+        );
+        *self.writer.borrow_mut() = Some(writer);
+    }
+
+    #[cfg(not(windows))]
+    fn write_into_target(self: &Rc<Self>, _text: &str) {}
+
+    /// Writer callbacks: keep the step card and the paused banner in step with the session.
+    fn on_write_progress(self: &Rc<Self>, step: oa_core::StepId, total: usize, p: &crate::writer::Progress) {
+        use crate::writer::Progress as P;
+        use oa_core::bus::{Event, StepStatus};
+        let tr = Tr(Arc::clone(&self.i18n));
+        let banner = |text: &str| {
+            if let Some(app) = self.window.upgrade() {
+                app.global::<ChatVM>().set_paused_banner(SharedString::from(text));
+            }
+        };
+        match p {
+            P::Typed { done, total } => {
+                let note = oa_ui::i18n::format(
+                    &self.i18n.tr("{done}/{total} characters"),
+                    &[("done", &done.to_string()), ("total", &total.to_string())],
+                );
+                let done = u32::try_from(*done).unwrap_or(u32::MAX);
+                let total = u32::try_from(*total).unwrap_or(u32::MAX);
+                let ev = Event::ToolProgress { step, done, total, note };
+                self.chat.borrow_mut().apply(&ev, &tr);
+            }
+            P::Paused => {
+                self.chat.borrow_mut().set_status(&crate::bridge::chat::step_id(step), "paused");
+                banner(&self.i18n.tr("Paused: you are editing the document. Continue?"));
+            }
+            P::Resumed => {
+                self.chat.borrow_mut().set_status(&crate::bridge::chat::step_id(step), "running");
+                banner("");
+            }
+            P::Finished { ok, written, error } => {
+                banner("");
+                let status = if *ok { StepStatus::Done } else { StepStatus::Failed };
+                let summary = match error {
+                    Some(e) => e.clone(),
+                    None if *ok => {
+                        oa_ui::i18n::format(&self.i18n.tr("{n} characters written"), &[("n", &written.to_string())])
+                    }
+                    None => oa_ui::i18n::format(
+                        &self.i18n.tr("Stopped after {done} of {total} characters"),
+                        &[("done", &written.to_string()), ("total", &total.to_string())],
+                    ),
+                };
+                let ev = Event::StepFinished { step, status, summary, undoable: false };
+                self.chat.borrow_mut().apply(&ev, &tr);
+                self.writer.borrow_mut().take();
+            }
+        }
+        self.chat.borrow_mut().flush();
+    }
+
+    /// Step-card buttons and the paused banner act on the running session.
+    fn write_action(self: &Rc<Self>, action: &str) {
+        let Some(writer) = self.writer.borrow().clone() else { return };
+        match action {
+            "pause" => writer.pause(),
+            "resume" => writer.resume(),
+            "stop" => writer.stop(),
+            _ => {}
+        }
+    }
+
+    /// Tray icon menu (§6.10).
+    fn install_tray(self: &Rc<Self>, tray: &oa_ui::AppTray) {
+        let this = Rc::clone(self);
+        tray.on_activate(move |id| this.tray_action(&id));
+    }
+
+    fn tray_action(self: &Rc<Self>, id: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        match id {
+            "toggle" => {
+                if app.window().is_visible() {
+                    self.close_panel();
+                } else if let Err(e) = app.show() {
+                    tracing::warn!("could not show the panel: {e}");
+                }
+            }
+            "settings" => {
+                let _ = app.show();
+                app.global::<Nav>().invoke_go(SharedString::from("settings"));
+            }
+            "about" => {
+                let _ = app.show();
+                app.global::<Nav>().invoke_go(SharedString::from("about"));
+            }
+            "quit" => self.quit(),
+            theme if theme.starts_with("theme:") => {
+                let id = theme.trim_start_matches("theme:");
+                if id == "more" {
+                    let _ = app.show();
+                    app.global::<Nav>().invoke_go(SharedString::from("settings"));
+                } else {
+                    self.edit("theme.id", settings_ui::Edit::Text(id.to_owned()));
+                }
+            }
+            other => tracing::info!(action = other, "tray action is not implemented yet"),
+        }
+    }
+
+    /// Store the size the user dragged the panel to (settings are written on quit / next change,
+    /// so dragging does not hit the disk on every frame).
+    fn remember_size(self: &Rc<Self>, width: i32, height: i32) {
+        // While collapsed the width is the grip's, not a size the user chose.
+        if self.window.upgrade().is_some_and(|a| a.global::<ShellVM>().get_collapsed()) {
+            return;
+        }
+        let (w, h) = (u32::try_from(width).unwrap_or(400), u32::try_from(height).unwrap_or(720));
+        // Narrow layout: decided here rather than inside the layout, which would loop (§6.2).
+        if let Some(app) = self.window.upgrade() {
+            app.global::<ShellVM>().set_compact(w < 400);
+        }
+        let mut st = self.state.borrow_mut();
+        if st.settings.ui.panel_width == w && st.settings.ui.panel_height == h {
+            return;
+        }
+        st.settings.ui.panel_width = w.clamp(400, 1200);
+        st.settings.ui.panel_height = h.clamp(540, 2000);
+        st.dirty = true;
+        drop(st);
+        // While docked the engine owns the geometry: tell it the new width.
+        #[cfg(windows)]
+        if let Some(d) = self.dock.borrow().as_ref() {
+            if let Err(e) = d.set_panel_width(i32::try_from(w).unwrap_or(400)) {
+                tracing::debug!("panel width: {e}");
+            }
+        }
+        // The rounded clip region is built for one window size: without this the right (or bottom)
+        // edge of a resized panel would stay clipped away.
+        self.reclip(&self.window.upgrade());
+    }
+
+    /// Re-apply the rounded window region after a size or dock-side change.
+    fn reclip(self: &Rc<Self>, app: &Option<AppWindow>) {
+        #[cfg(windows)]
+        if let Some(app) = app.as_ref() {
+            let radius = {
+                let st = self.state.borrow();
+                st.themes
+                    .resolve(&st.settings.theme.id, st.settings.theme.glass_opacity, st.settings.theme.glass_opacity_follow_theme)
+                    .map_or(14.0, |t| t.radius_window)
+            };
+            let scale = f64::from(app.window().scale_factor()).max(0.1);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small positive radius
+            let px = (f64::from(radius) * scale).round() as i32;
+            let side = app.global::<ShellVM>().get_docked_side().to_string();
+            let docked = app.global::<ShellVM>().get_docked();
+            if let Some(id) = panel_window_id(app) {
+                if let Err(e) = oa_platform_windows::windows_sys::set_rounded_region(id, px, docked && side == "left", docked && side == "right") {
+                    tracing::debug!("reclip: {e}");
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = app;
+    }
+
+    /// The close button hides to the tray unless the user configured "quit" (§6.11.1).
+    fn close_panel(self: &Rc<Self>) {
+        let quit = self.state.borrow().settings.ui.close_button_action == oa_core::settings::CloseButtonAction::Quit;
+        if quit {
+            self.quit();
+        } else if let Some(app) = self.window.upgrade() {
+            if self.state.borrow().dirty {
+                self.save();
+            }
+            if let Err(e) = app.hide() {
+                tracing::warn!("could not hide the panel: {e}");
+            }
+        }
+    }
+
+    fn quit(self: &Rc<Self>) {
+        if self.state.borrow().dirty {
+            self.save();
+        }
+        tracing::info!("quitting");
+        if let Err(e) = slint::quit_event_loop() {
+            tracing::warn!("quit_event_loop: {e}");
+        }
+    }
+
+    /// Resolve `theme.id` with the user's transparency and push it into the UI (§6.12.4).
+    fn apply_theme(self: &Rc<Self>, app: &AppWindow) {
+        let st = self.state.borrow();
+        let t = &st.settings.theme;
+        let id = if t.id == "system" { oa_theme::system_theme_id(t.follow_system || system_prefers_dark()) } else { t.id.as_str() };
+        let resolved = match st.themes.resolve(id, t.glass_opacity, t.glass_opacity_follow_theme) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(theme = id, "theme could not be resolved ({e}); falling back to glass-dark");
+                match st.themes.resolve("glass-dark", t.glass_opacity, false) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::error!("built-in theme is broken: {e}");
+                        return;
+                    }
+                }
+            }
+        };
+        let opts = oa_ui::theme::ApplyOptions {
+            font_scale: font_scale(st.settings.ui.font_scale),
+            compact: st.settings.ui.density == oa_core::settings::Density::Compact,
+            reduce_motion: matches!(st.settings.ui.reduce_motion, oa_core::settings::ReduceMotion::On),
+        };
+        oa_ui::theme::apply(app, &resolved, &opts);
+        apply_panel_size(app, st.settings.ui.panel_width, st.settings.ui.panel_height);
+        apply_backdrop(app, &resolved, st.settings.theme.backdrop);
+        // Contrast check against the worst-case desktop (pure black / pure white behind the glass).
+        // Built-in themes are compensated at runtime by the text scrim (§6.11.2), so their findings
+        // are diagnostics; third-party themes are additionally rejected at install time (§6.12.3).
+        let builtin = st.themes.list().iter().any(|m| m.id == id && m.builtin);
+        if let Ok(declared) = st.themes.resolve(id, t.glass_opacity, true) {
+            for issue in oa_theme::contrast::validate(&declared) {
+                if builtin {
+                    tracing::debug!(theme = id, token = %issue.token, ratio = issue.ratio, "contrast relies on the text scrim");
+                } else {
+                    tracing::warn!(theme = id, token = %issue.token, ratio = issue.ratio, "theme contrast below target");
+                }
+            }
+        }
+    }
+
+    fn install_settings_page(self: &Rc<Self>, app: &AppWindow) {
+        let vm = app.global::<SettingsVM>();
+        macro_rules! edit_handler {
+            ($setter:ident, $make:expr) => {{
+                let this = Rc::clone(self);
+                move |key: SharedString, v| this.edit(&key, $make(v))
+            }};
+        }
+        vm.on_set_bool(edit_handler!(on_set_bool, settings_ui::Edit::Bool));
+        vm.on_set_num(edit_handler!(on_set_num, settings_ui::Edit::Num));
+        vm.on_set_text(edit_handler!(on_set_text, |v: SharedString| settings_ui::Edit::Text(v.to_string())));
+        vm.on_choose(edit_handler!(on_choose, settings_ui::Edit::Choice));
+
+        let this = Rc::clone(self);
+        vm.on_search(move |q| {
+            if let Some(app) = this.window.upgrade() {
+                app.global::<SettingsVM>().set_query(q);
+                this.refresh_settings(&app);
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_reset_group(move |group| {
+            let next = settings_ui::reset_group(&this.state.borrow().settings, &group);
+            this.replace_settings(next);
+        });
+        let this = Rc::clone(self);
+        vm.on_button(move |key| this.settings_action(&key));
+    }
+
+    /// Apply one settings edit, persist it and refresh the page.
+    fn edit(self: &Rc<Self>, key: &str, edit: settings_ui::Edit) {
+        let applied = settings_ui::apply(&self.state.borrow().settings, key, edit, &settings_ui::Extras::default());
+        match applied {
+            Ok(settings_ui::Applied::Changed(next)) => self.replace_settings(*next),
+            Ok(settings_ui::Applied::Action(k)) => self.settings_action(k),
+            Ok(settings_ui::Applied::Unchanged) => {}
+            Err(e) => tracing::warn!("settings edit rejected: {e}"),
+        }
+    }
+
+    fn replace_settings(self: &Rc<Self>, next: Settings) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.settings == next {
+                return;
+            }
+            st.settings = next;
+            st.dirty = true;
+        }
+        self.on_settings_changed();
+        self.save();
+        if let Some(app) = self.window.upgrade() {
+            self.refresh_settings(&app);
+        }
+    }
+
+    /// React to settings that change the running program (language, theme; more as features land).
+    fn on_settings_changed(self: &Rc<Self>) {
+        let language = self.state.borrow().settings.general.language.clone();
+        if language != self.i18n.locale() && !language.is_empty() {
+            apply_language(&self.i18n, &language);
+            if let Some(app) = self.window.upgrade() {
+                oa_ui::i18n::refresh(&app, &Tr(Arc::clone(&self.i18n)));
+            }
+        }
+        if let Some(app) = self.window.upgrade() {
+            self.apply_theme(&app);
+        }
+    }
+
+    fn save(self: &Rc<Self>) {
+        let settings = self.state.borrow().settings.clone();
+        match self.store.save(&settings) {
+            Ok(()) => self.state.borrow_mut().dirty = false,
+            Err(e) => tracing::error!("could not save settings: {e}"),
+        }
+    }
+
+    /// Buttons and list editors of the settings page (filled in as the features land).
+    fn settings_action(self: &Rc<Self>, key: &str) {
+        match key {
+            "data.open_folder" => open_path(&self.paths.data_dir),
+            "advanced.open_logs" => open_path(&self.paths.logs_dir),
+            other => tracing::info!(key = other, "settings action is not implemented yet"),
+        }
+    }
+
+    fn refresh_settings(self: &Rc<Self>, app: &AppWindow) {
+        let tr = Tr(Arc::clone(&self.i18n));
+        let vm = app.global::<SettingsVM>();
+        let query = vm.get_query().to_string();
+        let mut extras = settings_ui::Extras::default();
+        // Model profiles are the only dynamic choice list available this early.
+        let st = self.state.borrow();
+        extras.choices.insert(
+            "llm.default_profile",
+            st.settings.llm.profiles.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
+        );
+        if st.settings.theme.glass_opacity_follow_theme {
+            extras.disabled.insert("theme.glass_opacity");
+        }
+        extras.info.insert("data.location", self.paths.data_dir.display().to_string());
+        extras.info.insert("update.current", env!("CARGO_PKG_VERSION").to_owned());
+        let groups = settings_ui::build_groups(&st.settings, &tr, &query, &extras);
+        vm.set_groups(ModelRc::from(Rc::new(VecModel::from(groups))));
+    }
+
+    /// Re-fill the models a page needs when it is opened.
+    fn refresh_page(self: &Rc<Self>, page: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        if page == "settings" {
+            self.refresh_settings(&app);
+        }
+    }
+}
+
+/// Tell the platform layer which strip of the client area is the title bar (§6.3).
+///
+/// Slint reports it in logical pixels; the hit test works in physical ones.
+#[cfg(windows)]
+fn set_caption_band(app: &AppWindow, x: f32, y: f32, w: f32, h: f32) {
+    let Some(id) = panel_window_id(app) else { return };
+    let scale = app.window().scale_factor().max(0.1);
+    #[allow(clippy::cast_possible_truncation)] // window-sized values
+    let px = |v: f32| (v * scale).round() as i32;
+    if w <= 0.0 || h <= 0.0 {
+        oa_platform_windows::set_caption_band(id, None);
+        return;
+    }
+    let band = (px(x), px(y), px(x + w), px(y + h));
+    tracing::debug!(?band, "caption band");
+    oa_platform_windows::set_caption_band(id, Some(band));
+}
+
+#[cfg(not(windows))]
+fn set_caption_band(_app: &AppWindow, _x: f32, _y: f32, _w: f32, _h: f32) {}
+
+/// Restore the remembered panel size (ui.panel_width / ui.panel_height). The window stays
+/// freely resizable: the user can drag any edge or corner (see start_resize).
+fn apply_panel_size(app: &AppWindow, width_dip: u32, height_dip: u32) {
+    let scale = f64::from(app.window().scale_factor()).max(0.1);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // window sizes are small positives
+    let px = |dip: u32| (f64::from(dip) * scale).round() as u32;
+    app.window().set_size(slint::PhysicalSize::new(px(width_dip), px(height_dip)));
+}
+
+/// The panel's HWND, once the event loop has created the window.
+#[cfg(windows)]
+fn panel_window_id(app: &AppWindow) -> Option<oa_core::WindowId> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use slint::winit_030::WinitWindowAccessor;
+    app.window()
+        .with_winit_window(|w| match w.window_handle().ok().map(|h| h.as_raw()) {
+            Some(RawWindowHandle::Win32(h)) => Some(oa_core::WindowId(h.hwnd.get() as u64)),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// Apply the system backdrop and clip the window to its rounded corners (§6.12, M0 findings).
+#[cfg(windows)]
+fn apply_backdrop(app: &AppWindow, theme: &oa_theme::ResolvedTheme, choice: oa_core::settings::Backdrop) {
+    use oa_core::settings::Backdrop as B;
+    use oa_platform::{Backdrop as _, BackdropEffect};
+
+    let Some(id) = panel_window_id(app) else {
+        tracing::debug!("backdrop: the window does not exist yet");
+        return;
+    };
+    // Take over the non-client area so Windows never paints a caption or border (the acrylic
+    // backdrop makes it do that otherwise, and it comes back on every focus change).
+    if let Err(e) = oa_platform_windows::install_frameless(id) {
+        tracing::warn!("frameless window: {e}");
+    }
+    oa_platform_windows::windows_sys::disable_nc_rendering(id);
+    oa_platform_windows::windows_sys::strip_caption(id);
+    let backdrop = oa_platform_windows::backdrop();
+    // Tint the blur with the theme's own glass color at half the tint alpha (M0: the acrylic layer
+    // sits *under* the panel's own tint, so a lighter tint keeps text readable).
+    let g = theme.surface_glass;
+    let tint = [g.r, g.g, g.b, g.a / 2];
+    let effect = match choice {
+        _ if !theme.is_glass || backdrop.prefers_opaque() => BackdropEffect::None,
+        B::None => BackdropEffect::None,
+        B::Blur => BackdropEffect::Blur { tint },
+        B::Mica => BackdropEffect::Mica { dark: theme.dark },
+        B::Acrylic | B::Auto => BackdropEffect::Acrylic { tint },
+    };
+    match backdrop.apply(id, effect) {
+        Ok(actual) => tracing::info!(?actual, "backdrop applied"),
+        Err(e) => tracing::warn!("backdrop: {e}"),
+    }
+    // The backdrop covers the whole window rectangle, so the corners have to be clipped.
+    let scale = f64::from(app.window().scale_factor()).max(0.1);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // radius is a small positive
+    let radius = (f64::from(theme.radius_window) * scale).round() as i32;
+    let docked_side = app.global::<ShellVM>().get_docked_side().to_string();
+    let docked = app.global::<ShellVM>().get_docked();
+    if let Err(e) = oa_platform_windows::windows_sys::set_rounded_region(
+        id,
+        radius,
+        docked && docked_side == "left",
+        docked && docked_side == "right",
+    ) {
+        tracing::warn!("rounded region: {e}");
+    }
+    oa_platform_windows::windows_sys::set_dwm_round_corners(id, false); // our region already rounds it
+}
+
+#[cfg(not(windows))]
+fn apply_backdrop(_app: &AppWindow, _theme: &oa_theme::ResolvedTheme, _choice: oa_core::settings::Backdrop) {}
+
+/// Start a native resize from one of the panel's own edge / corner hot zones (the window has no
+/// system frame, so winit has to be told which direction the drag goes).
+fn start_resize(app: &AppWindow, edge: &str) {
+    use slint::winit_030::{WinitWindowAccessor, winit::window::ResizeDirection};
+    let dir = match edge {
+        "east" => ResizeDirection::East,
+        "west" => ResizeDirection::West,
+        "north" => ResizeDirection::North,
+        "south" => ResizeDirection::South,
+        "north-east" => ResizeDirection::NorthEast,
+        "north-west" => ResizeDirection::NorthWest,
+        "south-east" => ResizeDirection::SouthEast,
+        "south-west" => ResizeDirection::SouthWest,
+        other => {
+            tracing::warn!(edge = other, "unknown resize direction");
+            return;
+        }
+    };
+    let failed: Option<Option<String>> =
+        app.window().with_winit_window(|w| w.drag_resize_window(dir).err().map(|e| e.to_string()));
+    if let Some(Some(e)) = failed {
+        tracing::warn!("resize drag failed: {e}");
+    }
+}
+
+/// Keep the floating panel above other windows (§6.3 📌).
+fn set_topmost(app: &AppWindow, on: bool) {
+    use slint::winit_030::{WinitWindowAccessor, winit::window::WindowLevel};
+    let level = if on { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
+    if app.window().with_winit_window(|w| w.set_window_level(level)).is_none() {
+        tracing::warn!("topmost: no winit window yet");
+    }
+}
+
+/// Minimize the panel window.
+fn set_minimized(app: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    if app.window().with_winit_window(|w| w.set_minimized(true)).is_none() {
+        tracing::warn!("minimize: no winit window yet");
+    }
+}
+
+/// `ui.font_scale` as a multiplier.
+fn font_scale(s: oa_core::settings::FontScale) -> f32 {
+    use oa_core::settings::FontScale as F;
+    match s {
+        F::P90 => 0.9,
+        F::P100 => 1.0,
+        F::P110 => 1.1,
+        F::P125 => 1.25,
+    }
+}
+
+/// Whether the OS is in dark mode (Windows: `AppsUseLightTheme` = 0). Defaults to dark.
+fn system_prefers_dark() -> bool {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .output();
+        if let Ok(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            if let Some(v) = text.split_whitespace().last() {
+                return v != "0x1";
+            }
+        }
+    }
+    true
+}
+
+/// Open a folder or file with the shell (best effort; failures are logged).
+fn open_path(path: &std::path::Path) {
+    #[cfg(windows)]
+    let cmd = std::process::Command::new("explorer.exe").arg(path).spawn();
+    #[cfg(not(windows))]
+    let cmd = std::process::Command::new("open").arg(path).spawn();
+    if let Err(e) = cmd {
+        tracing::warn!("could not open {}: {e}", path.display());
+    }
+}

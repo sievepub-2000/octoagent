@@ -1,0 +1,107 @@
+// B · dock status strip (§6.4).
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { DockVM, ChatVM, Nav } from "../vm.slint";
+import { Button, Chip, IconButton, Spinner, StatusDot } from "../components/basics.slint";
+
+export component DockStrip inherits Rectangle {
+    property <string> state: DockVM.info.state;
+    property <bool> attached: root.state == "docked" || root.state == "minimized" || root.state == "readonly" || root.state == "reading";
+
+    height: 32px;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.surface-card;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: Theme.space-s;
+
+        VerticalLayout {
+            alignment: center;
+            StatusDot {
+                status: root.state == "docked" ? "ok"
+                    : root.state == "minimized" || root.state == "readonly" ? "slow"
+                    : root.state == "reading" || root.state == "picking" ? "reading"
+                    : "idle";
+            }
+        }
+        Text {
+            text: root.state == "docked" ? I18n.trf2("Docked: {0} · {1}", DockVM.info.process, DockVM.info.doc-name, I18n.rev)
+                : root.state == "minimized" ? I18n.tr("Target minimized", I18n.rev)
+                : root.state == "reading" ? I18n.tr("Reading document…", I18n.rev)
+                : root.state == "readonly" ? I18n.trf("Read-only · {0}", DockVM.info.reason, I18n.rev)
+                : root.state == "picking" ? I18n.trf("Click the target window… {0}", DockVM.info.countdown, I18n.rev)
+                : I18n.tr("Not docked · drag to a window edge or click Dock", I18n.rev);
+            font-size: Theme.size-small;
+            color: root.attached ? Theme.text-primary : Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: text;
+        }
+        if root.state == "docked": TouchArea {
+            width: 0px;   // the text itself opens the document info sheet
+            clicked => { DockVM.doc-info(); Nav.overlay = "doc-info"; }
+        }
+        for kb in ChatVM.active-kbs: VerticalLayout {
+            alignment: center;
+            Chip { text: kb; icon: "book"; selected: true; }
+        }
+
+        if root.state == "idle" || root.state == "lost": VerticalLayout {
+            alignment: center;
+            dock-btn := Button {
+                text: I18n.tr("Dock", I18n.rev);
+                icon: "target";
+                variant: "ghost";
+                clicked => { DockVM.dock-menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
+        }
+        if root.state == "picking": VerticalLayout {
+            alignment: center;
+            Button {
+                text: I18n.tr("Cancel", I18n.rev);
+                variant: "ghost";
+                clicked => { DockVM.cancel-pick(); }
+            }
+        }
+        if root.attached: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: "swap";
+                size: 26px;
+                icon-size: 15px;
+                tooltip: I18n.tr("Switch side", I18n.rev);
+                clicked => { DockVM.swap-side(); }
+            }
+        }
+        if root.attached && root.state != "reading": VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: "refresh";
+                size: 26px;
+                icon-size: 15px;
+                tooltip: I18n.tr("Re-read document", I18n.rev);
+                clicked => { DockVM.refresh(); }
+            }
+        }
+        if root.state == "reading": VerticalLayout {
+            alignment: center;
+            Spinner { size: 15px; }
+        }
+        if root.attached: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: "close";
+                size: 26px;
+                icon-size: 15px;
+                tooltip: I18n.tr("Undock", I18n.rev);
+                clicked => { DockVM.undock(); }
+            }
+        }
+    }
+}

@@ -1,0 +1,126 @@
+// View-model structs exchanged between Rust (apps/octoagent controller) and the UI.
+// Rust owns all models (`Rc<VecModel<T>>`); views only render them and raise callbacks.
+// String enums are used for kinds/states so that the Rust side can map them without
+// generated enum churn; every allowed value is listed in the comment.
+
+// ── chat ──────────────────────────────────────────────────────────────
+// One rendered Markdown block of an agent message (Rust splits Markdown, §6.6.1;
+// StyledText has no headings/tables/code blocks, so those get their own block kinds).
+export struct MdBlock {
+    kind: string,          // "para" | "h1" | "h2" | "h3" | "code" | "table" | "quote" | "hr"
+    styled: styled-text,   // para / quote / list items (CommonMark subset)
+    text: string,          // h1-h3 / code (raw) / fallback
+    lang: string,          // code language label
+    cells: [string],       // table: row-major cells, first row = header
+    cols: int,             // table column count
+}
+
+export struct ChatItem {
+    id: string,
+    kind: string,          // "user" | "agent" | "step" | "approval" | "plan" | "system"
+    text: string,          // user text / system text / plain fallback of agent text
+    blocks: [MdBlock],     // agent message body (re-set while streaming)
+    streaming: bool,       // agent message still streaming (shows caret)
+    model: string,         // agent: model short name
+    title: string,         // step / approval / plan title
+    subtitle: string,      // step impact ("约 120 字 · 1 个段落") / approval risk text
+    app: string,           // "word" | "excel" | "ppt" | "pdf" | "ocr" | "kb" | "" (step card icon)
+    status: string,        // step: "running" | "paused" | "done" | "failed" | "undone"
+                           // approval: "pending" | "allowed" | "allowed-session" | "denied"
+                           // plan: "proposed" | "running" | "cancelled"
+    progress: float,       // step 0..1 (typing progress)
+    typed: int,            // step: characters typed so far
+    detail: string,        // step: tool / args / result / duration (shown when expanded)
+    error-code: string,    // "OA-OFF-0012" …
+    error-hint: string,    // how to fix
+    plan-steps: [string],  // plan card items
+    attachments: [string], // user message attachment names
+    time: string,          // "14:05"
+    can-undo: bool,
+    kb-hits: int,          // step "检索知识库：命中 N 条"
+}
+
+export struct Suggestion { text: string }
+
+export struct Attachment { id: string, name: string, kind: string /* "file" | "image" | "selection" | "doc" | "kb" | "session" */ }
+
+// ── title bar / dock strip / tiles ─────────────────────────────────────
+export struct ModelBadge { name: string, health: string /* "ok" | "slow" | "down" | "unknown" */, busy: bool }
+
+export struct DockInfo {
+    state: string,         // "idle" | "docked" | "minimized" | "reading" | "readonly" | "picking"
+    app: string,           // "word" | "excel" | "ppt" | "wps" | "pdf" | "other"
+    process: string,
+    doc-name: string,
+    doc-path: string,
+    reason: string,        // readonly / lost reason
+    countdown: int,        // picking countdown seconds (0 = not counting)
+    side: string,          // "left" | "right"
+}
+
+export struct DocDetails { labels: [string], values: [string] /* same length */ }
+
+export struct Tile { id: string, label: string, glyph: string, windows: int, active: bool, visible: bool }
+
+export struct MenuEntry {
+    id: string,            // action id sent back via menu-activated(id)
+    label: string,
+    shortcut: string,
+    kind: string,          // "item" | "separator" | "submenu" | "check" | "header" | "slider"
+    checked: bool,
+    enabled: bool,
+    depth: int,            // 0 = top level, 1 = inside the preceding submenu
+    value: int,            // "slider" only: current position, 0..=100
+}
+
+// ── right rail ────────────────────────────────────────────────────────
+export struct RailItem { id: string, icon: string, label: string, badge: int }
+
+// ── settings (schema driven, §6.11) ───────────────────────────────────
+// Rust builds groups from the settings JSON Schema + translations; the settings view is
+// generic, so every configuration key is reachable without per-key UI code.
+export struct SettingItem {
+    key: string,           // "theme.glass_opacity"
+    label: string,
+    description: string,
+    kind: string,          // "toggle" | "slider" | "choice" | "text" | "secret" | "number" | "button" | "list" | "shortcut" | "info"
+    value-bool: bool,
+    value-num: float,
+    value-text: string,
+    options: [string],     // choice labels
+    option-index: int,
+    min: float,
+    max: float,
+    step: float,
+    unit: string,          // "%" | "px" | "s" | "字/秒" …
+    enabled: bool,
+    warning: string,       // inline warning (e.g. low contrast)
+    modified: bool,        // differs from default (shows reset dot)
+}
+export struct SettingGroup { id: string, title: string, icon: string, items: [SettingItem] }
+
+// ── theme / language pickers ──────────────────────────────────────────
+export struct ThemeCard { id: string, name: string, author: string, builtin: bool, dark: bool, glass: bool,
+                          swatch-bg: color, swatch-card: color, swatch-accent: color, selected: bool }
+export struct LangRow { locale: string, name: string, native-name: string, builtin: bool, completeness: float, selected: bool }
+
+// ── knowledge base (§12.9) ────────────────────────────────────────────
+export struct KbRow { id: string, name: string, pages: int, sources: int, active: bool, is-default: bool, obsidian: bool, path: string }
+export struct KbSourceRow { id: string, title: string, kind: string, status: string /* "queued" | "fetching" | "converting" | "stored" | "compiling" | "done" | "failed" | "duplicate" */,
+                            error: string, time: string, rel-path: string }
+export struct KbPageRow { path: string, title: string, depth: int, folder: bool }
+export struct KbLintRow { kind: string, page: string, detail: string }
+export struct KbProfileView { name: string, description: string, persona: string, answer-rules: string, auto-always: bool }
+
+// ── history / inbox / manage / search / files / skills ────────────────
+export struct SessionRow { id: string, title: string, doc: string, app: string, time: string, group: string, pinned: bool }
+export struct InboxRow { id: string, kind: string /* "approval" | "done" | "failed" | "file" */, title: string, detail: string, time: string, unread: bool }
+export struct TaskRow { id: string, title: string, status: string, progress: float, panel: string }
+export struct ConnRow { id: string, kind: string /* "office" | "model" | "panel" */, title: string, detail: string, health: string }
+export struct SearchRow { session-id: string, title: string, snippet: string, time: string, app: string }
+export struct FileRow { path: string, name: string, kind: string, time: string, group: string }
+export struct SkillRow { id: string, name: string, description: string, source: string /* "builtin" | "mine" | "imported" */, enabled: bool, kind: string /* "skill" | "template" | "prompt" */ }
+
+// ── toast / dialogs ───────────────────────────────────────────────────
+export struct Toast { id: string, kind: string /* "info" | "success" | "warning" | "error" */, text: string, action: string }
+export struct ConfirmDialog { visible: bool, title: string, body: string, ok: string, cancel: string, danger: bool, token: string }

@@ -1,0 +1,308 @@
+// View-model globals: the complete UI ↔ Rust contract.
+// Rust (apps/octoagent `ui_bridge`) sets the `in`/`in-out` properties and handles the callbacks;
+// views read these globals directly (no property drilling through AppWindow).
+// Rules: views never compute business state; every user action is a callback here.
+// Menus of all kinds go through `MenuVM` (Rust fills entries, UI renders one popup).
+
+import {
+    ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
+    SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView, MdBlock,
+    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog,
+} from "types.slint";
+
+// Page routing inside the main (glass) area.
+export global Nav {
+    // "chat" | "settings" | "manage" | "search" | "files" | "mobile" | "inbox" | "history" | "kb" | "skills" | "about"
+    in-out property <string> page: "chat";
+    // Floating layer over the page: "" | "quick-settings" | "doc-info"
+    in-out property <string> overlay: "";
+    callback navigate(page: string);          // Rust may veto / preload; UI also sets `page` itself via Nav.go()
+    public function go(p: string) {
+        // Clicking the icon of the current page returns to chat (§6.9).
+        self.page = (self.page == p) ? "chat" : p;
+        self.overlay = "";
+        self.navigate(self.page);
+    }
+    public function back() { self.page = "chat"; self.overlay = ""; self.navigate("chat"); }
+}
+
+// Window chrome: title bar, rail footer, resizing, docking corner shape.
+export global ShellVM {
+    in property <string> version: "1.0.0";
+    in property <bool> update-available: false;
+    in property <string> health: "ok";              // overall: "ok" | "degraded" | "down"
+    in property <string> health-detail: "";
+    in property <ModelBadge> model;
+    in property <bool> show-model-badge: true;
+    in-out property <bool> topmost: false;          // floating topmost (📌)
+    in property <bool> docked: false;
+    in property <string> docked-side: "right";      // corners facing the target get radius 0
+    // Narrow layout (icon-only tiles, shortened bottom bar). Set by Rust from the window width —
+    // deriving it from `root.width` inside the layout creates a binding loop, because the tiles'
+    // own size then feeds back into the width they were measured against.
+    in property <bool> compact: false;
+    // Folded away next to the document window: only the collapse rail is drawn (§6.3).
+    in property <bool> collapsed: false;
+    callback toggle-collapse();
+    // Release the docked window: no more following, no more takeover of its input (§7.4).
+    callback detach();
+    in property <[RailItem]> rail: [
+        { id: "quick", icon: "gear", label: "Quick settings", badge: 0 },
+        { id: "files", icon: "folder", label: "Files", badge: 0 },
+        { id: "mobile", icon: "phone", label: "Mobile", badge: 0 },
+        { id: "inbox", icon: "inbox", label: "Inbox", badge: 0 },
+        { id: "history", icon: "clock", label: "History", badge: 0 },
+        { id: "kb", icon: "book", label: "Knowledge base", badge: 0 },
+        { id: "skills", icon: "layers", label: "Skills & templates", badge: 0 },
+    ];
+    in property <int> manage-badge: 0;
+    // Draggable strip of the title bar, in window coordinates: Rust hands it to the platform layer,
+    // which answers HTCAPTION there so Windows drags the window itself (§6.3). Bumping
+    // `caption-tick` asks the title bar to report it again — needed right after start-up, because
+    // the bar's own `init` runs before Rust has connected this callback.
+    in property <int> caption-tick: 0;
+    callback caption-band(x: length, y: length, width: length, height: length);
+    callback size-changed(width: int, height: int);  // logical pixels; Rust remembers it in settings
+    callback resize-pressed(edge: string);          // "east"|"west"|"north"|"south"|"north-east"|… : start a native resize
+    callback main-menu(x: length, y: length);       // ≡ → Rust fills MenuVM
+    callback model-menu(x: length, y: length);
+    callback toggle-topmost();
+    callback minimize();
+    callback close();
+    callback about();
+    callback health-clicked();
+}
+
+// Generic popup menu (main menu, tile menus, dock menu, model list, message ··· menus, KB row menus …).
+export global MenuVM {
+    in-out property <bool> open: false;
+    in property <[MenuEntry]> entries;
+    in property <length> x;
+    in property <length> y;
+    in property <length> min-width: 200px;
+    callback activated(id: string);
+    callback closed();
+    // Fired while a "slider" entry is dragged, so the change previews live (the menu stays open).
+    callback slider-changed(id: string, value: int);
+}
+
+// B · dock status strip.
+export global DockVM {
+    in property <DockInfo> info: { state: "idle", side: "right" };
+    in property <DocDetails> details;
+    callback dock-menu(x: length, y: length);       // 「吸附」→ Rust fills MenuVM (pick / list / recent)
+    callback cancel-pick();                         // Esc during countdown
+    callback swap-side();
+    callback refresh();
+    callback undock();
+    callback doc-info();                            // Rust fills `details`, UI shows overlay "doc-info"
+}
+
+// C · app tiles.
+export global TilesVM {
+    in property <[Tile]> tiles: [
+        { id: "word", label: "Word", glyph: "W", visible: true },
+        { id: "excel", label: "Excel", glyph: "X", visible: true },
+        { id: "ppt", label: "PPT", glyph: "P", visible: true },
+        { id: "pdf", label: "PDF", glyph: "PDF", visible: true },
+        { id: "notepad", label: "Notepad", glyph: "N", visible: true },
+        { id: "wordpad", label: "WordPad", glyph: "WP", visible: true },
+    ];
+    callback tile-clicked(id: string, x: length, y: length);         // → MenuVM
+    callback tile-context(id: string, x: length, y: length);         // right click → MenuVM
+}
+
+// D · conversation.
+export global ChatVM {
+    in property <[ChatItem]> items;
+    in property <[Suggestion]> suggestions;
+    in property <string> welcome: "";
+    in property <bool> running: false;
+    in property <float> progress: -1;               // < 0 = indeterminate / hidden
+    in property <string> paused-banner: "";         // "已暂停：检测到你在编辑，继续？"
+    in property <int> hidden-earlier: 0;            // "查看更早的 N 条"
+    in property <[string]> active-kbs;              // KB tags shown on the dock strip
+    callback item-action(item-id: string, action: string);
+    // actions: "resend" | "more" | "undo" | "locate" | "details" | "pause" | "resume" | "stop" |
+    //          "allow-once" | "allow-session" | "deny" | "plan-start" | "plan-edit" | "plan-cancel" |
+    //          "retry" | "open-settings" | "copy" | "insert" | "replace" | "regenerate" | "thumb-up" | "thumb-down"
+    callback item-menu(item-id: string, x: length, y: length);
+    callback suggestion-clicked(text: string);
+    callback link-clicked(item-id: string, link: string);          // "kb:页面名" / "doc:…" / http(s)
+    callback load-earlier();
+    callback resume-paused();
+}
+
+// E · composer.
+export global ComposerVM {
+    in-out property <string> text;
+    in property <[Attachment]> attachments;
+    in property <string> skill: "";                 // "" = auto
+    in property <bool> typed-mode: true;            // 拟人 (true) ⇄ 即时 (false)
+    in property <int> cps: 40;
+    in property <string> model-short: "";
+    in property <bool> ctrl-enter-sends: false;
+    in property <bool> enabled: true;
+    // Reading the attached document (§6.4): while this is true the composer is locked, because an
+    // instruction sent now would be answered without the document the user is looking at.
+    in property <bool> reading: false;
+    in property <float> read-progress: 0.0;         // 0..1
+    in property <string> read-label: "";            // "Reading 报告.docx…"
+    callback send(text: string);
+    callback stop();
+    callback history-prev() -> string;              // ↑ on empty input
+    callback history-next() -> string;
+    callback attach-menu(x: length, y: length);
+    callback at-menu(x: length, y: length);
+    callback skill-menu(x: length, y: length);
+    callback model-menu(x: length, y: length);
+    callback toggle-typed();
+    callback cps-menu(x: length, y: length);        // right click on 拟人
+    callback remove-attachment(id: string);
+    callback paste-image() -> bool;                 // Ctrl+V: true if an image was consumed
+}
+
+// F · bottom bar pages & settings (schema driven).
+export global SettingsVM {
+    in property <[SettingGroup]> groups;
+    in-out property <string> query;
+    in property <[ThemeCard]> themes;
+    in property <[LangRow]> languages;
+    callback search(q: string);
+    callback set-bool(key: string, v: bool);
+    callback set-num(key: string, v: float);        // sliders call this live while dragging
+    callback set-text(key: string, v: string);
+    callback choose(key: string, index: int);
+    callback button(key: string);                   // "llm.test_connection", "privacy.clear_all" …
+    callback edit-list(key: string);                // opens an editor dialog for list settings
+    callback record-shortcut(key: string);
+    callback reset-group(group-id: string);
+    callback import-settings();
+    callback export-settings();
+    callback select-theme(id: string);
+    callback install-theme();
+    callback uninstall-theme(id: string);
+    callback select-language(locale: string);
+    callback install-language();
+    callback uninstall-language(locale: string);
+}
+
+// Quick settings overlay (⚙ on the rail) — mirrors a few settings for one-click access.
+export global QuickVM {
+    in property <float> opacity: 30;               // theme.glass_opacity 0..100
+    in property <bool> opacity-follow-theme: false;
+    in property <bool> opacity-applies: true;       // false for solid themes (slider disabled with hint)
+    in property <string> contrast-warning: "";
+    in property <bool> typed-mode: true;
+    in property <int> cps: 40;
+    in property <string> model: "";
+    in property <string> language: "";
+    in property <bool> track-changes: false;
+    // themes / languages come from SettingsVM
+}
+
+// Knowledge base page (§12.9).
+export global KbVM {
+    in property <bool> enabled: true;
+    in property <[KbRow]> kbs;
+    in-out property <string> selected: "";
+    in-out property <string> tab: "sources";        // "sources" | "pages" | "settings"
+    in property <[KbSourceRow]> sources;
+    in property <[KbPageRow]> pages;
+    in property <string> preview-title;
+    in property <[MdBlock]> preview;
+    in property <[KbLintRow]> lint;
+    in property <KbProfileView> profile;
+    in property <[SettingGroup]> settings;          // per-KB settings (embedding, chunk size, converter)
+    in property <bool> busy: false;
+    in property <string> busy-text: "";
+    callback new-menu(x: length, y: length);        // 新建 / 打开 Obsidian 仓库 / 连接外部知识库
+    callback select(id: string);
+    callback toggle-active(id: string);
+    callback row-menu(id: string, x: length, y: length);
+    callback add-urls(text: string);                // multi-line
+    callback pick-files();
+    callback add-current-doc();
+    callback source-menu(id: string, x: length, y: length);
+    callback compile();
+    callback run-lint();
+    callback fix-lint();
+    callback reindex();
+    callback open-obsidian();
+    callback open-folder();
+    callback open-page(path: string);
+    callback cite-page(path: string);
+    callback save-profile(p: KbProfileView);
+}
+
+export global HistoryVM {
+    in property <[SessionRow]> sessions;
+    in-out property <string> query;
+    callback search(q: string);
+    callback open(id: string);
+    callback row-menu(id: string, x: length, y: length);   // 置顶 / 重命名 / 删除 / 导出
+}
+
+export global InboxVM {
+    in property <[InboxRow]> rows;
+    callback open(id: string);
+    callback action(id: string, action: string);            // "allow" | "deny" | "retry" | "open-file" | "dismiss"
+    callback mark-all-read();
+}
+
+export global ManageVM {
+    in property <[ConnRow]> panels;
+    in property <[TaskRow]> tasks;
+    in property <[ConnRow]> office;
+    in property <[ConnRow]> models;
+    callback action(kind: string, id: string, action: string);  // e.g. ("task","t1","pause"), ("office","1234","reconnect")
+}
+
+export global SearchVM {
+    in-out property <string> query;
+    in property <[SearchRow]> results;
+    in property <[string]> filters;                 // filter chip labels
+    in-out property <int> filter-index: 0;
+    in property <bool> searching: false;
+    callback search(q: string, filter: int);
+    callback open(session-id: string);
+}
+
+export global FilesVM {
+    in property <string> folder;
+    in property <[FileRow]> files;
+    callback open(path: string);
+    callback attach(path: string);
+    callback row-menu(path: string, x: length, y: length);
+    callback open-folder();
+}
+
+export global SkillsVM {
+    in-out property <string> tab: "skill";          // "skill" | "template" | "prompt"
+    in property <[SkillRow]> rows;
+    callback toggle(id: string, enabled: bool);
+    callback open(id: string);
+    callback import-pack();
+    callback row-menu(id: string, x: length, y: length);
+}
+
+export global AboutVM {
+    in property <string> version;
+    in property <string> build;
+    in property <string> license-text;
+    in property <string> update-status;
+    callback check-update();
+    callback open-notices();
+    callback open-log-folder();
+}
+
+export global ToastVM {
+    in property <[Toast]> toasts;
+    callback dismiss(id: string);
+    callback action(id: string);
+}
+
+export global DialogVM {
+    in property <ConfirmDialog> confirm;
+    callback answered(token: string, ok: bool);
+}

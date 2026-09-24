@@ -1,0 +1,1008 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: OctoAgent 1.0\n"
+"Language: zh-CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+# ── shell ────────────────────────────────────────────────────────────
+msgid "Main menu"
+msgstr "主菜单"
+
+msgid "Model: {0}"
+msgstr "模型：{0}"
+
+msgid "Keep on top"
+msgstr "浮动置顶"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Back to the conversation"
+msgstr "返回对话"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Search"
+msgstr "搜索"
+
+msgid "Quick settings"
+msgstr "快速设置"
+
+msgid "Files"
+msgstr "文件"
+
+msgid "Mobile"
+msgstr "手机联动"
+
+msgid "Inbox"
+msgstr "收件箱"
+
+msgid "History"
+msgstr "历史"
+
+msgid "Knowledge base"
+msgstr "知识库"
+
+msgid "Skills"
+msgstr "技能"
+
+msgid "Skills & templates"
+msgstr "技能与模板"
+
+msgid "About OctoAgent"
+msgstr "关于 OctoAgent"
+
+msgid "Show / hide panel"
+msgstr "显示 / 隐藏面板"
+
+msgid "New panel"
+msgstr "新建面板"
+
+msgid "Dock to current window"
+msgstr "吸附到当前窗口"
+
+msgid "Pause all agents"
+msgstr "暂停所有 Agent"
+
+msgid "Resume all agents"
+msgstr "恢复所有 Agent"
+
+msgid "Theme"
+msgstr "主题"
+
+msgid "Glass · Dark"
+msgstr "毛玻璃·深色"
+
+msgid "Glass · Light"
+msgstr "毛玻璃·浅色"
+
+msgid "Solid · Dark"
+msgstr "实心·深色"
+
+msgid "Solid · Light"
+msgstr "实心·浅色"
+
+msgid "High contrast"
+msgstr "高对比度"
+
+msgid "Follow system"
+msgstr "跟随系统"
+
+msgid "More themes…"
+msgstr "更多主题…"
+
+msgid "Settings…"
+msgstr "设置…"
+
+msgid "Check for updates"
+msgstr "检查更新"
+
+msgid "Quit"
+msgstr "退出"
+
+# ── dock strip ───────────────────────────────────────────────────────
+msgid "Not docked · drag to a window edge or click Dock"
+msgstr "未吸附 · 拖到窗口边缘或点击「吸附」"
+
+msgid "Docked: {0} · {1}"
+msgstr "已吸附：{0} · {1}"
+
+msgid "Docked: {0}"
+msgstr "已吸附：{0}"
+
+msgid "Target minimized"
+msgstr "目标已最小化"
+
+msgid "Reading document…"
+msgstr "正在读取文档…"
+
+msgid "Read-only · {0}"
+msgstr "只读 · {0}"
+
+msgid "Click the target window… {0}"
+msgstr "点击要吸附的窗口… {0}"
+
+msgid "Dock"
+msgstr "吸附"
+
+msgid "Docked"
+msgstr "已吸附"
+
+msgid "Undock"
+msgstr "解除吸附"
+
+msgid "Switch side"
+msgstr "换到另一侧"
+
+msgid "Re-read document"
+msgstr "重新读取文档"
+
+msgid "Cancel"
+msgstr "取消"
+
+# ── tiles ────────────────────────────────────────────────────────────
+msgid "{0}: new or open document"
+msgstr "{0}：新建或打开文档"
+
+msgid "Word"
+msgstr "Word"
+
+# ── conversation ─────────────────────────────────────────────────────
+msgid "How can I help you today?"
+msgstr "今天我能帮你做什么？"
+
+msgid "You"
+msgstr "我"
+
+msgid "Agent"
+msgstr "Agent"
+
+msgid "Copy"
+msgstr "复制"
+
+msgid "More"
+msgstr "更多"
+
+msgid "Undo"
+msgstr "撤销"
+
+msgid "Locate"
+msgstr "定位"
+
+msgid "Details"
+msgstr "详情"
+
+msgid "Pause"
+msgstr "暂停"
+
+msgid "Resume"
+msgstr "继续"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Retry"
+msgstr "重试"
+
+msgid "Open settings"
+msgstr "打开设置"
+
+msgid "Needs your confirmation"
+msgstr "需要你的确认"
+
+msgid "Allow once"
+msgstr "允许一次"
+
+msgid "Allow for this session"
+msgstr "本会话都允许"
+
+msgid "Deny"
+msgstr "拒绝"
+
+msgid "Allowed"
+msgstr "已允许"
+
+msgid "Allowed for this session"
+msgstr "本会话已允许"
+
+msgid "Denied"
+msgstr "已拒绝"
+
+msgid "Plan"
+msgstr "执行计划"
+
+msgid "Start"
+msgstr "开始执行"
+
+msgid "Edit plan"
+msgstr "修改计划"
+
+msgid "Continue"
+msgstr "继续"
+
+msgid "Jump to the latest message"
+msgstr "跳到最新消息"
+
+msgid "Show {n} earlier message"
+msgid_plural "Show {n} earlier messages"
+msgstr[0] "查看更早的 {n} 条消息"
+
+msgid "The agent is not connected yet (milestone M4)."
+msgstr "Agent 尚未接入（里程碑 M4）。"
+
+msgid "Summarize the open document"
+msgstr "总结当前打开的文档"
+
+msgid "Fix the formatting of this file"
+msgstr "整理这个文件的排版"
+
+msgid "Build a table from these notes"
+msgstr "把这些要点整理成表格"
+
+# ── composer ─────────────────────────────────────────────────────────
+msgid "Type an instruction…"
+msgstr "输入指令…"
+
+msgid "Send"
+msgstr "发送"
+
+msgctxt "menu"
+msgid "Send"
+msgstr "发送"
+
+msgid "Attach"
+msgstr "附件"
+
+msgid "Reference"
+msgstr "引用"
+
+msgid "Skill"
+msgstr "技能"
+
+msgid "Typed · {0}/s"
+msgstr "拟人 · {0} 字/秒"
+
+msgid "Instant"
+msgstr "即时"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "OK"
+msgstr "确定"
+
+# ── settings: groups ─────────────────────────────────────────────────
+msgid "General"
+msgstr "通用"
+
+msgid "Appearance"
+msgstr "外观"
+
+msgid "Docking"
+msgstr "吸附"
+
+msgid "Models"
+msgstr "模型"
+
+msgid "Typing"
+msgstr "拟人输入"
+
+msgid "Office"
+msgstr "Office"
+
+msgid "Shortcuts"
+msgstr "快捷键"
+
+msgid "Privacy & security"
+msgstr "隐私与安全"
+
+msgid "Data & storage"
+msgstr "数据与存储"
+
+msgid "Updates"
+msgstr "更新"
+
+msgid "Advanced & diagnostics"
+msgstr "高级与诊断"
+
+# ── settings: general ────────────────────────────────────────────────
+msgid "Start with Windows"
+msgstr "开机自动启动"
+
+msgid "Start in the tray only"
+msgstr "启动时只显示托盘图标"
+
+msgid "System notifications"
+msgstr "系统通知"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Only approvals and errors"
+msgstr "仅需确认与错误"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "On"
+msgstr "开启"
+
+msgid "Close button"
+msgstr "关闭按钮行为"
+
+msgid "Hide to tray"
+msgstr "隐藏到托盘"
+
+msgid "Quit OctoAgent"
+msgstr "退出程序"
+
+msgid "Maximum open panels"
+msgstr "最多同时打开的面板数"
+
+msgid "Keep undocked panel on top"
+msgstr "未吸附时置顶"
+
+msgid "Show model badge in the title bar"
+msgstr "标题栏显示模型徽标"
+
+# ── settings: appearance ─────────────────────────────────────────────
+msgid "Follow system light / dark"
+msgstr "跟随系统深浅色"
+
+msgid "Switches between Glass · Dark and Glass · Light automatically"
+msgstr "在「毛玻璃·深色 / 浅色」之间自动切换"
+
+msgid "Backdrop effect"
+msgstr "背景效果"
+
+msgid "Automatic"
+msgstr "自动"
+
+msgid "Acrylic"
+msgstr "亚克力"
+
+msgid "Blur"
+msgstr "模糊"
+
+msgid "Mica (Windows 11)"
+msgstr "云母（Windows 11）"
+
+msgid "None"
+msgstr "无"
+
+msgid "Glass transparency"
+msgstr "毛玻璃透明度"
+
+msgid "0% = opaque, 100% = clearest. Applies to every theme, including installed ones"
+msgstr "0% = 完全不透明，100% = 最通透；对所有主题（含已安装的第三方主题）都生效"
+
+msgid "Use the theme's own transparency"
+msgstr "使用主题自带的透明度"
+
+msgid "Accent color"
+msgstr "强调色"
+
+msgid "Amber"
+msgstr "琥珀"
+
+msgid "Sky blue"
+msgstr "天蓝"
+
+msgid "Emerald"
+msgstr "翠绿"
+
+msgid "Rose"
+msgstr "玫红"
+
+msgid "Violet"
+msgstr "紫"
+
+msgid "Text size"
+msgstr "界面字号"
+
+msgid "90%"
+msgstr "90%"
+
+msgid "100%"
+msgstr "100%"
+
+msgid "110%"
+msgstr "110%"
+
+msgid "125%"
+msgstr "125%"
+
+msgid "Density"
+msgstr "密度"
+
+msgid "Comfortable"
+msgstr "舒适"
+
+msgid "Compact"
+msgstr "紧凑"
+
+msgid "Reduce motion"
+msgstr "减少动态效果"
+
+msgid "App tiles"
+msgstr "应用快捷栏"
+
+msgid "Which tiles are shown and in what order"
+msgstr "显示哪些磁贴以及它们的顺序"
+
+# ── settings: docking ────────────────────────────────────────────────
+msgid "Snap distance"
+msgstr "磁吸距离"
+
+msgid "Drag-away distance to undock"
+msgstr "拖离解除距离"
+
+msgid "Default side"
+msgstr "默认吸附侧"
+
+msgid "Right"
+msgstr "右侧"
+
+msgid "Left"
+msgstr "左侧"
+
+msgid "When the target is maximized"
+msgstr "目标最大化时"
+
+msgid "Float over it"
+msgstr "悬浮覆盖"
+
+msgid "Make room beside it"
+msgstr "挤占目标空间"
+
+msgid "Dock automatically"
+msgstr "自动吸附"
+
+msgid "When an Office document opens"
+msgstr "打开 Office 文档时"
+
+msgid "Only listed programs"
+msgstr "仅指定的程序"
+
+msgid "Hide during full screen or slide show"
+msgstr "目标全屏或放映时隐藏"
+
+msgid "\"Click target\" countdown"
+msgstr "「点击目标」倒计时"
+
+msgid "Other dockable programs"
+msgstr "自定义可吸附程序"
+
+msgid "Process names and what OctoAgent may do with them"
+msgstr "进程名以及允许 OctoAgent 做的操作"
+
+# ── settings: agent ──────────────────────────────────────────────────
+msgid "Approval policy"
+msgstr "审批策略"
+
+msgid "Confirm every step"
+msgstr "每步都确认"
+
+msgid "Confirm dangerous operations only"
+msgstr "仅危险操作确认"
+
+msgid "Fully automatic (in-document edits only)"
+msgstr "全自动（仅限文档内编辑）"
+
+msgid "Planning"
+msgstr "规划模式"
+
+msgid "Plan complex tasks first"
+msgstr "复杂任务先出计划"
+
+msgid "Always plan"
+msgstr "总是先出计划"
+
+msgid "Never plan"
+msgstr "从不出计划"
+
+msgid "Maximum tool steps per task"
+msgstr "单任务最多工具步骤"
+
+msgid "Context budget"
+msgstr "上下文预算"
+
+msgid "Document read limit per call"
+msgstr "单次读取文档上限"
+
+msgid "Maximum attachment size"
+msgstr "附件大小上限"
+
+msgid "Load automatically"
+msgstr "自动加载"
+
+msgid "Choose manually"
+msgstr "手动选择"
+
+msgid "Reply language"
+msgstr "回复语言"
+
+msgid "Same as my message"
+msgstr "跟随我的输入"
+
+msgid "Same as the interface"
+msgstr "跟随界面语言"
+
+msgid "Fixed"
+msgstr "指定语言"
+
+msgid "Extra instructions"
+msgstr "附加系统提示"
+
+msgid "Appended to the system prompt of every task"
+msgstr "追加到每个任务的系统提示末尾"
+
+msgid "External MCP servers"
+msgstr "外部 MCP 服务"
+
+msgid "Offer OctoAgent tools over MCP"
+msgstr "对外提供 OctoAgent 的 MCP 服务"
+
+msgid "Local named pipe, token required"
+msgstr "本机命名管道，需要令牌"
+
+# ── settings: models ─────────────────────────────────────────────────
+msgid "Model profiles"
+msgstr "模型配置"
+
+msgid "Name, provider, base URL, model, API key, limits"
+msgstr "名称、提供方、Base URL、模型、API Key、各项上限"
+
+msgid "Default model"
+msgstr "默认模型"
+
+msgid "Request timeout"
+msgstr "请求超时"
+
+msgid "Retries"
+msgstr "重试次数"
+
+msgid "Proxy"
+msgstr "代理"
+
+msgid "Empty = follow system"
+msgstr "留空 = 跟随系统"
+
+msgid "Test connection"
+msgstr "测试连接"
+
+msgid "Sends a minimal request and reports latency and tool support"
+msgstr "发送一次最小请求，报告延迟与工具调用支持情况"
+
+msgid "Test"
+msgstr "测试"
+
+# ── settings: typing ─────────────────────────────────────────────────
+msgid "Default write mode"
+msgstr "默认写入方式"
+
+msgid "Human-like typing"
+msgstr "拟人输入"
+
+msgid "Typing speed"
+msgstr "输入速度"
+
+msgid "Rhythm naturalness"
+msgstr "节奏自然度"
+
+msgid "Output granularity"
+msgstr "输出粒度"
+
+msgid "Character"
+msgstr "逐字"
+
+msgid "Sentence"
+msgstr "逐句"
+
+msgid "Switch to instant above"
+msgstr "超过此字数改用即时写入"
+
+msgid "Pause when I type or click in the document"
+msgstr "我在文档中操作时暂停"
+
+msgid "Show \"OctoAgent is typing\" in the Office status bar"
+msgstr "在 Office 状态栏显示「OctoAgent 正在输入」"
+
+msgid "Allow simulated keyboard input"
+msgstr "允许模拟键盘输入"
+
+msgid "Used only when the object model is unavailable; briefly takes focus"
+msgstr "仅在对象模型不可用时使用；会短暂占用目标窗口焦点"
+
+# ── settings: office ─────────────────────────────────────────────────
+msgid "New documents use"
+msgstr "新建文档使用"
+
+msgid "Microsoft Office"
+msgstr "Microsoft Office"
+
+msgid "WPS Office"
+msgstr "WPS Office"
+
+msgid "Edit Word documents with track changes"
+msgstr "在 Word 中以修订方式修改"
+
+msgid "Ask every time"
+msgstr "每次询问"
+
+msgid "Undo granularity"
+msgstr "撤销粒度"
+
+msgid "Per step"
+msgstr "每个步骤"
+
+msgid "Per task"
+msgstr "每个任务"
+
+msgid "Excel snapshot limit"
+msgstr "Excel 快照上限"
+
+msgid "Saving"
+msgstr "保存策略"
+
+msgid "Never save automatically"
+msgstr "从不自动保存"
+
+msgid "Ask after each task"
+msgstr "任务完成后提示"
+
+msgid "Save automatically"
+msgstr "自动保存"
+
+msgid "Documents in Protected View"
+msgstr "受保护视图中的文档"
+
+msgid "Analyze read-only"
+msgstr "只读分析"
+
+msgid "Ask to enable editing"
+msgstr "提示启用编辑"
+
+msgid "Office call timeout"
+msgstr "单次 Office 调用超时"
+
+msgid "Refresh context when returning to the document"
+msgstr "回到目标窗口时刷新上下文"
+
+msgid "Send with"
+msgstr "发送快捷键"
+
+msgid "Enter"
+msgstr "Enter"
+
+msgid "Ctrl+Enter"
+msgstr "Ctrl+Enter"
+
+# ── settings: shortcuts ──────────────────────────────────────────────
+msgid "Capture and recognize text"
+msgstr "截图识别文字"
+
+msgid "Stop current task"
+msgstr "停止当前任务"
+
+msgid "Undo last agent change"
+msgstr "撤销 Agent 的上一步修改"
+
+msgid "Global search"
+msgstr "全局搜索"
+
+# ── settings: privacy ────────────────────────────────────────────────
+msgid "Anonymous usage statistics"
+msgstr "匿名使用统计"
+
+msgid "Crash reports"
+msgstr "崩溃报告"
+
+msgid "Keep on this computer"
+msgstr "只保存在本机"
+
+msgid "Ask before sending"
+msgstr "发送前询问"
+
+msgid "Send automatically"
+msgstr "自动发送"
+
+msgid "Redact logs"
+msgstr "日志脱敏"
+
+msgid "Document content is always redacted"
+msgstr "文档内容始终脱敏"
+
+msgid "Confirm before saving or overwriting"
+msgstr "保存或覆盖前确认"
+
+msgid "Confirm before moving or deleting files"
+msgstr "移动或删除文件前确认"
+
+msgid "Deleted files always go to the Recycle Bin"
+msgstr "删除的文件一律进入回收站"
+
+msgid "Folders the agent may access"
+msgstr "Agent 可访问的文件夹"
+
+msgid "Network addresses the agent may access"
+msgstr "Agent 可访问的网络地址"
+
+msgid "Clear all local data"
+msgstr "清除全部本地数据"
+
+msgid "History, snapshots, caches and settings"
+msgstr "历史、快照、缓存与设置"
+
+msgid "Clear…"
+msgstr "清除…"
+
+# ── settings: data / update / advanced ───────────────────────────────
+msgid "Keep history for"
+msgstr "历史保留"
+
+msgid "0 = forever"
+msgstr "0 = 永久保留"
+
+msgid "Keep snapshots for"
+msgstr "快照保留"
+
+msgid "Data folder"
+msgstr "数据目录"
+
+msgid "Open data folder"
+msgstr "打开数据目录"
+
+msgid "Open"
+msgstr "打开"
+
+msgid "Disk usage"
+msgstr "占用空间"
+
+msgid "Export all conversations"
+msgstr "导出全部会话"
+
+msgid "Export…"
+msgstr "导出…"
+
+msgid "Check for updates automatically"
+msgstr "自动检查更新"
+
+msgid "Update channel"
+msgstr "更新通道"
+
+msgid "Stable"
+msgstr "稳定版"
+
+msgid "Preview"
+msgstr "预览版"
+
+msgid "Install downloaded updates when quitting"
+msgstr "退出时安装已下载的更新"
+
+msgid "Current version"
+msgstr "当前版本"
+
+msgid "Check now"
+msgstr "立即检查"
+
+msgid "Check"
+msgstr "检查"
+
+msgid "Diagnostic mode"
+msgstr "诊断模式"
+
+msgid "Detailed logs for 24 hours"
+msgstr "详细日志，24 小时后自动关闭"
+
+msgid "Show performance metrics"
+msgstr "显示性能指标"
+
+msgid "Renderer"
+msgstr "渲染器"
+
+msgid "Takes effect after restart"
+msgstr "重启后生效"
+
+msgid "OpenGL"
+msgstr "OpenGL"
+
+msgid "Software"
+msgstr "软件渲染"
+
+msgid "Open log folder"
+msgstr "打开日志文件夹"
+
+msgid "Export diagnostic package"
+msgstr "导出诊断包"
+
+msgid "Redacted"
+msgstr "已脱敏"
+
+msgid "Reset window positions"
+msgstr "重置窗口位置"
+
+msgid "Reset"
+msgstr "重置"
+
+msgid "Rebuild Office object-model cache"
+msgstr "重建 Office 对象模型缓存"
+
+msgid "Rebuild"
+msgstr "重建"
+
+# ── settings: knowledge base ─────────────────────────────────────────
+msgid "Let the agent search and maintain local knowledge bases"
+msgstr "允许 Agent 检索与维护本地知识库"
+
+msgid "Default location for new knowledge bases"
+msgstr "新建知识库的默认位置"
+
+msgid "Empty = Documents\\OctoAgent\\KB"
+msgstr "留空 = 文档\\OctoAgent\\KB"
+
+msgid "Compile wiki pages after adding sources"
+msgstr "添加资料后自动编译 wiki 页面"
+
+msgid "Download images of web pages"
+msgstr "抓取网页时下载图片"
+
+msgid "Maximum file size"
+msgstr "文件大小上限"
+
+msgid "Maximum web page size"
+msgstr "网页大小上限"
+
+msgid "Intranet hosts allowed for fetching"
+msgstr "允许抓取的内网主机"
+
+msgid "Local and private addresses are blocked otherwise"
+msgstr "其余本机与内网地址一律拒绝"
+
+msgid "Embedding model"
+msgstr "嵌入模型"
+
+msgid "Empty = full-text search only"
+msgstr "留空 = 仅全文检索"
+
+msgid "Chunk size"
+msgstr "切块大小"
+
+msgid "External converter command"
+msgstr "外部转换器命令"
+
+msgid "For example markitdown"
+msgstr "例如 markitdown"
+
+msgid "External knowledge bases (MCP)"
+msgstr "外部知识库（MCP）"
+
+msgid "RAGFlow, Dify, SiYuan …"
+msgstr "RAGFlow、Dify、思源笔记等"
+
+# ── misc ─────────────────────────────────────────────────────────────
+msgid "file"
+msgid_plural "files"
+msgstr[0] "个文件"
+
+msgid "{n} page"
+msgid_plural "{n} pages"
+msgstr[0] "{n} 页"
+
+msgid "No such key"
+msgstr "No such key"
+
+# ── settings page chrome ─────────────────────────────────────────────
+msgid "Search settings"
+msgstr "搜索设置"
+
+msgid "Import…"
+msgstr "导入…"
+
+msgid "Restore defaults"
+msgstr "恢复本组默认"
+
+msgid "Edit…"
+msgstr "编辑…"
+
+msgid "Change"
+msgstr "修改"
+
+msgid "Interface language"
+msgstr "界面语言"
+
+msgid "Install language pack…"
+msgstr "安装语言包…"
+
+msgid "Install theme…"
+msgstr "安装主题包…"
+
+msgid "Panel width"
+msgstr "面板宽度"
+
+msgid "Also set by dragging the panel edge; the size is remembered between runs"
+msgstr "也可以直接拖动面板边缘调整；尺寸会被记住"
+
+msgid "Panel height"
+msgstr "面板高度"
+
+msgid "Used when the panel is not docked (docked panels follow the target window)"
+msgstr "未吸附时使用（吸附后高度跟随目标窗口）"
+
+msgid "Writing into {doc}"
+msgstr "正在写入 {doc}"
+
+msgid "{done}/{total} characters"
+msgstr "已写 {done}/{total} 字"
+
+msgid "{n} characters written"
+msgstr "已写入 {n} 字"
+
+msgid "Stopped after {done} of {total} characters"
+msgstr "已停止：写了 {total} 字中的 {done} 字"
+
+msgid "Paused: you are editing the document. Continue?"
+msgstr "已暂停：检测到你在编辑，继续？"
+
+msgid "Dock to a document window first — then a message is typed into it."
+msgstr "请先吸附到一个文档窗口，之后发送的消息会被写进去。"
+
+msgid "Detached: the document window is yours again."
+msgstr "已脱离：文档窗口交还给你了。"
+
+msgid "Detach from this window"
+msgstr "脱离当前窗口"
+
+msgid "Collapse the panel"
+msgstr "收起面板"
+
+msgid "Expand the panel"
+msgstr "展开面板"
+
+msgid "Creating a document…"
+msgstr "正在新建文档…"
+
+msgid "That tile is not connected yet."
+msgstr "这个磁贴还没接上功能。"
+
+msgid "The application did not answer in time."
+msgstr "程序在规定时间内没有响应。"
+
+msgid "The document was created, but its window could not be found."
+msgstr "文档已创建，但没找到它的窗口。"
+
+# ── 主菜单：透明度滑块 ──────────────────────────────────────────────
+msgid "Transparency"
+msgstr "透明度"
+
+# ── 吸附后读取文档 ──────────────────────────────────────────────────
+msgid "Reading {0}…"
+msgstr "正在读取 {0}…"
+
+msgid "Reading the document — one moment…"
+msgstr "正在读取文档，请稍候…"
+
+msgid "Read {0} — {1} characters attached."
+msgstr "已读取 {0}，共 {1} 字，已作为上下文附上。"
+
+msgid "Read {0} — the first {1} characters are attached."
+msgstr "已读取 {0}，内容较长，仅附上前 {1} 字。"
+
+msgid "{0} is empty — anything written goes in at the cursor."
+msgstr "{0} 是空的，写入的内容会从光标处开始。"
+
+msgid "Could not read {0}: {1}"
+msgstr "读取 {0} 失败：{1}"
+
+msgid "Could not start {0}."
+msgstr "无法启动 {0}。"
