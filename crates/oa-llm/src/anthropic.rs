@@ -251,6 +251,8 @@ mod tests {
             timeout: std::time::Duration::from_secs(60),
             retries: 1,
             proxy: None,
+            compat: crate::compat::Compat::default(),
+            thinking: crate::compat::ThinkingLevel::Default,
         }
     }
 

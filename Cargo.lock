@@ -4472,16 +4472,19 @@ name = "octoagent"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "oa-agent",
  "oa-config",
  "oa-core",
  "oa-dock",
  "oa-i18n",
+ "oa-llm",
  "oa-office",
  "oa-office-com",
  "oa-platform",
  "oa-platform-windows",
  "oa-telemetry",
  "oa-theme",
+ "oa-tools",
  "oa-typing",
  "oa-ui",
  "raw-window-handle",
@@ -4490,6 +4493,7 @@ dependencies = [
  "slint",
  "time",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

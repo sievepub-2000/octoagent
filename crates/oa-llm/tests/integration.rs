@@ -28,6 +28,8 @@ async fn real_tool_calling_conversation() {
         timeout: Duration::from_secs(120),
         retries: 1,
         proxy: None,
+        compat: oa_llm::Compat::default(),
+        thinking: oa_llm::ThinkingLevel::Default,
     };
     let model = client(cfg).expect("client");
     let req = ChatRequest {

@@ -65,6 +65,8 @@ impl ChatModel for ScriptedModel {
             timeout: std::time::Duration::from_secs(5),
             retries: 0,
             proxy: None,
+            compat: oa_llm::Compat::default(),
+            thinking: oa_llm::ThinkingLevel::Default,
         })
     }
 

@@ -6,12 +6,15 @@
 //! [`ChatDelta::ToolCallStart`] / [`ChatDelta::ToolCallArgs`].
 
 use serde_json::{json, Value};
+use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::sse::SseEvent;
 use crate::chat_types::{
     ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream, ModelConfig, Usage,
 };
+use crate::compat::{apply_thinking, MaxTokensField};
+use crate::think::ThinkSplitter;
 use crate::{base64_encode, map_openai_finish};
 use crate::http;
 use crate::LlmError;
@@ -41,7 +44,56 @@ impl OpenAiModel {
         let headers = auth_headers(&self.cfg);
         let cfg = self.cfg.clone();
         let url = self.url.clone();
-        Box::pin(http::stream_deltas(cfg, url, headers, body, cancel, handle_event))
+        let think_tags = cfg.compat.think_tags;
+        let fut = async move {
+            let inner = http::stream_deltas(cfg, url, headers, body, cancel, handle_event).await?;
+            if !think_tags {
+                return Ok(inner);
+            }
+            // Some local servers render chain-of-thought as think-tag blocks
+            // inside the ordinary `content` text; split them into Reasoning
+            // deltas and flush the splitter before the terminal `Done`.
+            let stream: DeltaStream = Box::pin(inner);
+            // State: the stream, the splitter, and whether it was flushed. It is flushed before
+            // `Done`, or at the end of a stream that stopped without one (dropped connection),
+            // so text held back while looking for a tag is never lost.
+            let splitter = futures_util::stream::unfold(
+                (stream, ThinkSplitter::new(), false),
+                |(mut stream, mut sp, mut flushed): (DeltaStream, ThinkSplitter, bool)| async move {
+                    loop {
+                        let Some(d) = stream.next().await else {
+                            if flushed {
+                                return None;
+                            }
+                            flushed = true;
+                            let rest: Vec<Result<ChatDelta, LlmError>> = sp.finish().into_iter().map(Ok).collect();
+                            return Some((futures_util::stream::iter(rest), (stream, sp, flushed)));
+                        };
+                        let out: Vec<Result<ChatDelta, LlmError>> = match d {
+                            Ok(ChatDelta::Text(t)) => {
+                                let v = sp.push(&t);
+                                if v.is_empty() {
+                                    continue;
+                                }
+                                v.into_iter().map(Ok).collect()
+                            }
+                            Ok(ChatDelta::Done(s)) => {
+                                flushed = true;
+                                let mut v: Vec<Result<ChatDelta, LlmError>> =
+                                    sp.finish().into_iter().map(Ok).collect();
+                                v.push(Ok(ChatDelta::Done(s)));
+                                v
+                            }
+                            Ok(other) => vec![Ok(other)],
+                            Err(e) => vec![Err(e)],
+                        };
+                        return Some((futures_util::stream::iter(out), (stream, sp, flushed)));
+                    }
+                },
+            );
+            Ok(Box::pin(splitter.flatten()) as DeltaStream)
+        };
+        Box::pin(fut)
     }
 }
 
@@ -122,9 +174,19 @@ pub(crate) fn build_request(cfg: &ModelConfig, req: &ChatRequest) -> Value {
         "model": cfg.model,
         "messages": messages,
         "stream": true,
-        "stream_options": { "include_usage": true },
-        "max_tokens": req.max_tokens.unwrap_or(cfg.max_output_tokens),
     });
+    // Some endpoints reject unknown fields, so `stream_options` is only sent
+    // when the dialect says it is supported.
+    if cfg.compat.stream_usage {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
+    // Field name is a dialect choice (`max_completion_tokens` on the newer
+    // OpenAI API, `max_tokens` almost everywhere else).
+    let max_field = match cfg.compat.max_tokens_field {
+        MaxTokensField::MaxTokens => "max_tokens",
+        MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
+    };
+    body[max_field] = json!(req.max_tokens.unwrap_or(cfg.max_output_tokens));
     let temp = req.temperature.unwrap_or(cfg.temperature);
     body["temperature"] = json!(temp);
     if !req.tools.is_empty() {
@@ -144,6 +206,7 @@ pub(crate) fn build_request(cfg: &ModelConfig, req: &ChatRequest) -> Value {
             .collect();
         body["tools"] = json!(tools);
     }
+    apply_thinking(&mut body, cfg.compat.thinking_wire, cfg.thinking, None);
     body
 }
 
@@ -169,9 +232,13 @@ pub(crate) fn handle_event(ev: &SseEvent) -> Result<Vec<ChatDelta>, LlmError> {
                 out.push(ChatDelta::Text(t.to_string()));
             }
         }
-        if let Some(r) = delta.get("reasoning_content").and_then(Value::as_str) {
-            if !r.is_empty() {
-                out.push(ChatDelta::Reasoning(r.to_string()));
+        // Reasoning text arrives as `reasoning_content` (DeepSeek & friends)
+        // or as `reasoning` (OpenRouter and some gateways).
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(r) = delta.get(key).and_then(Value::as_str) {
+                if !r.is_empty() {
+                    out.push(ChatDelta::Reasoning(r.to_string()));
+                }
             }
         }
         if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -223,6 +290,8 @@ mod tests {
             timeout: std::time::Duration::from_secs(120),
             retries: 2,
             proxy: None,
+            compat: crate::compat::Compat::default(),
+            thinking: crate::compat::ThinkingLevel::Default,
         }
     }
 
@@ -369,6 +438,62 @@ mod tests {
     async fn model_builds_and_reports_config() {
         let m = std::sync::Arc::new(OpenAiModel::new(cfg()).expect("model"));
         assert_eq!(m.config().model, "qwen3.8-flash-next");
+    }
+
+    #[test]
+    fn max_completion_tokens_dialect() {
+        let mut c = cfg();
+        c.compat.max_tokens_field = crate::compat::MaxTokensField::MaxCompletionTokens;
+        let req = ChatRequest {
+            messages: vec![ChatMessage::User(vec![ContentPart::Text("hi".into())])],
+            tools: vec![],
+            temperature: None,
+            max_tokens: Some(77),
+        };
+        let body = build_request(&c, &req);
+        assert_eq!(body["max_completion_tokens"], 77);
+        assert!(body.get("max_tokens").is_none(), "max_tokens must not appear");
+    }
+
+    #[test]
+    fn stream_usage_false_omits_stream_options() {
+        let mut c = cfg();
+        c.compat.stream_usage = false;
+        let req = ChatRequest {
+            messages: vec![ChatMessage::User(vec![ContentPart::Text("hi".into())])],
+            tools: vec![],
+            temperature: None,
+            max_tokens: None,
+        };
+        let body = build_request(&c, &req);
+        assert!(body.get("stream_options").is_none());
+        // Default dialect still sends it.
+        let body = build_request(&cfg(), &req);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+
+    #[test]
+    fn thinking_dialect_reaches_body() {
+        let mut c = cfg();
+        c.compat = crate::compat::Compat::for_provider("deepseek");
+        c.thinking = crate::compat::ThinkingLevel::High;
+        let req = ChatRequest {
+            messages: vec![ChatMessage::User(vec![ContentPart::Text("hi".into())])],
+            tools: vec![],
+            temperature: None,
+            max_tokens: None,
+        };
+        let body = build_request(&c, &req);
+        assert_eq!(body["thinking"]["type"], "enabled");
+    }
+
+    #[test]
+    fn delta_reasoning_alias_recognized() {
+        let d = handle_event(&ev(
+            r#"{"choices":[{"delta":{"reasoning":"hm"},"finish_reason":null}]}"#,
+        ))
+        .expect("ok");
+        assert_eq!(d, vec![ChatDelta::Reasoning("hm".into())]);
     }
 
     #[test]

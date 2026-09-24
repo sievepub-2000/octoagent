@@ -39,6 +39,10 @@ pub struct ModelConfig {
     pub retries: u32,
     /// Explicit HTTP proxy; `None` keeps system proxy except for LAN hosts.
     pub proxy: Option<String>,
+    /// Provider dialect (thinking wire, max-tokens field, ...).
+    pub compat: crate::compat::Compat,
+    /// User-selected thinking level applied via `compat`.
+    pub thinking: crate::compat::ThinkingLevel,
 }
 
 /// A piece of a user message.

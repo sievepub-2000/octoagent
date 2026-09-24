@@ -7,6 +7,9 @@
 //! cancellation, SSE parsing) lives in `http.rs`.
 
 pub mod anthropic;
+pub mod catalog;
+pub mod compat;
+pub mod discover;
 pub mod openai;
 pub mod sse;
 
@@ -14,7 +17,9 @@ mod error;
 pub(crate) mod http;
 #[path = "types.rs"]
 pub(crate) mod chat_types;
+pub(crate) mod think;
 
+pub use compat::{Compat, MaxTokensField, ThinkingLevel, ThinkingWire};
 pub use error::LlmError;
 
 /// Neutral chat types; re-exported at the crate root (definitions in `types.rs`).
@@ -295,6 +300,8 @@ mod tests {
             timeout: std::time::Duration::from_secs(120),
             retries: 2,
             proxy: None,
+            compat: Compat::default(),
+            thinking: ThinkingLevel::Default,
         };
         let m = client(cfg.clone()).expect("openai client");
         assert!(matches!(m, AnyModel::OpenAi(_)));

@@ -36,8 +36,10 @@ pub(crate) fn build_client(cfg: &ModelConfig) -> Result<reqwest::Client, LlmErro
             // Custom matcher: never proxy local/LAN hosts; everything else
             // falls back to the system/env proxy via `try_from_env`.
             let sys = system_proxy_url();
+            let no_proxy = no_proxy_env();
             let proxy = reqwest::Proxy::custom(move |url: &reqwest::Url| {
-                if is_local_host(url.host_str().unwrap_or("")) {
+                let host = url.host_str().unwrap_or("");
+                if is_local_host(host) || no_proxy_match(host, &no_proxy) {
                     None
                 } else {
                     sys.clone()
@@ -67,19 +69,77 @@ fn system_proxy_url() -> Option<reqwest::Url> {
     .clone()
 }
 
-/// Loopback / private-LAN hosts must never go through a proxy.
+/// Loopback / private-LAN / link-local / mDNS hosts must never go through
+/// a proxy (RFC 1918 + RFC 4193 + link-local + `.local` names).
 pub(crate) fn is_local_host(host: &str) -> bool {
     let h = host.trim_matches(['[', ']']);
-    if h == "localhost" || h == "::1" {
+    if h == "localhost" || h == "::1" || h.ends_with(".local") {
         return true;
     }
-    if h.parse::<std::net::Ipv4Addr>().is_ok_and(|v4| {
+    if let Ok(v4) = h.parse::<std::net::Ipv4Addr>() {
         let o = v4.octets();
-        o[0] == 127 || (o[0] == 192 && o[1] == 168) || o[0] == 10
-    }) {
-        return true;
+        return o[0] == 127
+            || (o[0] == 10)
+            || (o[0] == 192 && o[1] == 168)
+            || (o[0] == 172 && (16..=31).contains(&o[1])) // 172.16.0.0/12
+            || (o[0] == 169 && o[1] == 254); // link-local
+    }
+    if let Ok(v6) = h.parse::<std::net::Ipv6Addr>() {
+        let s = v6.octets();
+        // fe80::/10 (link-local) and fc00::/7 (unique local).
+        return (s[0] == 0xfe && (s[1] & 0xc0) == 0x80) || (s[0] & 0xfe) == 0xfc;
     }
     false
+}
+
+/// Match `host` against a `NO_PROXY`-style comma-separated `list`:
+/// exact host, `.example.com` / `example.com` (self **and** subdomains),
+/// `*` (everything), or an IPv4 CIDR like `2.2.2.0/24`. Whitespace and
+/// empty entries are ignored.
+pub(crate) fn no_proxy_match(host: &str, list: &str) -> bool {
+    let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    for raw in list.split(',') {
+        let item = raw.trim();
+        if item.is_empty() {
+            continue;
+        }
+        if item == "*" {
+            return true;
+        }
+        let item = item.trim_start_matches(['.', '*']).to_ascii_lowercase();
+        if item == h {
+            return true;
+        }
+        if h.ends_with(&format!(".{item}")) {
+            return true;
+        }
+        if let Some((net, bits)) = item.split_once('/') {
+            if let (Ok(n), Ok(b)) = (
+                net.parse::<std::net::Ipv4Addr>(),
+                bits.parse::<u32>(),
+            ) {
+                if b <= 32 {
+                    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+                        let mask: u32 = if b == 0 { 0 } else { u32::MAX << (32 - b) };
+                        if u32::from(ip) & mask == u32::from(n) & mask {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The `NO_PROXY` / `no_proxy` env var (empty when unset).
+fn no_proxy_env() -> String {
+    std::env::var("NO_PROXY")
+        .or_else(|_| std::env::var("no_proxy"))
+        .unwrap_or_default()
 }
 
 /// Map a reqwest error to an [`LlmError`] (never contains the api key).
@@ -337,6 +397,8 @@ mod tests {
             timeout: Duration::from_secs(30),
             retries: 1,
             proxy,
+            compat: crate::compat::Compat::default(),
+            thinking: crate::compat::ThinkingLevel::Default,
         }
     }
 
@@ -385,5 +447,49 @@ mod tests {
         assert!(!is_local_host("api.openai.com"));
         assert!(!is_local_host("11.0.0.1")); // 10.*, not 11.*
         assert!(!is_local_host("192.169.1.1"));
+    }
+
+    #[test]
+    fn local_host_ranges_extended() {
+        assert!(is_local_host("172.20.1.1")); // 172.16.0.0/12
+        assert!(is_local_host("172.16.0.1"));
+        assert!(is_local_host("172.31.255.255"));
+        assert!(!is_local_host("172.32.0.1")); // just outside /12
+        assert!(is_local_host("169.254.1.1")); // link-local
+        assert!(is_local_host("foo.local")); // mDNS
+        assert!(is_local_host("fe80::1")); // IPv6 link-local
+        assert!(is_local_host("fc00::5")); // IPv6 unique local
+        assert!(is_local_host("fd12::3"));
+        assert!(!is_local_host("2001:db8::1"));
+        assert!(!is_local_host("2.2.2.2"));
+    }
+
+    #[test]
+    fn no_proxy_exact_and_suffix() {
+        assert!(no_proxy_match("api.foo.com", "api.foo.com"));
+        assert!(!no_proxy_match("other.foo.com", "api.foo.com"));
+        // Suffix form matches the domain itself and subdomains.
+        assert!(no_proxy_match("example.com", ".example.com"));
+        assert!(no_proxy_match("a.example.com", ".example.com"));
+        assert!(no_proxy_match("example.com", "example.com"));
+        assert!(no_proxy_match("deep.sub.example.com", "example.com"));
+        assert!(!no_proxy_match("notexample.com", "example.com"));
+    }
+
+    #[test]
+    fn no_proxy_star_and_spacing() {
+        assert!(no_proxy_match("anything.at.all", "*"));
+        assert!(no_proxy_match("api.foo.com", " 127.0.0.1 , ,  *.foo.com "));
+        assert!(!no_proxy_match("api.bar.com", " 127.0.0.1 , , *.foo.com "));
+        assert!(!no_proxy_match("x", ""));
+    }
+
+    #[test]
+    fn no_proxy_cidr() {
+        assert!(no_proxy_match("2.2.2.2", "2.2.2.0/24"));
+        assert!(no_proxy_match("172.20.5.6", "172.16.0.0/12"));
+        assert!(!no_proxy_match("2.2.3.2", "2.2.2.0/24"));
+        assert!(!no_proxy_match("172.32.0.1", "172.16.0.0/12"));
+        assert!(no_proxy_match("10.9.8.7", "0.0.0.0/0"));
     }
 }
