@@ -14,12 +14,54 @@
 //! | `document.save` | save in place, save as, or export a PDF |
 //! | `document.create` | a new document, named, on the Desktop |
 //! | `document.locate` | show the user where a change landed |
+//!
+//! The five tools implement [`oa_agent::Tool`] on top of the message-based driver contract: a
+//! tool never touches the application directly, it submits an [`oa_office::OfficeRequest`] and
+//! awaits the reply. That keeps every tool testable offline against a fake driver, and keeps COM
+//! objects on their STA thread.
+//!
+//! Titles are rendered before the run, and `Tool::title` receives only the arguments — the
+//! attached document's name is not among them. A title therefore names the document only when
+//! the arguments carry it (a save-as path, a create title); otherwise it says "文档" and the
+//! run's summary fills in the name.
 
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
 
+use oa_agent::{AppMask, AttachedDoc, Risk, Tool, ToolContext, ToolError, ToolOutput};
 use oa_core::DocKind;
-use oa_office::{EditOp, ReadQuery, SaveTarget, Target};
+use oa_office::{
+    DocInfo, EditOp, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadQuery,
+    SaveTarget, Target,
+};
 use serde::{Deserialize, Serialize};
+
+// The path helpers live in `oa-office-com` (they are needed on the driver's side too); these are
+// thin re-exports so a tool does not have to depend on the COM crate just to build a file name.
+#[cfg(windows)]
+use oa_office_com::save::{desktop_dir as desktop, extension_of, safe_stem, unique};
+
+#[cfg(not(windows))]
+fn desktop() -> PathBuf {
+    std::env::temp_dir()
+}
+#[cfg(not(windows))]
+fn extension_of(kind: DocKind) -> &'static str {
+    match kind {
+        DocKind::Word => "docx",
+        DocKind::Excel => "xlsx",
+        DocKind::PowerPoint => "pptx",
+    }
+}
+#[cfg(not(windows))]
+fn safe_stem(title: &str) -> String {
+    title.trim().to_owned()
+}
+#[cfg(not(windows))]
+fn unique(path: &std::path::Path) -> PathBuf {
+    path.to_path_buf()
+}
 
 /// Arguments of `document.read`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -110,32 +152,6 @@ pub fn new_document_path(title: &str, kind: DocKind) -> PathBuf {
     unique(&desktop().join(format!("{}.{}", safe_stem(title), extension_of(kind))))
 }
 
-// The path helpers live in `oa-office-com` (they are needed on the driver's side too); these are
-// thin re-exports so a tool does not have to depend on the COM crate just to build a file name.
-#[cfg(windows)]
-use oa_office_com::save::{desktop_dir as desktop, extension_of, safe_stem, unique};
-
-#[cfg(not(windows))]
-fn desktop() -> PathBuf {
-    std::env::temp_dir()
-}
-#[cfg(not(windows))]
-fn extension_of(kind: DocKind) -> &'static str {
-    match kind {
-        DocKind::Word => "docx",
-        DocKind::Excel => "xlsx",
-        DocKind::PowerPoint => "pptx",
-    }
-}
-#[cfg(not(windows))]
-fn safe_stem(title: &str) -> String {
-    title.trim().to_owned()
-}
-#[cfg(not(windows))]
-fn unique(path: &std::path::Path) -> PathBuf {
-    path.to_path_buf()
-}
-
 /// Turn the tool's save arguments into the driver's request.
 pub fn save_target_of(args: &SaveArgs, kind: DocKind) -> SaveTarget {
     match &args.target {
@@ -177,8 +193,531 @@ pub fn now_local() -> time::OffsetDateTime {
     time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
 }
 
+// ---------------------------------------------------------------------------
+// The five tools (§10.3)
+// ---------------------------------------------------------------------------
+
+/// `document.read` — look at the attached document before changing it.
+pub struct DocumentRead;
+
+/// `document.edit` — one batch of edits, applied as a single undo step.
+pub struct DocumentEdit;
+
+/// `document.save` — save in place, save as, or export a PDF.
+pub struct DocumentSave;
+
+/// `document.create` — a new document, named, on the Desktop.
+pub struct DocumentCreate;
+
+/// `document.locate` — show the user where a change landed.
+pub struct DocumentLocate;
+
+/// Register the five document tools. The registry is the only place the tool set is listed.
+pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
+    reg.register(Arc::new(DocumentRead));
+    reg.register(Arc::new(DocumentEdit));
+    reg.register(Arc::new(DocumentSave));
+    reg.register(Arc::new(DocumentCreate));
+    reg.register(Arc::new(DocumentLocate));
+}
+
+/// The document every document tool works on.
+fn current(ctx: &ToolContext) -> Result<AttachedDoc, ToolError> {
+    ctx.doc.get().ok_or_else(|| {
+        ToolError::Retryable(
+            "No document is attached. Ask the user to dock the panel beside a document, or create \
+             one with document.create."
+                .into(),
+        )
+    })
+}
+
+/// Submit a request to the Office driver and await its reply.
+async fn submit(ctx: &ToolContext, req: OfficeRequest) -> Result<OfficeResponse, ToolError> {
+    let driver: &Arc<dyn OfficeDriver> = ctx.office.as_ref().ok_or_else(|| {
+        ToolError::Fatal("Office automation is not available on this machine.".into())
+    })?;
+    driver
+        .submit(req)
+        .await
+        .map_err(|_| ToolError::Fatal("The Office driver stopped responding.".into()))
+        .and_then(|r| r.map_err(map_office_error))
+}
+
+/// Map a driver error onto what the agent may do about it (§10.5).
+///
+/// Anything the model could fix — a bad argument, an unsupported member, a momentary busy
+/// Office — is `Retryable` so the loop can feed the text back and let the model adjust.
+/// Anything the *user* must fix (read-only file, closed window) is `Fatal`: retrying would
+/// only burn steps.
+fn map_office_error(e: OfficeError) -> ToolError {
+    match e {
+        OfficeError::Busy(ms) => ToolError::Retryable(format!(
+            "Office is busy (a dialog is open or the user is editing a cell). Wait a moment and \
+             retry the same call. (busy for {ms} ms)"
+        )),
+        OfficeError::InvalidArgument(t)
+        | OfficeError::UnknownMember(t)
+        | OfficeError::Unsupported(t)
+        | OfficeError::Com(t) => ToolError::Retryable(t),
+        OfficeError::ReadOnly(_) | OfficeError::ProtectedView => ToolError::Fatal(
+            "The document is read-only (or in Protected View). Tell the user to enable editing, or \
+             save a copy with document.save {{where: as}}."
+                .into(),
+        ),
+        OfficeError::Blocked(t) => ToolError::Fatal(t),
+        OfficeError::Disconnected | OfficeError::UnknownSession | OfficeError::NotAttachable => {
+            ToolError::Fatal("The document window was closed or is no longer reachable.".into())
+        }
+    }
+}
+
+/// The document family's display name, for the title of a document the agent is creating.
+fn kind_name(kind: DocKind) -> &'static str {
+    match kind {
+        DocKind::Word => "Word",
+        DocKind::Excel => "Excel",
+        DocKind::PowerPoint => "PowerPoint",
+    }
+}
+
+/// What a read query is about, in the user's language, for the step card.
+fn query_label(query: &ReadQuery) -> String {
+    match query {
+        ReadQuery::Summary => "结构与正文".into(),
+        ReadQuery::Paragraphs { from, to, .. } => format!("第 {from}–{to} 段"),
+        ReadQuery::Range { sheet, address, .. } => match sheet {
+            Some(s) => format!("区域 {s}!{address}"),
+            None => format!("区域 {address}"),
+        },
+        ReadQuery::Slide { index } => format!("第 {index} 张幻灯片"),
+        ReadQuery::Find { text, .. } => format!("查找「{text}」"),
+        _ => "内容".into(),
+    }
+}
+
+/// Where a save went, for the step card and for the model's JSON. An in-place save has no path
+/// of its own, so it is named by what it was: back into the file the document came from.
+fn save_target_label(target: &SaveTarget) -> String {
+    match target {
+        SaveTarget::Save => "in_place".into(),
+        SaveTarget::SaveAs { path } | SaveTarget::ExportPdf { path } => path.clone(),
+    }
+}
+
+/// Copy the file as it stands into a backup beside it, before a save overwrites it.
+///
+/// A document that has never been saved has no file to copy, so there is nothing to back up —
+/// that is reported as "no backup" rather than as an error.
+#[cfg(windows)]
+fn backup_of(path: Option<&str>) -> Result<Option<String>, ToolError> {
+    match path {
+        Some(p) if !p.is_empty() => oa_office_com::save::make_backup(std::path::Path::new(p), &backup_stamp(now_local()))
+            .map(|b| Some(b.display().to_string()))
+            .map_err(|e| ToolError::Fatal(format!("could not keep the original: {e}"))),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(not(windows))]
+fn backup_of(_path: Option<&str>) -> Result<Option<String>, ToolError> {
+    // No file-level backup off Windows: the driver owns the file, and copying it here would race it.
+    Ok(None)
+}
+
+impl Tool for DocumentRead {
+    fn name(&self) -> &'static str {
+        "document.read"
+    }
+
+    fn description(&self) -> &'static str {
+        "Read the attached document. Start with `summary` to see its structure and text, then read \
+         a narrower range. Results are JSON; `truncated` means ask for less. Example: \
+         {\"query\":{\"query\":\"summary\"}}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        schema_of::<ReadArgs>()
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::Read
+    }
+
+    fn title(&self, args: &serde_json::Value) -> String {
+        // The attached document's label is not reachable here (see the module docs), so the
+        // document is named generically and the query says what the card is about.
+        match serde_json::from_value::<ReadArgs>(args.clone()) {
+            Ok(a) => format!("读取文档：{}", query_label(&a.query)),
+            Err(_) => "读取文档".into(),
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<ReadArgs>(args)?;
+            let doc = current(ctx)?;
+            let reply = submit(ctx, OfficeRequest::Read { session: doc.session, query: args.query }).await?;
+            match reply {
+                OfficeResponse::Read(r) => Ok(ToolOutput {
+                    content: serde_json::json!({ "truncated": r.truncated, "data": r.data }).to_string(),
+                    summary: if r.truncated {
+                        "已读取（结果被截断，可缩小范围再读）".into()
+                    } else {
+                        "已读取".into()
+                    },
+                    undo: None,
+                    snapshot: None,
+                }),
+                _ => Err(ToolError::Fatal("unexpected driver reply".into())),
+            }
+        })
+    }
+}
+
+impl Tool for DocumentEdit {
+    fn name(&self) -> &'static str {
+        "document.edit"
+    }
+
+    fn description(&self) -> &'static str {
+        "Apply a batch of edits to the attached document as ONE undo step. `label` appears in the \
+         application's undo list; write it in the user's language. Example: \
+         {\"ops\":[{\"op\":\"write_text\",\"target\":{\"target\":\"document\"},\"at\":\"end\",\
+         \"text\":\"Chapter 1\",\"style\":null,\"format\":null}],\"label\":\"add an opening\"}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        schema_of::<EditArgs>()
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        // Deleting a sheet or a slide has no undo in the application, so it is always
+        // `Destructive`; so is wiping the whole document body.
+        match serde_json::from_value::<EditArgs>(args.clone()) {
+            Ok(a) if a.ops.iter().any(is_destructive_op) => Risk::Destructive,
+            _ => Risk::EditDoc,
+        }
+    }
+
+    fn title(&self, args: &serde_json::Value) -> String {
+        match serde_json::from_value::<EditArgs>(args.clone()) {
+            Ok(a) if !a.label.trim().is_empty() => a.label,
+            Ok(a) => format!("编辑文档（{} 项操作）", a.ops.len()),
+            Err(_) => "编辑文档".into(),
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<EditArgs>(args)?;
+            if args.ops.is_empty() {
+                return Err(ToolError::InvalidArgs("ops must contain at least one operation".into()));
+            }
+            let doc = current(ctx)?;
+            let reply = submit(
+                ctx,
+                OfficeRequest::Apply {
+                    session: doc.session,
+                    ops: args.ops,
+                    mode: ctx.write_mode.clone(),
+                    label: args.label.clone(),
+                    control: ctx.control.clone(),
+                    progress: ctx.progress.clone(),
+                },
+            )
+            .await?;
+            match reply {
+                OfficeResponse::Applied(report) if report.cancelled => Err(ToolError::Cancelled),
+                OfficeResponse::Applied(report) => Ok(ToolOutput {
+                    content: serde_json::json!({
+                        "summary": report.summary,
+                        "chars_written": report.chars_written,
+                        "affected": report.affected,
+                    })
+                    .to_string(),
+                    summary: report.summary,
+                    undo: Some(report.undo),
+                    snapshot: report.snapshot,
+                }),
+                _ => Err(ToolError::Fatal("unexpected driver reply".into())),
+            }
+        })
+    }
+}
+
+impl Tool for DocumentSave {
+    fn name(&self) -> &'static str {
+        "document.save"
+    }
+
+    fn description(&self) -> &'static str {
+        "Save the attached document: `in_place` back to its own file, `as` to a new file (a bare \
+         name lands on the Desktop, and an existing name is never overwritten), or `pdf`. Set \
+         `keep_original` only when the user asked to keep the original. Example: \
+         {\"where\":\"in_place\",\"keep_original\":false}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        schema_of::<SaveArgs>()
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        // Every save writes a file. A save-as is never a loss because the path is made unique
+        // first, so all three targets sit at the same level.
+        Risk::SaveFile
+    }
+
+    fn title(&self, args: &serde_json::Value) -> String {
+        match serde_json::from_value::<SaveArgs>(args.clone()) {
+            Ok(a) => match &a.target {
+                SaveWhere::InPlace => "保存文档".into(),
+                SaveWhere::As { path } => format!("另存为 {path}"),
+                SaveWhere::Pdf { path } => format!("导出 PDF {path}"),
+            },
+            Err(_) => "保存文档".into(),
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<SaveArgs>(args)?;
+            let doc = current(ctx)?;
+            let backup = if args.keep_original {
+                let info = submit(ctx, OfficeRequest::Info { session: doc.session }).await?;
+                let path = match info {
+                    OfficeResponse::Info(DocInfo { path, .. }) => path,
+                    _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
+                };
+                backup_of(path.as_deref())?
+            } else {
+                None
+            };
+            let target = save_target_of(&args, doc.kind);
+            submit(ctx, OfficeRequest::Save { session: doc.session, target: target.clone() }).await?;
+            Ok(ToolOutput {
+                content: serde_json::json!({
+                    "saved": true,
+                    "target": save_target_label(&target),
+                    "backup": backup,
+                })
+                .to_string(),
+                summary: "已保存".into(),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+impl Tool for DocumentCreate {
+    fn name(&self) -> &'static str {
+        "document.create"
+    }
+
+    fn description(&self) -> &'static str {
+        "Create a new document and switch this task to it. With a `title` it is saved to the \
+         Desktop as `<title>.<ext>` (never over an existing file). Example: \
+         {\"kind\":\"word\",\"title\":\"a history note\",\"save_now\":true}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        schema_of::<CreateArgs>()
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        match serde_json::from_value::<CreateArgs>(args.clone()) {
+            // Writing a named file to disk is a write to the user's Desktop.
+            Ok(a) if a.save_now && a.title.is_some() => Risk::SaveFile,
+            _ => Risk::EditDoc,
+        }
+    }
+
+    fn title(&self, args: &serde_json::Value) -> String {
+        // Read straight out of the JSON rather than through `CreateArgs`: a card title must
+        // never be blank, so it may not depend on the whole argument blob parsing cleanly.
+        let kind = args
+            .get("kind")
+            .and_then(|k| match k.as_str() {
+                Some("word") => Some(DocKind::Word),
+                Some("excel") => Some(DocKind::Excel),
+                Some("powerpoint") => Some(DocKind::PowerPoint),
+                // Any other kind still gets a card title; the run fails with the driver's own
+                // message rather than the step card going blank.
+                Some(_) => Some(DocKind::Word),
+                None => None,
+            });
+        let title = args.get("title").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty());
+        match (kind, title) {
+            (Some(k), Some(t)) => format!("新建 {} 文档「{t}」", kind_name(k)),
+            (Some(k), None) => format!("新建 {} 文档", kind_name(k)),
+            (None, Some(t)) => format!("新建文档「{t}」"),
+            (None, None) => "新建文档".into(),
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<CreateArgs>(args)?;
+            let reply = submit(
+                ctx,
+                OfficeRequest::Create { kind: args.kind, template: None, visible: true },
+            )
+            .await?;
+            let (session, info, window) = match reply {
+                OfficeResponse::Created { session, info, window } => (session, info, window),
+                _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
+            };
+            let title = args.title.as_deref().filter(|t| !t.trim().is_empty());
+            let mut saved_to: Option<String> = None;
+            if let Some(t) = title {
+                // A named document goes to the Desktop (§10.4). Without a title there is no name
+                // to give the file, so `save_now` cannot do anything and is ignored.
+                if args.save_now {
+                    let path = new_document_path(t, args.kind);
+                    let target = SaveTarget::SaveAs { path: path.display().to_string() };
+                    submit(ctx, OfficeRequest::Save { session, target: target.clone() }).await?;
+                    saved_to = Some(save_target_label(&target));
+                }
+            }
+            let name = saved_to
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| info.name.clone());
+            let docked = match &window {
+                Some(w) => match ctx.services.dock_to(w) {
+                    Ok(()) => true,
+                    // A panel that refused to dock is not a reason to fail the user's document.
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not dock the panel to the new document");
+                        false
+                    }
+                },
+                None => false,
+            };
+            ctx.doc.set(Some(AttachedDoc {
+                session,
+                app: info.app,
+                kind: args.kind,
+                label: format!("{} · {}", kind_name(args.kind), name),
+                window: window.clone(),
+            }));
+            Ok(ToolOutput {
+                content: serde_json::json!({
+                    "created": true,
+                    "name": name,
+                    "path": saved_to,
+                    "docked": docked,
+                })
+                .to_string(),
+                summary: format!("已新建 {name}"),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+impl Tool for DocumentLocate {
+    fn name(&self) -> &'static str {
+        "document.locate"
+    }
+
+    fn description(&self) -> &'static str {
+        "Select a location in the attached document and scroll it into view, so the user can see \
+         where a change landed. Only call this when the user asks to see the place: it moves the \
+         cursor and the selection, and the user may be editing in the same window right now. \
+         Example: {\"target\":{\"target\":\"paragraphs\",\"from\":3,\"to\":3}}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        schema_of::<LocateArgs>()
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::Read
+    }
+
+    fn title(&self, _args: &serde_json::Value) -> String {
+        "定位到修改位置".into()
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<LocateArgs>(args)?;
+            let doc = current(ctx)?;
+            submit(ctx, OfficeRequest::Select { session: doc.session, target: args.target }).await?;
+            Ok(ToolOutput {
+                content: "{\"selected\":true}".into(),
+                summary: "已定位".into(),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+/// The schema of an arguments type, or a plain object when generation somehow fails.
+///
+/// A schema that failed to serialize must not take the process down: the loop only needs a
+/// shape to validate against.
+fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
+}
+
+/// Parse a model's arguments, reporting what was wrong in terms the model can act on.
+fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
+    serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+}
+
+/// An operation the application cannot undo.
+fn is_destructive_op(op: &EditOp) -> bool {
+    op.is_destructive() || matches!(op, EditOp::Delete { target: Target::Document })
+}
+
 #[cfg(test)]
-mod tests {
+mod arg_tests {
     use super::*;
 
     #[test]
@@ -257,3 +796,4 @@ mod tests {
         assert!(backup_stamp(early) < backup_stamp(late), "names must sort in time order");
     }
 }
+

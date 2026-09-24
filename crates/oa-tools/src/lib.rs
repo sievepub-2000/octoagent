@@ -4,5 +4,9 @@
 //! small and wide — see [`document`] for why — and every tool's arguments are a Rust type whose
 //! JSON Schema is generated with `schemars`, so the contract the model sees and the contract the
 //! driver executes are the same declaration.
+//!
+//! [`register_all`] is the one call the app makes to offer the document tool set.
 
 pub mod document;
+
+pub use document::register_all;
