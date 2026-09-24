@@ -26,6 +26,9 @@ from pathlib import Path
 
 API = os.environ.get("OA_SUB_API", "http://192.168.10.2:8080/v1")
 MODEL = os.environ.get("OA_SUB_MODEL", "qwen3.8-flash-next")
+API_KEY = os.environ.get("OA_SUB_KEY", "")
+# omlx (4号机) mixes chain-of-thought into `content` unless thinking is switched off per request.
+NO_THINK = os.environ.get("OA_SUB_NO_THINK", "") == "1"
 OUTPUT_TAIL = 7000          # chars of check output returned to the model
 CONTEXT_BUDGET = 320_000    # chars kept in the conversation before old tool output is elided
 
@@ -206,8 +209,13 @@ def _stream_once(req: urllib.request.Request, opener: urllib.request.OpenerDirec
 def chat(messages: list[dict], max_tokens: int) -> dict:
     body = json.dumps({"model": MODEL, "messages": messages, "tools": TOOLS, "tool_choice": "auto",
                        "temperature": 0.2, "max_tokens": max_tokens, "stream": True,
-                       "stream_options": {"include_usage": True}}, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(f"{API}/chat/completions", data=body, headers={"Content-Type": "application/json; charset=utf-8"})
+                       "stream_options": {"include_usage": True},
+                       **({"chat_template_kwargs": {"enable_thinking": False}} if NO_THINK else {})},
+                      ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    if API_KEY:
+        headers["Authorization"] = f"Bearer {API_KEY}"
+    req = urllib.request.Request(f"{API}/chat/completions", data=body, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # LAN endpoint: never via proxy
     delays = [5, 15, 30, 60, 120, 180]
     for attempt in range(len(delays) + 1):
