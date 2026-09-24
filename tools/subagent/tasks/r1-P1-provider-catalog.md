@@ -3,9 +3,11 @@ root: .
 allow:
   - crates/oa-llm/src/**
   - crates/oa-llm/tests/**
+  - crates/oa-agent/tests/**
 check:
   - cargo clippy -p oa-llm --all-targets --message-format short -- -D warnings
   - cargo test -p oa-llm --message-format short
+  - cargo test -p oa-agent --no-run --message-format short
 context:
   - crates/oa-llm/src/lib.rs
   - crates/oa-llm/src/types.rs
@@ -20,6 +22,9 @@ max_iters: 140
 `oa-llm` 已有 OpenAI 兼容与 Anthropic 两个协议适配器（预读 lib.rs / types.rs / openai.rs / http.rs）。本任务让它支持"国内外大部分厂商 + 本地模型"：
 - 厂商与模型信息来自开源目录 models.dev，已由主导者生成精简快照 `crates/oa-llm/catalog/snapshot.json`（**只读，不要修改**；格式见下）。
 - 各厂商在同一协议上的差异（"方言"）集中在一个 `Compat` 结构里，**禁止在适配器里写 `if provider == "xxx"`**。
+
+**严禁用 read_file 读取 `catalog/snapshot.json`**：它是单行 258 KB，读一次就会塞满上下文、让每一轮都极慢。需要确认字段时用 `search`（如 pattern `"minimax-cn":\{"id"`）或直接相信下面给出的格式；测试里用 `Catalog::bundled()` 验证它，用你自己写的小 JSON 字符串测宽松解析。
+`oa-agent/tests/engine.rs` 里也构造了 `ModelConfig`（`proxy: None,` 附近）——给 `ModelConfig` 加字段后必须同步更新它（只改构造处，不动其他测试逻辑），第三条检查会编译它。
 
 不得修改 `Cargo.toml`，不得新增依赖（serde/serde_json/reqwest/futures-util/tokio 足够）。不得修改 `ChatMessage` 枚举的形状。
 

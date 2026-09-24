@@ -77,15 +77,43 @@ pub enum ToolError {
     Cancelled,
 }
 
+/// A document the agent is working on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachedDoc {
+    pub session: oa_office::DocSession,
+    pub app: oa_core::AppKind,
+    pub kind: oa_core::DocKind,
+    /// "Word · 季度报告.docx", for prompts and step cards.
+    pub label: String,
+    /// Top-level window, when known (used to dock the panel to a document the agent created).
+    pub window: Option<oa_core::WindowRef>,
+}
+
+/// The task's current document. Shared and mutable because `document.create` switches the task
+/// to the new document half-way through, and every later tool call must see the switch.
+#[derive(Clone, Debug, Default)]
+pub struct DocSlot(Arc<std::sync::Mutex<Option<AttachedDoc>>>);
+
+impl DocSlot {
+    pub fn new(doc: Option<AttachedDoc>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(doc)))
+    }
+    pub fn get(&self) -> Option<AttachedDoc> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+    pub fn set(&self, doc: Option<AttachedDoc>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = doc;
+    }
+}
+
 /// Everything a tool may use while running.
 #[derive(Clone)]
 pub struct ToolContext {
     pub session: SessionId,
     pub task: TaskId,
     pub step: StepId,
-    /// The attached document, if any.
-    pub doc: Option<oa_office::DocSession>,
-    pub doc_app: Option<oa_core::AppKind>,
+    /// The attached document, if any (shared across the steps of one task).
+    pub doc: DocSlot,
     pub office: Option<Arc<dyn oa_office::OfficeDriver>>,
     pub write_mode: oa_office::WriteMode,
     pub control: oa_office::RunControl,
@@ -105,6 +133,8 @@ pub trait HostServices: Send + Sync {
     fn clipboard_text(&self) -> Option<String>;
     /// Asks the user a clarification question; returns their answer (blocks the task until answered).
     fn ask_user(&self, task: TaskId, question: &str, options: &[String]) -> Result<String, String>;
+    /// Docks the panel beside `window` (a document the agent just created) and starts following it.
+    fn dock_to(&self, window: &oa_core::WindowRef) -> Result<(), String>;
 }
 
 /// A callable tool (§10.4).
