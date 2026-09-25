@@ -170,7 +170,9 @@ pub enum EditOp {
     /// `name` is the macro name, optionally qualified ("Module1.FormatReport"); up to 10 arguments.
     /// Only when the user asked for this macro by name.
     RunMacro { name: String, args: Vec<serde_json::Value> },
-    /// Add a VBA module with `code` to the document (needs "Trust access to the VBA project object
+    /// Add a VBA module with `code` (full VBA source; no MsgBox / InputBox). To report a result,
+    /// write a Function: `Public Function Name() As String` … `Name = "…"` … `End Function`
+    /// (a Sub cannot return a value). Needs "Trust access to the VBA project object
     /// model" enabled by the user in the Trust Center; the document must be saved as a macro-enabled
     /// file: .docm / .xlsm / .pptm).
     AddMacroModule { module: String, code: String },

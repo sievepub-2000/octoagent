@@ -200,6 +200,40 @@ pub fn output_path(ctx: &ToolContext, title_or_name: &str, kind: DocKind) -> Pat
     unique(&output_base(ctx).join(with_ext))
 }
 
+/// Where a never-saved document goes on its first plain "save": `None` when it already has a
+/// file. Named after its first non-empty line (its title), else the document's own name.
+async fn first_save_path(ctx: &ToolContext, doc: &AttachedDoc) -> Option<String> {
+    let info = match submit(ctx, OfficeRequest::Info { session: doc.session }).await.ok()? {
+        OfficeResponse::Info(info) => info,
+        _ => return None,
+    };
+    if info.path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+        return None;
+    }
+    let first_line = match submit(ctx, OfficeRequest::Read {
+        session: doc.session,
+        query: ReadQuery::Paragraphs { from: 1, to: 3, max_chars: 200 },
+    })
+    .await
+    {
+        Ok(OfficeResponse::Read(r)) => first_text_line(&r.data),
+        _ => None,
+    };
+    let stem = first_line.unwrap_or_else(|| info.name.clone());
+    Some(resolve_save_path_in(&stem, doc.kind, &output_base(ctx)).display().to_string())
+}
+
+/// First non-empty paragraph text of a `Paragraphs` read, shortened to a file-name length.
+fn first_text_line(data: &serde_json::Value) -> Option<String> {
+    data.get("paragraphs")?
+        .as_array()?
+        .iter()
+        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+        .map(str::trim)
+        .find(|t| !t.is_empty())
+        .map(|t| t.chars().take(40).collect())
+}
+
 /// Turn the tool's save arguments into the driver's request (foreground rules: a bare name goes
 /// to the Desktop).
 pub fn save_target_of(args: &SaveArgs, kind: DocKind) -> SaveTarget {
@@ -591,7 +625,15 @@ impl Tool for DocumentSave {
             } else {
                 None
             };
-            let target = save_target_in(&args, doc.kind, &output_base(ctx));
+            let mut target = save_target_in(&args, doc.kind, &output_base(ctx));
+            // "Save" on a document that has never been saved has no file to go to. Instead of
+            // failing (which cost the model a turn and the user a second approval, 2026-09-26),
+            // save it under its first line — normally its title — in the usual place.
+            if target == SaveTarget::Save {
+                if let Some(path) = first_save_path(ctx, &doc).await {
+                    target = SaveTarget::SaveAs { path };
+                }
+            }
             submit(ctx, OfficeRequest::Save { session: doc.session, target: target.clone() }).await?;
             Ok(ToolOutput {
                 content: serde_json::json!({
@@ -908,6 +950,9 @@ mod arg_tests {
 
     #[test]
     fn saving_in_place_carries_no_path() {
+        let lines = serde_json::json!({ "paragraphs": [{ "index": 1, "text": "  " }, { "index": 2, "text": "年度总结" }] });
+        assert_eq!(first_text_line(&lines).as_deref(), Some("年度总结"), "the first non-empty line names the file");
+        assert_eq!(first_text_line(&serde_json::json!({ "paragraphs": [] })), None);
         let args = SaveArgs { target: SaveWhere::InPlace, keep_original: false };
         assert_eq!(save_target_of(&args, DocKind::Word), SaveTarget::Save);
     }

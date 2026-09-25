@@ -308,6 +308,8 @@ pub struct Controller {
     dialog_timer: RefCell<Option<slint::Timer>>,
     /// Dialogs already announced in the conversation (by window handle).
     seen_dialogs: RefCell<std::collections::HashSet<isize>>,
+    /// The last "document read" note, so re-reading the same document does not repeat it.
+    last_read_note: RefCell<String>,
 }
 
 impl Controller {
@@ -337,6 +339,7 @@ impl Controller {
             identities: RefCell::new(std::collections::HashMap::new()),
             dialog_timer: RefCell::new(None),
             seen_dialogs: RefCell::new(std::collections::HashSet::new()),
+            last_read_note: RefCell::new(String::new()),
         })
     }
 
@@ -664,14 +667,20 @@ impl Controller {
                 vm.set_reading(false);
                 let chars = text.chars().count();
                 self.document_text.replace(text.clone());
+                // An empty Word document still holds its final paragraph mark.
                 let note = if *truncated {
                     tr2(&self.i18n, "Read {0} — the first {1} characters are attached.", &name, &chars.to_string())
-                } else if chars == 0 {
+                } else if text.trim().is_empty() {
                     tr1(&self.i18n, "{0} is empty — anything written goes in at the cursor.", &name)
                 } else {
                     tr2(&self.i18n, "Read {0} — {1} characters attached.", &name, &chars.to_string())
                 };
-                self.chat.borrow_mut().push_system(&note, "", "");
+                // The panel re-reads on every re-dock; the same note over and over was noise
+                // (13 identical lines in one session, 2026-09-25).
+                if *self.last_read_note.borrow() != note {
+                    self.chat.borrow_mut().push_system(&note, "", "");
+                    self.last_read_note.replace(note);
+                }
                 tracing::info!(document = %name, chars, truncated, "document read");
             }
             crate::reading::ReadEvent::Failed(why) => {

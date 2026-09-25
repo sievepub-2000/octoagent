@@ -70,6 +70,12 @@ pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Resul
     if module.is_empty() {
         return Err(OfficeError::InvalidArgument("a macro module needs a name".into()));
     }
+    if let Some(problem) = structure_problem(code) {
+        return Err(OfficeError::InvalidArgument(format!(
+            "the macro code would not compile: {problem}. In the visible Office this opens the VBA editor with \
+             an error box and the task waits for someone to close it"
+        )));
+    }
     if let Some(call) = interactive_call(code) {
         return Err(OfficeError::InvalidArgument(format!(
             "the macro code uses {call}, which opens a box nobody answers during automation — Office then \
@@ -93,6 +99,54 @@ pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Resul
     })?;
     added.obj("CodeModule")?.call("AddFromString", &[Arg::Str(code)])?;
     Ok(format!("added the VBA module \u{201c}{module}\u{201d} ({} lines)", code.lines().count()))
+}
+
+/// Compile errors that can be seen without VBA itself (2026-09-26: a Sub assigned a result to its
+/// own name — "Function or variable expected" — and every run stopped in the VBA editor).
+fn structure_problem(code: &str) -> Option<String> {
+    let mut open: Vec<(&'static str, String)> = Vec::new(); // (kind, name)
+    for raw in code.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('\'') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        // Strip leading modifiers ("public", "private", "static", "friend").
+        let mut i = 0;
+        while i < words.len() && matches!(words[i], "public" | "private" | "static" | "friend") {
+            i += 1;
+        }
+        match words.get(i).copied() {
+            Some("sub") | Some("function") if !lower.starts_with("exit ") => {
+                let kind = if words[i] == "sub" { "Sub" } else { "Function" };
+                let name = line.split_whitespace().nth(i + 1).unwrap_or("").split('(').next().unwrap_or("").to_owned();
+                open.push((kind, name));
+                continue;
+            }
+            _ => {}
+        }
+        if lower.starts_with("end sub") || lower.starts_with("end function") {
+            let want = if lower.starts_with("end sub") { "Sub" } else { "Function" };
+            match open.pop() {
+                Some((kind, _)) if kind == want => {}
+                Some((kind, name)) => return Some(format!("{kind} {name} is closed with End {want}")),
+                None => return Some(format!("End {want} without a matching {want}")),
+            }
+            continue;
+        }
+        // Assigning to the enclosing Sub's own name: only a Function can return a value.
+        if let Some(("Sub", name)) = open.last().map(|(k, n)| (*k, n.as_str())) {
+            let target = line.split('=').next().unwrap_or("").trim();
+            if line.contains('=') && !name.is_empty() && target.eq_ignore_ascii_case(name) {
+                return Some(format!(
+                    "Sub {name} assigns a value to its own name, but a Sub cannot return a value — declare it \
+                     `Public Function {name}() As String` … `End Function`"
+                ));
+            }
+        }
+    }
+    open.pop().map(|(kind, name)| format!("{kind} {name} has no End {kind}"))
 }
 
 /// The first interactive VBA call in `code` (outside comments), if any. MsgBox / InputBox wait
@@ -148,6 +202,16 @@ mod tests {
     fn macro_ops_are_the_two_the_card_defines() {
         assert!(is_macro_op(&EditOp::RunMacro { name: "Module1.Format".into(), args: vec![] }));
         assert!(is_macro_op(&EditOp::AddMacroModule { module: "M".into(), code: "Sub X(): End Sub".into() }));
+    }
+
+    #[test]
+    fn compile_errors_visible_in_the_text_are_found() {
+        let sub_returns = "Public Sub FormatReport()\n  Dim n As Long\n  FormatReport = n & \" done\"\nEnd Sub";
+        assert!(structure_problem(sub_returns).is_some_and(|p| p.contains("Function FormatReport")));
+        assert!(structure_problem("Sub A()\n  x = 1\n").is_some_and(|p| p.contains("no End Sub")));
+        assert!(structure_problem("Function F()\nEnd Sub").is_some());
+        let ok = "Option Explicit\nPublic Function FormatReport() As String\n  Dim n As Long\n  If n = 0 Then Exit Function\n  FormatReport = n & \" 段\"\nEnd Function\nSub Helper()\n  Dim x As Long: x = 2\nEnd Sub";
+        assert_eq!(structure_problem(ok), None);
     }
 
     #[test]
