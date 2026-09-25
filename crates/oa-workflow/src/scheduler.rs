@@ -103,8 +103,9 @@ impl oa_llm::ChatModel for &JobModel {
     }
 }
 
-/// Builds a fresh chat client for each job (the app builds it from settings).
-pub type ModelFactory = Arc<dyn Fn() -> Result<AnyModel, String> + Send + Sync>;
+/// Builds a fresh chat client for each job: the app wraps its settings-built client in
+/// [`JobModel::Real`]; offline tests hand out [`JobModel::Scripted`].
+pub type ModelFactory = Arc<dyn Fn() -> Result<JobModel, String> + Send + Sync>;
 
 /// A factory of scripted models, used by the offline tests in place of [`ModelFactory`].
 pub type ScriptedFactory = Arc<dyn Fn() -> Result<Arc<dyn DynChatModel>, String> + Send + Sync>;
@@ -308,7 +309,7 @@ impl Scheduler {
                 Err(e) => return JobOutcome::Failed { error: format!("could not create the model: {e}") },
             },
             None => match (self.deps.model)() {
-                Ok(m) => JobModel::Real(m),
+                Ok(m) => m,
                 Err(e) => return JobOutcome::Failed { error: format!("could not create the model: {e}") },
             },
         };
@@ -642,7 +643,11 @@ async fn locate_artefact(job: &Job, ctx: &ToolContext, doc: &DocSlot) -> Option<
             let driver = ctx.office.as_ref()?;
             let reply = driver.submit(OfficeRequest::Info { session: attached.session }).await.ok()?;
             match reply.ok()? {
-                OfficeResponse::Info(info) => info.path.filter(|p| !p.trim().is_empty()),
+                // `DocInfo.path` is Office's `Path`: the folder only. The file is folder + name.
+                OfficeResponse::Info(info) => info
+                    .path
+                    .filter(|p| !p.trim().is_empty())
+                    .map(|dir| PathBuf::from(dir).join(&info.name).display().to_string()),
                 _ => None,
             }
         }

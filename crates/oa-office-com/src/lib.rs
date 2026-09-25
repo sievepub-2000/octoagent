@@ -28,6 +28,8 @@ mod ppt;
 #[cfg(windows)]
 mod session;
 #[cfg(windows)]
+mod watchdog;
+#[cfg(windows)]
 mod sta;
 #[cfg(windows)]
 mod typing;
@@ -143,6 +145,7 @@ mod driver {
         prog: &str,
         kind: DocKind,
         background: bool,
+        pids: &crate::watchdog::PidTable,
     ) -> Result<crate::dispatch::Dispatch, OfficeError> {
         match crate::background::acquisition(background) {
             Acquisition::ReuseRunning => crate::attach::application(prog),
@@ -156,6 +159,13 @@ mod driver {
                     if let Err(e) = app.put(name, arg_of(spec)) {
                         tracing::debug!(property = name, error = %e, "background instance rejected property");
                     }
+                }
+                // Remember which process this is, so a hung call can end exactly this instance.
+                match crate::watchdog::server_pid(kind, &app) {
+                    Some(pid) => {
+                        pids.lock().insert(key, pid);
+                    }
+                    None => tracing::warn!(?kind, "process of the hidden instance unknown; a hung call cannot be recovered"),
                 }
                 st.background_apps.insert(key, app.clone());
                 Ok(app)
@@ -172,6 +182,8 @@ mod driver {
         /// Background workflow mode (§11.3): every `Create` runs in a fresh hidden instance and
         /// `Attach` is refused, so the user's own Office windows are never touched.
         background: bool,
+        /// Background mode: process ids of the hidden instances we started, by worker key.
+        pids: crate::watchdog::PidTable,
     }
 
     /// The Windows COM Office driver.
@@ -214,6 +226,7 @@ mod driver {
                     com_timeout_ms,
                     prefer_wps,
                     background,
+                    pids: std::sync::Arc::default(),
                 }),
             }
         }
@@ -244,7 +257,8 @@ mod driver {
                 let worker = self.inner.workers.lock().get(&key).cloned();
                 let Some(worker) = worker else { continue };
                 let Some(kind) = kind_of_launcher_key(key) else { continue };
-                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                let (tx, rx) = std::sync::mpsc::channel::<()>();
+                let pids = std::sync::Arc::clone(&self.inner.pids);
                 let ok = worker.run(Box::new(move |st| {
                     // Every document / window object still held keeps the Office process alive
                     // after `Quit` (measured 2026-09-25: hidden WINWORD/EXCEL lingered), so the
@@ -254,15 +268,37 @@ mod driver {
                         quit_background_app(kind, &app);
                         drop(app);
                     }
+                    pids.lock().remove(&key);
                     let _ = tx.send(());
                 }));
                 if !ok {
                     tracing::warn!(key, "STA worker gone during shutdown");
                     continue;
                 }
-                // The STA thread pumps its own queue; waiting here keeps shutdown ordered.
-                if rx.blocking_recv().is_err() {
-                    tracing::warn!(key, "background shutdown job did not report back");
+                // The STA thread pumps its own queue; waiting here keeps shutdown ordered. A
+                // hidden instance stuck in a dialog never answers: end it, which frees the worker.
+                let limit = crate::watchdog::deadline(self.inner.com_timeout_ms).min(std::time::Duration::from_secs(30));
+                if rx.recv_timeout(limit).is_err() {
+                    let pid = self.inner.pids.lock().remove(&key);
+                    match (pid, crate::watchdog::killable_exe(kind)) {
+                        (Some(pid), Some(exe)) => {
+                            let ended = crate::watchdog::terminate(pid, exe);
+                            tracing::warn!(key, pid, ended, "hidden instance did not quit; ended it");
+                            if rx.recv_timeout(std::time::Duration::from_secs(15)).is_err() {
+                                // Still stuck: leave the worker behind rather than hang the caller.
+                                tracing::error!(key, "STA worker still blocked after ending its instance");
+                                self.inner.workers.lock().remove(&key);
+                                std::mem::forget(worker);
+                                continue;
+                            }
+                        }
+                        _ => {
+                            tracing::error!(key, "hidden instance did not quit and cannot be ended; leaving it");
+                            self.inner.workers.lock().remove(&key);
+                            std::mem::forget(worker);
+                            continue;
+                        }
+                    }
                 }
                 // Quit alone is not enough: Office keeps a hidden process alive while any proxy in
                 // this apartment is still referenced (measured 2026-09-25: WINWORD/EXCEL lingered
@@ -299,10 +335,34 @@ mod driver {
         }
 
         fn dispatch_job(&self, key: u32, reply: tokio::sync::oneshot::Sender<Result<OfficeResponse, OfficeError>>, f: impl FnOnce(&mut StaState) -> Result<OfficeResponse, OfficeError> + Send + 'static) {
+            // Background: every call into our hidden instance is watched (see `watchdog`).
+            let watched = if self.inner.background { kind_of_launcher_key(key) } else { None };
+            let limit = crate::watchdog::deadline(self.inner.com_timeout_ms);
+            let (pids, inner) = (std::sync::Arc::clone(&self.inner.pids), std::sync::Arc::clone(&self.inner));
             match self.worker(key) {
                 Ok(w) => {
                     let ok = w.run(Box::new(move |st| {
-                        let _ = reply.send(f(st));
+                        let Some(kind) = watched else {
+                            let _ = reply.send(f(st));
+                            return;
+                        };
+                        let watch = crate::watchdog::watch(&pids, key, kind, limit);
+                        let result = f(st);
+                        if watch.fired() {
+                            // The instance is gone: forget it and every document it held, so the
+                            // next `Create` starts a fresh one.
+                            st.sessions.clear();
+                            st.background_apps.remove(&key);
+                            inner.sessions.lock().retain(|_, k| *k != key);
+                            let _ = reply.send(Err(OfficeError::Com(format!(
+                                "the hidden {kind:?} instance stopped responding for {}s (Office probably opened a \
+                                 dialog) and was ended; its unsaved document is lost — create it again",
+                                limit.as_secs()
+                            ))));
+                            return;
+                        }
+                        drop(watch);
+                        let _ = reply.send(result);
                     }));
                     if !ok {
                         tracing::warn!(key, "STA worker gone");
@@ -355,8 +415,9 @@ mod driver {
                     let background = self.inner.background;
                     // Background mode never docks, whatever the caller asked for.
                     let visible = visible && !background;
+                    let pids = std::sync::Arc::clone(&self.inner.pids);
                     self.dispatch_job(key, tx, move |st| {
-                        let application = create_application(st, key, prog, kind, background)?;
+                        let application = create_application(st, key, prog, kind, background, &pids)?;
                         if visible {
                             let _ = application.put("Visible", Arg::Bool(true));
                         }
