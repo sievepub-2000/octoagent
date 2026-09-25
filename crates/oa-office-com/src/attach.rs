@@ -80,6 +80,28 @@ pub(crate) fn application(prog_id: &str) -> Result<Dispatch, OfficeError> {
     Ok(Dispatch::new(d))
 }
 
+/// A brand-new out-of-process instance of `prog_id`, never the running one (§11.3).
+///
+/// `CoCreateInstance` with `CLSCTX_LOCAL_SERVER` and no outer unknown starts a fresh local-server
+/// process (Word/Excel run one process per automation server; PowerPoint is single-instance, so
+/// there the caller must additionally keep everything windowless). Unlike [`application`] this
+/// never calls `GetActiveObject`, which is what keeps a background workflow away from the
+/// documents the user has open.
+pub(crate) fn new_instance(prog_id: &str) -> Result<Dispatch, OfficeError> {
+    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CLSIDFromProgID, CoCreateInstance};
+    use windows_core::{HSTRING, PCWSTR};
+
+    let name = HSTRING::from(prog_id);
+    // SAFETY: `name` is a valid NUL-terminated wide string for the duration of the call.
+    let clsid = unsafe { CLSIDFromProgID(PCWSTR(name.as_ptr())) }
+        .map_err(|_| OfficeError::Unsupported(format!("{prog_id} is not installed")))?;
+    // SAFETY: standard out-of-process activation of a registered local server; the returned
+    // IDispatch owns one reference which `Dispatch` takes over.
+    let d: IDispatch = unsafe { CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER) }
+        .map_err(|e| OfficeError::Com(format!("cannot start {prog_id}: {e}")))?;
+    Ok(Dispatch::new(d))
+}
+
 /// Returns the Office `Window` object (Word/Excel) or `DocumentWindow` (PowerPoint) of `top`.
 pub(crate) fn window_object(top: isize, app: AppKind) -> Result<Dispatch, OfficeError> {
     let top = HWND(top as *mut core::ffi::c_void);

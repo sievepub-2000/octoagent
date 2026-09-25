@@ -37,10 +37,21 @@ impl Adapter for PptAdapter {
         Ok((application, presentation))
     }
 
-    /// `Presentations.Add([WithWindow])` — the default already creates a visible window.
-    fn create(&self, application: &Dispatch, template: Option<&str>) -> Result<(Dispatch, Dispatch), OfficeError> {
+    /// `Presentations.Add([WithWindow])`.
+    ///
+    /// Foreground uses PowerPoint's default (a visible `DocumentWindow`). Background passes
+    /// `WithWindow := msoFalse` (0): the deck exists with no window at all, which is the only
+    /// way to keep a single-instance program like PowerPoint out of the user's face. With no
+    /// window there is no `DocumentWindow` to return, so the presentation itself stands in as
+    /// the session's window placeholder — `crate::ppt::window_hwnd` reports `None` for it and
+    /// `select` refuses, since there is nothing to reveal.
+    fn create(&self, application: &Dispatch, template: Option<&str>, visible: bool) -> Result<(Dispatch, Dispatch), OfficeError> {
         let presentations = application.obj("Presentations")?;
-        let presentation = presentations.call("Add", &[])?.object("Add")?;
+        let mut args: Vec<Arg<'_>> = Vec::new();
+        if let Some(without) = crate::background::ppt_with_window_arg(visible) {
+            args.push(Arg::I32(without));
+        }
+        let presentation = presentations.call("Add", &args)?.object("Add")?;
         // A template is applied after the fact: `Presentations.Add` takes no template argument.
         if let Some(path) = template {
             let _ = presentation.call("ApplyTemplate", &[Arg::Str(path)]);
@@ -48,6 +59,10 @@ impl Adapter for PptAdapter {
         // A new presentation has no slides, and a deck with no slides is awkward to write into.
         // `ppLayoutText` (2) is the title-and-content layout every template defines.
         let _ = presentation.obj("Slides").and_then(|s| s.call("Add", &[Arg::I32(1), Arg::I32(2)]).map(|_| ()));
+        if !visible {
+            // Windowless: the presentation is its own placeholder window (see the doc comment).
+            return Ok((presentation.clone(), presentation));
+        }
         let window = presentation.obj("Windows")?.call("Item", &[Arg::I32(1)])?.object("Item")?;
         Ok((presentation, window))
     }
@@ -84,10 +99,22 @@ impl Adapter for PptAdapter {
         crate::ppt_edit::undo(s, token)
     }
     fn select(&self, s: &Session, target: &Target) -> Result<(), OfficeError> {
+        // A background deck was created with `WithWindow := msoFalse`, so its session "window" is
+        // the presentation itself and there is nothing to reveal on screen.
+        if s.window.obj("View").is_err() {
+            return Err(OfficeError::Unsupported("this presentation has no window to reveal".into()));
+        }
         crate::ppt_edit::select(s, target)
     }
     fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
         crate::save::powerpoint(s, target)
+    }
+    fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError> {
+        // `Presentation.Close` has no save flag: save first when the caller asked to keep edits.
+        if save {
+            s.document.call("Save", &[])?;
+        }
+        s.document.call("Close", &[]).map(|_| ())
     }
 }
 

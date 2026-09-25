@@ -34,12 +34,33 @@ impl Adapter for WordAdapter {
         Ok((application, document))
     }
 
-    /// `Documents.Add([Template])` — the documented way to make a blank document.
-    fn create(&self, application: &Dispatch, template: Option<&str>) -> Result<(Dispatch, Dispatch), OfficeError> {
+    /// `Documents.Add([Template], ..., Visible)` — the documented way to make a blank document.
+    ///
+    /// `Visible` is Word's 4th parameter: passing 0 keeps a background document off the screen.
+    /// Older Word builds that reject the extra argument are retried without it.
+    fn create(&self, application: &Dispatch, template: Option<&str>, visible: bool) -> Result<(Dispatch, Dispatch), OfficeError> {
         let documents = application.obj("Documents")?;
-        let document = match template {
-            Some(path) => documents.call("Add", &[Arg::Str(path)])?.object("Add")?,
-            None => documents.call("Add", &[])?.object("Add")?,
+        let mut args: Vec<Arg<'_>> = match template {
+            Some(path) => vec![Arg::Str(path)],
+            None => Vec::new(),
+        };
+        if let Some(v) = crate::background::word_documents_add_visible_arg(visible) {
+            args.push(Arg::Missing);
+            args.push(Arg::Missing);
+            args.push(Arg::I32(v));
+        }
+        let document = match documents.call("Add", &args) {
+            Ok(out) => out.object("Add")?,
+            // A build that will not take the `Visible` argument still owes us a document.
+            Err(e) if !visible => {
+                tracing::debug!(error = %e, "Documents.Add rejected the Visible argument; retrying without it");
+                let mut plain: Vec<Arg<'_>> = Vec::new();
+                if let Some(path) = template {
+                    plain.push(Arg::Str(path));
+                }
+                documents.call("Add", &plain)?.object("Add")?
+            }
+            Err(e) => return Err(e),
         };
         // Every document Word creates has a window; `ActiveWindow` is that window while it is new.
         let window = document.obj("ActiveWindow")?;
@@ -87,6 +108,12 @@ impl Adapter for WordAdapter {
     }
     fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
         crate::save::word(s, target)
+    }
+    fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError> {
+        // `Document.Close([SaveChanges])`: wdDoNotSaveChanges (0) discards unsaved edits.
+        s.document
+            .call("Close", &[Arg::I32(crate::background::word_close_save_changes(save))])
+            .map(|_| ())
     }
 }
 
@@ -206,7 +233,8 @@ fn statistic(doc: &Dispatch, which: i32) -> Option<i64> {
 /// Native window handle of a Word `Window` (`Window.Hwnd`, Word 2013+).
 ///
 /// Returns `None` on older versions, where the caller falls back to finding the window by
-/// enumerating the process's top-level windows.
+/// enumerating the process's top-level windows. Also `None` for the placeholder "window" a
+/// background session carries (a `Document`, which has no `Hwnd`), so nothing docks to it.
 pub(crate) fn window_hwnd(window: &Dispatch) -> Option<i64> {
     let v = window.val("Hwnd").ok()?;
     let hwnd = v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))?;

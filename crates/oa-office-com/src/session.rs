@@ -24,6 +24,10 @@ pub(crate) struct Session {
 #[derive(Default)]
 pub(crate) struct StaState {
     pub(crate) sessions: HashMap<DocSession, Session>,
+    /// Background mode: the hidden application instance started per document family, keyed by the
+    /// worker's `launcher_key` (§11.3). One instance per family, reused by every `Create`, and
+    /// quit only by `ComDriver::shutdown`.
+    pub(crate) background_apps: HashMap<u32, Dispatch>,
 }
 
 impl StaState {
@@ -46,7 +50,12 @@ pub(crate) trait Adapter: Sync {
     /// From the window object returned by `attach::window_object`, get `(Application, document)`.
     fn open(&self, window: &Dispatch) -> Result<(Dispatch, Dispatch), OfficeError>;
     /// Create a new document in `application`; returns `(document, window)`.
-    fn create(&self, application: &Dispatch, template: Option<&str>) -> Result<(Dispatch, Dispatch), OfficeError>;
+    ///
+    /// `visible` is false in background mode: Word gets `Documents.Add(Visible:=False)`,
+    /// PowerPoint gets `Presentations.Add(WithWindow:=msoFalse)` (and therefore has no
+    /// `DocumentWindow`, so the returned window is the presentation itself as a placeholder), and
+    /// Excel's new workbook simply inherits the invisible application.
+    fn create(&self, application: &Dispatch, template: Option<&str>, visible: bool) -> Result<(Dispatch, Dispatch), OfficeError>;
     fn info(&self, s: &Session) -> Result<DocInfo, OfficeError>;
     fn read(&self, s: &Session, q: &ReadQuery) -> Result<ReadResult, OfficeError>;
     /// Apply a batch inside one undo group (Word `UndoRecord`, PowerPoint `StartNewUndoEntry`) or,
@@ -56,4 +65,7 @@ pub(crate) trait Adapter: Sync {
     /// Select / reveal a target in the window (step card "定位").
     fn select(&self, s: &Session, target: &Target) -> Result<(), OfficeError>;
     fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError>;
+    /// Close the document. `save == false` closes without saving; PowerPoint has no close flag, so
+    /// it saves first only when asked. After this the session is dead.
+    fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError>;
 }

@@ -11,6 +11,8 @@
 #[cfg(windows)]
 mod attach;
 #[cfg(windows)]
+mod background;
+#[cfg(windows)]
 mod dispatch;
 #[cfg(windows)]
 mod excel;
@@ -57,6 +59,7 @@ mod driver {
     use oa_office::{DocSession, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, OmCallKind, Reply};
     use parking_lot::Mutex;
 
+    use crate::background::{Acquisition, ArgSpec};
     use crate::dispatch::Arg;
     use crate::session::{Adapter, ApplyCtx, Session, StaState};
     use crate::sta::StaWorker;
@@ -86,23 +89,123 @@ mod driver {
         u32::MAX - kind as u32
     }
 
+    /// Inverse of [`launcher_key`]: which document family owns a synthetic worker key.
+    fn kind_of_launcher_key(key: u32) -> Option<DocKind> {
+        match u32::MAX.checked_sub(key)? {
+            0 => Some(DocKind::Word),
+            1 => Some(DocKind::Excel),
+            2 => Some(DocKind::PowerPoint),
+            _ => None,
+        }
+    }
+
+    /// Convert a pure [`ArgSpec`] into a COM argument.
+    fn arg_of(spec: ArgSpec) -> Arg<'static> {
+        match spec {
+            ArgSpec::Bool(b) => Arg::Bool(b),
+            ArgSpec::Int(i) => Arg::I32(i),
+        }
+    }
+
+    /// Quit a hidden background instance we started. Refusals are logged, never fatal: a stuck
+    /// Office process must not fail an otherwise finished workflow.
+    fn quit_background_app(kind: DocKind, app: &crate::dispatch::Dispatch) {
+        let result = match kind {
+            // `Application.Quit([SaveChanges])`; wdDoNotSaveChanges so no dialog can block us.
+            DocKind::Word => app.call("Quit", &[Arg::I32(crate::background::WORD_QUIT_SAVE_CHANGES)]),
+            DocKind::Excel => app.call("Quit", &[]),
+            // PowerPoint: only when it holds nothing of the user's (see `may_quit_background_app`).
+            DocKind::PowerPoint => match app
+                .obj("Presentations")
+                .and_then(|p| p.int("Count"))
+            {
+                Ok(count) if crate::background::may_quit_background_app(kind, count) => app.call("Quit", &[]),
+                Ok(count) => {
+                    tracing::info!(count, "PowerPoint still holds presentations; leaving it running");
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot read Presentations.Count; leaving PowerPoint running");
+                    return;
+                }
+            },
+        };
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "background instance refused Quit");
+        }
+    }
+
+    /// The application a `Create` should use: the user's running one in foreground mode, a fresh
+    /// hidden instance (started once per family, then cached on the STA worker) in background.
+    fn create_application(
+        st: &mut StaState,
+        key: u32,
+        prog: &str,
+        kind: DocKind,
+        background: bool,
+    ) -> Result<crate::dispatch::Dispatch, OfficeError> {
+        match crate::background::acquisition(background) {
+            Acquisition::ReuseRunning => crate::attach::application(prog),
+            Acquisition::NewHiddenInstance => {
+                if let Some(app) = st.background_apps.get(&key) {
+                    return Ok(app.clone());
+                }
+                let app = crate::attach::new_instance(prog)?;
+                // Hide and silence before any document exists, so nothing ever flashes on screen.
+                for (name, spec) in crate::background::background_app_properties(kind) {
+                    if let Err(e) = app.put(name, arg_of(spec)) {
+                        tracing::debug!(property = name, error = %e, "background instance rejected property");
+                    }
+                }
+                st.background_apps.insert(key, app.clone());
+                Ok(app)
+            }
+        }
+    }
+
     struct Inner {
         workers: Mutex<HashMap<u32, Arc<StaWorker>>>,
         sessions: Mutex<HashMap<DocSession, u32>>,
         next: AtomicU64,
         com_timeout_ms: u32,
         prefer_wps: bool,
+        /// Background workflow mode (§11.3): every `Create` runs in a fresh hidden instance and
+        /// `Attach` is refused, so the user's own Office windows are never touched.
+        background: bool,
     }
 
     /// The Windows COM Office driver.
+    ///
+    /// Constructed either in foreground mode ([`ComDriver::new`], attaches to and creates visible
+    /// documents in the user's Office) or in background mode ([`ComDriver::background`], a private
+    /// set of hidden instances that the user never sees).
     #[derive(Clone)]
     pub struct ComDriver {
         inner: Arc<Inner>,
     }
 
+    impl Drop for ComDriver {
+        /// Dropping the driver does **not** quit the Office applications it started: quitting an
+        /// Office process is a visible, potentially data-losing action, so it happens only through
+        /// an explicit [`ComDriver::shutdown`]. Background callers must call `shutdown` when the
+        /// workflow ends (or after the idle timeout) or the hidden instances keep running.
+        fn drop(&mut self) {}
+    }
+
     impl ComDriver {
         /// `com_timeout_ms`: how long a busy Office is retried before `OfficeError::Busy` (settings `office.com_timeout_s`).
         pub fn new(com_timeout_ms: u32, prefer_wps: bool) -> Self {
+            Self::with_mode(com_timeout_ms, prefer_wps, false)
+        }
+
+        /// A background driver (§11.3): `Create` starts a fresh, hidden, alert-free instance per
+        /// document family instead of reusing the user's, `Attach` is refused, and nothing is ever
+        /// docked. `com_timeout_ms` has the same meaning as in [`ComDriver::new`].
+        pub fn background(com_timeout_ms: u32) -> Self {
+            Self::with_mode(com_timeout_ms, false, true)
+        }
+
+        fn with_mode(com_timeout_ms: u32, prefer_wps: bool, background: bool) -> Self {
             Self {
                 inner: Arc::new(Inner {
                     workers: Mutex::default(),
@@ -110,8 +213,72 @@ mod driver {
                     next: AtomicU64::new(1),
                     com_timeout_ms,
                     prefer_wps,
+                    background,
                 }),
             }
+        }
+
+        /// True when this driver runs hidden instances in the background.
+        pub fn is_background(&self) -> bool {
+            self.inner.background
+        }
+
+        /// Quit every hidden application instance this driver started (§11.3: the workflow quits
+        /// its instances when it ends or after the idle timeout). Foreground drivers do nothing —
+        /// their Office instances belong to the user.
+        ///
+        /// PowerPoint is only quit when it holds no presentation, because it is a single-instance
+        /// program and could be showing the user's deck even though we activated it.
+        ///
+        /// Blocks until every STA worker has answered, so do not call it from a Tokio runtime
+        /// worker thread; call it from a plain thread (or `spawn_blocking`).
+        pub fn shutdown(&self) {
+            if !self.inner.background {
+                return;
+            }
+            let keys: Vec<u32> = {
+                let map = self.inner.workers.lock();
+                map.keys().copied().collect()
+            };
+            for key in keys {
+                let worker = self.inner.workers.lock().get(&key).cloned();
+                let Some(worker) = worker else { continue };
+                let Some(kind) = kind_of_launcher_key(key) else { continue };
+                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                let ok = worker.run(Box::new(move |st| {
+                    // Every document / window object still held keeps the Office process alive
+                    // after `Quit` (measured 2026-09-25: hidden WINWORD/EXCEL lingered), so the
+                    // sessions go first and the application reference last.
+                    st.sessions.clear();
+                    if let Some(app) = st.background_apps.remove(&key) {
+                        quit_background_app(kind, &app);
+                        drop(app);
+                    }
+                    let _ = tx.send(());
+                }));
+                if !ok {
+                    tracing::warn!(key, "STA worker gone during shutdown");
+                    continue;
+                }
+                // The STA thread pumps its own queue; waiting here keeps shutdown ordered.
+                if rx.blocking_recv().is_err() {
+                    tracing::warn!(key, "background shutdown job did not report back");
+                }
+                // Quit alone is not enough: Office keeps a hidden process alive while any proxy in
+                // this apartment is still referenced (measured 2026-09-25: WINWORD/EXCEL lingered
+                // after a successful Quit). Dropping the worker joins its thread, whose
+                // CoUninitialize releases every remaining reference.
+                self.inner.workers.lock().remove(&key);
+                drop(worker);
+            }
+            self.inner.sessions.lock().clear();
+        }
+
+        /// Remove a session from the driver's routing table. `Close` must do this even when the
+        /// document itself refused to close, otherwise later requests would be routed to a document
+        /// that may already be gone.
+        fn forget_session(&self, session: DocSession) {
+            self.inner.sessions.lock().remove(&session);
         }
 
         fn worker(&self, key: u32) -> Result<Arc<StaWorker>, OfficeError> {
@@ -158,6 +325,12 @@ mod driver {
             let this = self.clone();
             match req {
                 OfficeRequest::Attach { window } => {
+                    if self.inner.background {
+                        // Background mode has no windows to look at, and attaching would mean reading
+                        // — or worse, editing — a document the user is working in.
+                        let _ = tx.send(Err(OfficeError::Unsupported("background mode has no windows to attach".into())));
+                        return rx;
+                    }
                     let Some(kind) = window.app.family() else {
                         let _ = tx.send(Err(OfficeError::NotAttachable));
                         return rx;
@@ -179,13 +352,16 @@ mod driver {
                     let key = launcher_key(kind);
                     self.inner.sessions.lock().insert(id, key);
                     let prog = prog_id(kind, self.inner.prefer_wps);
+                    let background = self.inner.background;
+                    // Background mode never docks, whatever the caller asked for.
+                    let visible = visible && !background;
                     self.dispatch_job(key, tx, move |st| {
-                        let application = crate::attach::application(prog)?;
+                        let application = create_application(st, key, prog, kind, background)?;
                         if visible {
                             let _ = application.put("Visible", Arg::Bool(true));
                         }
                         let a = adapter(kind);
-                        let (document, window) = a.create(&application, template.as_deref())?;
+                        let (document, window) = a.create(&application, template.as_deref(), visible)?;
                         let app = if prog.starts_with('K') {
                             match kind { DocKind::Word => AppKind::WpsWriter, DocKind::Excel => AppKind::WpsSheets, DocKind::PowerPoint => AppKind::WpsPresentation }
                         } else {
@@ -206,7 +382,12 @@ mod driver {
                             class: String::new(),
                         });
                         st.sessions.insert(id, s);
-                        Ok(OfficeResponse::Created { session: id, info, window: window_ref })
+                        // Background: nothing to dock to, so no window is reported back.
+                        Ok(OfficeResponse::Created {
+                            session: id,
+                            info,
+                            window: if background { None } else { window_ref },
+                        })
                     });
                 }
                 OfficeRequest::Detach { session } => match self.key_of(session) {
@@ -229,7 +410,8 @@ mod driver {
                         | OfficeRequest::Invoke { session, .. }
                         | OfficeRequest::Describe { session, .. }
                         | OfficeRequest::Select { session, .. }
-                        | OfficeRequest::Save { session, .. } => *session,
+                        | OfficeRequest::Save { session, .. }
+                        | OfficeRequest::Close { session, .. } => *session,
                         OfficeRequest::Undo { token, .. } => match token {
                             oa_office::UndoToken::UndoGroup { session, .. } | oa_office::UndoToken::Snapshot { session, .. } => *session,
                             oa_office::UndoToken::None => {
@@ -240,7 +422,14 @@ mod driver {
                         OfficeRequest::Attach { .. } | OfficeRequest::Create { .. } | OfficeRequest::Detach { .. } => unreachable_route(),
                     };
                     match this.key_of(session) {
-                        Ok(key) => self.dispatch_job(key, tx, move |st| handle(st, session, other)),
+                        Ok(key) => {
+                            // A closed document is dropped from the routing table whatever the
+                            // application answered: we must not keep pointing at a dead document.
+                            if matches!(other, OfficeRequest::Close { .. }) {
+                                this.forget_session(session);
+                            }
+                            self.dispatch_job(key, tx, move |st| handle(st, session, other))
+                        }
                         Err(e) => {
                             let _ = tx.send(Err(e));
                         }
@@ -294,7 +483,98 @@ mod driver {
                 a.save(s, &target)?;
                 Ok(OfficeResponse::Saved)
             }
+            OfficeRequest::Close { save, .. } => {
+                a.close(s, save)?;
+                // The document object is dead from here on; drop the session with it.
+                st.sessions.remove(&session);
+                Ok(OfficeResponse::Closed)
+            }
             OfficeRequest::Attach { .. } | OfficeRequest::Create { .. } | OfficeRequest::Detach { .. } => Err(OfficeError::InvalidArgument("misrouted request".into())),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use oa_core::{AppKind, WindowId, WindowRef};
+        use oa_office::{DocSession, OfficeRequest, Target};
+
+        use super::*;
+
+        fn window_ref(app: AppKind) -> WindowRef {
+            WindowRef {
+                id: WindowId(1),
+                pid: 0,
+                app,
+                title: String::new(),
+                process: String::new(),
+                class: String::new(),
+            }
+        }
+
+        #[tokio::test]
+        async fn background_driver_refuses_attach_without_touching_com() {
+            // Rejected in `submit`, before the request reaches any STA worker, so no Office is
+            // started and no window is opened: this test is safe on a machine without Office.
+            let driver = ComDriver::background(1_000);
+            let reply = driver.submit(OfficeRequest::Attach { window: window_ref(AppKind::Word) });
+            let err = reply.await.expect("reply").expect_err("background attach is refused");
+            assert!(
+                matches!(&err, OfficeError::Unsupported(m) if m.contains("background mode has no windows to attach")),
+                "{err}"
+            );
+        }
+
+        #[tokio::test]
+        async fn background_close_of_an_unknown_session_is_reported_and_not_routed() {
+            let driver = ComDriver::background(1_000);
+            let reply = driver.submit(OfficeRequest::Close { session: DocSession(9_999), save: false });
+            assert!(matches!(reply.await.expect("reply"), Err(OfficeError::UnknownSession)));
+        }
+
+        #[tokio::test]
+        async fn foreground_attach_still_routes_to_a_worker() {
+            // The foreground path must keep working: the only way to tell "routed" from "refused
+            // up front" without Office is the error kind — a refused attach is `Unsupported`, a
+            // routed one fails inside the worker with `NotAttachable`.
+            let driver = ComDriver::new(1_000, false);
+            let reply = driver.submit(OfficeRequest::Attach { window: window_ref(AppKind::Word) });
+            let err = reply.await.expect("reply").expect_err("no such window");
+            assert!(matches!(err, OfficeError::NotAttachable), "{err}");
+        }
+
+        #[tokio::test]
+        async fn foreground_select_of_an_unknown_session_is_unknown_session() {
+            let driver = ComDriver::new(1_000, false);
+            let reply = driver.submit(OfficeRequest::Select { session: DocSession(42), target: Target::Selection });
+            assert!(matches!(reply.await.expect("reply"), Err(OfficeError::UnknownSession)));
+        }
+
+        #[tokio::test]
+        async fn shutdown_of_a_fresh_background_driver_is_a_no_op() {
+            // No worker, no cached instance: nothing to quit, nothing to hang on. Run on a
+            // blocking thread because `shutdown` waits for its STA workers.
+            let driver = ComDriver::background(1_000);
+            tokio::task::spawn_blocking(move || {
+                driver.shutdown();
+            })
+            .await
+            .expect("shutdown task");
+        }
+
+        #[test]
+        fn foreground_shutdown_touches_nothing() {
+            let driver = ComDriver::new(1_000, false);
+            driver.shutdown();
+            assert!(!driver.is_background());
+        }
+
+        #[test]
+        fn launcher_keys_roundtrip_to_their_document_family() {
+            for kind in [DocKind::Word, DocKind::Excel, DocKind::PowerPoint] {
+                assert_eq!(kind_of_launcher_key(launcher_key(kind)), Some(kind), "{kind:?}");
+            }
+            // A real process id is not a launcher key, so shutdown must skip it.
+            assert_eq!(kind_of_launcher_key(1234), None);
         }
     }
 }

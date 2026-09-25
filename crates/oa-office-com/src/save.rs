@@ -134,12 +134,34 @@ pub fn make_backup(original: &Path, stamp: &str) -> Result<PathBuf, OfficeError>
     Ok(target)
 }
 
+/// `WdSaveFormat` for a file name's extension; unknown extensions get the default (.docx).
+pub(crate) fn word_format_for(path: &str) -> i32 {
+    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "doc" => 0,             // wdFormatDocument97
+        "dot" => 1,             // wdFormatTemplate97
+        "txt" => 2,             // wdFormatText
+        "rtf" => 6,             // wdFormatRTF
+        "htm" | "html" => 8,    // wdFormatHTML
+        "docm" => 13,           // wdFormatXMLDocumentMacroEnabled
+        "dotx" => 14,           // wdFormatXMLTemplate
+        "pdf" => WD_FORMAT_PDF, // wdFormatPDF
+        _ => 16,                // wdFormatDocumentDefault (.docx)
+    }
+}
+
 /// Save a Word document.
 pub(crate) fn word(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
     match target {
         SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
         SaveTarget::SaveAs { path } => {
-            s.document.call("SaveAs2", &[Arg::Str(path)]).or_else(|_| s.document.call("SaveAs", &[Arg::Str(path)]))?;
+            // The format is always passed: without it the legacy `SaveAs` fallback writes the old
+            // binary .doc format and refuses a .docx name (0x800A1896, measured 2026-09-25 on a
+            // hidden background document).
+            let format = word_format_for(path);
+            s.document
+                .call("SaveAs2", &[Arg::Str(path), Arg::I32(format)])
+                .or_else(|_| s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(format)]))?;
             Ok(())
         }
         SaveTarget::ExportPdf { path } => {
@@ -198,6 +220,16 @@ fn save_in_place(document: &Dispatch, kind: oa_core::DocKind, method: &str) -> R
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn word_save_format_follows_the_extension() {
+        assert_eq!(word_format_for(r"C:\x\报告.docx"), 16);
+        assert_eq!(word_format_for("a.DOCX"), 16, "case-insensitive");
+        assert_eq!(word_format_for("a.doc"), 0);
+        assert_eq!(word_format_for("a.pdf"), WD_FORMAT_PDF);
+        assert_eq!(word_format_for("no-extension"), 16);
+    }
+
     use super::*;
 
     #[test]

@@ -189,6 +189,12 @@ pub enum OfficeRequest {
     Undo { token: UndoToken, snapshot: Option<Vec<u8>> },
     Select { session: DocSession, target: Target },
     Save { session: DocSession, target: SaveTarget },
+    /// Close the document and drop it from the driver's session table.
+    ///
+    /// `save == false` closes without saving (Word `wdDoNotSaveChanges`, Excel
+    /// `Close(SaveChanges:=False)`); PowerPoint has no "close without saving" flag, so the
+    /// document is saved first only when `save == true`.
+    Close { session: DocSession, save: bool },
 }
 
 /// Replies, one variant per request kind.
@@ -205,6 +211,8 @@ pub enum OfficeResponse {
     Undone,
     Selected,
     Saved,
+    /// Reply to [`OfficeRequest::Close`].
+    Closed,
 }
 
 /// Driver errors (§8.7).
@@ -262,4 +270,32 @@ pub trait OfficeDriver: Send + Sync {
     fn submit(&self, req: OfficeRequest) -> Reply;
     /// Applications this driver can attach to on this machine (installed + running detection).
     fn supported_apps(&self) -> Vec<AppKind>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_request_and_closed_reply_construct_and_match() {
+        let req = OfficeRequest::Close { session: DocSession(7), save: false };
+        match req {
+            OfficeRequest::Close { session, save } => {
+                assert_eq!(session, DocSession(7));
+                assert!(!save, "save == false means discard unsaved edits");
+            }
+            _ => panic!("expected Close"),
+        }
+        let req = OfficeRequest::Close { session: DocSession(7), save: true };
+        assert!(matches!(req, OfficeRequest::Close { save: true, .. }));
+        assert!(matches!(OfficeResponse::Closed, OfficeResponse::Closed));
+    }
+
+    #[test]
+    fn close_carries_the_same_error_codes_as_the_rest_of_the_contract() {
+        use oa_core::error::HasErrorCode;
+        let e = OfficeError::Unsupported("background mode has no windows to attach".into());
+        assert_eq!(e.code(), oa_core::ErrorCode::new(oa_core::error::ErrorDomain::Office, 11));
+        assert!(e.to_string().contains("background mode"));
+    }
 }

@@ -31,8 +31,9 @@ impl Adapter for ExcelAdapter {
         Ok((application, workbook))
     }
 
-    /// `Workbooks.Add([Template])`.
-    fn create(&self, application: &Dispatch, template: Option<&str>) -> Result<(Dispatch, Dispatch), OfficeError> {
+    /// `Workbooks.Add([Template])`. A new workbook inherits the application's visibility, so
+    /// background mode needs nothing extra here (the driver has already set `Visible = False`).
+    fn create(&self, application: &Dispatch, template: Option<&str>, _visible: bool) -> Result<(Dispatch, Dispatch), OfficeError> {
         let workbooks = application.obj("Workbooks")?;
         let workbook = match template {
             Some(path) => workbooks.call("Add", &[Arg::Str(path)])?.object("Add")?,
@@ -78,6 +79,10 @@ impl Adapter for ExcelAdapter {
     }
     fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
         crate::save::excel(s, target)
+    }
+    fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError> {
+        // `Workbook.Close([SaveChanges])` takes a real VARIANT boolean.
+        s.document.call("Close", &[Arg::Bool(save)]).map(|_| ())
     }
 }
 
