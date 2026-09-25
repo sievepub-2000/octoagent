@@ -129,6 +129,7 @@ fn start(args: Args) -> Result<()> {
                 if let Some(id) = panel_window_id(&app) {
                     let _ = oa_platform_windows::install_frameless(id);
                     oa_platform_windows::windows_sys::strip_caption(id);
+                    sync_min_size(&app);
                 }
             }
         });
@@ -845,6 +846,8 @@ impl Controller {
             // Slint must know first: the window's minimum width depends on it, and a 14 px window
             // is refused while the expanded minimum of 400 px is still in force.
             app.global::<ShellVM>().set_collapsed(next);
+            // The OS-level minimum too, before the engine sizes the window to the 14 px grip.
+            sync_min_size(&app);
             match dock.set_collapsed(next) {
                 Ok(()) => next,
                 Err(e) => {
@@ -1902,6 +1905,20 @@ fn apply_panel_size(app: &AppWindow, width_dip: u32, height_dip: u32) {
     let px = |dip: u32| (f64::from(dip) * scale).round() as u32;
     app.window().set_size(slint::PhysicalSize::new(px(width_dip), px(height_dip)));
 }
+
+/// Tell Windows the smallest size the panel may be dragged to — the same minimum the layout
+/// declares in `app.slint` (400 x 540 expanded, the 14 px grip while collapsed) — so the right-hand
+/// icon column always stays fully inside the window.
+#[cfg(windows)]
+fn sync_min_size(app: &AppWindow) {
+    if let Some(id) = panel_window_id(app) {
+        let (w, h) = if app.global::<ShellVM>().get_collapsed() { (14, 80) } else { (400, 540) };
+        oa_platform_windows::set_min_size(id, w, h);
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_min_size(_app: &AppWindow) {}
 
 /// The panel's HWND, once the event loop has created the window.
 #[cfg(windows)]

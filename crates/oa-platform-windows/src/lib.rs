@@ -30,7 +30,7 @@ pub use autostart::WinAutostart;
 pub use backdrop::WinBackdrop;
 pub use identity::WinIdentity;
 #[cfg(windows)]
-pub use frame::{install_frameless, remove_frameless, set_caption_band, set_locked_edges};
+pub use frame::{install_frameless, remove_frameless, set_caption_band, set_locked_edges, set_min_size};
 #[cfg(windows)]
 pub use input::WinInput;
 #[cfg(windows)]

@@ -76,28 +76,99 @@ component Tile inherits Rectangle {
 
 export component TileBar inherits Rectangle {
     in property <bool> compact;
-    height: root.compact ? 58px : 78px;
+    // Every tile keeps at least this width; when they no longer fit, the row scrolls sideways and
+    // a draggable scrollbar appears under it (instead of the tiles being cut off at the edge).
+    property <length> tile-min: root.compact ? 40px : 50px;
+    property <length> bar-h: 6px;
+    property <bool> overflow: row.min-width > root.width + 0.5px;
+    property <length> max-scroll: max(0px, flick.viewport-width - flick.width);
+    height: (root.compact ? 58px : 78px) + (root.overflow ? root.bar-h + 4px : 0px);
     border-radius: Theme.radius-card;
     border-width: 1px;
     border-color: Theme.border-subtle;
     background: Theme.surface-card;
     clip: true;
 
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        padding-top: 8px;
-        spacing: 4px;
-        for t in TilesVM.tiles: Tile {
-            id: t.id;
-            glyph: t.glyph;
-            label: t.label;
-            windows: t.windows;
-            active: t.active;
-            compact: root.compact;
-            visible: t.visible;
-            clicked(x, y) => { TilesVM.tile-clicked(t.id, x, y); }
-            context(x, y) => { TilesVM.tile-context(t.id, x, y); }
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.compact ? 58px : 78px;
+        viewport-width: max(self.width, row.min-width);
+        viewport-height: self.height;
+        interactive: root.overflow;
+
+        row := HorizontalLayout {
+            width: flick.viewport-width;
+            height: flick.height;
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 8px;
+            spacing: 4px;
+            for t in TilesVM.tiles: Tile {
+                min-width: root.tile-min;
+                id: t.id;
+                glyph: t.glyph;
+                label: t.label;
+                windows: t.windows;
+                active: t.active;
+                compact: root.compact;
+                visible: t.visible;
+                clicked(x, y) => { TilesVM.tile-clicked(t.id, x, y); }
+                context(x, y) => { TilesVM.tile-context(t.id, x, y); }
+            }
+        }
+    }
+
+    // Horizontal scrollbar: only while the tiles overflow. Drag the thumb, click the track, or
+    // turn the mouse wheel over it.
+    if root.overflow: track := Rectangle {
+        x: 8px;
+        y: root.height - root.bar-h - 4px;
+        width: root.width - 16px;
+        height: root.bar-h;
+        border-radius: root.bar-h / 2;
+        background: Theme.border-subtle;
+        property <length> thumb-w: max(24px, self.width * flick.width / max(1px, flick.viewport-width));
+        property <length> travel: max(1px, self.width - self.thumb-w);
+
+        TouchArea {
+            mouse-cursor: pointer;
+            // Click on the track: jump so the thumb centers under the pointer.
+            clicked => {
+                flick.viewport-x = -clamp((self.mouse-x - track.thumb-w / 2) / track.travel, 0, 1) * root.max-scroll;
+            }
+            scroll-event(e) => {
+                flick.viewport-x = -clamp(-flick.viewport-x - e.delta-y - e.delta-x, 0px, root.max-scroll);
+                accept
+            }
+        }
+        thumb := Rectangle {
+            x: (-flick.viewport-x / max(1px, root.max-scroll)) * track.travel;
+            y: 0;
+            width: track.thumb-w;
+            height: track.height;
+            border-radius: self.height / 2;
+            background: drag.has-hover || drag.pressed ? Theme.text-secondary : Theme.text-muted;
+            animate background { duration: Theme.motion-fast; }
+            property <length> start-x;
+            drag := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) {
+                        thumb.start-x = -flick.viewport-x;
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        flick.viewport-x = -clamp(thumb.start-x + (self.mouse-x - self.pressed-x) * root.max-scroll / track.travel, 0px, root.max-scroll);
+                    }
+                }
+                scroll-event(e) => {
+                    flick.viewport-x = -clamp(-flick.viewport-x - e.delta-y - e.delta-x, 0px, root.max-scroll);
+                    accept
+                }
+            }
         }
     }
 }

@@ -24,8 +24,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     IsWindow, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCPAINT,
+    MINMAXINFO, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
 };
 
 use crate::windows_sys::hwnd_of;
@@ -41,6 +41,8 @@ struct Chrome {
     /// Edges that must not offer a resize grip (see `set_locked_edges`).
     lock_left: bool,
     lock_right: bool,
+    /// Smallest size the user may drag the window to, in dip (see `set_min_size`).
+    min_dip: Option<(i32, i32)>,
 }
 
 // Per-panel chrome. Thread-local because a window's messages are always handled on the thread that
@@ -69,6 +71,15 @@ pub fn set_locked_edges(window: WindowId, lock_left: bool, lock_right: bool) {
         c.lock_left = lock_left;
         c.lock_right = lock_right;
     });
+}
+
+/// The smallest size (dip) the window may be resized to.
+///
+/// Slint's layout minimum is not passed to Windows for this frameless window, so the panel could
+/// be dragged down to ~250 px, pushing the right-hand icon column out of the window (2026-09-25).
+/// `WM_GETMINMAXINFO` now reports this minimum, scaled to the window's DPI.
+pub fn set_min_size(window: WindowId, width_dip: i32, height_dip: i32) {
+    edit_chrome(window, |c| c.min_dip = Some((width_dip.max(1), height_dip.max(1))));
 }
 
 /// Declare which part of the client area acts as the window's caption (title bar).
@@ -201,6 +212,20 @@ unsafe extern "system" fn subclass_proc(
                 _ => HTCLIENT,
             };
             LRESULT(ht as isize)
+        }
+        // Minimum track size: whatever winit reports, never smaller than the panel's layout needs.
+        WM_GETMINMAXINFO => {
+            // SAFETY: chaining first lets winit fill the structure; then we only raise its minimum.
+            let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            if let Some((w, h)) = with_chrome(hwnd, |c| c.min_dip) {
+                // SAFETY: for WM_GETMINMAXINFO `lparam` points at a MINMAXINFO owned by the caller.
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                // SAFETY: pure metric query on a live window; 0 means unknown -> 96.
+                let dpi = i32::try_from(unsafe { GetDpiForWindow(hwnd) }).ok().filter(|d| *d > 0).unwrap_or(96);
+                info.ptMinTrackSize.x = info.ptMinTrackSize.x.max(w * dpi / 96);
+                info.ptMinTrackSize.y = info.ptMinTrackSize.y.max(h * dpi / 96);
+            }
+            r
         }
         // Move/resize loop: acrylic on Windows 10 makes the window trail the pointer, so the loop
         // runs with plain blur (see `backdrop::begin_move_loop`).
