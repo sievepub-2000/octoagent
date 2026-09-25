@@ -469,6 +469,39 @@ pub fn set_dwm_round_corners(id: WindowId, rounded: bool) {
 }
 
 /// Screen point → window under it (used by "click the target window" docking).
+/// Visible dialog boxes (`#32770`) owned by process `pid`, as (handle, title). Office shows its
+/// message boxes and prompts this way; while one is open, every automation call waits for it.
+pub fn dialogs_of(pid: u32) -> Vec<(isize, String)> {
+    struct Ctx {
+        pid: u32,
+        out: Vec<(isize, String)>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `lparam` is the `Ctx` that lives on `dialogs_of`'s stack during EnumWindows.
+        let ctx = unsafe { &mut *(lparam.0 as *mut Ctx) };
+        let mut pid = 0u32;
+        // SAFETY: plain queries on a window handle handed to us by EnumWindows.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == ctx.pid && IsWindowVisible(hwnd).as_bool() {
+                let mut class = [0u16; 16];
+                let n = RealGetWindowClassW(hwnd, &mut class);
+                if n > 0 && String::from_utf16_lossy(&class[..n as usize]) == "#32770" {
+                    let mut title = [0u16; 256];
+                    let t = GetWindowTextW(hwnd, &mut title);
+                    let t = usize::try_from(t).unwrap_or(0);
+                    ctx.out.push((hwnd.0 as isize, String::from_utf16_lossy(&title[..t])));
+                }
+            }
+        }
+        windows::core::BOOL(1)
+    }
+    let mut ctx = Ctx { pid, out: Vec::new() };
+    // SAFETY: the callback only touches `ctx` for the duration of this call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut ctx as isize)) };
+    ctx.out
+}
+
 pub fn window_at(point: (i32, i32)) -> Option<WindowRef> {
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
     // SAFETY: both calls take plain values and return a handle or null.

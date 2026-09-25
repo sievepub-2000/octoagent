@@ -1084,3 +1084,9 @@ msgstr "收起侧栏"
 
 msgid "Expand sidebar"
 msgstr "展开侧栏"
+
+msgid "{0} is showing “{1}” and waits for you — answer it and the agent continues."
+msgstr "{0} 弹出了「{1}」，正在等你处理——处理完 agent 会继续。"
+
+msgid "dialog"
+msgstr "对话框"

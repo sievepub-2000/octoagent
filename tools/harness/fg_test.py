@@ -39,6 +39,48 @@ def om_read(app: str) -> dict:
         return {"ok": False, "error": (p.stdout + p.stderr).decode("utf-8", errors="replace")[-600:]}
 
 
+OFFICE_EXE = {"word": "WINWORD.EXE", "excel": "EXCEL.EXE", "ppt": "POWERPNT.EXE"}
+
+
+def office_dialogs(app: str) -> list[tuple[int, str]]:
+    """Visible dialog boxes (#32770) of the Office program under test."""
+    import ctypes
+    from ctypes import wintypes
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    exe = OFFICE_EXE[app].lower()
+    found: list[tuple[int, str]] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(h, _):
+        if not u.IsWindowVisible(h):
+            return True
+        cls = ctypes.create_unicode_buffer(16)
+        u.GetClassNameW(h, cls, 16)
+        if cls.value != "#32770":
+            return True
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        hp = k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if hp:
+            buf = ctypes.create_unicode_buffer(512)
+            n = wintypes.DWORD(512)
+            if k.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(n)) and buf.value.lower().endswith(exe):
+                t = ctypes.create_unicode_buffer(256)
+                u.GetWindowTextW(h, t, 256)
+                found.append((h, t.value))
+            k.CloseHandle(hp)
+        return True
+
+    u.EnumWindows(each, 0)
+    return found
+
+
+def answer_dialog(hwnd: int) -> None:
+    """Press the dialog's default button, as a person pressing Enter would (WM_COMMAND IDOK)."""
+    import ctypes
+    ctypes.windll.user32.PostMessageW(hwnd, 0x0111, 1, 0)
+
+
 class Panel:
     def __init__(self, hx: Hx):
         self.hx = hx
@@ -83,7 +125,7 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
     hx.frame(f"{app}-{n}-typed")
     if not panel.click("发送"):
         return {"step": n, "ok": False, "problem": "send button not found"}
-    approvals, seen_busy, idle_polls = [], False, 0
+    approvals, seen_busy, idle_polls, dialogs = [], False, 0, []
     while time.time() - t0 < STEP_TIMEOUT:
         time.sleep(2)
         els = panel.elements()
@@ -93,6 +135,12 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
                 approvals.append(time.time() - t0)
                 hx.frame(f"{app}-{n}-approved")
                 break
+        for h, title in office_dialogs(app):
+            # A person would read it and press OK; record that it happened.
+            dialogs.append(title)
+            hx.frame(f"{app}-{n}-dialog")
+            answer_dialog(h)
+            time.sleep(1)
         if panel.busy(els):
             seen_busy, idle_polls = True, 0
             if int(time.time() - t0) % 6 < 2:
@@ -106,7 +154,7 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
     state = om_read(app)
     problem = check(state) if state.get("ok") else f"read-back failed: {state.get('error')}"
     return {"step": n, "prompt": prompt, "ok": not problem, "problem": problem, "secs": secs,
-            "approvals": len(approvals), "saw_running": seen_busy, "state": state}
+            "approvals": len(approvals), "saw_running": seen_busy, "dialogs": dialogs, "state": state}
 
 
 def main() -> int:
@@ -134,7 +182,7 @@ def main() -> int:
                     continue
                 r = run_step(panel, app, n, prompt, check)
                 results.append(r)
-                print(f"[{app} {n}] {'PASS' if r['ok'] else 'FAIL'} {r['secs']}s approvals={r['approvals']} {r['problem']}", flush=True)
+                print(f"[{app} {n}] {'PASS' if r['ok'] else 'FAIL'} {r['secs']}s approvals={r['approvals']} dialogs={r.get('dialogs')} {r['problem']}", flush=True)
             (hx.dir / "result.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
             summary += [(app, r["step"], r["ok"], r["problem"]) for r in results]
             print(f"run dir: {hx.dir}", flush=True)

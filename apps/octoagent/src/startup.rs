@@ -304,6 +304,10 @@ pub struct Controller {
     workflow_titles: RefCell<std::collections::HashMap<oa_workflow::JobId, String>>,
     /// Program identity per process id, read once when the panel first docks to it (§11.7).
     identities: RefCell<std::collections::HashMap<u32, Option<oa_core::AppIdentity>>>,
+    /// Watches the docked Office window for dialogs while the agent works.
+    dialog_timer: RefCell<Option<slint::Timer>>,
+    /// Dialogs already announced in the conversation (by window handle).
+    seen_dialogs: RefCell<std::collections::HashSet<isize>>,
 }
 
 impl Controller {
@@ -331,6 +335,8 @@ impl Controller {
             undo_tokens: RefCell::new(std::collections::HashMap::new()),
             workflow_titles: RefCell::new(std::collections::HashMap::new()),
             identities: RefCell::new(std::collections::HashMap::new()),
+            dialog_timer: RefCell::new(None),
+            seen_dialogs: RefCell::new(std::collections::HashSet::new()),
         })
     }
 
@@ -1107,6 +1113,13 @@ impl Controller {
         let timer = slint::Timer::default();
         timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(30), move || this.drain_agent());
         *self.agent_timer.borrow_mut() = Some(timer);
+
+        // A dialog in the Office window blocks every call the agent makes until someone answers
+        // it (2026-09-26: a macro's MsgBox held a task for 15 minutes with nothing in the panel).
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(1500), move || this.check_office_dialogs());
+        *self.dialog_timer.borrow_mut() = Some(timer);
     }
 
     fn send_message(self: &Rc<Self>, text: &str) {
@@ -1425,6 +1438,34 @@ impl Controller {
         self.write_action(action);
     }
 
+
+    /// While the agent works, say so in the conversation when the docked Office window shows a
+    /// dialog: the agent is waiting for it, and only the user can answer it.
+    fn check_office_dialogs(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        if !app.global::<ChatVM>().get_running() {
+            self.seen_dialogs.borrow_mut().clear();
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let Some(target) = self.docked_target() else { return };
+            let program = self.identity_of(&target).map_or_else(|| target.process.clone(), |i| i.program);
+            let mut announced = false;
+            for (handle, title) in oa_platform_windows::windows_sys::dialogs_of(target.pid) {
+                if !self.seen_dialogs.borrow_mut().insert(handle) {
+                    continue;
+                }
+                let title = if title.trim().is_empty() { self.i18n.tr("dialog") } else { title };
+                let note = tr2(&self.i18n, "{0} is showing “{1}” and waits for you — answer it and the agent continues.", &program, &title);
+                self.chat.borrow_mut().push_system(&note, "", "");
+                announced = true;
+            }
+            if announced {
+                self.chat.borrow_mut().flush();
+            }
+        }
+    }
 
     /// Which program (and exact version) owns `target`; read once per process and cached.
     fn identity_of(&self, target: &oa_core::WindowRef) -> Option<oa_core::AppIdentity> {

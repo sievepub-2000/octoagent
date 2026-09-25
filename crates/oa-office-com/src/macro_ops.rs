@@ -70,6 +70,13 @@ pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Resul
     if module.is_empty() {
         return Err(OfficeError::InvalidArgument("a macro module needs a name".into()));
     }
+    if let Some(call) = interactive_call(code) {
+        return Err(OfficeError::InvalidArgument(format!(
+            "the macro code uses {call}, which opens a box nobody answers during automation — Office then \
+             waits forever and the task hangs. Remove it: return the result from a Function, or write it \
+             into the document; the result is reported in the chat"
+        )));
+    }
     let vb_project = document
         .obj("VBProject")
         .map_err(|_| OfficeError::Blocked(TRUST_CENTER_MESSAGE.into()))?;
@@ -86,6 +93,38 @@ pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Resul
     })?;
     added.obj("CodeModule")?.call("AddFromString", &[Arg::Str(code)])?;
     Ok(format!("added the VBA module \u{201c}{module}\u{201d} ({} lines)", code.lines().count()))
+}
+
+/// The first interactive VBA call in `code` (outside comments), if any. MsgBox / InputBox wait
+/// for a click inside `Application.Run`, so the agent blocked until someone noticed the box
+/// (2026-09-26: a macro ended with MsgBox and the task sat for 15 minutes).
+fn interactive_call(code: &str) -> Option<&'static str> {
+    for line in code.lines() {
+        let line = line.trim_start();
+        if line.starts_with('\'') || line.to_ascii_lowercase().starts_with("rem ") {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        // Ignore string literals so "call MsgBox" inside quotes does not count.
+        let mut outside = String::with_capacity(lower.len());
+        let mut in_str = false;
+        for c in lower.chars() {
+            if c == '"' {
+                in_str = !in_str;
+            } else if !in_str {
+                outside.push(c);
+            }
+        }
+        for (needle, name) in [("msgbox", "MsgBox"), ("inputbox", "InputBox"), ("dialogs(", "Application.Dialogs")] {
+            if let Some(i) = outside.find(needle) {
+                let before = outside[..i].chars().next_back();
+                if before.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_')) {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Render a macro's return value for the step card / model feedback.
@@ -109,6 +148,16 @@ mod tests {
     fn macro_ops_are_the_two_the_card_defines() {
         assert!(is_macro_op(&EditOp::RunMacro { name: "Module1.Format".into(), args: vec![] }));
         assert!(is_macro_op(&EditOp::AddMacroModule { module: "M".into(), code: "Sub X(): End Sub".into() }));
+    }
+
+    #[test]
+    fn macros_that_open_boxes_are_found() {
+        assert_eq!(interactive_call("Sub A()\n  MsgBox \"done\"\nEnd Sub"), Some("MsgBox"));
+        assert_eq!(interactive_call("x = InputBox(\"n?\")"), Some("InputBox"));
+        assert_eq!(interactive_call("Application.Dialogs(wdDialogFileOpen).Show"), Some("Application.Dialogs"));
+        assert_eq!(interactive_call("' MsgBox in a comment\nr = \"MsgBox in a string\""), None);
+        assert_eq!(interactive_call("Sub ShowMsgBoxLike(): myMsgBoxCount = 1: End Sub"), None);
+        assert_eq!(interactive_call("Function F() As Long: F = 34: End Function"), None);
         assert!(!is_macro_op(&EditOp::WriteText {
             target: oa_office::Target::Document,
             at: oa_office::InsertAt::End,
