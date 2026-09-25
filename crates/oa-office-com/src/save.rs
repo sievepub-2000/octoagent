@@ -24,6 +24,10 @@ use crate::session::Session;
 /// `WdSaveFormat.wdFormatPDF` / `XlFixedFormatType.xlTypePDF` / `PpSaveAsFileType.ppSaveAsPDF`.
 const WD_FORMAT_PDF: i32 = 17;
 const PP_SAVE_AS_PDF: i32 = 32;
+/// `VisFixedFormat.visFixedFormatPDF`.
+const VIS_FIXED_FORMAT_PDF: i32 = 1;
+/// `VisPrintOutRange.visPrintAll`.
+const VIS_PRINT_ALL: i32 = 0;
 
 /// Characters Windows forbids in a file name, plus the ones that confuse Office.
 const FORBIDDEN: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
@@ -79,6 +83,7 @@ pub fn extension_of(kind: oa_core::DocKind) -> &'static str {
         oa_core::DocKind::Word => "docx",
         oa_core::DocKind::Excel => "xlsx",
         oa_core::DocKind::PowerPoint => "pptx",
+        oa_core::DocKind::Visio => "vsdx",
     }
 }
 
@@ -175,6 +180,27 @@ pub(crate) fn powerpoint(s: &Session, target: &SaveTarget) -> Result<(), OfficeE
     }
 }
 
+/// Save a Visio drawing.
+pub(crate) fn visio(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
+    match target {
+        SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
+        SaveTarget::SaveAs { path } => s.document.call("SaveAs", &[Arg::Str(path)]).map(|_| ()),
+        SaveTarget::ExportPdf { path } => s
+            .document
+            .call(
+                "ExportAsFixedFormat",
+                &[
+                    Arg::I32(VIS_FIXED_FORMAT_PDF),
+                    Arg::Str(path),
+                    // `visExIntentPrint`: print-quality output.
+                    Arg::I32(1),
+                    Arg::I32(VIS_PRINT_ALL),
+                ],
+            )
+            .map(|_| ()),
+    }
+}
+
 /// `Document.Save` — but a document that has never been saved has nowhere to go.
 ///
 /// Office would pop a "Save as" dialog in that case and block the automation thread until someone
@@ -189,6 +215,7 @@ fn save_in_place(document: &Dispatch, kind: oa_core::DocKind, method: &str) -> R
                 oa_core::DocKind::Word => "document",
                 oa_core::DocKind::Excel => "workbook",
                 oa_core::DocKind::PowerPoint => "presentation",
+                oa_core::DocKind::Visio => "drawing",
             }
         )));
     }
@@ -216,6 +243,7 @@ mod tests {
         assert_eq!(extension_of(oa_core::DocKind::Word), "docx");
         assert_eq!(extension_of(oa_core::DocKind::Excel), "xlsx");
         assert_eq!(extension_of(oa_core::DocKind::PowerPoint), "pptx");
+        assert_eq!(extension_of(oa_core::DocKind::Visio), "vsdx");
     }
 
     #[test]

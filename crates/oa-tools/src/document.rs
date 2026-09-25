@@ -52,6 +52,7 @@ fn extension_of(kind: DocKind) -> &'static str {
         DocKind::Word => "docx",
         DocKind::Excel => "xlsx",
         DocKind::PowerPoint => "pptx",
+        DocKind::Visio => "vsdx",
     }
 }
 #[cfg(not(windows))]
@@ -107,7 +108,7 @@ pub struct SaveArgs {
 /// Arguments of `document.create`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CreateArgs {
-    /// `word`, `excel` or `powerpoint`.
+    /// `word`, `excel`, `powerpoint` or `visio`.
     pub kind: DocKind,
     /// What the user called it, e.g. "历史漫谈". Becomes the file name on the Desktop.
     /// Leave it out for a scratch document that is not saved yet.
@@ -278,6 +279,7 @@ fn kind_name(kind: DocKind) -> &'static str {
         DocKind::Word => "Word",
         DocKind::Excel => "Excel",
         DocKind::PowerPoint => "PowerPoint",
+        DocKind::Visio => "Visio",
     }
 }
 
@@ -390,7 +392,9 @@ impl Tool for DocumentEdit {
 
     fn description(&self) -> &'static str {
         "Apply a batch of edits to the attached document as ONE undo step. `label` appears in the \
-         application's undo list; write it in the user's language. Example: \
+         application's undo list; write it in the user's language. In a Visio drawing use \
+         drop_shape / connect / layout_page; sizes there are millimetres and the origin is the page's \
+         bottom-left corner. Example: \
          {\"ops\":[{\"op\":\"write_text\",\"target\":{\"target\":\"document\"},\"at\":\"end\",\
          \"text\":\"Chapter 1\",\"style\":null,\"format\":null}],\"label\":\"add an opening\"}"
     }

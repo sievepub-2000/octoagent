@@ -23,7 +23,7 @@ pub enum ReadQuery {
     Range { sheet: Option<String>, address: String, formulas: bool, max_cells: u32 },
     /// Excel: list sheets with used ranges, tables, charts, pivots.
     Sheets,
-    /// PowerPoint: all shapes and notes of slide `index` (1-based).
+    /// PowerPoint: all shapes and notes of slide `index` (1-based). Visio: page index.
     Slide { index: u32 },
     /// Find text; returns up to `max_hits` locations with a short excerpt each.
     Find { text: String, match_case: bool, max_hits: u32 },

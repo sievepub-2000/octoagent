@@ -7,10 +7,10 @@ use oa_office::OfficeError;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Com::IDispatch;
 use windows::Win32::UI::Accessibility::AccessibleObjectFromWindow;
-use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetAncestor, GetClassNameW, GA_ROOT};
 use windows_core::{BOOL, Interface};
 
-use crate::dispatch::Dispatch;
+use crate::dispatch::{Arg, Dispatch};
 
 /// OBJID_NATIVEOM
 const OBJID_NATIVEOM: u32 = 0xFFFF_FFF0;
@@ -22,6 +22,10 @@ pub(crate) fn candidate_classes(app: AppKind) -> &'static [&'static str] {
         AppKind::Word | AppKind::WpsWriter => &["_WwG", "_WwB", "OpusApp"],
         AppKind::Excel | AppKind::WpsSheets => &["EXCEL7", "XLDESK", "EXCEL<"],
         AppKind::PowerPoint | AppKind::WpsPresentation => &["mdiClass", "paneClassDC", "PPTFrameClass"],
+        // A Visio document window does not answer OBJID_NATIVEOM at all, so there is no child
+        // class worth enumerating; `window_object` resolves Visio through the application's
+        // `Windows` collection instead.
+        AppKind::Visio => &[],
         _ => &[],
     }
 }
@@ -81,7 +85,15 @@ pub(crate) fn application(prog_id: &str) -> Result<Dispatch, OfficeError> {
 }
 
 /// Returns the Office `Window` object (Word/Excel) or `DocumentWindow` (PowerPoint) of `top`.
+///
+/// Visio is a different story: its document windows never answer `OBJID_NATIVEOM`, so the only
+/// documented way to get the `Window` of a given HWND is to walk `Application.Windows` and match
+/// `Window.WindowHandle32`. A child window of the frame counts too, because the panel may be docked
+/// to (or the window may consist of) a child pane whose handle is the one the caller has.
 pub(crate) fn window_object(top: isize, app: AppKind) -> Result<Dispatch, OfficeError> {
+    if app == AppKind::Visio {
+        return visio_window(top);
+    }
     let top = HWND(top as *mut core::ffi::c_void);
     let mut search = Search { wanted: candidate_classes(app), found: Vec::new() };
     // SAFETY: `collect` only dereferences lparam as the Search that lives on this stack frame during the call.
@@ -95,4 +107,40 @@ pub(crate) fn window_object(top: isize, app: AppKind) -> Result<Dispatch, Office
         }
     }
     Err(OfficeError::NotAttachable)
+}
+
+/// The Visio `Window` whose `WindowHandle32` is `top` or lives inside it.
+fn visio_window(top: isize) -> Result<Dispatch, OfficeError> {
+    let application = application("Visio.Application")?;
+    let windows = match application.obj("Windows") {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::debug!("Visio exposed no Windows collection: {e}");
+            return Err(OfficeError::NotAttachable);
+        }
+    };
+    let count = windows.int("Count").unwrap_or(0);
+    for i in 1..=count {
+        let Ok(window) = windows.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            continue;
+        };
+        // `WindowHandle32` is the HWND of the window Visio draws in; a stale window reports 0.
+        let handle = match window.int("WindowHandle32") {
+            Ok(h) if h != 0 => h as isize,
+            _ => continue,
+        };
+        if handle == top || root_of(handle) == top {
+            return Ok(window);
+        }
+    }
+    Err(OfficeError::NotAttachable)
+}
+
+/// The root (top-level) window of `hwnd`, or `hwnd` itself when the query fails.
+fn root_of(hwnd: isize) -> isize {
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: GetAncestor only reads window state; a stale handle yields NULL and we keep `hwnd`.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let raw = root.0 as isize;
+    if raw == 0 { hwnd.0 as isize } else { raw }
 }

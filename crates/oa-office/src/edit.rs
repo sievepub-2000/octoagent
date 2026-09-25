@@ -17,13 +17,13 @@ pub enum Target {
     Find { text: String, occurrence: u32 },
     /// Excel: range on a sheet (active sheet when `sheet` is None).
     Range { sheet: Option<String>, address: String },
-    /// PowerPoint: a shape on a slide (by 1-based index or name).
+    /// PowerPoint: a shape on a slide (by 1-based index or name). Visio: a shape on a page.
     Shape { slide: u32, shape: ShapeRef },
-    /// PowerPoint: a whole slide.
+    /// PowerPoint: a whole slide. Visio: page index.
     Slide { index: u32 },
 }
 
-/// PowerPoint shape reference.
+/// Shape reference: a 1-based index (PowerPoint shape position, Visio `Shape.ID`) or a name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum ShapeRef {
@@ -139,6 +139,67 @@ pub enum EditOp {
     MoveSlide { from: u32, to: u32 },
     DuplicateSlide { index: u32 },
     ApplyDesign { theme_path: Option<String>, font: Option<String> },
+    // ---- Visio ----
+    /// Visio: drop a master shape from a stencil onto page `page` (1-based) at (`x_mm`, `y_mm`)
+    /// measured from the page's bottom-left corner. `master` is the master's universal name, e.g.
+    /// "Rectangle", "Process", "Decision", "Circle", "Start/End". `stencil` defaults to the Basic
+    /// Shapes stencil. `key` is a short id you choose so later ops can refer to this shape.
+    DropShape {
+        page: u32,
+        master: String,
+        stencil: Option<String>,
+        x_mm: f32,
+        y_mm: f32,
+        w_mm: Option<f32>,
+        h_mm: Option<f32>,
+        text: Option<String>,
+        key: Option<String>,
+    },
+    /// Visio: connect two shapes with a dynamic connector (glued, re-routes when shapes move).
+    Connect {
+        page: u32,
+        from: ShapeRef,
+        to: ShapeRef,
+        text: Option<String>,
+    },
+    /// Visio: set the text of a shape.
+    SetShapeText {
+        page: u32,
+        shape: ShapeRef,
+        text: String,
+    },
+    /// Visio: move and/or resize a shape (millimetres, page coordinates).
+    PlaceShape {
+        page: u32,
+        shape: ShapeRef,
+        x_mm: Option<f32>,
+        y_mm: Option<f32>,
+        w_mm: Option<f32>,
+        h_mm: Option<f32>,
+    },
+    /// Visio: delete a shape (its connectors go with it).
+    DeleteShape {
+        page: u32,
+        shape: ShapeRef,
+    },
+    /// Visio: fill / line colour (`#RRGGBB`) and line weight of a shape.
+    StyleShape {
+        page: u32,
+        shape: ShapeRef,
+        fill: Option<String>,
+        line: Option<String>,
+        line_mm: Option<f32>,
+    },
+    /// Visio: add a page (optionally named) at the end.
+    AddPage {
+        name: Option<String>,
+    },
+    /// Visio: lay out the page automatically: "flowchart" (top-to-bottom), "left_to_right",
+    /// "hierarchy", "radial", "circular".
+    LayoutPage {
+        page: u32,
+        style: String,
+    },
 }
 
 /// Word break kinds.
@@ -153,6 +214,6 @@ pub enum BreakKind {
 impl EditOp {
     /// Destructive ops require approval regardless of policy (§10.5).
     pub fn is_destructive(&self) -> bool {
-        matches!(self, Self::DeleteSheet { .. } | Self::DeleteSlide { .. })
+        matches!(self, Self::DeleteSheet { .. } | Self::DeleteSlide { .. } | Self::DeleteShape { .. })
     }
 }

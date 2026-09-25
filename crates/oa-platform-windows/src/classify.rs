@@ -11,6 +11,7 @@ pub fn classify_app(process: &str, class: &str) -> AppKind {
         "winword.exe" => AppKind::Word,
         "excel.exe" => AppKind::Excel,
         "powerpnt.exe" => AppKind::PowerPoint,
+        "visio.exe" => AppKind::Visio,
         "outlook.exe" => AppKind::Outlook,
         "wps.exe" | "wpsoffice.exe" => match c.as_str() {
             "xlmain" | "et" => AppKind::WpsSheets,
@@ -79,5 +80,14 @@ mod tests {
         assert!(classify_app("winword.exe", "OpusApp").has_object_model());
         assert!(!classify_app("notepad.exe", "Notepad").has_object_model());
         assert_eq!(classify_app("et.exe", "").family(), Some(oa_core::DocKind::Excel));
+    }
+
+    #[test]
+    fn visio_is_an_object_model_app_and_dockable() {
+        assert_eq!(classify_app("visio.exe", "Visio窗口"), AppKind::Visio);
+        assert_eq!(classify_app("VISIO.EXE", ""), AppKind::Visio, "process names match case-insensitively");
+        assert!(AppKind::Visio.has_object_model());
+        assert!(is_dockable(AppKind::Visio), "a Visio window is dockable through its object model");
+        assert_eq!(classify_app("visio.exe", "").family(), Some(oa_core::DocKind::Visio));
     }
 }

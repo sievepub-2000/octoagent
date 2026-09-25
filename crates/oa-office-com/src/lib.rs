@@ -36,6 +36,10 @@ pub mod save;
 #[cfg(all(test, windows))]
 mod smoke_tests;
 #[cfg(windows)]
+mod visio;
+#[cfg(windows)]
+mod visio_edit;
+#[cfg(windows)]
 mod word;
 #[cfg(windows)]
 mod word_edit;
@@ -66,6 +70,7 @@ mod driver {
             DocKind::Word => &crate::word::WORD,
             DocKind::Excel => &crate::excel::EXCEL,
             DocKind::PowerPoint => &crate::ppt::PPT,
+            DocKind::Visio => &crate::visio::VISIO,
         }
     }
 
@@ -75,6 +80,9 @@ mod driver {
             (DocKind::Word, false) => "Word.Application",
             (DocKind::Excel, false) => "Excel.Application",
             (DocKind::PowerPoint, false) => "PowerPoint.Application",
+            // Visio has no WPS counterpart; WPS never asks for this kind.
+            (DocKind::Visio, false) => "Visio.Application",
+            (DocKind::Visio, true) => "Visio.Application",
             (DocKind::Word, true) => "KWPS.Application",
             (DocKind::Excel, true) => "KET.Application",
             (DocKind::PowerPoint, true) => "KWPP.Application",
@@ -150,7 +158,7 @@ mod driver {
 
     impl OfficeDriver for ComDriver {
         fn supported_apps(&self) -> Vec<AppKind> {
-            vec![AppKind::Word, AppKind::Excel, AppKind::PowerPoint, AppKind::WpsWriter, AppKind::WpsSheets, AppKind::WpsPresentation]
+            vec![AppKind::Word, AppKind::Excel, AppKind::PowerPoint, AppKind::Visio, AppKind::WpsWriter, AppKind::WpsSheets, AppKind::WpsPresentation]
         }
 
         fn submit(&self, req: OfficeRequest) -> Reply {
@@ -187,9 +195,9 @@ mod driver {
                         let a = adapter(kind);
                         let (document, window) = a.create(&application, template.as_deref())?;
                         let app = if prog.starts_with('K') {
-                            match kind { DocKind::Word => AppKind::WpsWriter, DocKind::Excel => AppKind::WpsSheets, DocKind::PowerPoint => AppKind::WpsPresentation }
+                            match kind { DocKind::Word => AppKind::WpsWriter, DocKind::Excel => AppKind::WpsSheets, DocKind::PowerPoint => AppKind::WpsPresentation, DocKind::Visio => AppKind::Visio }
                         } else {
-                            match kind { DocKind::Word => AppKind::Word, DocKind::Excel => AppKind::Excel, DocKind::PowerPoint => AppKind::PowerPoint }
+                            match kind { DocKind::Word => AppKind::Word, DocKind::Excel => AppKind::Excel, DocKind::PowerPoint => AppKind::PowerPoint, DocKind::Visio => AppKind::Visio }
                         };
                         // The panel docks to the document it just created, so report its window.
                         // `Window.Hwnd` exists from Office 2013 on; older versions report nothing

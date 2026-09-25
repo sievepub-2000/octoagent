@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod edit;
 pub mod read;
+pub mod visio;
 
 pub use edit::{BreakKind, CellFormat, EditOp, InsertAt, ParagraphFormat, ShapeRef, Target, TextFormat};
 pub use read::{ReadQuery, ReadResult};
