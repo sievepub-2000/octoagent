@@ -4508,6 +4508,7 @@ dependencies = [
  "oa-tools",
  "oa-typing",
  "oa-ui",
+ "oa-workflow",
  "raw-window-handle",
  "serde",
  "serde_json",
