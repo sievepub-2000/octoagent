@@ -12,6 +12,11 @@ pub fn classify_app(process: &str, class: &str) -> AppKind {
         "excel.exe" => AppKind::Excel,
         "powerpnt.exe" => AppKind::PowerPoint,
         "outlook.exe" => AppKind::Outlook,
+        // Reserved-plug-in Office apps: recognized and dockable, editing awaits the plugin (§11.7).
+        "visio.exe" => AppKind::Visio,
+        "onenote.exe" => AppKind::OneNote,
+        "mspub.exe" => AppKind::Publisher,
+        "spdesign.exe" => AppKind::SharePointDesigner,
         "wps.exe" | "wpsoffice.exe" => match c.as_str() {
             "xlmain" | "et" => AppKind::WpsSheets,
             "pptframeclass" | "wpp" => AppKind::WpsPresentation,
@@ -31,7 +36,11 @@ pub fn classify_app(process: &str, class: &str) -> AppKind {
 /// Windows the panel may dock to by default (§7.6): every Office / WPS document window, PDF
 /// readers, and plain-text or Markdown editors. Anything else needs an entry in `dock.custom_apps`.
 pub fn is_dockable(app: AppKind) -> bool {
-    app.has_object_model() || matches!(app, AppKind::PdfViewer | AppKind::TextEditor | AppKind::Outlook)
+    app.has_object_model()
+        || matches!(
+            app,
+            AppKind::PdfViewer | AppKind::TextEditor | AppKind::Outlook | AppKind::Visio | AppKind::OneNote | AppKind::Publisher | AppKind::SharePointDesigner
+        )
 }
 
 #[cfg(test)]
@@ -79,5 +88,28 @@ mod tests {
         assert!(classify_app("winword.exe", "OpusApp").has_object_model());
         assert!(!classify_app("notepad.exe", "Notepad").has_object_model());
         assert_eq!(classify_app("et.exe", "").family(), Some(oa_core::DocKind::Excel));
+    }
+
+    #[test]
+    fn reserved_plugin_apps_are_classified() {
+        assert_eq!(classify_app("VISIO.EXE", "VisioDrawingWnd"), AppKind::Visio);
+        assert_eq!(classify_app("onenote.exe", "NoteWindowClass"), AppKind::OneNote);
+        assert_eq!(classify_app("mspub.exe", "PubFrame"), AppKind::Publisher);
+        assert_eq!(classify_app("spdesign.exe", ""), AppKind::SharePointDesigner);
+    }
+
+    #[test]
+    fn reserved_plugin_apps_have_no_object_model_or_family() {
+        for app in [AppKind::Visio, AppKind::OneNote, AppKind::Publisher, AppKind::SharePointDesigner] {
+            assert!(!app.has_object_model(), "{app:?} must not be driven in 1.0");
+            assert_eq!(app.family(), None, "{app:?} has no tool family");
+        }
+    }
+
+    #[test]
+    fn reserved_plugin_apps_are_dockable() {
+        for exe in ["visio.exe", "onenote.exe", "mspub.exe", "spdesign.exe"] {
+            assert!(is_dockable(classify_app(exe, "")), "{exe} should be dockable");
+        }
     }
 }

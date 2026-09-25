@@ -10,6 +10,7 @@ pub mod classify;
 pub mod autostart;
 #[cfg(windows)]
 pub mod backdrop;
+pub mod identity;
 #[cfg(windows)]
 pub mod frame;
 #[cfg(windows)]
@@ -27,6 +28,7 @@ pub use classify::{classify_app, is_dockable};
 pub use autostart::WinAutostart;
 #[cfg(windows)]
 pub use backdrop::WinBackdrop;
+pub use identity::WinIdentity;
 #[cfg(windows)]
 pub use frame::{install_frameless, remove_frameless, set_caption_band, set_locked_edges};
 #[cfg(windows)]

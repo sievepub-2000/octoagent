@@ -12,9 +12,11 @@ use oa_core::{AppKind, DocKind, WindowRef};
 use serde::{Deserialize, Serialize};
 
 pub mod edit;
+pub mod plugin;
 pub mod read;
 
 pub use edit::{BreakKind, CellFormat, EditOp, InsertAt, ParagraphFormat, ShapeRef, Target, TextFormat};
+pub use plugin::{OfficeAppPlugin, PluginStatus, not_yet, plugin_for, plugins};
 pub use read::{ReadQuery, ReadResult};
 
 /// Opaque handle of an attached document (index into the driver's session table).

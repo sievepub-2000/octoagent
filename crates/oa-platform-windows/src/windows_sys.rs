@@ -347,6 +347,10 @@ impl WindowSystem for WinWindows {
     fn current_pid(&self) -> u32 {
         std::process::id()
     }
+
+    fn identify(&self, window: &oa_core::WindowRef) -> oa_platform::PResult<oa_core::AppIdentity> {
+        crate::identity::WinIdentity.identify(window)
+    }
 }
 
 /// Difference between the window rect and the DWM visible frame: `(dx, dy, dw, dh)`.

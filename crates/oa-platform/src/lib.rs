@@ -5,7 +5,7 @@
 //! the thread that runs the UI event loop, because their callbacks are delivered
 //! there (WinEvent out-of-context hooks / AXObserver run loops).
 
-use oa_core::{PhysRect, WindowId, WindowRef};
+use oa_core::{AppIdentity, PhysRect, WindowId, WindowRef};
 
 /// Errors raised by platform implementations.
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +83,12 @@ pub trait WindowSystem: Send + Sync {
     fn set_topmost(&self, id: WindowId, topmost: bool) -> PResult<()>;
     fn bring_to_front(&self, id: WindowId) -> PResult<()>;
     fn current_pid(&self) -> u32;
+    /// Identify the program behind a window (executable version, Office product, bitness).
+    ///
+    /// Runs at the moment of docking and must stay fast (< 50 ms): the Windows
+    /// implementation reads the file-version resource plus the Click-to-run registry
+    /// keys and nothing else (§11.7). Windows 10+ only.
+    fn identify(&self, window: &WindowRef) -> PResult<AppIdentity>;
 }
 
 /// Geometry / lifecycle events of a watched window.
