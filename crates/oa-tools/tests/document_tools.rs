@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use oa_agent::registry::ToolRegistry;
 use oa_agent::{
     AppMask, AttachedDoc, DocSlot, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput,
+    WorkMode,
 };
 use oa_core::{AppKind, DocKind, WindowId, WindowRef};
 use oa_office::{
@@ -29,6 +30,7 @@ use oa_tools::document::{
 /// Records the kinds of request it receives and answers from a scripted queue.
 struct FakeDriver {
     seen: Arc<Mutex<Vec<String>>>,
+    visible: Arc<Mutex<Vec<bool>>>,
     replies: Mutex<VecDeque<Result<OfficeResponse, OfficeError>>>,
 }
 
@@ -36,6 +38,7 @@ impl FakeDriver {
     fn with(replies: Vec<Result<OfficeResponse, OfficeError>>) -> Arc<Self> {
         Arc::new(Self {
             seen: Arc::new(Mutex::new(Vec::new())),
+            visible: Arc::new(Mutex::new(Vec::new())),
             replies: Mutex::new(replies.into()),
         })
     }
@@ -61,7 +64,11 @@ impl OfficeDriver for FakeDriver {
             OfficeRequest::Undo { .. } => "undo",
             OfficeRequest::Select { .. } => "select",
             OfficeRequest::Save { .. } => "save",
+            OfficeRequest::Close { .. } => "close",
         };
+        if let OfficeRequest::Create { visible, .. } = &req {
+            self.visible.lock().expect("lock").push(*visible);
+        }
         self.seen.lock().expect("lock").push(kind.to_string());
         let reply = self
             .replies
@@ -166,6 +173,7 @@ struct Harness {
     ctx: ToolContext,
     seen: Arc<Mutex<Vec<String>>>,
     host_docks: Arc<Mutex<Vec<String>>>,
+    seen_visible: Arc<Mutex<Vec<bool>>>,
 }
 
 impl Harness {
@@ -192,6 +200,14 @@ impl Harness {
         h
     }
 
+    /// A background context (§11) whose output folder is `dir`; no document attached.
+    fn background(dir: &std::path::Path, replies: Vec<Result<OfficeResponse, OfficeError>>) -> Self {
+        let mut h = Self::build(None, replies, FakeHost::new());
+        h.ctx.mode = WorkMode::Background;
+        h.ctx.output_dir = Some(Arc::new(dir.to_path_buf()));
+        h
+    }
+
     fn build(
         doc: Option<AttachedDoc>,
         replies: Vec<Result<OfficeResponse, OfficeError>>,
@@ -200,6 +216,7 @@ impl Harness {
         let driver = FakeDriver::with(replies);
         let seen = driver.seen.clone();
         let host_docks = host.docks.clone();
+        let seen_visible = driver.visible.clone();
         let ctx = ToolContext {
             mode: oa_agent::WorkMode::Foreground,
             output_dir: None,
@@ -214,7 +231,12 @@ impl Harness {
             allowed_dirs: Arc::new(Vec::new()),
             services: host,
         };
-        Self { ctx, seen, host_docks }
+        Self { ctx, seen, host_docks, seen_visible }
+    }
+
+    /// The `visible` flags of every Create request, in order.
+    fn visible(&self) -> Vec<bool> {
+        self.seen_visible.lock().expect("lock").clone()
     }
 
     fn seen(&self) -> Vec<String> {
@@ -679,14 +701,21 @@ fn tools() -> Vec<Arc<dyn Tool>> {
 }
 
 #[test]
-fn register_all_offers_exactly_the_five_document_tools() {
+fn register_all_offers_the_document_tools_plus_file_write() {
     let mut reg = ToolRegistry::new();
     register_all(&mut reg);
     let mut names: Vec<&'static str> = reg.names(None);
     names.sort_unstable();
     assert_eq!(
         names,
-        vec!["document.create", "document.edit", "document.locate", "document.read", "document.save"]
+        vec![
+            "document.create",
+            "document.edit",
+            "document.locate",
+            "document.read",
+            "document.save",
+            "file.write"
+        ]
     );
 }
 
@@ -747,4 +776,79 @@ async fn a_tool_output_survives_a_round_trip_through_json() {
     let out: ToolOutput = ok(DocumentEdit.run(&h.ctx, write_text_op("hi")).await);
     let back: ToolOutput = serde_json::from_str(&serde_json::to_string(&out).expect("serialize")).expect("deserialize");
     assert_eq!(back, out);
+}
+
+// ---------------------------------------------------------------------------
+// Background mode (§11): same tools, hidden back end, files in the output folder
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn background_create_is_invisible_and_never_docks() {
+    let out = tempfile::tempdir().expect("temp dir");
+    let h = Harness::background(out.path(), vec![created(AppKind::Word, "文档1", true), saved()]);
+    let res = DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "title": "历史漫谈" })).await;
+    let o = ok(res);
+    assert_eq!(h.visible(), vec![false], "background documents are created hidden");
+    assert!(h.docks().is_empty(), "background never docks the panel");
+    let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
+    assert_eq!(v["docked"], serde_json::json!(false));
+    assert_eq!(v["mode"], serde_json::json!("background"));
+    let path = v["path"].as_str().expect("a saved path");
+    assert!(std::path::Path::new(path).starts_with(out.path()), "{path} must stay in the output folder");
+    assert!(path.ends_with("历史漫谈.docx"), "{path}");
+}
+
+#[tokio::test]
+async fn background_create_without_a_title_still_saves_as_unnamed() {
+    let out = tempfile::tempdir().expect("temp dir");
+    let h = Harness::background(out.path(), vec![created(AppKind::Word, "文档1", false), saved()]);
+    let o = ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "save_now": false })).await);
+    assert_eq!(h.seen(), vec!["create", "save"], "a background artefact is always a file");
+    let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
+    let path = v["path"].as_str().expect("a saved path");
+    assert!(std::path::Path::new(path).starts_with(out.path()), "{path}");
+    assert!(path.ends_with("未命名.docx"), "{path}");
+    assert_eq!(v["mode"], serde_json::json!("background"));
+    assert!(h.docks().is_empty());
+}
+
+#[tokio::test]
+async fn background_save_as_is_forced_back_into_the_output_dir() {
+    let out = tempfile::tempdir().expect("temp dir");
+    let elsewhere = tempfile::tempdir().expect("other temp dir");
+    let asked = elsewhere.path().join("escape.docx");
+    let h = Harness::background(out.path(), vec![saved()]);
+    let mut doc = attached_doc(AppKind::Word, "报告.docx");
+    doc.kind = DocKind::Word;
+    h.ctx.doc.set(Some(doc));
+    let o = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "as", "path": asked.display().to_string() })).await);
+    let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
+    let target = v["target"].as_str().expect("a target path");
+    assert!(std::path::Path::new(target).starts_with(out.path()), "{target} must be pulled back into the output folder");
+    assert!(target.ends_with("escape.docx"), "{target}");
+}
+
+#[tokio::test]
+async fn background_locate_is_retryable_and_reaches_no_driver() {
+    let out = tempfile::tempdir().expect("temp dir");
+    let h = Harness::background(out.path(), vec![]);
+    h.ctx.doc.set(Some(attached_doc(AppKind::Word, "报告.docx")));
+    let e = DocumentLocate.run(&h.ctx, serde_json::json!({ "target": { "target": "selection" } })).await.expect_err("no windows in background");
+    match e {
+        ToolError::Retryable(m) => assert!(m.contains("foreground mode"), "{m}"),
+        other => panic!("expected retryable, got {other:?}"),
+    }
+    assert!(h.seen().is_empty(), "nothing reaches the driver");
+}
+
+#[tokio::test]
+async fn foreground_create_still_docks_and_shows_the_window() {
+    // The old behaviour must not drift: visible create, one dock, Desktop path.
+    let h = Harness::empty(vec![created(AppKind::Word, "文档1", true), saved()]);
+    let o = ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "title": "历史漫谈 4c8f" })).await);
+    assert_eq!(h.visible(), vec![true]);
+    assert_eq!(h.docks(), vec!["文档1"]);
+    let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
+    assert_eq!(v["docked"], serde_json::json!(true));
+    assert_eq!(v["mode"], serde_json::json!("foreground"));
 }

@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use oa_agent::{AppMask, AttachedDoc, Risk, Tool, ToolContext, ToolError, ToolOutput};
+use oa_agent::{AppMask, AttachedDoc, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode};
 use oa_core::DocKind;
 use oa_office::{
     DocInfo, EditOp, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadQuery,
@@ -40,10 +40,17 @@ use serde::{Deserialize, Serialize};
 // The path helpers live in `oa-office-com` (they are needed on the driver's side too); these are
 // thin re-exports so a tool does not have to depend on the COM crate just to build a file name.
 #[cfg(windows)]
-use oa_office_com::save::{desktop_dir as desktop, extension_of, safe_stem, unique};
+use oa_office_com::save::{extension_of, safe_stem, unique};
 
+/// The Desktop, shared with sibling tools (`file.write` writes there in foreground mode).
+#[cfg(windows)]
+pub(crate) fn desktop() -> PathBuf {
+    oa_office_com::save::desktop_dir()
+}
+
+/// The Desktop, shared with sibling tools (`file.write` writes there in foreground mode).
 #[cfg(not(windows))]
-fn desktop() -> PathBuf {
+pub(crate) fn desktop() -> PathBuf {
     std::env::temp_dir()
 }
 #[cfg(not(windows))]
@@ -152,16 +159,64 @@ pub fn new_document_path(title: &str, kind: DocKind) -> PathBuf {
     unique(&desktop().join(format!("{}.{}", safe_stem(title), extension_of(kind))))
 }
 
-/// Turn the tool's save arguments into the driver's request.
+/// The folder new files land in for this context's mode (§11): the background output folder when
+/// the agent works out of sight, the Desktop otherwise.
+fn output_base(ctx: &ToolContext) -> PathBuf {
+    match ctx.mode {
+        WorkMode::Background => ctx
+            .output_dir
+            .as_ref()
+            .map(|d| d.as_path().to_path_buf())
+            .unwrap_or_else(desktop),
+        WorkMode::Foreground => desktop(),
+    }
+}
+
+/// Resolve where a new or saved-as file goes, mode included (§11.2).
+///
+/// Same naming rules as [`new_document_path`] (safe stem, the kind's extension, de-duplication),
+/// but the folder depends on the mode: background output goes to the run's output folder, and a
+/// model-supplied folder — even an absolute path — is dropped there, keeping every background
+/// artefact inside the folder the user chose. Foreground keeps the existing Desktop rules.
+pub fn output_path(ctx: &ToolContext, title_or_name: &str, kind: DocKind) -> PathBuf {
+    let raw = PathBuf::from(title_or_name.trim());
+    let name = match ctx.mode {
+        WorkMode::Background => raw
+            .file_name()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(safe_stem(title_or_name))),
+        WorkMode::Foreground => {
+            if raw.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+                raw
+            } else {
+                desktop().join(raw)
+            }
+        }
+    };
+    let with_ext = match name.extension() {
+        Some(_) => name,
+        None => name.with_extension(extension_of(kind)),
+    };
+    unique(&output_base(ctx).join(with_ext))
+}
+
+/// Turn the tool's save arguments into the driver's request (foreground rules: a bare name goes
+/// to the Desktop).
 pub fn save_target_of(args: &SaveArgs, kind: DocKind) -> SaveTarget {
+    save_target_in(args, kind, &desktop())
+}
+
+/// [`save_target_of`] with the folder the current mode saves into (§11.2): background runs pass
+/// their output folder, so a bare save-as name lands there instead of on the Desktop.
+pub fn save_target_in(args: &SaveArgs, kind: DocKind, base: &std::path::Path) -> SaveTarget {
     match &args.target {
         SaveWhere::InPlace => SaveTarget::Save,
-        SaveWhere::As { path } => SaveTarget::SaveAs { path: resolve_save_path(path, kind).display().to_string() },
+        SaveWhere::As { path } => SaveTarget::SaveAs { path: resolve_save_path_in(path, kind, base).display().to_string() },
         SaveWhere::Pdf { path } => {
             // A PDF keeps its own extension whatever the document kind is.
             let raw = PathBuf::from(path.trim());
             let has_folder = raw.parent().is_some_and(|p| !p.as_os_str().is_empty());
-            let with_dir = if has_folder { raw } else { desktop().join(raw) };
+            let with_dir = if has_folder { raw } else { base.join(raw) };
             let pdf = if with_dir.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
                 with_dir
             } else {
@@ -170,6 +225,22 @@ pub fn save_target_of(args: &SaveArgs, kind: DocKind) -> SaveTarget {
             SaveTarget::ExportPdf { path: unique(&pdf).display().to_string() }
         }
     }
+}
+
+/// [`resolve_save_path`] with an explicit base folder (the background output folder, the Desktop…).
+/// A model-supplied folder — absolute or not — is dropped and only the file name is kept, so a
+/// background save can never escape the folder the user chose.
+fn resolve_save_path_in(path: &str, kind: DocKind, base: &std::path::Path) -> PathBuf {
+    let raw = PathBuf::from(path.trim());
+    let name = raw
+        .file_name()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(safe_stem(path)));
+    let with_ext = match name.extension() {
+        Some(_) => name,
+        None => name.with_extension(extension_of(kind)),
+    };
+    unique(&base.join(with_ext))
 }
 
 /// Timestamp used in backup file names: `YYYYMMDD-HHMMSS`.
@@ -212,13 +283,15 @@ pub struct DocumentCreate;
 /// `document.locate` — show the user where a change landed.
 pub struct DocumentLocate;
 
-/// Register the five document tools. The registry is the only place the tool set is listed.
+/// Register the tool set: the five document tools plus `file.write` (§11.2). The registry is the
+/// only place the tool set is listed.
 pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(DocumentRead));
     reg.register(Arc::new(DocumentEdit));
     reg.register(Arc::new(DocumentSave));
     reg.register(Arc::new(DocumentCreate));
     reg.register(Arc::new(DocumentLocate));
+    reg.register(Arc::new(crate::file::FileWrite));
 }
 
 /// The document every document tool works on.
@@ -470,7 +543,8 @@ impl Tool for DocumentSave {
     fn description(&self) -> &'static str {
         "Save the attached document: `in_place` back to its own file, `as` to a new file (a bare \
          name lands on the Desktop, and an existing name is never overwritten), or `pdf`. Set \
-         `keep_original` only when the user asked to keep the original. Example: \
+         `keep_original` only when the user asked to keep the original. In background mode files \
+         are saved into the output folder and no window is shown. Example: \
          {\"where\":\"in_place\",\"keep_original\":false}"
     }
 
@@ -517,7 +591,7 @@ impl Tool for DocumentSave {
             } else {
                 None
             };
-            let target = save_target_of(&args, doc.kind);
+            let target = save_target_in(&args, doc.kind, &output_base(ctx));
             submit(ctx, OfficeRequest::Save { session: doc.session, target: target.clone() }).await?;
             Ok(ToolOutput {
                 content: serde_json::json!({
@@ -541,7 +615,8 @@ impl Tool for DocumentCreate {
 
     fn description(&self) -> &'static str {
         "Create a new document and switch this task to it. With a `title` it is saved to the \
-         Desktop as `<title>.<ext>` (never over an existing file). Example: \
+         Desktop as `<title>.<ext>` (never over an existing file). In background mode the file \
+         always goes into the output folder and no window is shown. Example: \
          {\"kind\":\"word\",\"title\":\"a history note\",\"save_now\":true}"
     }
 
@@ -554,8 +629,9 @@ impl Tool for DocumentCreate {
     }
 
     fn risk(&self, args: &serde_json::Value) -> Risk {
+        // Writing a named file to disk is a write to the user's Desktop. (The mode is not
+        // visible from the arguments alone; `run` decides the background default separately.)
         match decode::<CreateArgs>(args.clone()) {
-            // Writing a named file to disk is a write to the user's Desktop.
             Ok(a) if a.save_now && a.title.is_some() => Risk::SaveFile,
             _ => Risk::EditDoc,
         }
@@ -591,22 +667,35 @@ impl Tool for DocumentCreate {
     ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = parse_args::<CreateArgs>(args)?;
+            let background = ctx.mode == WorkMode::Background;
             let reply = submit(
                 ctx,
-                OfficeRequest::Create { kind: args.kind, template: None, visible: true },
+                OfficeRequest::Create {
+                    kind: args.kind,
+                    template: None,
+                    visible: !background,
+                },
             )
             .await?;
             let (session, info, window) = match reply {
                 OfficeResponse::Created { session, info, window } => (session, info, window),
                 _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
             };
-            let title = args.title.as_deref().filter(|t| !t.trim().is_empty());
+            // Background artefacts are files: a background create without a title still saves,
+            // under a default name.
+            let save_now = args.save_now || background;
+            let title = args
+                .title
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .or(if save_now { Some("未命名") } else { None });
             let mut saved_to: Option<String> = None;
             if let Some(t) = title {
-                // A named document goes to the Desktop (§10.4). Without a title there is no name
+                // A named document goes to the Desktop (foreground) or the output folder
+                // (background, §11.2). Without a title and without a forced save there is no name
                 // to give the file, so `save_now` cannot do anything and is ignored.
-                if args.save_now {
-                    let path = new_document_path(t, args.kind);
+                if save_now {
+                    let path = output_path(ctx, t, args.kind);
                     let target = SaveTarget::SaveAs { path: path.display().to_string() };
                     submit(ctx, OfficeRequest::Save { session, target: target.clone() }).await?;
                     saved_to = Some(save_target_label(&target));
@@ -617,8 +706,9 @@ impl Tool for DocumentCreate {
                 .and_then(|p| std::path::Path::new(p).file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| info.name.clone());
+            // Background mode never touches the user's desktop layout: no docking (§11.1).
             let docked = match &window {
-                Some(w) => match ctx.services.dock_to(w) {
+                Some(w) if !background => match ctx.services.dock_to(w) {
                     Ok(()) => true,
                     // A panel that refused to dock is not a reason to fail the user's document.
                     Err(e) => {
@@ -626,7 +716,7 @@ impl Tool for DocumentCreate {
                         false
                     }
                 },
-                None => false,
+                _ => false,
             };
             ctx.doc.set(Some(AttachedDoc {
                 session,
@@ -641,6 +731,7 @@ impl Tool for DocumentCreate {
                     "name": name,
                     "path": saved_to,
                     "docked": docked,
+                    "mode": if background { "background" } else { "foreground" },
                 })
                 .to_string(),
                 summary: format!("已新建 {name}"),
@@ -659,8 +750,9 @@ impl Tool for DocumentLocate {
     fn description(&self) -> &'static str {
         "Select a location in the attached document and scroll it into view, so the user can see \
          where a change landed. Only call this when the user asks to see the place: it moves the \
-         cursor and the selection, and the user may be editing in the same window right now. \
-         Example: {\"target\":{\"target\":\"paragraphs\",\"from\":3,\"to\":3}}"
+         cursor and the selection, and the user may be editing in the same window right now. In \
+         background mode there is no window to scroll and this tool is unavailable. Example: \
+         {\"target\":{\"target\":\"paragraphs\",\"from\":3,\"to\":3}}"
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -685,6 +777,13 @@ impl Tool for DocumentLocate {
         args: serde_json::Value,
     ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
+            // Background mode has no window the user could look at (§11.0): refuse so the model
+            // stops calling it.
+            if ctx.mode == WorkMode::Background {
+                return Err(ToolError::Retryable(
+                    "document.locate is only available in the foreground mode".into(),
+                ));
+            }
             let args = parse_args::<LocateArgs>(args)?;
             let doc = current(ctx)?;
             submit(ctx, OfficeRequest::Select { session: doc.session, target: args.target }).await?;
@@ -702,12 +801,12 @@ impl Tool for DocumentLocate {
 ///
 /// A schema that failed to serialize must not take the process down: the loop only needs a
 /// shape to validate against.
-fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
+pub(crate) fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
 }
 
 /// Parse a model's arguments, reporting what was wrong in terms the model can act on.
-fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
+pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
     decode(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))
 }
 
@@ -841,6 +940,84 @@ mod arg_tests {
         assert_eq!(args.label, "插入目录");
         assert_eq!(args.ops.len(), 1);
         assert!(matches!(args.ops[0], EditOp::InsertToc { levels: 3, .. }));
+    }
+
+    #[test]
+    fn background_output_path_stays_inside_the_output_dir_even_for_absolute_names() {
+        let out = tempfile::tempdir().expect("temp dir");
+        let ctx = bg_ctx(out.path());
+        let path = output_path(&ctx, "/etc/passwd", DocKind::Word);
+        assert_eq!(path.parent(), Some(out.path()), "{}", path.display());
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("docx"));
+        let bare = output_path(&ctx, "季度报表", DocKind::Excel);
+        assert_eq!(bare.parent(), Some(out.path()));
+        assert_eq!(bare.extension().and_then(|e| e.to_str()), Some("xlsx"));
+    }
+
+    #[test]
+    fn foreground_output_path_keeps_the_desktop_rules() {
+        let ctx = fg_ctx();
+        let path = output_path(&ctx, "历史漫谈 oa-test 9d21", DocKind::Word);
+        assert_eq!(path.parent(), Some(desktop().as_path()));
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("docx"));
+        // A full path in the foreground is still honoured (existing behaviour).
+        let dir = tempfile::tempdir().expect("temp dir");
+        let asked = dir.path().join("报告.docx");
+        let kept = output_path(&ctx, &asked.display().to_string(), DocKind::Word);
+        assert_eq!(kept.parent(), Some(dir.path()));
+    }
+
+    #[test]
+    fn background_save_as_lands_in_the_output_dir() {
+        let out = tempfile::tempdir().expect("temp dir");
+        let args = SaveArgs { target: SaveWhere::As { path: "C:\\Windows\\evil.docx".into() }, keep_original: false };
+        let SaveTarget::SaveAs { path } = save_target_in(&args, DocKind::Word, out.path()) else {
+            panic!("save-as");
+        };
+        assert!(PathBuf::from(&path).starts_with(out.path()), "{path}");
+        assert!(path.ends_with("evil.docx"), "{path}");
+    }
+
+    /// A background context whose output folder is `dir`; no driver, no document.
+    fn bg_ctx(dir: &std::path::Path) -> oa_agent::ToolContext {
+        mode_ctx(oa_agent::WorkMode::Background, Some(dir))
+    }
+
+    /// A plain foreground context; no driver, no document.
+    fn fg_ctx() -> oa_agent::ToolContext {
+        mode_ctx(oa_agent::WorkMode::Foreground, None)
+    }
+
+    fn mode_ctx(mode: oa_agent::WorkMode, out: Option<&std::path::Path>) -> oa_agent::ToolContext {
+        struct NoHost;
+        impl oa_agent::HostServices for NoHost {
+            fn ocr_png(&self, _png: &[u8]) -> Result<String, String> {
+                Err("no ocr here".into())
+            }
+            fn clipboard_text(&self) -> Option<String> {
+                None
+            }
+            fn ask_user(&self, _task: oa_core::TaskId, _q: &str, _o: &[String]) -> Result<String, String> {
+                Err("no ui here".into())
+            }
+            fn dock_to(&self, _w: &oa_core::WindowRef) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        oa_agent::ToolContext {
+            mode,
+            output_dir: out.map(|p| Arc::new(p.to_path_buf())),
+            session: oa_core::SessionId::new(),
+            task: oa_core::TaskId::new(),
+            step: oa_core::StepId::new(),
+            doc: oa_agent::DocSlot::new(None),
+            office: None,
+            write_mode: oa_office::WriteMode::Instant,
+            control: oa_office::RunControl::new(),
+            progress: Arc::new(|_| {}),
+            allowed_dirs: Arc::new(Vec::new()),
+            services: Arc::new(NoHost),
+        }
     }
 
     #[test]
