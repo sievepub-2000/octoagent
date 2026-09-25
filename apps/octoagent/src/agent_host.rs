@@ -268,8 +268,9 @@ pub fn chat_profile(llm: &LlmSettings) -> Option<&LlmProfile> {
 pub fn model_config(profile: &LlmProfile, llm: &LlmSettings, api_key: Option<String>) -> oa_llm::ModelConfig {
     let provider = match profile.provider {
         ProviderKind::Anthropic => oa_llm::Provider::Anthropic,
-        // Gemini gets its own adapter in R1-P2; until then its OpenAI-compatible endpoint is used.
-        ProviderKind::OpenAiCompatible | ProviderKind::Gemini => oa_llm::Provider::OpenAiCompatible,
+        ProviderKind::Gemini => oa_llm::Provider::Gemini,
+        ProviderKind::OpenAiResponses => oa_llm::Provider::OpenAiResponses,
+        ProviderKind::OpenAiCompatible => oa_llm::Provider::OpenAiCompatible,
     };
     oa_llm::ModelConfig {
         provider,
@@ -353,6 +354,23 @@ mod tests {
         assert_eq!(cfg.compat.thinking_wire, oa_llm::ThinkingWire::ChatTemplateKwargs);
         assert_eq!(cfg.thinking, oa_llm::ThinkingLevel::Off);
         assert_eq!(cfg.api_key.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn every_protocol_reaches_its_own_adapter() {
+        let llm = LlmSettings::default();
+        let mut p = llm.profiles[0].clone();
+        for (kind, want) in [
+            (ProviderKind::Gemini, oa_llm::Provider::Gemini),
+            (ProviderKind::OpenAiResponses, oa_llm::Provider::OpenAiResponses),
+            (ProviderKind::Anthropic, oa_llm::Provider::Anthropic),
+            (ProviderKind::OpenAiCompatible, oa_llm::Provider::OpenAiCompatible),
+        ] {
+            p.provider = kind;
+            assert_eq!(model_config(&p, &llm, None).provider, want);
+        }
+        p.preset = "google".into();
+        assert_eq!(compat_for(&p.preset).thinking_wire, oa_llm::ThinkingWire::GeminiThinking);
     }
 
     #[test]

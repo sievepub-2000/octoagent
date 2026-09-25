@@ -166,14 +166,17 @@ fn truncate(s: &str, cap: usize) -> String {
 /// `handle`. Retries (connect failure / 429 / 5xx) happen only before any
 /// delta was produced. The whole exchange is bounded by `cfg.timeout`; the
 /// wait for response headers additionally by [`FIRST_BYTE_TIMEOUT`].
-pub(crate) async fn stream_deltas(
+pub(crate) async fn stream_deltas<H>(
     cfg: ModelConfig,
     url: String,
     headers: Vec<(&'static str, String)>,
     body: serde_json::Value,
     cancel: CancellationToken,
-    handle: fn(&SseEvent) -> Result<Vec<ChatDelta>, LlmError>,
-) -> Result<DeltaStream, LlmError> {
+    handle: H,
+) -> Result<DeltaStream, LlmError>
+where
+    H: FnMut(&SseEvent) -> Result<Vec<ChatDelta>, LlmError> + Send + 'static,
+{
     let secret = cfg.api_key.clone();
     let client = build_client(&cfg)?;
     let deadline = tokio::time::Instant::now() + cfg.timeout;
@@ -219,7 +222,7 @@ pub(crate) async fn stream_deltas(
 }
 
 /// State carried between stream polls.
-struct Pump {
+struct Pump<H> {
     resp: reqwest::Response,
     parser: SseParser,
     ready: std::collections::VecDeque<ChatDelta>,
@@ -227,10 +230,13 @@ struct Pump {
     secret: Option<String>,
     cancel: CancellationToken,
     finished: bool,
-    handle: fn(&SseEvent) -> Result<Vec<ChatDelta>, LlmError>,
+    handle: H,
 }
 
-impl Pump {
+impl<H> Pump<H>
+where
+    H: FnMut(&SseEvent) -> Result<Vec<ChatDelta>, LlmError> + Send + 'static,
+{
     async fn next_delta(&mut self) -> Option<Result<ChatDelta, LlmError>> {
         if self.finished {
             return None;

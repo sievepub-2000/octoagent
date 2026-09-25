@@ -217,6 +217,8 @@ pub enum ProviderKind {
     Anthropic,
     /// Google Gemini API.
     Gemini,
+    /// OpenAI Responses API (`/responses`; newer OpenAI models, Azure).
+    OpenAiResponses,
 }
 
 /// How much the model should think (`llm.profiles[].thinking`); `Default` sends nothing and

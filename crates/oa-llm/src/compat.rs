@@ -41,6 +41,11 @@ pub enum ThinkingWire {
     ThinkingType,
     /// `"chat_template_kwargs": {"enable_thinking": bool}` (vLLM/SGLang).
     ChatTemplateKwargs,
+    /// Gemini native `generationConfig.thinkingConfig` (budget / level).
+    GeminiThinking,
+    /// Responses API `reasoning: {"effort": ...}` (none/minimal/low/medium/
+    /// high/xhigh); `Max` maps to `xhigh` when the model advertises nothing.
+    ResponsesReasoning,
 }
 
 /// Which max-tokens field the endpoint accepts.
@@ -101,6 +106,11 @@ impl Compat {
                 thinking_wire: ThinkingWire::ThinkingType,
                 ..Compat::default()
             },
+            "google" => Compat {
+                thinking_wire: ThinkingWire::GeminiThinking,
+                think_tags: false,
+                ..Compat::default()
+            },
             _ => Compat::default(),
         }
     }
@@ -157,6 +167,47 @@ pub fn apply_thinking(
         ThinkingWire::ThinkingType => {
             let t = if matches!(level, ThinkingLevel::Off) { "disabled" } else { "enabled" };
             obj.insert("thinking".to_string(), json!({"type": t}));
+        }
+        ThinkingWire::GeminiThinking => {
+            // Gemini native wire: thinking lives inside `generationConfig`;
+            // merge into an existing object instead of overwriting it.
+            let gen_cfg = obj.entry("generationConfig".to_string()).or_insert_with(|| json!({}));
+            if !gen_cfg.is_object() {
+                *gen_cfg = json!({});
+            }
+            let cfg = match gen_cfg.as_object_mut() {
+                Some(o) => o,
+                None => return,
+            };
+            let tc = match level {
+                ThinkingLevel::Default | ThinkingLevel::Off => json!({"thinkingBudget": 0}),
+                ThinkingLevel::Low => json!({"thinkingLevel": "low", "includeThoughts": true}),
+                // Gemini 3 only offers low/high; Medium/High/Max collapse to high.
+                ThinkingLevel::Medium | ThinkingLevel::High | ThinkingLevel::Max => {
+                    json!({"thinkingLevel": "high", "includeThoughts": true})
+                }
+            };
+            cfg.insert("thinkingConfig".to_string(), tc);
+        }
+        ThinkingWire::ResponsesReasoning => {
+            // Responses API wire: effort lives under a `reasoning` object.
+            let effort: String = match level {
+                ThinkingLevel::Default | ThinkingLevel::Off => "none".to_string(),
+                ThinkingLevel::Low => "low".to_string(),
+                ThinkingLevel::Medium => "medium".to_string(),
+                ThinkingLevel::High => "high".to_string(),
+                ThinkingLevel::Max => {
+                    let values = effort_values(model);
+                    // `max` is not a Responses effort value; prefer `xhigh`
+                    // when advertised, else snap `xhigh` onto the ladder.
+                    if values.iter().any(|v| v == "xhigh") || values.is_empty() {
+                        "xhigh".to_string()
+                    } else {
+                        nearest_effort(&values, "xhigh")
+                    }
+                }
+            };
+            obj.insert("reasoning".to_string(), json!({"effort": effort}));
         }
         ThinkingWire::ChatTemplateKwargs => {
             let enable = !matches!(level, ThinkingLevel::Off);
@@ -338,6 +389,36 @@ mod tests {
     }
 
     #[test]
+    fn gemini_thinking_wire() {
+        let mut b = body();
+        apply_thinking(&mut b, ThinkingWire::GeminiThinking, ThinkingLevel::Off, None);
+        assert_eq!(b["generationConfig"]["thinkingConfig"], json!({"thinkingBudget": 0}));
+        let mut b = body();
+        apply_thinking(&mut b, ThinkingWire::GeminiThinking, ThinkingLevel::Low, None);
+        assert_eq!(
+            b["generationConfig"]["thinkingConfig"],
+            json!({"thinkingLevel": "low", "includeThoughts": true})
+        );
+        for level in [ThinkingLevel::Medium, ThinkingLevel::High, ThinkingLevel::Max] {
+            let mut b = body();
+            apply_thinking(&mut b, ThinkingWire::GeminiThinking, level, None);
+            assert_eq!(
+                b["generationConfig"]["thinkingConfig"],
+                json!({"thinkingLevel": "high", "includeThoughts": true}),
+                "level {level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gemini_thinking_merges_existing_generation_config() {
+        let mut b = json!({"generationConfig": {"temperature": 0.7}});
+        apply_thinking(&mut b, ThinkingWire::GeminiThinking, ThinkingLevel::High, None);
+        assert_eq!(b["generationConfig"]["temperature"], 0.7);
+        assert_eq!(b["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high");
+    }
+
+    #[test]
     fn for_provider_table_rows() {
         assert_eq!(Compat::for_provider("openai").thinking_wire, ThinkingWire::ReasoningEffort);
         assert_eq!(
@@ -368,6 +449,8 @@ mod tests {
         assert_eq!(Compat::for_provider("zhipuai").thinking_wire, ThinkingWire::ThinkingType);
         assert_eq!(Compat::for_provider("volcengine").thinking_wire, ThinkingWire::ThinkingType);
         assert_eq!(Compat::for_provider("deepseek").thinking_wire, ThinkingWire::ThinkingType);
+        assert_eq!(Compat::for_provider("google").thinking_wire, ThinkingWire::GeminiThinking);
+        assert!(!Compat::for_provider("google").think_tags);
         let d = Compat::for_provider("some-random-shop");
         assert_eq!(d.thinking_wire, ThinkingWire::None);
         assert_eq!(d.max_tokens_field, MaxTokensField::MaxTokens);

@@ -14,6 +14,10 @@ pub enum Provider {
     OpenAiCompatible,
     /// Anthropic Messages API.
     Anthropic,
+    /// Google Gemini `generateContent` API.
+    Gemini,
+    /// OpenAI Responses API (`POST {base}/responses`).
+    OpenAiResponses,
 }
 
 /// Everything needed to reach one model deployment.

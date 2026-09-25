@@ -10,7 +10,9 @@ pub mod anthropic;
 pub mod catalog;
 pub mod compat;
 pub mod discover;
+pub mod gemini;
 pub mod openai;
+pub mod responses;
 pub mod sse;
 
 mod error;
@@ -95,6 +97,10 @@ pub fn client(cfg: ModelConfig) -> Result<AnyModel, LlmError> {
         Provider::Anthropic => {
             AnyModel::Anthropic(std::sync::Arc::new(anthropic::AnthropicModel::new(cfg)?))
         }
+        Provider::Gemini => AnyModel::Gemini(std::sync::Arc::new(gemini::GeminiModel::new(cfg)?)),
+        Provider::OpenAiResponses => {
+            AnyModel::Responses(std::sync::Arc::new(responses::ResponsesModel::new(cfg)?))
+        }
     })
 }
 
@@ -104,6 +110,10 @@ pub enum AnyModel {
     OpenAi(std::sync::Arc<openai::OpenAiModel>),
     /// Anthropic Messages endpoint.
     Anthropic(std::sync::Arc<anthropic::AnthropicModel>),
+    /// Google Gemini generateContent endpoint.
+    Gemini(std::sync::Arc<gemini::GeminiModel>),
+    /// OpenAI Responses endpoint.
+    Responses(std::sync::Arc<responses::ResponsesModel>),
 }
 
 impl ChatModel for AnyModel {
@@ -111,6 +121,8 @@ impl ChatModel for AnyModel {
         match self {
             Self::OpenAi(m) => m.config(),
             Self::Anthropic(m) => m.config(),
+            Self::Gemini(m) => m.config(),
+            Self::Responses(m) => m.config(),
         }
     }
 
@@ -124,6 +136,8 @@ impl ChatModel for AnyModel {
         match self {
             Self::OpenAi(m) => m.stream_boxed(req, cancel),
             Self::Anthropic(m) => m.stream_boxed(req, cancel),
+            Self::Gemini(m) => m.stream_boxed(req, cancel),
+            Self::Responses(m) => m.stream_boxed(req, cancel),
         }
     }
 }
@@ -170,9 +184,37 @@ pub struct ProbeResult {
     pub tools_ok: bool,
 }
 
-/// `GET {base_url}/models` (OpenAI-compatible only); Anthropic has no such
-/// endpoint so an empty list is returned.
+/// `GET {base_url}/models` (OpenAI-compatible) or `GET {base}/models` with
+/// `x-goog-api-key` (Gemini); Anthropic has no such endpoint so an empty
+/// list is returned.
 async fn list_models(cfg: &ModelConfig) -> Result<Vec<String>, LlmError> {
+    if cfg.provider == Provider::Gemini {
+        let client = http::build_client(cfg)?;
+        let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
+        let mut rb = client.get(&url).timeout(cfg.timeout);
+        if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.is_empty()) {
+            rb = rb.header("x-goog-api-key", key);
+        }
+        let resp = rb.send().await.map_err(|e| http::map_reqwest_error(&e))?;
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::from_status(status, &body, cfg.api_key.as_deref()));
+        }
+        let v: serde_json::Value =
+            resp.json().await.map_err(|e| LlmError::Protocol(e.to_string()))?;
+        if let Some(arr) = v.get("models").and_then(|d| d.as_array()) {
+            return Ok(arr
+                .iter()
+                .filter_map(|m| {
+                    m.get("name")
+                        .and_then(|i| i.as_str())
+                        .map(|n| n.strip_prefix("models/").unwrap_or(n).to_string())
+                })
+                .collect());
+        }
+        return Ok(Vec::new());
+    }
     if cfg.provider != Provider::Anthropic {
         let client = http::build_client(cfg)?;
         let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
@@ -308,7 +350,13 @@ mod tests {
         assert_eq!(m.config().model, "qwen3.8-flash-next");
         let cfg2 = ModelConfig { provider: Provider::Anthropic, ..cfg.clone() };
         assert!(matches!(client(cfg2).expect("anthropic client"), AnyModel::Anthropic(_)));
-        let bad = ModelConfig { base_url: String::new(), ..cfg };
+        let bad = ModelConfig { base_url: String::new(), ..cfg.clone() };
         assert!(client(bad).is_err());
+        let cfg3 = ModelConfig {
+            provider: Provider::Gemini,
+            base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
+            ..cfg.clone()
+        };
+        assert!(matches!(client(cfg3).expect("gemini client"), AnyModel::Gemini(_)));
     }
 }
