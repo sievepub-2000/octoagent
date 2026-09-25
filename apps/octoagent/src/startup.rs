@@ -142,27 +142,69 @@ fn start(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// The agent's Office driver and what releases it when the agent stops.
+type OfficeParts = (Option<Arc<dyn oa_office::OfficeDriver>>, Option<Box<dyn FnOnce() + Send>>);
+
 /// Start the agent side (§10). The panel still works without it — docking, reading and typing do
 /// not need the agent — so a failure is logged rather than fatal.
+///
+/// The mode (`agent.work_mode`) is fixed for the host's lifetime (§11.0): the foreground agent
+/// drives the user's visible windows, the background agent only its own hidden instances.
 fn new_agent_host(settings: &Settings) -> Option<crate::agent_host::AgentHost> {
+    use oa_core::settings::WorkModeSetting;
+    let mode = match settings.agent.work_mode {
+        WorkModeSetting::Foreground => oa_agent::WorkMode::Foreground,
+        WorkModeSetting::Background => oa_agent::WorkMode::Background,
+    };
+    let timeout_ms = settings.office.com_timeout_s.saturating_mul(1000);
     #[cfg(windows)]
-    let office: Option<Arc<dyn oa_office::OfficeDriver>> = {
-        let prefer_wps = matches!(settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
-        let timeout_ms = settings.office.com_timeout_s.saturating_mul(1000);
-        Some(Arc::new(oa_office_com::ComDriver::new(timeout_ms, prefer_wps)))
+    let (office, on_shutdown): OfficeParts = match mode {
+        oa_agent::WorkMode::Foreground => {
+            let prefer_wps = matches!(settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
+            (Some(Arc::new(oa_office_com::ComDriver::new(timeout_ms, prefer_wps))), None)
+        }
+        oa_agent::WorkMode::Background => {
+            let driver = Arc::new(oa_office_com::ComDriver::background(timeout_ms));
+            let quit = Arc::clone(&driver);
+            (Some(driver), Some(Box::new(move || quit.shutdown())))
+        }
     };
     #[cfg(not(windows))]
-    let office: Option<Arc<dyn oa_office::OfficeDriver>> = {
-        let _ = settings;
-        None
+    let (office, on_shutdown): OfficeParts = {
+        let _ = timeout_ms;
+        (None, None)
     };
-    match crate::agent_host::AgentHost::new(office) {
-        Ok(host) => Some(host),
+    let opts = crate::agent_host::HostOptions {
+        mode,
+        office,
+        output_dir: output_dir(settings),
+        concurrency: usize::try_from(settings.agent.background_concurrency.clamp(1, 8)).unwrap_or(2),
+        on_shutdown,
+    };
+    match crate::agent_host::AgentHost::new(opts) {
+        Ok(host) => {
+            tracing::info!(?mode, "agent started");
+            Some(host)
+        }
         Err(e) => {
             tracing::error!("the agent could not start: {e}");
             None
         }
     }
+}
+
+/// Background output folder: `agent.output_dir`, else `Desktop\OctoAgent 输出\<date>`.
+fn output_dir(settings: &Settings) -> std::path::PathBuf {
+    let configured = settings.agent.output_dir.trim();
+    if !configured.is_empty() {
+        return std::path::PathBuf::from(configured);
+    }
+    let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default();
+    std::path::PathBuf::from(home)
+        .join("Desktop")
+        .join("OctoAgent 输出")
+        .join(format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()))
 }
 
 /// Pick the renderer (ADR-0003): software by default, OpenGL only on request.
@@ -240,12 +282,15 @@ pub struct Controller {
     read_timer: RefCell<Option<slint::Timer>>,
     /// Text of the attached document, as last read. Empty when nothing is attached.
     document_text: RefCell<String>,
-    /// The agent loop and its tools (§10); `None` if its runtime could not start.
-    agent: Option<crate::agent_host::AgentHost>,
+    /// The agent loop and its tools (§10); `None` if its runtime could not start. Replaced as a
+    /// whole when the work mode changes (§11.0).
+    agent: RefCell<Option<crate::agent_host::AgentHost>>,
     /// Drains the agent's messages on the UI thread.
     agent_timer: RefCell<Option<slint::Timer>>,
     /// Undo handles of finished agent steps, by step-card id.
     undo_tokens: RefCell<std::collections::HashMap<String, oa_office::UndoToken>>,
+    /// Titles of the jobs of the batch in flight, for its progress notes.
+    workflow_titles: RefCell<std::collections::HashMap<oa_workflow::JobId, String>>,
 }
 
 impl Controller {
@@ -268,9 +313,10 @@ impl Controller {
             reading: RefCell::new(None),
             read_timer: RefCell::new(None),
             document_text: RefCell::new(String::new()),
-            agent,
+            agent: RefCell::new(agent),
             agent_timer: RefCell::new(None),
             undo_tokens: RefCell::new(std::collections::HashMap::new()),
+            workflow_titles: RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -484,13 +530,13 @@ impl Controller {
         if let oa_core::bus::DockState::Docked { target, side } = state {
             self.remember_dock_side(&target.process, *side);
             self.start_reading(target);
-            if let Some(agent) = &self.agent {
+            if let Some(agent) = self.agent.borrow().as_ref() {
                 agent.attach(target);
             }
         } else {
             // Undocking drops the document, and with it any read still in flight.
             self.stop_reading();
-            if let Some(agent) = &self.agent {
+            if let Some(agent) = self.agent.borrow().as_ref() {
                 agent.detach();
             }
         }
@@ -961,10 +1007,25 @@ impl Controller {
         let this = Rc::clone(self);
         app.global::<ComposerVM>().on_stop(move || {
             this.write_action("stop");
-            if let Some(agent) = &this.agent {
+            if let Some(agent) = this.agent.borrow().as_ref() {
                 agent.stop();
             }
         });
+        // Work mode chip (§11.5): switching restarts the agent, so it is confirmed first.
+        let this = Rc::clone(self);
+        app.global::<ComposerVM>().on_switch_mode(move || this.ask_switch_mode());
+        let this = Rc::clone(self);
+        app.global::<ComposerVM>().on_open_output_dir(move || this.open_output_dir());
+        let this = Rc::clone(self);
+        app.global::<oa_ui::DialogVM>().on_answered(move |token, ok| {
+            if let Some(app) = this.window.upgrade() {
+                app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog::default());
+            }
+            if ok && token == "switch-mode" {
+                this.switch_mode();
+            }
+        });
+        self.show_work_mode();
         let this = Rc::clone(self);
         app.global::<ChatVM>().on_suggestion_clicked(move |text| {
             if let Some(app) = this.window.upgrade() {
@@ -1006,7 +1067,8 @@ impl Controller {
 
     /// Hand the message to the agent loop.
     fn run_agent(self: &Rc<Self>, text: &str, target: Option<&oa_core::WindowRef>) {
-        let Some(agent) = &self.agent else {
+        let agent_ref = self.agent.borrow();
+        let Some(agent) = agent_ref.as_ref() else {
             let note = self.i18n.tr("The agent could not start; see the log for details.");
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
@@ -1025,6 +1087,8 @@ impl Controller {
                     None
                 });
                 let config = crate::agent_host::model_config(profile, llm, key);
+                // Batch workers use the same model as the chat.
+                agent.set_job_model(config.clone());
                 (oa_llm::client(config), crate::agent_host::agent_config(&st.settings.agent, &self.i18n.locale()))
             })
         };
@@ -1069,7 +1133,8 @@ impl Controller {
     fn drain_agent(self: &Rc<Self>) {
         use crate::agent_host::UiMsg;
         use oa_core::bus::{Event, StepStatus};
-        let Some(agent) = &self.agent else { return };
+        let agent_ref = self.agent.borrow();
+        let Some(agent) = agent_ref.as_ref() else { return };
         let tr = Tr(Arc::clone(&self.i18n));
         let mut changed = false;
         while let Some(msg) = agent.try_recv() {
@@ -1123,10 +1188,137 @@ impl Controller {
                 UiMsg::Attached(Ok(label)) => tracing::info!(%label, "document attached for the agent"),
                 UiMsg::Attached(Err(why)) => tracing::warn!(%why, "attaching the document for the agent failed"),
                 UiMsg::Notice(text) => self.chat.borrow_mut().push_system(&text, "", ""),
+                UiMsg::Workflow(ev) => self.workflow_event(ev),
             }
         }
         if changed {
             self.chat.borrow_mut().flush();
+        }
+    }
+
+    /// One line in the conversation per batch milestone; the task panel shows the rest (§11.5).
+    fn workflow_event(self: &Rc<Self>, ev: oa_workflow::WorkflowEvent) {
+        use oa_workflow::{JobOutcome, WorkflowEvent as E};
+        let note = match ev {
+            E::Started { title, jobs, .. } => {
+                let mut titles = self.workflow_titles.borrow_mut();
+                titles.clear();
+                titles.extend(jobs.iter().map(|(id, t, _)| (*id, t.clone())));
+                Some(tr2(&self.i18n, "Batch started: {0} ({1} files)", &title, &jobs.len().to_string()))
+            }
+            E::JobFinished { job, outcome, .. } => {
+                let title = self.workflow_titles.borrow().get(&job).cloned().unwrap_or_default();
+                match outcome {
+                    JobOutcome::Done { path, verified: true, .. } => Some(tr1(&self.i18n, "✓ {0}", &path)),
+                    JobOutcome::Done { path, .. } => Some(tr1(&self.i18n, "✓ {0} (could not be fully checked)", &path)),
+                    JobOutcome::Failed { error } => Some(tr2(&self.i18n, "✗ {0}: {1}", &title, &error)),
+                    JobOutcome::Cancelled => None,
+                }
+            }
+            E::Finished { done, failed, .. } => {
+                self.workflow_titles.borrow_mut().clear();
+                Some(tr2(&self.i18n, "Batch finished: {0} done, {1} failed", &done.to_string(), &failed.to_string()))
+            }
+            E::JobStarted { .. } | E::JobStep { .. } | E::Agent { .. } => None,
+        };
+        if let Some(note) = note {
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
+    }
+
+    /// Show the current mode and output folder on the composer chips.
+    fn show_work_mode(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let background = matches!(self.settings().agent.work_mode, oa_core::settings::WorkModeSetting::Background);
+        let vm = app.global::<ComposerVM>();
+        vm.set_work_mode(SharedString::from(if background { "background" } else { "foreground" }));
+        let dir = output_dir(&self.settings());
+        // The chip is narrow: the last two parts ("OctoAgent 输出\2026-09-25") say enough.
+        let parts: Vec<String> = dir.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let short = parts.iter().rev().take(2).rev().cloned().collect::<Vec<_>>().join("\\");
+        vm.set_output_dir(SharedString::from(short));
+    }
+
+    /// The mode chip was clicked: confirm, because the switch restarts the agent (§11.0).
+    fn ask_switch_mode(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let to_background = matches!(self.settings().agent.work_mode, oa_core::settings::WorkModeSetting::Foreground);
+        let busy = self.agent.borrow().as_ref().is_some_and(|a| a.busy());
+        let (title, mut body) = if to_background {
+            (
+                self.i18n.tr("Switch to background mode?"),
+                self.i18n.tr("The agent restarts and then only produces files in the output folder, in hidden Office instances. Your open windows are not touched."),
+            )
+        } else {
+            (
+                self.i18n.tr("Switch to foreground mode?"),
+                self.i18n.tr("The agent restarts and then works in the Office window the panel is docked to, where you can watch and edit at the same time."),
+            )
+        };
+        if busy {
+            body.push_str("\n\n");
+            body.push_str(&self.i18n.tr("The running task will be stopped."));
+        }
+        app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
+            visible: true,
+            title: title.into(),
+            body: body.into(),
+            ok: self.i18n.tr("Restart the agent").into(),
+            cancel: SharedString::new(),
+            danger: busy,
+            token: "switch-mode".into(),
+        });
+    }
+
+    /// Save the other mode, stop and release the current agent, and start a new one (§11.0).
+    fn switch_mode(self: &Rc<Self>) {
+        use oa_core::settings::WorkModeSetting as W;
+        {
+            let mut st = self.state.borrow_mut();
+            st.settings.agent.work_mode = match st.settings.agent.work_mode {
+                W::Foreground => W::Background,
+                W::Background => W::Foreground,
+            };
+            if let Err(e) = self.store.save(&st.settings) {
+                tracing::warn!("saving the work mode: {e}");
+            }
+        }
+        if let Some(old) = self.agent.borrow_mut().take() {
+            old.shutdown();
+        }
+        self.undo_tokens.borrow_mut().clear();
+        self.workflow_titles.borrow_mut().clear();
+        let new = new_agent_host(&self.settings());
+        let started = new.is_some();
+        *self.agent.borrow_mut() = new;
+        if let Some(app) = self.window.upgrade() {
+            app.global::<ChatVM>().set_running(false);
+        }
+        // A foreground agent picks up the window the panel is docked to right away.
+        if let Some(target) = self.docked_target() {
+            if let Some(agent) = self.agent.borrow().as_ref() {
+                agent.attach(&target);
+            }
+        }
+        self.show_work_mode();
+        let note = match (started, matches!(self.settings().agent.work_mode, W::Background)) {
+            (false, _) => self.i18n.tr("The agent could not start; see the log for details."),
+            (true, true) => self.i18n.tr("Background mode: files go to the output folder."),
+            (true, false) => self.i18n.tr("Foreground mode: the agent works in the docked window."),
+        };
+        let mut chat = self.chat.borrow_mut();
+        chat.push_system(&note, "", "");
+        chat.flush();
+    }
+
+    /// Open the background output folder in Explorer (created first, so it always opens).
+    fn open_output_dir(&self) {
+        let dir = output_dir(&self.settings());
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("creating the output folder: {e}");
+        }
+        if let Err(e) = std::process::Command::new("explorer.exe").arg(&dir).spawn() {
+            tracing::warn!("opening the output folder: {e}");
         }
     }
 
@@ -1139,14 +1331,14 @@ impl Controller {
                 "allow-session" => (D::AllowForSession, "allowed-session"),
                 _ => (D::Deny, "denied"),
             };
-            if self.agent.as_ref().is_some_and(|a| a.resolve_approval(request, decision)) {
+            if self.agent.borrow().as_ref().is_some_and(|a| a.resolve_approval(request, decision)) {
                 self.chat.borrow_mut().set_status(id, status);
             }
             return;
         }
         if action == "undo" {
             let token = self.undo_tokens.borrow_mut().remove(id);
-            if let (Some(agent), Some(token)) = (&self.agent, token) {
+            if let (Some(agent), Some(token)) = (self.agent.borrow().as_ref(), token) {
                 agent.undo(token);
                 self.chat.borrow_mut().set_status(id, "undone");
             }

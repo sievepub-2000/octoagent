@@ -3,6 +3,10 @@
 //!
 //!     cargo run -p octoagent --example agent_smoke -- "帮我新建一个 word 文件，标题是历史漫谈" "帮我生成一个目录"
 //!
+//! Background mode (§11.3, hidden Office instances, files into a folder):
+//!
+//!     $env:OA_SMOKE_MODE='background'; $env:OA_SMOKE_OUT='D:\tmp\out'; cargo run -p octoagent --example agent_smoke -- "..."
+//!
 //! Every argument is one user message, sent in order in the same conversation (so later messages
 //! work on the document earlier ones created). Approvals are answered "allow once"; tool steps and
 //! the answer are printed.
@@ -10,7 +14,7 @@
 
 use std::sync::Arc;
 
-use octoagent::agent_host::{AgentHost, UiMsg, agent_config, chat_profile, model_config};
+use octoagent::agent_host::{AgentHost, HostOptions, UiMsg, agent_config, chat_profile, model_config};
 
 fn main() -> anyhow::Result<()> {
     let mut prompts: Vec<String> = std::env::args().skip(1).collect();
@@ -18,16 +22,33 @@ fn main() -> anyhow::Result<()> {
         prompts.push("帮我新建一个 word 文件，标题是历史漫谈，并写一段三句话的简介".into());
     }
     let settings = oa_core::settings::Settings::default();
-    let office: Option<Arc<dyn oa_office::OfficeDriver>> =
-        Some(Arc::new(oa_office_com::ComDriver::new(settings.office.com_timeout_s * 1000, false)));
-    let host = AgentHost::new(office)?;
+    let background = std::env::var("OA_SMOKE_MODE").is_ok_and(|m| m == "background");
+    let timeout_ms = settings.office.com_timeout_s * 1000;
+    let (mode, driver) = if background {
+        (oa_agent::WorkMode::Background, Arc::new(oa_office_com::ComDriver::background(timeout_ms)))
+    } else {
+        (oa_agent::WorkMode::Foreground, Arc::new(oa_office_com::ComDriver::new(timeout_ms, false)))
+    };
+    let quit = Arc::clone(&driver);
+    let output_dir = std::env::var_os("OA_SMOKE_OUT")
+        .map_or_else(|| std::env::temp_dir().join("octoagent-smoke"), std::path::PathBuf::from);
+    println!("mode={mode:?} output_dir={}", output_dir.display());
+    let host = AgentHost::new(HostOptions {
+        mode,
+        office: Some(driver as Arc<dyn oa_office::OfficeDriver>),
+        output_dir,
+        concurrency: 2,
+        on_shutdown: None,
+    })?;
 
     for prompt in prompts {
         println!("\n==================== USER: {prompt}");
         let llm = &settings.llm;
         let profile = chat_profile(llm).ok_or_else(|| anyhow::anyhow!("no profile"))?;
         let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))?;
-        let model = oa_llm::client(model_config(profile, llm, key))?;
+        let config = model_config(profile, llm, key);
+        host.set_job_model(config.clone());
+        let model = oa_llm::client(config)?;
         let today = time::OffsetDateTime::now_utc();
         let doc = host.document();
         let input = oa_agent::engine::TaskInput {
@@ -43,6 +64,9 @@ fn main() -> anyhow::Result<()> {
         host.send(model, agent_config(&settings.agent, "zh-CN"), input).ok_or_else(|| anyhow::anyhow!("busy"))?;
         run_until_ended(&host)?;
     }
+    host.shutdown();
+    // Quit the hidden instances here, not on a detached thread: the process is about to exit.
+    quit.shutdown();
     Ok(())
 }
 

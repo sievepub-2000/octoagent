@@ -7,12 +7,13 @@
 //! the model/settings mapping is unit-testable.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use oa_agent::engine::{AgentConfig, AgentRunResult, Conversation, TaskDeps, TaskInput};
 use oa_agent::policy::{ApprovalBroker, ApprovalPolicy, SessionGrants};
 use oa_agent::registry::ToolRegistry;
-use oa_agent::{AgentEvent, AttachedDoc, DocSlot, HostServices, ToolContext};
+use oa_agent::{AgentEvent, AttachedDoc, DocSlot, HostServices, ToolContext, WorkMode};
 use oa_core::bus::ApprovalDecision;
 use oa_core::settings::{AgentLanguage, LlmProfile, LlmSettings, ProviderKind, ThinkingSetting};
 use oa_core::{SessionId, TaskId, WindowRef};
@@ -32,6 +33,21 @@ pub enum UiMsg {
     Attached(Result<String, String>),
     /// A one-line note for the conversation.
     Notice(String),
+    /// Progress of a batch submitted through `workflow.submit` (§11.2).
+    Workflow(oa_workflow::WorkflowEvent),
+}
+
+/// How one agent lifetime is set up. The mode is fixed until the agent is rebuilt (§11.0).
+pub struct HostOptions {
+    pub mode: WorkMode,
+    /// Visible driver in the foreground, hidden driver in the background.
+    pub office: Option<Arc<dyn OfficeDriver>>,
+    /// Where background files go (created on first use).
+    pub output_dir: PathBuf,
+    /// Files produced at the same time in the background.
+    pub concurrency: usize,
+    /// Runs when the host shuts down, off the UI thread (quits hidden Office instances).
+    pub on_shutdown: Option<Box<dyn FnOnce() + Send>>,
 }
 
 struct Running {
@@ -64,6 +80,8 @@ impl HostServices for UiServices {
 /// The agent side of one panel.
 pub struct AgentHost {
     rt: tokio::runtime::Runtime,
+    mode: WorkMode,
+    output_dir: Arc<PathBuf>,
     registry: Arc<ToolRegistry>,
     grants: Arc<SessionGrants>,
     broker: Arc<ApprovalBroker>,
@@ -72,36 +90,110 @@ pub struct AgentHost {
     conversation: Arc<tokio::sync::Mutex<Conversation>>,
     session: SessionId,
     services: Arc<UiServices>,
+    /// Model the batch workers use: the one of the last task, so they follow profile edits.
+    job_model: Arc<Mutex<Option<oa_llm::ModelConfig>>>,
     tx: std::sync::mpsc::Sender<UiMsg>,
     rx: std::sync::mpsc::Receiver<UiMsg>,
     running: RefCell<Option<Running>>,
+    on_shutdown: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl AgentHost {
-    /// `office`: the Office driver, when this machine has one (Windows).
-    pub fn new(office: Option<Arc<dyn OfficeDriver>>) -> anyhow::Result<AgentHost> {
+    pub fn new(opts: HostOptions) -> anyhow::Result<AgentHost> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("oa-agent")
             .enable_all()
             .build()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let services = Arc::new(UiServices { tx: tx.clone() });
+        let grants = Arc::new(SessionGrants::new());
+        let broker = Arc::new(ApprovalBroker::new());
+        let session = SessionId::new();
+        let job_model: Arc<Mutex<Option<oa_llm::ModelConfig>>> = Arc::new(Mutex::new(None));
+
+        // Workers get every tool except `workflow.submit`: a job must not start another batch.
+        let mut worker_tools = ToolRegistry::new();
+        oa_tools::register_all(&mut worker_tools);
+        let factory_model = Arc::clone(&job_model);
+        let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+        let (fg, bg) = match opts.mode {
+            WorkMode::Foreground => (opts.office.clone(), None),
+            WorkMode::Background => (None, opts.office.clone()),
+        };
+        let scheduler = oa_workflow::Scheduler::new(oa_workflow::SchedulerDeps {
+            model: Arc::new(move || {
+                let cfg = factory_model.lock().map_err(|_| "model settings unavailable".to_owned())?.clone();
+                let cfg = cfg.ok_or_else(|| "no model configured".to_owned())?;
+                oa_llm::client(cfg).map_err(|e| e.to_string())
+            }),
+            registry: Arc::new(worker_tools),
+            foreground_office: fg,
+            background_office: bg,
+            services: Arc::clone(&services) as Arc<dyn HostServices>,
+            grants: Arc::clone(&grants),
+            broker: Arc::clone(&broker),
+            agent_config: AgentConfig::default(),
+            session,
+            today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
+            year: today.year(),
+        });
+        let mut events = scheduler.subscribe();
+        let relay_tx = tx.clone();
+        rt.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match events.recv().await {
+                    Ok(ev) => {
+                        if relay_tx.send(UiMsg::Workflow(ev)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(n)) => tracing::warn!(n, "workflow events dropped"),
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+
         let mut registry = ToolRegistry::new();
         oa_tools::register_all(&mut registry);
-        let (tx, rx) = std::sync::mpsc::channel();
+        oa_workflow::register(&mut registry, scheduler, opts.mode, opts.concurrency);
         Ok(AgentHost {
             rt,
+            mode: opts.mode,
+            output_dir: Arc::new(opts.output_dir),
             registry: Arc::new(registry),
-            grants: Arc::new(SessionGrants::new()),
-            broker: Arc::new(ApprovalBroker::new()),
-            office,
+            grants,
+            broker,
+            office: opts.office,
             doc: DocSlot::new(None),
             conversation: Arc::new(tokio::sync::Mutex::new(Conversation::new(AgentConfig::default()))),
-            session: SessionId::new(),
-            services: Arc::new(UiServices { tx: tx.clone() }),
+            session,
+            services,
+            job_model,
             tx,
             rx,
             running: RefCell::new(None),
+            on_shutdown: opts.on_shutdown,
         })
+    }
+
+    /// The mode this agent runs in, fixed for its lifetime.
+    pub fn mode(&self) -> WorkMode {
+        self.mode
+    }
+
+    /// Stop everything and release Office (§11.0: switching modes rebuilds the agent). Blocks
+    /// the caller for at most a few seconds while running tasks wind down.
+    pub fn shutdown(mut self) {
+        self.stop();
+        let on_shutdown = self.on_shutdown.take();
+        let AgentHost { rt, .. } = self;
+        rt.shutdown_timeout(std::time::Duration::from_secs(3));
+        if let Some(f) = on_shutdown {
+            // Quitting hidden instances waits on the STA workers; keep the UI responsive.
+            let _ = std::thread::Builder::new().name("oa-office-quit".into()).spawn(f);
+        }
     }
 
     /// A task is running.
@@ -130,6 +222,10 @@ impl AgentHost {
     /// (Notepad, WordPad) are left unattached; the keyboard channel serves them.
     pub fn attach(&self, window: &WindowRef) {
         let Some(office) = self.office.clone() else { return };
+        // A background agent never touches the user's windows (§11.3).
+        if self.mode == WorkMode::Background {
+            return;
+        }
         if !window.app.has_object_model() {
             self.doc.set(None);
             return;
@@ -172,8 +268,8 @@ impl AgentHost {
             grants: Arc::clone(&self.grants),
             broker: Arc::clone(&self.broker),
             tool_ctx: ToolContext {
-                mode: oa_agent::WorkMode::Foreground,
-                output_dir: None,
+                mode: self.mode,
+                output_dir: (self.mode == WorkMode::Background).then(|| Arc::clone(&self.output_dir)),
                 session: self.session,
                 task,
                 step: oa_core::StepId::new(),
@@ -209,6 +305,13 @@ impl AgentHost {
         });
         *self.running.borrow_mut() = Some(Running { task, cancel, control });
         Some(task)
+    }
+
+    /// The model batch workers use from now on (the chat task's own).
+    pub fn set_job_model(&self, config: oa_llm::ModelConfig) {
+        if let Ok(mut slot) = self.job_model.lock() {
+            *slot = Some(config);
+        }
     }
 
     /// Stop the running task (the Stop button).

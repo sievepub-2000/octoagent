@@ -1006,3 +1006,48 @@ msgstr "读取 {0} 失败：{1}"
 
 msgid "Could not start {0}."
 msgstr "无法启动 {0}。"
+
+msgid "Background"
+msgstr "后台"
+
+msgid "Foreground"
+msgstr "前台"
+
+msgid "Batch started: {0} ({1} files)"
+msgstr "开始批量生成：{0}（{1} 个文件）"
+
+msgid "✓ {0}"
+msgstr "✓ {0}"
+
+msgid "✓ {0} (could not be fully checked)"
+msgstr "✓ {0}（未能完整校验）"
+
+msgid "✗ {0}: {1}"
+msgstr "✗ {0}：{1}"
+
+msgid "Batch finished: {0} done, {1} failed"
+msgstr "批量完成：成功 {0} 个，失败 {1} 个"
+
+msgid "Switch to background mode?"
+msgstr "切换到后台模式？"
+
+msgid "The agent restarts and then only produces files in the output folder, in hidden Office instances. Your open windows are not touched."
+msgstr "agent 将重启，之后只在隐藏的 Office 实例中生成文件，保存到输出文件夹；不会动你打开的窗口。"
+
+msgid "Switch to foreground mode?"
+msgstr "切换到前台模式？"
+
+msgid "The agent restarts and then works in the Office window the panel is docked to, where you can watch and edit at the same time."
+msgstr "agent 将重启，之后直接在面板吸附的 Office 窗口中操作，你可以同时查看和编辑。"
+
+msgid "The running task will be stopped."
+msgstr "正在运行的任务将被停止。"
+
+msgid "Restart the agent"
+msgstr "重启 agent"
+
+msgid "Background mode: files go to the output folder."
+msgstr "已切换到后台模式：文件将保存到输出文件夹。"
+
+msgid "Foreground mode: the agent works in the docked window."
+msgstr "已切换到前台模式：agent 将在吸附的窗口中操作。"
