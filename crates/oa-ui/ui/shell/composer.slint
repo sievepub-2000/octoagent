@@ -82,7 +82,9 @@ export component Composer inherits Rectangle {
                     text <=> ComposerVM.text;
                     placeholder: ComposerVM.reading
                         ? I18n.tr("Reading the document — one moment…", I18n.rev)
-                        : I18n.tr("Type an instruction…", I18n.rev);
+                        : ComposerVM.work-mode == "background"
+                            ? I18n.tr("Describe the files to produce — several at once is fine…", I18n.rev)
+                            : I18n.tr("Type an instruction…", I18n.rev);
                     enabled: ComposerVM.enabled && !ComposerVM.reading;
                     min-h: 44px;
                     max-h: 140px;
@@ -130,18 +132,19 @@ export component Composer inherits Rectangle {
                     }
                     VerticalLayout {
                         alignment: center;
-                        typed := Chip {
-                            text: ComposerVM.typed-mode ? I18n.trf("Typed · {0}/s", ComposerVM.cps, I18n.rev) : I18n.tr("Instant", I18n.rev);
-                            icon: ComposerVM.typed-mode ? "keyboard" : "bolt";
-                            clicked => { ComposerVM.toggle-typed(); }
+                        mode := Chip {
+                            text: ComposerVM.work-mode == "background" ? I18n.tr("Background", I18n.rev) : I18n.tr("Foreground", I18n.rev);
+                            icon: ComposerVM.work-mode == "background" ? "layers" : "target";
+                            selected: ComposerVM.work-mode == "background";
+                            clicked => { ComposerVM.switch-mode(); }
                         }
-                        TouchArea {
-                            width: 0px;   // right click on the chip adjusts the speed
-                            pointer-event(e) => {
-                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
-                                    ComposerVM.cps-menu(typed.absolute-position.x, typed.absolute-position.y);
-                                }
-                            }
+                    }
+                    if ComposerVM.work-mode == "background": VerticalLayout {
+                        alignment: center;
+                        Chip {
+                            text: ComposerVM.output-dir;
+                            icon: "folder";
+                            clicked => { ComposerVM.open-output-dir(); }
                         }
                     }
                     VerticalLayout {

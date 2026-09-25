@@ -157,6 +157,12 @@ export global ComposerVM {
     callback skill-menu(x: length, y: length);
     callback model-menu(x: length, y: length);
     callback toggle-typed();
+    // Work mode (design 11): "foreground" | "background". Switching restarts the agent (§11.0),
+    // so the controller confirms first.
+    in property <string> work-mode: "foreground";
+    in property <string> output-dir: "";            // background output folder, shortened for display
+    callback switch-mode();
+    callback open-output-dir();
     callback cps-menu(x: length, y: length);        // right click on 拟人
     callback remove-attachment(id: string);
     callback paste-image() -> bool;                 // Ctrl+V: true if an image was consumed
