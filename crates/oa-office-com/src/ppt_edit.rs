@@ -203,6 +203,15 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             add_shape(s, *slide, shape, [*left_pt, *top_pt, *width_pt, *height_pt], fill.as_deref())
         }
 
+        // ---- animation & transition ----
+        EditOp::AddAnimation { slide, shape, effect, trigger, delay_s, duration_s } => {
+            add_animation(s, *slide, shape, effect, trigger.as_deref(), *delay_s, *duration_s)
+        }
+        EditOp::ClearAnimations { slide, shape } => clear_animations(s, *slide, shape.as_ref()),
+        EditOp::SetTransition { slide, effect, duration_s, advance_after_s } => {
+            set_transition(s, *slide, effect, *duration_s, *advance_after_s)
+        }
+
         // ---- text ----
         EditOp::WriteText { target, at, text, style, format } => {
             write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx)
@@ -268,6 +277,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
         EditOp::TrackChanges { .. } => Err(OfficeError::Unsupported(
             "PowerPoint does not track revisions; use comments to mark up a deck".into(),
         )),
+        EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
+        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(&s.document, module, code)?)),
         other => Err(OfficeError::Unsupported(format!("PowerPoint cannot do this operation: {other:?}"))),
     }
 }
@@ -1242,6 +1253,215 @@ fn comment(s: &Session, target: &Target, text: &str) -> Result<(), OfficeError> 
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Animation & transition
+// ---------------------------------------------------------------------------
+
+/// `MsoAnimEffect` for the effect names an agent uses.
+///
+/// Deliberately a small, checked set: an effect id guessed wrong animates something else entirely,
+/// so an unknown name is refused (see [`add_animation`]) rather than approximated.
+fn effect_id(effect: &str) -> Result<i32, OfficeError> {
+    let id = match effect.trim().to_ascii_lowercase().as_str() {
+        "appear" => 1,
+        "fly_in" => 2,
+        "split" => 16,
+        "wheel" => 21,
+        "wipe" => 22,
+        "zoom" => 23,
+        "fade" => 10,
+        "bounce" => 26,
+        "float_in" => 30,
+        "grow_turn" => 31,
+        other => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "“{other}” is not an animation PowerPoint knows; choose one of: appear, fade, fly_in, wipe, zoom, float_in, split, wheel, grow_turn, bounce"
+            )));
+        }
+    };
+    Ok(id)
+}
+
+/// `MsoAnimTriggerType` for the trigger names an agent uses; the default is `on_click`.
+fn trigger_id(trigger: Option<&str>) -> Result<i32, OfficeError> {
+    let id = match trigger.unwrap_or("on_click").trim().to_ascii_lowercase().as_str() {
+        "on_click" => 1,
+        "with_previous" => 2,
+        "after_previous" => 3,
+        other => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "“{other}” is not an animation trigger; choose one of: on_click, with_previous, after_previous"
+            )));
+        }
+    };
+    Ok(id)
+}
+
+/// `PpEntryEffect` for the transition names an agent uses.
+///
+/// Morph (平滑) is not part of this enum and is therefore not offered.
+fn entry_effect_id(effect: &str) -> Result<i32, OfficeError> {
+    let id = match effect.trim().to_ascii_lowercase().as_str() {
+        "none" => 0,
+        "cut" => 257,
+        "fade" => 1793,
+        "fade_smoothly" => 3849,
+        "push" => 3853,
+        "wipe" => 2817,
+        "split" => 3585,
+        "reveal" => 3894,
+        "cover" => 1281,
+        other => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "“{other}” is not a slide transition PowerPoint knows; choose one of: none, cut, fade, fade_smoothly, push, wipe, split, reveal, cover"
+            )));
+        }
+    };
+    Ok(id)
+}
+
+/// The human-readable effect name behind a `MsoAnimEffect` id (the inverse of [`effect_id`]).
+pub(crate) fn effect_name(id: i64) -> Option<&'static str> {
+    Some(match id {
+        1 => "appear",
+        2 => "fly_in",
+        10 => "fade",
+        16 => "split",
+        21 => "wheel",
+        22 => "wipe",
+        23 => "zoom",
+        26 => "bounce",
+        30 => "float_in",
+        31 => "grow_turn",
+        _ => return None,
+    })
+}
+
+/// The human-readable trigger name behind a `MsoAnimTriggerType` id.
+pub(crate) fn trigger_name(id: i64) -> &'static str {
+    match id {
+        2 => "with_previous",
+        3 => "after_previous",
+        _ => "on_click",
+    }
+}
+
+/// `Slide.TimeLine.MainSequence.AddEffect(Shape, effectId, msoAnimateLevelNone, trigger)`, then
+/// the timing knobs. `duration_s` is seconds, which is what `Timing.Duration` already means.
+fn add_animation(
+    s: &Session,
+    slide: u32,
+    shape: &ShapeRef,
+    effect: &str,
+    trigger: Option<&str>,
+    delay_s: Option<f32>,
+    duration_s: Option<f32>,
+) -> Result<Outcome, OfficeError> {
+    let id = effect_id(effect)?;
+    let trigger = trigger_id(trigger)?;
+    if let Some(d) = delay_s {
+        if d < 0.0 || d > 60.0 {
+            return Err(OfficeError::InvalidArgument(format!(
+                "delay_s must be between 0 and 60 seconds, got {d}"
+            )));
+        }
+    }
+    if let Some(d) = duration_s {
+        if d <= 0.0 || d > 60.0 {
+            return Err(OfficeError::InvalidArgument(format!(
+                "duration_s must be between 0 and 60 seconds, got {d}"
+            )));
+        }
+    }
+    let slide_obj = slide_at(s, slide)?;
+    let shape_obj = shape_on(&slide_obj, shape)?;
+    let effect_obj = slide_obj
+        .obj("TimeLine")?
+        .obj("MainSequence")?
+        .call(
+            "AddEffect",
+            &[
+                Arg::Obj(&shape_obj),
+                Arg::I32(id),
+                // msoAnimateLevelNone: animate the shape itself, not its text levels.
+                Arg::I32(0),
+                Arg::I32(trigger),
+            ],
+        )?
+        .object("AddEffect")?;
+    let timing = effect_obj.obj("Timing")?;
+    if let Some(delay) = delay_s {
+        timing.put("TriggerDelayTime", Arg::F64(f64::from(delay)))?;
+    }
+    if let Some(duration) = duration_s {
+        timing.put("Duration", Arg::F64(f64::from(duration)))?;
+    }
+    Ok(Outcome::at(format!("{effect} animation on {}", describe(&Target::Shape { slide, shape: shape.clone() }))))
+}
+
+/// Remove animations: every effect of the slide's main sequence, or only those of one shape.
+///
+/// The sequence is walked backwards because `Item(i).Delete()` renumbers the remaining items; a
+/// forward walk would skip every second effect.
+fn clear_animations(s: &Session, slide: u32, shape: Option<&ShapeRef>) -> Result<Outcome, OfficeError> {
+    let slide_obj = slide_at(s, slide)?;
+    let sequence = slide_obj.obj("TimeLine")?.obj("MainSequence")?;
+    let count = sequence.int("Count").unwrap_or(0);
+    let wanted = shape.map(|sh| shape_on(&slide_obj, sh)).transpose()?;
+    let mut removed = 0i64;
+    for i in (1..=count).rev() {
+        let Ok(effect) = sequence.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            continue;
+        };
+        if let Some(target) = wanted.as_ref() {
+            // `Effect.Shape.Name` is the only stable identity a late-bound effect exposes; a shape
+            // whose name cannot be read is left alone rather than deleted on a guess.
+            let name = effect.obj("Shape").and_then(|sh| sh.string("Name")).unwrap_or_default();
+            let matches = target.string("Name").map(|t| t == name).unwrap_or(false);
+            if !matches {
+                continue;
+            }
+        }
+        effect.call("Delete", &[])?;
+        removed += 1;
+    }
+    Ok(Outcome::at(match shape {
+        Some(sh) => format!("animations of {} ({removed} removed)", describe(&Target::Shape { slide, shape: sh.clone() })),
+        None => format!("animations of slide {slide} ({removed} removed)"),
+    }))
+}
+
+/// `Slide.SlideShowTransition`: entry effect, duration and auto-advance.
+fn set_transition(s: &Session, slide: u32, effect: &str, duration_s: Option<f32>, advance_after_s: Option<f32>) -> Result<Outcome, OfficeError> {
+    let id = entry_effect_id(effect)?;
+    if let Some(a) = advance_after_s {
+        if a <= 0.0 || a > 3600.0 {
+            return Err(OfficeError::InvalidArgument(format!(
+                "advance_after_s must be between 0 and 3600 seconds, got {a}"
+            )));
+        }
+    }
+    let transition = slide_at(s, slide)?.obj("SlideShowTransition")?;
+    transition.put("EntryEffect", Arg::I32(id))?;
+    if let Some(duration) = duration_s {
+        if duration <= 0.0 || duration > 60.0 {
+            return Err(OfficeError::InvalidArgument(format!(
+                "duration_s must be between 0 and 60 seconds, got {duration}"
+            )));
+        }
+        transition.put("Duration", Arg::F64(f64::from(duration)))?;
+    }
+    match advance_after_s {
+        // Auto-advance: `AdvanceOnTime` is the switch, `AdvanceTime` the wait in seconds.
+        Some(after) => {
+            transition.put("AdvanceOnTime", Arg::I32(MSO_TRUE))?;
+            transition.put("AdvanceTime", Arg::F64(f64::from(after)))?;
+        }
+        None => transition.put("AdvanceOnTime", Arg::I32(MSO_FALSE))?,
+    }
+    Ok(Outcome::at(format!("transition of slide {slide}")))
+}
+
 /// Reveal a target in the window (the step card's "locate" button).
 ///
 /// `DocumentWindow.View.GotoSlide` has to come first: `Shape.Select` only works on the slide the
@@ -1309,6 +1529,11 @@ fn op_name(op: &EditOp) -> &'static str {
         EditOp::MoveSlide { .. } => "moved a slide",
         EditOp::DuplicateSlide { .. } => "duplicated a slide",
         EditOp::ApplyDesign { .. } => "applied a design",
+        EditOp::AddAnimation { .. } => "added an animation",
+        EditOp::ClearAnimations { .. } => "cleared animations",
+        EditOp::SetTransition { .. } => "set the slide transition",
+        EditOp::RunMacro { .. } => "ran a macro",
+        EditOp::AddMacroModule { .. } => "added a VBA module",
         _ => "changed the presentation",
     }
 }
@@ -1431,5 +1656,117 @@ mod tests {
         assert_eq!(idx(1), 1);
         assert_eq!(idx(7), 7);
         assert_eq!(idx(u32::MAX), 1, "an index COM cannot express falls back to the first item");
+    }
+
+    #[test]
+    fn animation_effect_names_map_to_mso_anim_effect_ids() {
+        // ids verified against the Microsoft MsoAnimEffect enumeration table
+        assert_eq!(effect_id("appear").unwrap(), 1);
+        assert_eq!(effect_id("fly_in").unwrap(), 2);
+        assert_eq!(effect_id("fade").unwrap(), 10);
+        assert_eq!(effect_id("split").unwrap(), 16);
+        assert_eq!(effect_id("wheel").unwrap(), 21);
+        assert_eq!(effect_id("wipe").unwrap(), 22);
+        assert_eq!(effect_id("zoom").unwrap(), 23);
+        assert_eq!(effect_id("bounce").unwrap(), 26);
+        assert_eq!(effect_id("float_in").unwrap(), 30);
+        assert_eq!(effect_id("grow_turn").unwrap(), 31);
+        assert_eq!(effect_id("  Fade  ").unwrap(), 10, "case and surrounding spaces are tolerated");
+    }
+
+    #[test]
+    fn unknown_animation_effect_lists_the_options() {
+        let err = effect_id("teleport").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("teleport"), "{msg}");
+        for want in ["appear", "fade", "fly_in", "wipe", "zoom", "float_in", "split", "wheel", "grow_turn", "bounce"] {
+            assert!(msg.contains(want), "{msg} should list {want}");
+        }
+    }
+
+    #[test]
+    fn animation_triggers_map_and_default_to_on_click() {
+        assert_eq!(trigger_id(None).unwrap(), 1);
+        assert_eq!(trigger_id(Some("on_click")).unwrap(), 1);
+        assert_eq!(trigger_id(Some("with_previous")).unwrap(), 2);
+        assert_eq!(trigger_id(Some("after_previous")).unwrap(), 3);
+        let err = trigger_id(Some("whenever")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("on_click") && msg.contains("with_previous") && msg.contains("after_previous"), "{msg}");
+    }
+
+    #[test]
+    fn transition_names_map_to_pp_entry_effect_ids() {
+        // ids verified against the Microsoft PpEntryEffect enumeration table
+        assert_eq!(entry_effect_id("none").unwrap(), 0);
+        assert_eq!(entry_effect_id("cut").unwrap(), 257);
+        assert_eq!(entry_effect_id("fade").unwrap(), 1793);
+        assert_eq!(entry_effect_id("fade_smoothly").unwrap(), 3849);
+        assert_eq!(entry_effect_id("push").unwrap(), 3853);
+        assert_eq!(entry_effect_id("wipe").unwrap(), 2817);
+        assert_eq!(entry_effect_id("split").unwrap(), 3585);
+        assert_eq!(entry_effect_id("reveal").unwrap(), 3894);
+        assert_eq!(entry_effect_id("cover").unwrap(), 1281);
+    }
+
+    #[test]
+    fn unknown_transition_lists_the_options_and_morph_is_not_offered() {
+        let err = entry_effect_id("morph").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("morph"), "{msg}");
+        for want in ["none", "cut", "fade", "fade_smoothly", "push", "wipe", "split", "reveal", "cover"] {
+            assert!(msg.contains(want), "{msg} should list {want}");
+        }
+    }
+
+    #[test]
+    fn effect_and_trigger_names_round_trip_through_ids() {
+        // what the reader shows must be what the writer accepted
+        for name in ["appear", "fade", "fly_in", "wipe", "zoom", "float_in", "split", "wheel", "grow_turn", "bounce"] {
+            let id = effect_id(name).unwrap();
+            assert_eq!(effect_name(i64::from(id)), Some(name), "{name} <-> {id}");
+        }
+        assert_eq!(effect_name(999), None, "an id outside the supported set reads back as no name");
+        assert_eq!(trigger_name(1), "on_click");
+        assert_eq!(trigger_name(2), "with_previous");
+        assert_eq!(trigger_name(3), "after_previous");
+    }
+
+    #[test]
+    fn animation_ops_round_trip_through_serde() {
+        let add = EditOp::AddAnimation {
+            slide: 2,
+            shape: ShapeRef::Name("标题 1".into()),
+            effect: "fly_in".into(),
+            trigger: Some("after_previous".into()),
+            delay_s: Some(0.5),
+            duration_s: Some(1.5),
+        };
+        let json = serde_json::to_string(&add).unwrap();
+        assert!(json.contains("\"op\":\"add_animation\""), "{json}");
+        assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), add);
+
+        let clear = EditOp::ClearAnimations { slide: 3, shape: Some(ShapeRef::Index(1)) };
+        let json = serde_json::to_string(&clear).unwrap();
+        assert!(json.contains("\"op\":\"clear_animations\""), "{json}");
+        assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), clear);
+
+        let transition = EditOp::SetTransition { slide: 1, effect: "fade".into(), duration_s: None, advance_after_s: Some(5.0) };
+        let json = serde_json::to_string(&transition).unwrap();
+        assert!(json.contains("\"op\":\"set_transition\""), "{json}");
+        assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), transition);
+    }
+
+    #[test]
+    fn animation_serde_rejects_missing_fields() {
+        assert!(serde_json::from_str::<EditOp>("{\"op\":\"add_animation\",\"slide\":1}").is_err());
+        assert!(serde_json::from_str::<EditOp>("{\"op\":\"clear_animations\"}").is_err());
+        assert!(serde_json::from_str::<EditOp>("{\"op\":\"set_transition\",\"slide\":1}").is_err());
+    }
+
+    #[test]
+    fn clear_animations_may_omit_the_shape() {
+        let clear: EditOp = serde_json::from_str("{\"op\":\"clear_animations\",\"slide\":2}").unwrap();
+        assert_eq!(clear, EditOp::ClearAnimations { slide: 2, shape: None });
     }
 }

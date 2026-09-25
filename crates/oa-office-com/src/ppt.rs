@@ -199,13 +199,42 @@ fn slide(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
     let slides = s.document.obj("Slides")?;
     let slide = slides.call("Item", &[Arg::I32(i32::try_from(index.max(1)).unwrap_or(1))])?.object("Item")?;
     let texts = slide_texts(&slide);
+    let animations = slide_animations(&slide);
     let notes = slide
         .obj("NotesPage")
         .ok()
         .map(|page| slide_texts(&page).join("\n"))
         .unwrap_or_default();
     Ok(ReadResult {
-        data: serde_json::json!({ "index": index, "texts": texts, "notes": notes }),
+        data: serde_json::json!({ "index": index, "texts": texts, "animations": animations, "notes": notes }),
         truncated: false,
     })
+}
+
+/// Every animation of a slide, in sequence order: `{ shape, effect, trigger }`.
+///
+/// A deck without a timeline (or an older PowerPoint that refuses the call) simply has no
+/// animations as far as the agent is concerned; failing the whole read would be worse.
+fn slide_animations(slide: &Dispatch) -> Vec<serde_json::Value> {
+    let Ok(sequence) = slide.obj("TimeLine").and_then(|t| t.obj("MainSequence")) else {
+        return Vec::new();
+    };
+    let Ok(count) = sequence.int("Count") else { return Vec::new() };
+    let mut out = Vec::new();
+    for i in 1..=count {
+        let Ok(effect) = sequence.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            continue;
+        };
+        // `Effect.Type` is the MsoAnimEffect id; effect_name maps it back to the agent's vocabulary.
+        let effect_id = effect.int("Type").unwrap_or(-1);
+        let trigger = effect.int("TriggerType").unwrap_or(1);
+        let shape = effect.obj("Shape").and_then(|sh| sh.string("Name")).unwrap_or_default();
+        out.push(serde_json::json!({
+            "shape": shape,
+            "effect": crate::ppt_edit::effect_name(effect_id),
+            "effect_id": effect_id,
+            "trigger": crate::ppt_edit::trigger_name(trigger),
+        }));
+    }
+    out
 }

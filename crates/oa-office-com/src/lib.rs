@@ -22,6 +22,8 @@ mod filter;
 mod hresult;
 mod path;
 #[cfg(windows)]
+mod macro_ops;
+#[cfg(windows)]
 mod policy;
 #[cfg(windows)]
 mod ppt;

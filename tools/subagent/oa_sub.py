@@ -70,6 +70,14 @@ TOOLS = [
 ]
 
 
+def line_ending(path: Path) -> str:
+    """The line ending an existing file already uses (the repo mixes both per file), LF for new files."""
+    try:
+        return "\r\n" if b"\r\n" in path.read_bytes()[:65536] else "\n"
+    except OSError:
+        return "\n"
+
+
 class Sandbox:
     def __init__(self, root: Path, allow: list[str], read_only: list[Path], checks: list[str]):
         self.root = root.resolve()
@@ -122,7 +130,7 @@ class Sandbox:
     def write_file(self, path: str, content: str) -> str:
         full = self._resolve(path, writing=True)
         full.parent.mkdir(parents=True, exist_ok=True)
-        full.write_text(content, encoding="utf-8", newline="\n")
+        full.write_text(content, encoding="utf-8", newline=line_ending(full))
         rel = full.relative_to(self.root).as_posix()
         self.written[rel] = content.count("\n") + 1
         return f"wrote {rel} ({self.written[rel]} lines)"
@@ -140,7 +148,7 @@ class Sandbox:
                 raise ValueError(f"edit {i}: `old` matched {n} times (must be exactly 1); include more surrounding lines, "
                                  "copy text exactly from read_file output without the line-number prefix")
             text = text.replace(old, new, 1)
-        full.write_text(text, encoding="utf-8", newline="\n")
+        full.write_text(text, encoding="utf-8", newline=line_ending(full))
         rel = full.relative_to(self.root).as_posix()
         self.written[rel] = text.count("\n") + 1
         return f"edited {rel}: {len(edits)} edit(s), now {self.written[rel]} lines"

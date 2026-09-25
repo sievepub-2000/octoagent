@@ -125,6 +125,22 @@ pub enum EditOp {
     ConditionalFormat { sheet: Option<String>, address: String, rule: String },
     CreateTable { sheet: Option<String>, address: String, name: Option<String>, style: Option<String> },
     CreateChart { sheet: Option<String>, source: String, chart_type: String, title: Option<String>, anchor: Option<String> },
+    /// Excel: format an existing chart (by 1-based index on the sheet, or by shape name).
+    ///
+    /// Only the fields that are `Some` change; everything else on the chart is left as it is.
+    /// `chart_type` takes the same names `CreateChart` takes; `legend` is one of
+    /// "right" | "bottom" | "top" | "left" | "none".
+    FormatChart {
+        sheet: Option<String>,
+        chart: ShapeRef,
+        chart_type: Option<String>,
+        title: Option<String>,
+        x_title: Option<String>,
+        y_title: Option<String>,
+        legend: Option<String>,
+        data_labels: Option<bool>,
+        style: Option<i32>,
+    },
     CreatePivot { source_sheet: Option<String>, source: String, dest_sheet: String, rows: Vec<String>, columns: Vec<String>, values: Vec<String>, aggregate: String },
     AddSheet { name: String },
     RenameSheet { from: String, to: String },
@@ -139,6 +155,22 @@ pub enum EditOp {
     MoveSlide { from: u32, to: u32 },
     DuplicateSlide { index: u32 },
     ApplyDesign { theme_path: Option<String>, font: Option<String> },
+    /// PowerPoint: animate a shape. `effect`: "appear"|"fade"|"fly_in"|"wipe"|"zoom"|"float_in"|"split"|"wheel"|"grow_turn"|"bounce";
+    /// `trigger`: "on_click"|"with_previous"|"after_previous"; `delay_s` / `duration_s` optional.
+    AddAnimation { slide: u32, shape: ShapeRef, effect: String, trigger: Option<String>, delay_s: Option<f32>, duration_s: Option<f32> },
+    /// PowerPoint: remove every animation of a slide (or of one shape).
+    ClearAnimations { slide: u32, shape: Option<ShapeRef> },
+    /// PowerPoint: slide transition. `effect`: "none"|"cut"|"fade"|"fade_smoothly"|"push"|"wipe"|"split"|"reveal"|"cover"; `duration_s` optional; `advance_after_s` = auto-advance.
+    SetTransition { slide: u32, effect: String, duration_s: Option<f32>, advance_after_s: Option<f32> },
+    // ---- macros (Word / Excel / PowerPoint) ----
+    /// Run a macro that already exists in the document or its template (VBA `Application.Run`).
+    /// `name` is the macro name, optionally qualified ("Module1.FormatReport"); up to 10 arguments.
+    /// Only when the user asked for this macro by name.
+    RunMacro { name: String, args: Vec<serde_json::Value> },
+    /// Add a VBA module with `code` to the document (needs "Trust access to the VBA project object
+    /// model" enabled by the user in the Trust Center; the document must be saved as a macro-enabled
+    /// file: .docm / .xlsm / .pptm).
+    AddMacroModule { module: String, code: String },
 }
 
 /// Word break kinds.
@@ -153,6 +185,45 @@ pub enum BreakKind {
 impl EditOp {
     /// Destructive ops require approval regardless of policy (§10.5).
     pub fn is_destructive(&self) -> bool {
-        matches!(self, Self::DeleteSheet { .. } | Self::DeleteSlide { .. })
+        matches!(self, Self::DeleteSheet { .. } | Self::DeleteSlide { .. } | Self::RunMacro { .. } | Self::AddMacroModule { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macros_always_need_approval() {
+        assert!(EditOp::RunMacro { name: "Module1.Report".into(), args: vec![serde_json::json!(1)] }.is_destructive());
+        assert!(EditOp::AddMacroModule { module: "Mod".into(), code: "Sub X(): End Sub".into() }.is_destructive());
+        assert!(!EditOp::WriteText {
+            target: Target::Document,
+            at: InsertAt::End,
+            text: "hi".into(),
+            style: None,
+            format: None,
+        }
+        .is_destructive());
+    }
+
+    #[test]
+    fn macro_ops_round_trip_through_serde() {
+        let run = EditOp::RunMacro { name: "'Book1.xlsm'!Foo".into(), args: vec![serde_json::json!(3), serde_json::json!("x")] };
+        let json = serde_json::to_string(&run).unwrap();
+        assert!(json.contains("\"op\":\"run_macro\""), "{json}");
+        assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), run);
+
+        let add = EditOp::AddMacroModule { module: "ModUtil".into(), code: "Sub Hi()\nEnd Sub".into() };
+        let json = serde_json::to_string(&add).unwrap();
+        assert!(json.contains("\"op\":\"add_macro_module\""), "{json}");
+        assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), add);
+    }
+
+    #[test]
+    fn macro_serde_rejects_missing_fields() {
+        // A malformed call must fail loudly rather than defaulting a macro name to empty.
+        assert!(serde_json::from_str::<EditOp>("{\"op\":\"run_macro\"}").is_err());
+        assert!(serde_json::from_str::<EditOp>("{\"op\":\"add_macro_module\",\"module\":\"M\"}").is_err());
     }
 }

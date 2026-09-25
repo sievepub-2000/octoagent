@@ -26,7 +26,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oa_office::{
-    CellFormat, EditOp, EditReport, InsertAt, OfficeError, Target, TextFormat, UndoToken,
+    CellFormat, EditOp, EditReport, InsertAt, OfficeError, ShapeRef, Target, TextFormat, UndoToken,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -78,6 +78,18 @@ const CHART_HEIGHT_PT: f64 = 216.0;
 /// Where a chart goes when no anchor cell was given and `ChartObjects.Add` demands a position.
 const CHART_FALLBACK_LEFT_PT: f64 = 300.0;
 const CHART_FALLBACK_TOP_PT: f64 = 20.0;
+/// `XlAxisType`: the category (x) and value (y) axes of a chart.
+const XL_CATEGORY_AXIS: i32 = 1;
+const XL_VALUE_AXIS: i32 = 2;
+/// `XlLegendPosition`.
+const XL_LEGEND_RIGHT: i32 = -4152;
+const XL_LEGEND_BOTTOM: i32 = -4107;
+const XL_LEGEND_TOP: i32 = -4160;
+const XL_LEGEND_LEFT: i32 = -4131;
+/// `MsoChartElementType` for data labels, and the `MsoChartLabel` fallback that older builds
+/// (and WPS) implement instead of `SetElement`.
+const MSO_ELEMENT_DATA_LABEL_SHOW: i32 = 202;
+const MSO_ELEMENT_DATA_LABEL_NONE: i32 = 200;
 /// Sheet limits since Excel 2007 (`.xlsx`): 1 048 576 rows × 16 384 columns.
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
@@ -301,6 +313,28 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
             shots.unrestorable.push("a new chart cannot be removed by an undo".into());
             Ok(Outcome::at(where_of(sheet.as_deref(), source)))
         }
+        EditOp::FormatChart { sheet, chart, chart_type, title, x_title, y_title, legend, data_labels, style } => {
+            format_chart(
+                s,
+                sheet.as_deref(),
+                chart,
+                op,
+                chart_type.as_deref(),
+                title.as_deref(),
+                x_title.as_deref(),
+                y_title.as_deref(),
+                legend.as_deref(),
+                *data_labels,
+                *style,
+            )?;
+            // Chart formatting lives on the chart object, not in any cell range, so no snapshot
+            // can put it back.
+            shots.unrestorable.push("chart formatting is not restored by an undo".into());
+            Ok(Outcome::at(match chart {
+                ShapeRef::Index(n) => where_of(sheet.as_deref(), &format!("chart {n}")),
+                ShapeRef::Name(name) => where_of(sheet.as_deref(), &format!("chart “{name}”")),
+            }))
+        }
         EditOp::CreatePivot { source_sheet, source, dest_sheet, rows, columns, values, aggregate } => {
             create_pivot(
                 s,
@@ -361,6 +395,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
             format_font(&range, format)?;
             Ok(Outcome::at(describe(target)))
         }
+        EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
+        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(&s.document, module, code)?)),
         other => Err(OfficeError::Unsupported(format!("Excel cannot do this operation: {other:?}"))),
     }
 }
@@ -932,11 +968,7 @@ fn create_chart(
     title: Option<&str>,
     anchor: Option<&str>,
 ) -> Result<(), OfficeError> {
-    let code = chart_type_code(chart_type).ok_or_else(|| {
-        OfficeError::InvalidArgument(format!(
-            "“{chart_type}” is not a chart type; use column, bar, line, pie, doughnut, scatter, area, radar or bubble"
-        ))
-    })?;
+    let code = chart_type_code(chart_type).ok_or_else(|| unknown_chart_type(chart_type))?;
     let worksheet = sheet_of(s, sheet)?;
     let data = range_at(s, sheet, source)?;
     // `Range.Left` / `Range.Top` are in points, measured from the top-left of the sheet — the same
@@ -988,8 +1020,9 @@ fn create_chart(
 fn chart_type_code(name: &str) -> Option<i32> {
     let code = match name.trim().to_ascii_lowercase().as_str() {
         "column" | "bar chart" | "柱形图" => 51,     // xlColumnClustered
-        "column stacked" | "stacked column" => 52,   // xlColumnStacked
+        "column stacked" | "stacked column" | "stacked_column" => 52,   // xlColumnStacked
         "bar" | "条形图" => 57,                       // xlBarClustered
+        "stacked_bar" | "bar stacked" => 58,          // xlBarStacked
         "line" | "折线图" => 4,                       // xlLine
         "line markers" => 65,                        // xlLineMarkers
         "pie" | "饼图" => 5,                          // xlPie
@@ -1001,6 +1034,141 @@ fn chart_type_code(name: &str) -> Option<i32> {
         _ => return None,
     };
     Some(code)
+}
+
+/// `XlLegendPosition` for the legend placements a request uses; `"none"` is `None`.
+fn legend_position(name: &str) -> Option<i32> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "right" => Some(XL_LEGEND_RIGHT),
+        "bottom" => Some(XL_LEGEND_BOTTOM),
+        "top" => Some(XL_LEGEND_TOP),
+        "left" => Some(XL_LEGEND_LEFT),
+        "none" => None,
+        _ => None,
+    }
+}
+
+/// The names `legend_position` accepts, for the error message an unknown name earns.
+const LEGEND_PLACEMENTS: &str = "right, bottom, top, left or none";
+
+/// The chart-type names a request may use, in one place so the two error messages cannot drift
+/// apart from the mapping.
+const CHART_TYPE_NAMES: &str = "column, stacked_column, bar, stacked_bar, line, pie, doughnut, scatter, area, radar or bubble";
+
+/// The chart-type error message, quoting what the caller wrote.
+fn unknown_chart_type(name: &str) -> OfficeError {
+    OfficeError::InvalidArgument(format!("“{name}” is not a chart type; use {CHART_TYPE_NAMES}"))
+}
+
+/// The legend error message, quoting what the caller wrote.
+fn unknown_legend(name: &str) -> OfficeError {
+    OfficeError::InvalidArgument(format!("“{name}” is not a legend placement; use {LEGEND_PLACEMENTS}"))
+}
+
+/// Check the arguments of a `FormatChart` without touching Excel, so a typo costs nothing.
+///
+/// The same checks `format_chart` performs before its first object-model call; split out so they
+/// can be tested without a running Excel.
+fn validate_chart_format(op: &EditOp) -> Result<(), OfficeError> {
+    let EditOp::FormatChart { chart_type, legend, .. } = op else {
+        return Err(OfficeError::InvalidArgument("not a chart format request".into()));
+    };
+    if let Some(name) = chart_type
+        && chart_type_code(name).is_none()
+    {
+        return Err(unknown_chart_type(name));
+    }
+    if let Some(name) = legend
+        && legend_position(name).is_none()
+    {
+        return Err(unknown_legend(name));
+    }
+    Ok(())
+}
+
+/// The chart a `ShapeRef` denotes: `ChartObjects(i|name).Chart` on the given sheet.
+fn chart_of(s: &Session, sheet: Option<&str>, chart: &ShapeRef) -> Result<Dispatch, OfficeError> {
+    let objects = sheet_of(s, sheet)?.obj("ChartObjects")?;
+    let count = objects.int("Count").unwrap_or(0);
+    match chart {
+        ShapeRef::Index(n) => {
+            if *n < 1 || i64::from(*n) > count {
+                return Err(OfficeError::InvalidArgument(format!(
+                    "there is no chart {n} on this sheet; it has {count} charts"
+                )));
+            }
+            objects.call("Item", &[Arg::I32(i32::try_from(*n).unwrap_or(i32::MAX))])?.object("Item")?.obj("Chart")
+        }
+        ShapeRef::Name(name) => objects
+            .call("Item", &[Arg::Str(name)])
+            .and_then(|o| o.object("Item"))
+            .map_err(|_| {
+                OfficeError::InvalidArgument(format!("no chart called “{name}” on this sheet; it has {count} charts"))
+            })?
+            .obj("Chart"),
+    }
+}
+
+/// Format an existing chart: type, titles, axis titles, legend, data labels, style.
+///
+/// `op` is the same request the other arguments were destructured from: it is what
+/// `validate_chart_format` checks, so the arguments cannot be applied without being validated.
+#[allow(clippy::too_many_arguments)] // one argument per EditOp::FormatChart field
+fn format_chart(
+    s: &Session,
+    sheet: Option<&str>,
+    chart: &ShapeRef,
+    op: &EditOp,
+    chart_type: Option<&str>,
+    title: Option<&str>,
+    x_title: Option<&str>,
+    y_title: Option<&str>,
+    legend: Option<&str>,
+    data_labels: Option<bool>,
+    style: Option<i32>,
+) -> Result<(), OfficeError> {
+    // Validate every argument before touching the chart, so a typo in the legend name does not
+    // leave the chart half-formatted; `validate_chart_format` is the same check, testable.
+    validate_chart_format(op)?;
+
+    let chart = chart_of(s, sheet, chart)?;
+    if let Some(code) = chart_type.and_then(chart_type_code) {
+        // A chart type that Excel rejects after validation still has to be reported, not skipped.
+        chart.put("ChartType", Arg::I32(code))?;
+    }
+    if let Some(title) = title {
+        // `ChartTitle` does not exist until `HasTitle` is true.
+        chart.put("HasTitle", Arg::Bool(true))?;
+        chart.obj("ChartTitle")?.put("Text", Arg::Str(title))?;
+    }
+    for (axis, text) in [(XL_CATEGORY_AXIS, x_title), (XL_VALUE_AXIS, y_title)] {
+        let Some(text) = text else { continue };
+        // Pie and doughnut charts have no axes; Excel raises here, which is the honest answer.
+        let axis = chart.call("Axes", &[Arg::I32(axis)])?.object("Axes")?;
+        axis.put("HasTitle", Arg::Bool(true))?;
+        axis.obj("AxisTitle")?.put("Text", Arg::Str(text))?;
+    }
+    if let Some(legend) = legend {
+        // `"none"` maps to no position at all: the legend simply goes away.
+        match legend_position(legend) {
+            Some(position) => {
+                chart.put("HasLegend", Arg::Bool(true))?;
+                chart.obj("Legend")?.put("Position", Arg::I32(position))?;
+            }
+            None => chart.put("HasLegend", Arg::Bool(false))?,
+        }
+    }
+    if let Some(on) = data_labels {
+        // `SetElement` is the modern door; older builds (and WPS) only answer to `ApplyDataLabels`.
+        let element = if on { MSO_ELEMENT_DATA_LABEL_SHOW } else { MSO_ELEMENT_DATA_LABEL_NONE };
+        if chart.call("SetElement", &[Arg::I32(element)]).is_err() {
+            chart.call("ApplyDataLabels", &[Arg::Bool(on)])?;
+        }
+    }
+    if let Some(style) = style {
+        chart.put("ChartStyle", Arg::I32(style))?;
+    }
+    Ok(())
 }
 
 /// Everything `CreatePivot` needs, in one place: the op has more fields than a function should take.
@@ -1320,6 +1488,10 @@ fn summarize(ops: &[EditOp], chars: u64, shots: &Snapshot) -> String {
             EditOp::SetFormula { formula, .. } => format!("set the formula {formula}"),
             EditOp::Sort { address, .. } => format!("sorted {address}"),
             EditOp::CreateChart { chart_type, .. } => format!("added a {chart_type} chart"),
+            EditOp::FormatChart { chart, .. } => match chart {
+                ShapeRef::Index(n) => format!("formatted chart {n}"),
+                ShapeRef::Name(name) => format!("formatted chart “{name}”"),
+            },
             EditOp::CreateTable { address, .. } => format!("turned {address} into a table"),
             EditOp::AddSheet { name } => format!("added the sheet “{name}”"),
             EditOp::DeleteSheet { name } => format!("deleted the sheet “{name}”"),
@@ -1350,6 +1522,7 @@ fn op_name(op: &EditOp) -> &'static str {
         EditOp::ConditionalFormat { .. } => "added a conditional format",
         EditOp::CreateTable { .. } => "created a table",
         EditOp::CreateChart { .. } => "created a chart",
+        EditOp::FormatChart { .. } => "formatted a chart",
         EditOp::CreatePivot { .. } => "created a pivot table",
         EditOp::AddSheet { .. } => "added a sheet",
         EditOp::RenameSheet { .. } => "renamed a sheet",
@@ -1359,6 +1532,8 @@ fn op_name(op: &EditOp) -> &'static str {
         EditOp::Delete { .. } => "cleared cells",
         EditOp::FindReplace { .. } => "replaced text",
         EditOp::FormatText { .. } => "formatted text",
+        EditOp::RunMacro { .. } => "ran a macro",
+        EditOp::AddMacroModule { .. } => "added a VBA module",
         _ => "changed the workbook",
     }
 }
@@ -1377,6 +1552,162 @@ mod tests {
         assert_eq!(chart_type_code("area"), Some(1));
         assert_eq!(chart_type_code("饼图"), Some(5), "the Chinese name reaches the same chart");
         assert_eq!(chart_type_code("sunburst"), None, "an unknown name must not silently become a column chart");
+    }
+
+    #[test]
+    fn format_chart_chart_types_cover_the_documented_names() {
+        assert_eq!(chart_type_code("stacked_column"), Some(52));
+        assert_eq!(chart_type_code("stacked_bar"), Some(58), "xlBarStacked");
+        assert_eq!(chart_type_code("doughnut"), Some(-4120));
+        assert_eq!(chart_type_code("radar"), Some(-4151));
+        assert_eq!(chart_type_code(" STACKED_COLUMN "), Some(52), "trimmed and case-folded");
+        assert_eq!(chart_type_code("combo"), None, "a combo chart is two chart types at once");
+    }
+
+    #[test]
+    fn legend_placements_map_to_constants_and_none_hides_the_legend() {
+        assert_eq!(legend_position("right"), Some(-4152));
+        assert_eq!(legend_position("Bottom"), Some(-4107));
+        assert_eq!(legend_position(" top "), Some(-4160));
+        assert_eq!(legend_position("left"), Some(-4131));
+        assert_eq!(legend_position("none"), None, "“none” means HasLegend=False, not a position");
+        assert_eq!(legend_position("middle"), None);
+    }
+
+    #[test]
+    fn an_unknown_legend_name_is_refused_with_the_list_of_placements() {
+        let op = EditOp::FormatChart {
+            sheet: None,
+            chart: ShapeRef::Index(1),
+            chart_type: None,
+            title: None,
+            x_title: None,
+            y_title: None,
+            legend: Some("middle".into()),
+            data_labels: None,
+            style: None,
+        };
+        let Err(e) = validate_chart_format(&op) else {
+            panic!("an unknown legend name must be refused");
+        };
+        assert!(matches!(e, OfficeError::InvalidArgument(_)), "got {e:?}");
+        let message = e.to_string();
+        assert!(message.contains("middle"), "the message must quote the name: {message}");
+        for placement in ["right", "bottom", "top", "left", "none"] {
+            assert!(message.contains(placement), "the message must list {placement}: {message}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_chart_type_in_format_chart_lists_the_choices() {
+        let op = EditOp::FormatChart {
+            sheet: Some("数据".into()),
+            chart: ShapeRef::Name("Chart 1".into()),
+            chart_type: Some("sunburst".into()),
+            title: None,
+            x_title: None,
+            y_title: None,
+            legend: None,
+            data_labels: None,
+            style: None,
+        };
+        let Err(e) = validate_chart_format(&op) else {
+            panic!("an unknown chart type must be refused");
+        };
+        assert!(matches!(e, OfficeError::InvalidArgument(_)), "got {e:?}");
+        let message = e.to_string();
+        assert!(message.contains("sunburst"), "the message must quote the name: {message}");
+        assert!(message.contains("stacked_column"), "the message must list the choices: {message}");
+    }
+
+    #[test]
+    fn a_valid_format_chart_passes_validation() {
+        let op = EditOp::FormatChart {
+            sheet: None,
+            chart: ShapeRef::Index(2),
+            chart_type: Some("stacked_column".into()),
+            title: Some("季度销售".into()),
+            x_title: Some("季度".into()),
+            y_title: Some("金额".into()),
+            legend: Some("bottom".into()),
+            data_labels: Some(true),
+            style: Some(34),
+        };
+        assert!(validate_chart_format(&op).is_ok());
+        // An op that changes nothing is still valid: every field is optional.
+        let bare = EditOp::FormatChart {
+            sheet: None,
+            chart: ShapeRef::Index(1),
+            chart_type: None,
+            title: None,
+            x_title: None,
+            y_title: None,
+            legend: None,
+            data_labels: None,
+            style: None,
+        };
+        assert!(validate_chart_format(&bare).is_ok());
+    }
+
+    #[test]
+    fn format_chart_round_trips_through_serde() {
+        let op = EditOp::FormatChart {
+            sheet: Some("Sheet1".into()),
+            chart: ShapeRef::Name("Chart 2".into()),
+            chart_type: Some("line".into()),
+            title: Some("Trend".into()),
+            x_title: None,
+            y_title: Some("Y".into()),
+            legend: Some("none".into()),
+            data_labels: Some(false),
+            style: Some(-1),
+        };
+        let json = serde_json::to_string(&op).expect("serialise");
+        assert!(json.contains("\"op\":\"format_chart\""), "{json}");
+        assert!(json.contains("\"chart\":\"Chart 2\""), "ShapeRef is untagged: {json}");
+        assert_eq!(serde_json::from_str::<EditOp>(&json).expect("parse"), op);
+
+        let by_index = serde_json::to_string(&EditOp::FormatChart {
+            sheet: None,
+            chart: ShapeRef::Index(3),
+            chart_type: None,
+            title: None,
+            x_title: None,
+            y_title: None,
+            legend: None,
+            data_labels: None,
+            style: None,
+        })
+        .expect("serialise");
+        assert!(by_index.contains("\"chart\":3"), "{by_index}");
+    }
+
+    #[test]
+    fn format_chart_needs_its_chart_reference() {
+        assert!(serde_json::from_str::<EditOp>("{\"op\":\"format_chart\"}").is_err());
+        // `ShapeRef` is untagged, so `0` deserialises as `Index(0)`; the runtime check in
+        // `chart_of` is what refuses it, and this op is not destructive, so `is_destructive`
+        // must stay false for every chart format request.
+        let op: EditOp = serde_json::from_str("{\"op\":\"format_chart\",\"chart\":0}").expect("parses");
+        assert!(!op.is_destructive(), "formatting a chart never needs approval");
+        assert!(serde_json::from_str::<EditOp>("{\"op\":\"format_chart\",\"chart\":{}}").is_err());
+    }
+
+    #[test]
+    fn a_format_chart_summary_names_the_chart() {
+        let op = EditOp::FormatChart {
+            sheet: None,
+            chart: ShapeRef::Name("Chart 1".into()),
+            chart_type: None,
+            title: None,
+            x_title: None,
+            y_title: None,
+            legend: None,
+            data_labels: None,
+            style: None,
+        };
+        assert_eq!(summarize(std::slice::from_ref(&op), 0, &Snapshot::new()), "formatted chart “Chart 1”");
+        assert_eq!(op_name(&op), "formatted a chart");
     }
 
     #[test]

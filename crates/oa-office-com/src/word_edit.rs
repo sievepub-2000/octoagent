@@ -212,6 +212,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             s.document.put("TrackRevisions", Arg::Bool(*on))?;
             Ok(Outcome::none())
         }
+        EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
+        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(&s.document, module, code)?)),
         other => Err(OfficeError::Unsupported(format!("Word cannot do this operation: {other:?}"))),
     }
 }
@@ -806,6 +808,8 @@ fn op_name(op: &EditOp) -> &'static str {
         EditOp::PageSetup { .. } => "changed the page setup",
         EditOp::Comment { .. } => "added a comment",
         EditOp::TrackChanges { .. } => "switched tracked changes",
+        EditOp::RunMacro { .. } => "ran a macro",
+        EditOp::AddMacroModule { .. } => "added a VBA module",
         _ => "changed the document",
     }
 }
