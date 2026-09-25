@@ -20,7 +20,7 @@ use oa_llm::{
     ChatDelta, ChatRequest, DeltaStream, LlmError, ModelConfig, StopReason, ThinkingLevel, Usage,
 };
 use oa_office::{
-    DocInfo, DocSession, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadResult,
+    DocInfo, DocSession, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadResult, SaveTarget,
     Reply,
 };
 use oa_workflow::scheduler::{DynChatModel, Scheduler, SchedulerDeps};
@@ -248,23 +248,56 @@ impl Drop for ActiveGuard {
 // Fake Office driver
 // ---------------------------------------------------------------------------
 
-/// Records every request kind it receives and answers from a scripted queue.
+/// A small stateful stand-in for one Office document: answers by request kind the way the real
+/// driver does (Word semantics: `Path` is the folder, `Name` the file name) and records every
+/// request kind it receives.
 pub struct FakeDriver {
     seen: Arc<Mutex<Vec<String>>>,
-    replies: Mutex<VecDeque<Result<OfficeResponse, OfficeError>>>,
+    /// (folder, file name) once saved.
+    saved: Mutex<Option<(String, String)>>,
+    text: String,
 }
 
 impl FakeDriver {
-    pub fn with(replies: Vec<Result<OfficeResponse, OfficeError>>) -> Arc<Self> {
-        Arc::new(Self {
-            seen: Arc::new(Mutex::new(Vec::new())),
-            replies: Mutex::new(replies.into()),
-        })
+    /// A Word document whose body reads back as `text`.
+    pub fn word(text: &str) -> Arc<Self> {
+        Arc::new(Self { seen: Arc::new(Mutex::new(Vec::new())), saved: Mutex::new(None), text: text.to_owned() })
     }
 
     /// Request kinds recorded so far, e.g. `["create", "info", "read", "close"]`.
     pub fn seen(&self) -> Vec<String> {
         self.seen.lock().expect("lock").clone()
+    }
+
+    fn answer(&self, req: &OfficeRequest) -> Result<OfficeResponse, OfficeError> {
+        let saved = self.saved.lock().expect("lock").clone();
+        let info = |saved: &Option<(String, String)>| {
+            let (dir, name) = saved.clone().map_or((None, "文档1".to_owned()), |(d, n)| (Some(d), n));
+            doc_info(AppKind::Word, &name, dir.as_deref())
+        };
+        match req {
+            OfficeRequest::Create { .. } => {
+                Ok(OfficeResponse::Created { session: DocSession(9), info: info(&None), window: None })
+            }
+            OfficeRequest::Info { .. } => Ok(OfficeResponse::Info(info(&saved))),
+            OfficeRequest::Read { .. } => {
+                Ok(OfficeResponse::Read(ReadResult { data: word_summary(&self.text), truncated: false }))
+            }
+            OfficeRequest::Save { target: SaveTarget::SaveAs { path }, .. } => {
+                let p = std::path::Path::new(path);
+                let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                *self.saved.lock().expect("lock") = Some((dir, name));
+                Ok(OfficeResponse::Saved)
+            }
+            OfficeRequest::Save { target: SaveTarget::Save, .. } if saved.is_some() => Ok(OfficeResponse::Saved),
+            OfficeRequest::Save { target: SaveTarget::Save, .. } => {
+                Err(OfficeError::InvalidArgument("this document has never been saved".into()))
+            }
+            OfficeRequest::Close { .. } => Ok(OfficeResponse::Closed),
+            OfficeRequest::Apply { .. } => Err(OfficeError::Unsupported("the fake does not edit".into())),
+            _ => Err(OfficeError::Unsupported("not faked".into())),
+        }
     }
 }
 
@@ -288,12 +321,7 @@ fn kind_name(req: &OfficeRequest) -> &'static str {
 impl OfficeDriver for FakeDriver {
     fn submit(&self, req: OfficeRequest) -> Reply {
         self.seen.lock().expect("lock").push(kind_name(&req).to_string());
-        let reply = self
-            .replies
-            .lock()
-            .expect("lock")
-            .pop_front()
-            .unwrap_or_else(|| Err(OfficeError::Unsupported("the fake driver has no reply left".into())));
+        let reply = self.answer(&req);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = tx.send(reply);
         rx

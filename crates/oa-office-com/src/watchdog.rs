@@ -64,7 +64,7 @@ pub(crate) fn server_pid(kind: DocKind, app: &Dispatch) -> Option<u32> {
         DocKind::Word => {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let token = format!("OctoAgent-bg-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-            app.put("Caption", Arg::Str(token.clone())).ok()?;
+            app.put("Caption", Arg::Str(&token)).ok()?;
             let mut found = None;
             for _ in 0..20 {
                 crate::sta::pump_messages();

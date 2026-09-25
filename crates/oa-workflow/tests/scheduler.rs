@@ -46,6 +46,7 @@ fn workflow(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     h: &Harness,
     mode: WorkMode,
@@ -75,7 +76,7 @@ async fn one_background_markdown_job_finishes_verified() {
         text("写好了会议纪要。"),
     ]);
     let outcomes =
-        run(&mut h, WorkMode::Background, &["会议纪要"], OutputKind::Markdown, 2, Some(dir.path()), factory, CancellationToken::new())
+        run(&h, WorkMode::Background, &["会议纪要"], OutputKind::Markdown, 2, Some(dir.path()), factory, CancellationToken::new())
             .await;
     assert_eq!(outcomes.len(), 1);
     let (jid, outcome) = &outcomes[0];
@@ -95,7 +96,7 @@ async fn one_background_markdown_job_finishes_verified() {
 #[tokio::test]
 async fn three_background_jobs_with_concurrency_two_keep_job_order_and_ids() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     let wf = workflow(
         WorkMode::Background,
         &["甲", "乙", "丙"],
@@ -108,7 +109,7 @@ async fn three_background_jobs_with_concurrency_two_keep_job_order_and_ids() {
     let factory = scripted_factory_per_job(
         ["甲", "乙", "丙"]
             .iter()
-            .map(|t| vec![write_file(&format!("{t}.md"), &format!("# {t}\n\n内容。")), text(format!("完成{t}"))])
+            .map(|t| vec![write_file(&format!("{t}.md"), &format!("# {t}\n\n内容。")), text(&format!("完成{t}"))])
             .collect(),
     );
     let outcomes = tokio::time::timeout(Duration::from_secs(10), h.scheduler.run_with_factory(wf, CancellationToken::new(), factory))
@@ -196,25 +197,21 @@ async fn foreground_is_serial_even_when_concurrency_is_four() {
 #[tokio::test]
 async fn a_background_office_job_closes_without_saving_and_never_detaches() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let saved_path = dir.path().join("报告.docx");
-    let driver = common::FakeDriver::with(vec![
-        common::created(AppKind::Word, "报告.docx"),
-        common::saved(),
-        common::info_reply(Some(&saved_path.display().to_string())),
-        common::read_reply(serde_json::json!({ "text": "正文内容" })),
-        common::closed(),
-    ]);
-    let mut h = Harness::background(Some(driver.clone()));
+    let driver = common::FakeDriver::word("正文内容，足够长的一段话。");
+    let h = Harness::background(Some(driver.clone()));
     let factory = scripted_factory(vec![
         tool("document.create", serde_json::json!({ "kind": "word", "title": "报告", "save_now": false })),
-        tool("document.save", serde_json::json!({ "where": "in_place" })),
+        tool("document.save", serde_json::json!({ "where": "as", "path": "报告.docx" })),
         text("写好了报告。"),
     ]);
     let outcomes =
-        run(&mut h, WorkMode::Background, &["报告"], OutputKind::Docx, 1, Some(dir.path()), factory, CancellationToken::new())
+        run(&h, WorkMode::Background, &["报告"], OutputKind::Docx, 1, Some(dir.path()), factory, CancellationToken::new())
             .await;
     let (_, outcome) = &outcomes[0];
-    assert!(matches!(outcome, JobOutcome::Done { verified: true, .. }), "{outcome:?}");
+    assert!(matches!(outcome, JobOutcome::Done { verified: true, .. }), "{outcome:?} / {:?}", driver.seen());
+    if let JobOutcome::Done { path, .. } = outcome {
+        assert!(path.ends_with("报告.docx"), "the result names the file, not its folder: {path}");
+    }
     let seen = driver.seen();
     assert!(seen.contains(&"create".to_string()), "{seen:?}");
     assert!(seen.contains(&"save".to_string()), "{seen:?}");
@@ -231,9 +228,9 @@ async fn a_background_office_job_closes_without_saving_and_never_detaches() {
 #[tokio::test]
 async fn an_office_job_without_a_driver_fails_instead_of_hanging() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     let outcomes = run(
-        &mut h,
+        &h,
         WorkMode::Background,
         &["报告"],
         OutputKind::Docx,
@@ -256,7 +253,7 @@ async fn an_office_job_without_a_driver_fails_instead_of_hanging() {
 #[tokio::test]
 async fn a_failing_factory_fails_only_its_own_job() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     // Job 0 works, job 1's factory errors, job 2 works again.
     let factory = scripted_factory_selecting(vec![
         Some(vec![write_file("甲.md", "# 甲"), text("ok")]),
@@ -264,7 +261,7 @@ async fn a_failing_factory_fails_only_its_own_job() {
         Some(vec![write_file("丙.md", "# 丙"), text("ok")]),
     ]);
     let outcomes = run(
-        &mut h,
+        &h,
         WorkMode::Background,
         &["甲", "乙", "丙"],
         OutputKind::Markdown,
@@ -308,7 +305,7 @@ async fn every_job_fails_when_the_factory_always_fails() {
 #[tokio::test]
 async fn an_unfixable_file_gives_up_after_the_fix_rounds_and_stops_calling_the_model() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     // The model keeps writing an empty file: verification can never pass.
     let (model, factory) = shared_scripted_factory(vec![
         write_empty("坏文件.md"),
@@ -347,7 +344,7 @@ async fn an_unfixable_file_gives_up_after_the_fix_rounds_and_stops_calling_the_m
 #[tokio::test]
 async fn a_fix_round_that_repairs_the_file_ends_done_verified() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     // First write is empty (verification flags it); the fix turn overwrites with real content.
     let factory = scripted_factory(vec![
         write_empty("报告.md"),
@@ -388,7 +385,7 @@ async fn a_token_cancelled_before_the_run_cancels_every_job() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let outcomes = run(
-        &mut h,
+        &h,
         WorkMode::Background,
         &["甲", "乙", "丙"],
         OutputKind::Markdown,
@@ -412,14 +409,14 @@ async fn a_token_cancelled_before_the_run_cancels_every_job() {
             WorkflowEvent::Finished { cancelled, .. } => Some(*cancelled),
             _ => None,
         })
-        .last();
+        .next_back();
     assert_eq!(cancelled, Some(3));
 }
 
 #[tokio::test]
 async fn cancelling_mid_run_returns_within_the_timeout() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     let cancel = CancellationToken::new();
     // The model stalls 500 ms per turn; we cancel after 50 ms.
     let factory = Arc::new(move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
@@ -450,7 +447,7 @@ async fn cancelling_mid_run_returns_within_the_timeout() {
 #[tokio::test]
 async fn ctx_control_cancel_ends_the_batch_within_the_timeout() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     // A slow model; the batch is cancelled through the scheduler-visible token by the caller,
     // mirroring what `WorkflowSubmit` does when the agent stops the task.
     let cancel = CancellationToken::new();
@@ -497,7 +494,7 @@ async fn the_event_stream_reports_started_job_events_and_finished_in_order() {
     let factory = scripted_factory_per_job(
         ["甲", "乙"]
             .iter()
-            .map(|t| vec![write_file(*t, &format!("# {t}")), text("done")])
+            .map(|t| vec![write_file(t, &format!("# {t}")), text("done")])
             .collect(),
     );
     let outcomes = tokio::time::timeout(Duration::from_secs(10), h.scheduler.run_with_factory(wf, CancellationToken::new(), factory))
@@ -560,7 +557,7 @@ async fn the_event_stream_reports_started_job_events_and_finished_in_order() {
 #[tokio::test]
 async fn a_panicking_job_reports_failed_without_sinking_the_batch() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut h = Harness::background(None);
+    let h = Harness::background(None);
     struct PanickingModel;
     impl oa_workflow::scheduler::DynChatModel for PanickingModel {
         fn config(&self) -> &oa_llm::ModelConfig {
@@ -592,7 +589,7 @@ async fn a_panicking_job_reports_failed_without_sinking_the_batch() {
         })
     };
     let outcomes = run(
-        &mut h,
+        &h,
         WorkMode::Background,
         &["坏", "好"],
         OutputKind::Markdown,

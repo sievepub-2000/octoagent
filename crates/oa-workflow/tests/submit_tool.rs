@@ -15,7 +15,6 @@ use oa_agent::registry::ToolRegistry;
 use oa_agent::{AppMask, Risk, Tool};
 use oa_workflow::tool::{SubmitArgs, WorkflowSubmit, register};
 use oa_workflow::types::{OutputKind, WorkMode};
-use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------------------
 // Context helpers
@@ -36,14 +35,6 @@ fn background_ctx(dir: &std::path::Path) -> oa_agent::ToolContext {
         allowed_dirs: Arc::new(vec![dir.to_path_buf()]),
         services: Arc::new(common::NoopHost),
     }
-}
-
-fn foreground_ctx() -> oa_agent::ToolContext {
-    let mut ctx = background_ctx(std::path::Path::new("."));
-    ctx.mode = WorkMode::Foreground;
-    ctx.output_dir = None;
-    ctx.allowed_dirs = Arc::new(Vec::new());
-    ctx
 }
 
 fn job_json(title: &str, kind: &str) -> serde_json::Value {
