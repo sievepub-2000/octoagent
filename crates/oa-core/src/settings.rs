@@ -574,6 +574,23 @@ pub struct AgentSettings {
     pub language: AgentLanguage,
     /// `agent.max_attachment_mb` - attachment size before text-only extraction.
     pub max_attachment_mb: u32,
+    /// `agent.work_mode` - foreground (in the window) or background (produce files), design 11.
+    pub work_mode: WorkModeSetting,
+    /// `agent.output_dir` - background output folder; empty = Desktop/OctoAgent 输出/<date>.
+    pub output_dir: String,
+    /// `agent.background_concurrency` - files produced at the same time in the background, 1..=8.
+    pub background_concurrency: u32,
+}
+
+/// Work mode (`agent.work_mode`), design 11.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkModeSetting {
+    /// Work in the window in front of the user (default).
+    #[default]
+    Foreground,
+    /// Produce files in the background.
+    Background,
 }
 
 impl Default for AgentSettings {
@@ -588,6 +605,9 @@ impl Default for AgentSettings {
             system_prompt_extra: String::new(),
             language: AgentLanguage::FollowUser,
             max_attachment_mb: 20,
+            work_mode: WorkModeSetting::Foreground,
+            output_dir: String::new(),
+            background_concurrency: 2,
         }
     }
 }
@@ -1095,6 +1115,7 @@ impl Settings {
         clamp(&mut self.dock.pick_countdown_s, 1, 10, "dock.pick_countdown_s", &mut notes);
 
         clamp(&mut self.agent.max_steps, 10, 200, "agent.max_steps", &mut notes);
+        clamp(&mut self.agent.background_concurrency, 1, 8, "agent.background_concurrency", &mut notes);
         clamp(&mut self.agent.context_budget_kb, 64, 1024, "agent.context_budget_kb", &mut notes);
         clamp(&mut self.agent.doc_read_limit, 5_000, 200_000, "agent.doc_read_limit", &mut notes);
 
