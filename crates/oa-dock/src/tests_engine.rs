@@ -420,3 +420,75 @@ fn a_panel_snapped_by_dragging_follows_the_document_window() {
     tracker.deliver(WindowEvent::Moved(r(550, 180, 500, 700)));
     assert_eq!(windows.last_frame(PANEL), Some(r(1050, 180, 360, 700)), "the panel followed");
 }
+
+// ---- maximized documents (2026-09-25) ----
+
+#[test]
+fn maximizing_the_document_keeps_the_panel_visible() {
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    // Maximized: exactly the work area — not full screen.
+    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
+    windows.move_window(TARGET, r(0, 0, 1920, 1080));
+    tracker.deliver(WindowEvent::Moved(r(0, 0, 1920, 1080)));
+    assert!(matches!(dock.state(), DockState::Docked { .. }), "{:?}", dock.state());
+    assert!(windows.is_visible(PANEL));
+    assert_eq!(windows.last_frame(PANEL), Some(r(1560, 0, 360, 1080)), "overlaid inside the right edge");
+}
+
+#[test]
+fn a_real_full_screen_still_hides_the_panel() {
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    windows.set_window_state(TARGET, oa_platform::WindowState::FullScreen);
+    tracker.deliver(WindowEvent::Moved(r(0, 0, 1920, 1080)));
+    assert!(matches!(dock.state(), DockState::TargetHidden { .. }));
+}
+
+#[test]
+fn dropping_the_panel_at_a_maximized_windows_edge_docks_it() {
+    let (windows, tracker, dock, _e) = setup();
+    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
+    windows.move_window(TARGET, r(0, 0, 1920, 1080));
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(1550, 100, 360, 600)); // right edge 10 px inside the screen edge
+    tracker.deliver_own(OwnMoveEvent::Ended(r(1550, 100, 360, 600)));
+    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }), "{:?}", dock.state());
+    assert_eq!(windows.last_frame(PANEL), Some(r(1560, 0, 360, 1080)));
+}
+
+#[test]
+fn dragging_the_panel_off_a_maximized_window_never_moves_it_and_detaches() {
+    let (windows, tracker, dock, _e) = setup();
+    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
+    windows.move_window(TARGET, r(0, 0, 1920, 1080));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(1000, 80, 360, 1080));
+    tracker.deliver_own(OwnMoveEvent::Moving(r(1000, 80, 360, 1080)));
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1920, 1080)), "a maximized window stays put");
+    tracker.deliver_own(OwnMoveEvent::Ended(r(1000, 80, 360, 1080)));
+    assert_eq!(dock.state(), DockState::Floating, "pulled clearly away: detached");
+}
+
+#[test]
+fn a_small_nudge_off_a_maximized_window_snaps_back() {
+    let (windows, tracker, dock, _e) = setup();
+    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
+    windows.move_window(TARGET, r(0, 0, 1920, 1080));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(1545, 10, 360, 1080));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(1545, 10, 360, 1080)));
+    assert!(matches!(dock.state(), DockState::Docked { .. }));
+    assert_eq!(windows.last_frame(PANEL), Some(r(1560, 0, 360, 1080)));
+}
+
+#[test]
+fn inner_edge_snap_never_fires_far_from_the_edges() {
+    use crate::geometry::snap_side;
+    // Panel in the middle of a big window: no snap.
+    assert_eq!(snap_side(r(700, 100, 360, 600), r(0, 0, 1920, 1080), 24), None);
+    // Outer edge still wins where both apply.
+    assert_eq!(snap_side(r(810, 100, 360, 600), r(0, 0, 800, 900), 24), Some(DockSide::Right));
+}

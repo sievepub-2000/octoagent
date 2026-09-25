@@ -129,6 +129,18 @@ pub fn snap_side(panel: PhysRect, candidate: PhysRect, threshold: i32) -> Option
     let left_dist = (panel.right() - candidate.x).abs();
     let right_ok = right_dist <= threshold;
     let left_ok = left_dist <= threshold;
+    if !right_ok && !left_ok {
+        // Inner edges: a maximized (or screen-wide) window has no room outside, so its edges
+        // coincide with the screen's. Dropping the panel with its edge against the window's own
+        // right / left edge from the inside docks there too (the placement then overlays).
+        let inner_right = (panel.right() - candidate.right()).abs() <= threshold && panel.x > candidate.x;
+        let inner_left = (panel.x - candidate.x).abs() <= threshold && panel.right() < candidate.right();
+        return match (inner_right, inner_left) {
+            (true, _) => Some(DockSide::Right),
+            (false, true) => Some(DockSide::Left),
+            (false, false) => None,
+        };
+    }
     match (right_ok, left_ok) {
         (true, true) => {
             if right_dist <= left_dist {

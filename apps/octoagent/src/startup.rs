@@ -544,6 +544,16 @@ impl Controller {
             }
         }
         let docked = info.state == "docked" || info.state == "minimized" || info.state == "readonly";
+        // Leaving a dock gives the panel its own floating size back: while docked it took the
+        // document's height (full screen height next to a maximized Word).
+        let was_docked = app.global::<ShellVM>().get_docked();
+        if was_docked && !docked && info.state != "picking" {
+            let (w, h) = {
+                let st = self.state.borrow();
+                (st.settings.ui.panel_width, st.settings.ui.panel_height)
+            };
+            apply_panel_size(&app, w, h);
+        }
         let side = info.side.to_string();
         app.global::<oa_ui::DockVM>().set_info(info);
         app.global::<ShellVM>().set_docked(docked);

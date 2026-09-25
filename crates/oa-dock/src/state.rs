@@ -345,7 +345,17 @@ impl DockInner {
     pub(crate) fn undock(&mut self) {
         self.restore_target();
         self.clear_docked();
+        self.raise_panel();
         self.set_state(DockState::Floating);
+    }
+
+    /// Keep the panel in front after it stops being owned by the document window: without the
+    /// owner it drops below the (still active) document, and a panel pulled off a maximized Word
+    /// vanished behind it (2026-09-25).
+    fn raise_panel(&self) {
+        if let Err(e) = self.windows.bring_to_front(self.panel) {
+            tracing::debug!(error = %e, "could not raise the panel after undocking");
+        }
     }
 
     /// Fold the panel away next to the target (or bring it back), keeping it docked (§7.4).
@@ -446,13 +456,9 @@ impl DockInner {
                 }
                 // Fullscreen detection: the target covers its whole monitor
                 // work area (plus tolerance for borderless windows).
-                if self.config.hide_in_fullscreen {
-                    if let Ok(rect) = self.windows.frame(target) {
-                        if is_fullscreen(&rect, self.windows.work_area(target).ok().as_ref()) {
-                            self.enter_hidden(target);
-                            return;
-                        }
-                    }
+                if self.config.hide_in_fullscreen && self.target_fullscreen(target) {
+                    self.enter_hidden(target);
+                    return;
                 }
                 match self.state.clone() {
                     DockState::Docked { .. } => {
@@ -519,10 +525,7 @@ impl DockInner {
             return;
         }
         // Re-check: still fullscreen? stay hidden.
-        if let Ok(rect) = self.windows.frame(target)
-            && let Ok(work) = self.windows.work_area(target)
-            && is_fullscreen(&rect, Some(&work))
-        {
+        if self.config.hide_in_fullscreen && self.target_fullscreen(target) {
             return;
         }
         if self.relocate(target).is_some() {
@@ -536,6 +539,29 @@ impl DockInner {
         }
     }
 
+    /// True while the target covers its whole monitor (slide show, F11 full screen).
+    ///
+    /// The platform's own state comes first: a *maximized* window exactly covers the work area,
+    /// which the rectangle heuristic took for full screen — maximizing Word hid the panel
+    /// (2026-09-25). Only when the platform cannot tell does the heuristic decide.
+    fn target_fullscreen(&self, target: WindowId) -> bool {
+        match self.windows.state(target) {
+            Ok(oa_platform::WindowState::FullScreen) => true,
+            Ok(oa_platform::WindowState::Maximized | oa_platform::WindowState::Minimized) => false,
+            _ => self
+                .windows
+                .frame(target)
+                .is_ok_and(|rect| is_fullscreen(&rect, self.windows.work_area(target).ok().as_ref())),
+        }
+    }
+
+    /// True when the target is maximized: it cannot be moved along with the panel.
+    fn target_maximized(&self) -> bool {
+        self.docked
+            .as_ref()
+            .is_some_and(|i| matches!(self.windows.state(i.target.id), Ok(oa_platform::WindowState::Maximized)))
+    }
+
     /// Panel's own drag loop events (§7.4).
     pub(crate) fn on_own_move(&mut self, ev: OwnMoveEvent) {
         match ev {
@@ -544,7 +570,8 @@ impl DockInner {
                 self.drag_start = self.windows.frame(self.panel).ok();
             }
             OwnMoveEvent::Moving(_) => {
-                if self.drag == Drag::Docked {
+                // A maximized document cannot travel with the panel: the panel moves alone.
+                if self.drag == Drag::Docked && !self.target_maximized() {
                     self.drag_pair();
                 }
             }
@@ -560,7 +587,9 @@ impl DockInner {
                     Drag::Docked => {
                         // Dragging a docked panel moves the pair; it separates them only when the
                         // user asked for that behaviour (otherwise: the detach button, §7.4).
-                        if self.config.undock_by_drag {
+                        // Docked to a maximized window, the pair cannot move: pulling the panel
+                        // clearly away detaches it, a small nudge snaps it back.
+                        if self.config.undock_by_drag || self.target_maximized() {
                             self.check_drag_away();
                         } else {
                             self.drag_pair();
@@ -657,6 +686,7 @@ impl DockInner {
         if geometry::dragged_away(actual, expected, threshold) {
             self.restore_target();
             self.clear_docked();
+            self.raise_panel();
             self.set_state(DockState::Floating);
             true
         } else {
