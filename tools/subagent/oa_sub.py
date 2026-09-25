@@ -30,7 +30,8 @@ API_KEY = os.environ.get("OA_SUB_KEY", "")
 # omlx (4号机) mixes chain-of-thought into `content` unless thinking is switched off per request.
 NO_THINK = os.environ.get("OA_SUB_NO_THINK", "") == "1"
 OUTPUT_TAIL = 7000          # chars of check output returned to the model
-CONTEXT_BUDGET = 320_000    # chars kept in the conversation before old tool output is elided
+CONTEXT_BUDGET = 140_000    # chars (~40k tokens) kept before old tool output / written code is elided
+CONTEXT_TARGET = 0.6        # elide down to this share of the budget, so the cached prefix stays stable for many turns
 
 SYSTEM_PROMPT = """你是 OctoAgent 项目的编码子代理。主导者（架构师）给你一张任务卡，你只负责按任务卡把代码写出来，并让检查命令全部通过。
 
@@ -247,13 +248,51 @@ def repair_history(messages: list[dict]) -> None:
 
 
 def elide_old_tool_output(messages: list[dict], budget: int = CONTEXT_BUDGET) -> None:
+    """Keep the conversation under `budget` chars.
+
+    Every request re-sends the whole history, so on a local model each turn costs time roughly in
+    proportion to it (w1-D2, 2026-09-25: ~95k tokens per turn, ~25 s each, 49 min for 120 turns).
+    Old tool results and the code of old write_file/edit_file calls are what grows; the files
+    themselves are on disk and can be read again. Once over budget we cut well below it (to
+    CONTEXT_TARGET), so the prefix the server caches changes rarely instead of every turn.
+    """
     size = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+    if size <= budget:
+        return
+    target = int(budget * CONTEXT_TARGET)
     for m in messages[2:-6]:
-        if size <= budget:
+        if size <= target:
             return
         if m.get("role") == "tool" and len(m.get("content", "")) > 400:
             size -= len(m["content"]) - 60
-            m["content"] = m["content"][:200] + "\n[... elided to save context ...]"
+            m["content"] = m["content"][:200] + "\n[... elided to save context; read the file again if needed ...]"
+        for c in m.get("tool_calls") or []:
+            args = c["function"].get("arguments") or ""
+            if len(args) > 600 and c["function"].get("name") in ("write_file", "edit_file"):
+                try:
+                    path = json.loads(args).get("path", "?")
+                except json.JSONDecodeError:
+                    path = "?"
+                short = json.dumps({"path": path, "_elided": f"{len(args)} chars of code, now on disk"}, ensure_ascii=False)
+                size -= len(args) - len(short)
+                c["function"]["arguments"] = short
+
+
+PRELOAD_FULL_LINES = 250    # files up to this size are preloaded whole; larger ones as an outline
+
+
+def preload_text(text: str) -> str:
+    """A context file for the first message, which is never elided: whole when small, otherwise
+    its header plus an outline of every item with its line number (w2-A, 2026-09-25: five whole
+    1.7k-line files made every one of 160 turns cost ~97k tokens)."""
+    lines = text.splitlines()
+    if len(lines) <= PRELOAD_FULL_LINES:
+        return text
+    item = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?(async\s+)?(fn|struct|enum|trait|impl|mod|const|type|macro_rules!)\b")
+    head = "\n".join(lines[:40])
+    outline = "\n".join(f"{i + 1:>5}| {l.rstrip()}" for i, l in enumerate(lines) if item.match(l))
+    return (f"{head}\n...\n[outline of all {len(lines)} lines - use read_file with start_line for the parts you need]\n"
+            f"{outline}")
 
 
 def front_matter(text: str) -> tuple[dict, str]:
@@ -310,7 +349,7 @@ def main() -> int:
     preload = []
     for c in args.context:
         try:
-            preload.append(f"=== {c} ===\n" + (root / c).read_text(encoding="utf-8"))
+            preload.append(f"=== {c} ===\n" + preload_text((root / c).read_text(encoding="utf-8")))
         except OSError as e:
             preload.append(f"=== {c} === (unreadable: {e})")
     user = (card_body
