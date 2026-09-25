@@ -13,3 +13,5 @@ metrics.jsonl
 /.testdata/
 /spikes/slint-glass/runs/
 /spikes/slint-glass/target/
+/tools/harness/bin/
+/tools/harness/runs/
