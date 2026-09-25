@@ -153,3 +153,155 @@ pub enum WorkflowEvent {
     JobFinished { workflow: WorkflowId, job: JobId, outcome: JobOutcome },
     Finished { workflow: WorkflowId, done: usize, failed: usize, cancelled: usize },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_KINDS: [OutputKind; 8] = [
+        OutputKind::Docx,
+        OutputKind::Xlsx,
+        OutputKind::Pptx,
+        OutputKind::Markdown,
+        OutputKind::Text,
+        OutputKind::Csv,
+        OutputKind::Html,
+        OutputKind::Json,
+    ];
+
+    #[test]
+    fn extension_of_every_kind() {
+        let want = [
+            (OutputKind::Docx, "docx"),
+            (OutputKind::Xlsx, "xlsx"),
+            (OutputKind::Pptx, "pptx"),
+            (OutputKind::Markdown, "md"),
+            (OutputKind::Text, "txt"),
+            (OutputKind::Csv, "csv"),
+            (OutputKind::Html, "html"),
+            (OutputKind::Json, "json"),
+        ];
+        assert_eq!(want.len(), ALL_KINDS.len());
+        for (kind, ext) in want {
+            assert_eq!(kind.extension(), ext);
+        }
+    }
+
+    #[test]
+    fn doc_kind_maps_only_office_formats() {
+        assert_eq!(OutputKind::Docx.doc_kind(), Some(DocKind::Word));
+        assert_eq!(OutputKind::Xlsx.doc_kind(), Some(DocKind::Excel));
+        assert_eq!(OutputKind::Pptx.doc_kind(), Some(DocKind::PowerPoint));
+        for kind in ALL_KINDS {
+            if kind.is_office() {
+                assert!(kind.doc_kind().is_some(), "{kind:?}");
+            } else {
+                assert_eq!(kind.doc_kind(), None, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn is_office_agrees_with_doc_kind() {
+        for kind in ALL_KINDS {
+            assert_eq!(kind.is_office(), kind.doc_kind().is_some(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn serde_names_of_kinds_are_snake_case() {
+        let want = [
+            (OutputKind::Docx, "\"docx\""),
+            (OutputKind::Xlsx, "\"xlsx\""),
+            (OutputKind::Pptx, "\"pptx\""),
+            (OutputKind::Markdown, "\"markdown\""),
+            (OutputKind::Text, "\"text\""),
+            (OutputKind::Csv, "\"csv\""),
+            (OutputKind::Html, "\"html\""),
+            (OutputKind::Json, "\"json\""),
+        ];
+        for (kind, name) in want {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), name, "{kind:?}");
+            let back: OutputKind = serde_json::from_str(name).unwrap();
+            assert_eq!(back, kind);
+        }
+    }
+
+    #[test]
+    fn job_spec_json_round_trip() {
+        let spec = JobSpec {
+            title: "客户A报价单".into(),
+            kind: OutputKind::Xlsx,
+            instruction: "产品、单价、数量、合计".into(),
+        };
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: JobSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, spec);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["kind"], serde_json::json!("xlsx"));
+        assert_eq!(v["title"], serde_json::json!("客户A报价单"));
+    }
+
+    #[test]
+    fn job_outcome_serializes_with_a_status_tag() {
+        let done = JobOutcome::Done {
+            path: "C:/tmp/a.md".into(),
+            verified: true,
+            notes: vec!["note".into()],
+        };
+        let v: serde_json::Value = serde_json::to_value(&done).unwrap();
+        assert_eq!(v["status"], serde_json::json!("done"));
+        assert_eq!(v["verified"], serde_json::json!(true));
+        let v: serde_json::Value =
+            serde_json::to_value(JobOutcome::Failed { error: "boom".into() }).unwrap();
+        assert_eq!(v["status"], serde_json::json!("failed"));
+        let v: serde_json::Value = serde_json::to_value(JobOutcome::Cancelled).unwrap();
+        assert_eq!(v["status"], serde_json::json!("cancelled"));
+    }
+
+    #[test]
+    fn ids_are_unique_and_round_trip_through_text() {
+        let a = WorkflowId::new();
+        let b = WorkflowId::new();
+        assert_ne!(a, b);
+        // Text round trip through the Display output, parsed back into a raw uuid.
+        let parsed = uuid::Uuid::parse_str(&a.to_string()).unwrap();
+        assert_eq!(WorkflowId(parsed), a);
+        let j1 = JobId::new();
+        let j2 = JobId::new();
+        assert_ne!(j1, j2);
+        let parsed = uuid::Uuid::parse_str(&j1.to_string()).unwrap();
+        assert_eq!(JobId(parsed), j1);
+        // Default is a fresh id, not a fixed one.
+        assert_ne!(JobId::default(), JobId::default());
+        // Transparent serde: the id serializes as the bare uuid string.
+        let raw = uuid::Uuid::now_v7();
+        assert_eq!(
+            serde_json::to_string(&JobId(raw)).unwrap(),
+            format!("\"{raw}\"")
+        );
+    }
+
+    #[test]
+    fn a_job_and_workflow_clone_by_value() {
+        let spec = JobSpec {
+            title: "会议纪要".into(),
+            kind: OutputKind::Markdown,
+            instruction: "议题与结论".into(),
+        };
+        let job = Job { id: JobId::new(), spec: spec.clone() };
+        let wf = Workflow {
+            id: WorkflowId::new(),
+            mode: WorkMode::Background,
+            title: "两次会议纪要".into(),
+            jobs: vec![job.clone()],
+            concurrency: 2,
+            output_dir: Some(std::path::PathBuf::from("out")),
+        };
+        let wf2 = wf.clone();
+        assert_eq!(wf2.id, wf.id);
+        assert_eq!(wf2.jobs[0].id, job.id);
+        assert_eq!(wf2.jobs[0].spec, spec);
+        assert_eq!(wf2.concurrency, 2);
+    }
+}

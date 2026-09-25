@@ -125,7 +125,7 @@ impl AgentHost {
             model: Arc::new(move || {
                 let cfg = factory_model.lock().map_err(|_| "model settings unavailable".to_owned())?.clone();
                 let cfg = cfg.ok_or_else(|| "no model configured".to_owned())?;
-                oa_llm::client(cfg).map_err(|e| e.to_string())
+                oa_llm::client(cfg).map(oa_workflow::scheduler::JobModel::Real).map_err(|e| e.to_string())
             }),
             registry: Arc::new(worker_tools),
             foreground_office: fg,

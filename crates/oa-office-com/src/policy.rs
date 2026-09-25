@@ -12,7 +12,14 @@ const DENIED: &[&str] = &[
     "kill", "savecopyas", "saveas", "saveas2", "exportasfixedformat", "open", "openxml", "insertfile",
     "openfrom", "opentext", "addfromfile", "registerxll", "setoption", "fileconverters", "wordbasic",
     "macrocontainer", "keybindings", "customizationcontext", "filedialog", "getopenfilename",
-    "getsavefilename", "printout", "sendfortreview", "mailmerge", "callbyname", "evaluate",
+    "getsavefilename", "printout", "sendforreview", "mailmerge", "callbyname", "evaluate",
+    // Anything that opens an interactive dialog or runs a UI command. In a hidden background
+    // instance nobody can answer a dialog, and the automation thread blocks until someone does
+    // (2026-09-25: a hidden Word sat in "Save As – Web Page" for an hour). Saving goes through
+    // `document.save`, which never opens a dialog.
+    "dialogs", "show", "display", "executemso", "commandbars", "webpagepreview",
+    "printpreview", "save", "checkin", "checkinwithversion", "checkout", "post", "route",
+    "compare", "sendfax", "presentit", "savepreviewpicture",
 ];
 
 /// Properties that may be read but never written.
@@ -49,6 +56,28 @@ mod tests {
 
     fn call(path: &str, member: &str, kind: OmCallKind, args: Vec<serde_json::Value>) -> OmCall {
         OmCall { path: path.into(), member: member.into(), kind, args }
+    }
+
+    #[test]
+    fn nothing_that_opens_a_dialog_gets_through() {
+        for (path, member) in [
+            ("Application.Dialogs(84)", "Show"),
+            ("Application.Dialogs(84)", "Display"),
+            ("Application.CommandBars", "ExecuteMso"),
+            ("", "WebPagePreview"),
+            ("", "PrintPreview"),
+            ("", "Save"),
+            ("", "SendForReview"),
+            ("", "Compare"),
+            ("", "CheckIn"),
+        ] {
+            assert!(check(&call(path, member, OmCallKind::Call, vec![])).is_err(), "{path}.{member}");
+        }
+        // Ordinary editing stays available: find/replace and merging cells are everyday calls.
+        assert!(check(&call("Content.Find", "Execute", OmCallKind::Call, vec![json!("a")])).is_ok());
+        assert!(check(&call("Range(\"A1:B1\")", "Merge", OmCallKind::Call, vec![])).is_ok());
+        assert!(check(&call("Paragraphs(1).Range", "InsertAfter", OmCallKind::Call, vec![json!("x")])).is_ok());
+        assert!(check(&call("Range(\"A1\")", "Value", OmCallKind::Put, vec![json!(1)])).is_ok());
     }
 
     #[test]
