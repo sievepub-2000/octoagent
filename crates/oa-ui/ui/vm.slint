@@ -44,6 +44,9 @@ export global ShellVM {
     // Folded away next to the document window: only the collapse rail is drawn (§6.3).
     in property <bool> collapsed: false;
     callback toggle-collapse();
+    // The right icon rail is folded away (only the chat area shows); `toggle-rail` flips it.
+    in property <bool> rail-hidden: false;
+    callback toggle-rail();
     // Release the docked window: no more following, no more takeover of its input (§7.4).
     callback detach();
     in property <[RailItem]> rail: [

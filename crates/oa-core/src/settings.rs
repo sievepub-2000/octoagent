@@ -431,6 +431,9 @@ pub struct UiSettings {
     pub density: Density,
     /// `ui.reduce_motion` - reduce-motion preference.
     pub reduce_motion: ReduceMotion,
+    /// `ui.rail_hidden` - the right icon rail is folded away: only the chat area shows, and it
+    /// takes the rail's width (the window keeps its size).
+    pub rail_hidden: bool,
 }
 
 impl Default for UiSettings {
@@ -445,6 +448,7 @@ impl Default for UiSettings {
             font_scale: FontScale::P100,
             density: Density::Comfortable,
             reduce_motion: ReduceMotion::System,
+            rail_hidden: false,
         }
     }
 }

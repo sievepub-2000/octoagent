@@ -402,6 +402,9 @@ impl Controller {
         vm.on_size_changed(move |w, h| this.remember_size(w, h));
         let this = Rc::clone(self);
         vm.on_toggle_collapse(move || this.toggle_collapse());
+        vm.set_rail_hidden(self.state.borrow().settings.ui.rail_hidden);
+        let this = Rc::clone(self);
+        vm.on_toggle_rail(move || this.toggle_rail());
         let this = Rc::clone(self);
         vm.on_detach(move || this.detach());
         let this = Rc::clone(self);
@@ -874,6 +877,20 @@ impl Controller {
 
     #[cfg(not(windows))]
     fn toggle_collapse(self: &Rc<Self>) {}
+
+    /// Fold the right icon rail away (only the chat area remains, taking the rail's width) or bring
+    /// it back. The window keeps its size, so nothing moves on screen — docked or not.
+    fn toggle_rail(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let hidden = {
+            let mut st = self.state.borrow_mut();
+            st.settings.ui.rail_hidden = !st.settings.ui.rail_hidden;
+            st.dirty = true;
+            st.settings.ui.rail_hidden
+        };
+        app.global::<ShellVM>().set_rail_hidden(hidden);
+        tracing::info!(hidden, "sidebar toggled");
+    }
 
     /// Detach: give the document window back (§7.4). Stops following it, releases the z-order tie
     /// and abandons any writing session — the panel becomes an ordinary floating window again.

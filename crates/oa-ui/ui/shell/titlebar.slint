@@ -119,6 +119,15 @@ export component TitleBar inherits Rectangle {
                     clicked => { ShellVM.toggle-topmost(); }
                 }
             }
+            // The rail is folded away: bring it back from here.
+            if ShellVM.rail-hidden: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "chevron-left";
+                    tooltip: I18n.tr("Expand sidebar", I18n.rev);
+                    clicked => { ShellVM.toggle-rail(); }
+                }
+            }
             VerticalLayout {
                 alignment: center;
                 IconButton {

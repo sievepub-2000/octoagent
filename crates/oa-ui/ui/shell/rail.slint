@@ -71,6 +71,36 @@ export component Rail inherits Rectangle {
         spacing: Theme.space-s;
         alignment: start;
 
+        // Fold the rail away: only the chat area remains (the title bar offers the way back).
+        HorizontalLayout {
+            alignment: center;
+            fold := Rectangle {
+                width: 40px;
+                height: 28px;
+                border-radius: Theme.radius-control;
+                background: fold-ta.has-hover ? Theme.surface-card-hover : transparent;
+                accessible-role: button;
+                accessible-label: I18n.tr("Collapse sidebar", I18n.rev);
+                accessible-action-default => { ShellVM.toggle-rail(); }
+                animate background { duration: Theme.motion-fast; }
+                HorizontalLayout {
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { name: "chevron-right"; color: Theme.rail-icon; size: 18px; }
+                    }
+                }
+                fold-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ShellVM.toggle-rail(); }
+                }
+            }
+        }
+        Rectangle {   // hairline between the fold button and the pages
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
         for item in ShellVM.rail: RailButton {
             id: item.id;
             icon: item.icon;

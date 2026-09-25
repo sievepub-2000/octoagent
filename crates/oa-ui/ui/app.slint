@@ -133,7 +133,7 @@ export component AppWindow inherits Window {
             }
 
             // ── solid rail ─────────────────────────────────────────────
-            if !ShellVM.collapsed: Rail { }
+            if !ShellVM.collapsed && !ShellVM.rail-hidden: Rail { }
 
             // Mirror image when docked on the document's left side (F3: same feel for both hands).
             if ShellVM.docked && ShellVM.docked-side == "left": CollapseRail { edge: "right"; }

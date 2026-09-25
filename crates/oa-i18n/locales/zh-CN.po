@@ -1078,3 +1078,9 @@ msgstr "文档"
 
 msgid "The panel docks to Office, WPS, PDF and text-editor windows. Other programs can be added under Settings → Docking → custom programs."
 msgstr "面板只吸附到 Office、WPS、PDF 和文本编辑器窗口。其他程序可在「设置 → 吸附 → 自定义程序」中添加。"
+
+msgid "Collapse sidebar"
+msgstr "收起侧栏"
+
+msgid "Expand sidebar"
+msgstr "展开侧栏"
