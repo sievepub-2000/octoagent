@@ -291,6 +291,8 @@ pub struct Controller {
     undo_tokens: RefCell<std::collections::HashMap<String, oa_office::UndoToken>>,
     /// Titles of the jobs of the batch in flight, for its progress notes.
     workflow_titles: RefCell<std::collections::HashMap<oa_workflow::JobId, String>>,
+    /// Program identity per process id, read once when the panel first docks to it (§11.7).
+    identities: RefCell<std::collections::HashMap<u32, Option<oa_core::AppIdentity>>>,
 }
 
 impl Controller {
@@ -317,6 +319,7 @@ impl Controller {
             agent_timer: RefCell::new(None),
             undo_tokens: RefCell::new(std::collections::HashMap::new()),
             workflow_titles: RefCell::new(std::collections::HashMap::new()),
+            identities: RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -453,6 +456,8 @@ impl Controller {
         let this = Rc::clone(self);
         vm.on_cancel_pick(move || this.cancel_pick());
         vm.on_refresh(move || tracing::info!("re-read document: waiting for the Office layer (M3)"));
+        let this = Rc::clone(self);
+        vm.on_doc_info(move || this.show_doc_info());
         let _ = platform;
     }
 
@@ -508,7 +513,13 @@ impl Controller {
 
     fn apply_dock_state(self: &Rc<Self>, state: &oa_core::bus::DockState) {
         let Some(app) = self.window.upgrade() else { return };
-        let info = crate::bridge::dock::info_of(state, self.pick_countdown.get());
+        let mut info = crate::bridge::dock::info_of(state, self.pick_countdown.get());
+        // §11.7: say exactly which program and version the panel is docked to.
+        if let oa_core::bus::DockState::Docked { target, .. } | oa_core::bus::DockState::TargetHidden { target } = state {
+            if let Some(id) = self.identity_of(target) {
+                info.process = id.short_label().into();
+            }
+        }
         let docked = info.state == "docked" || info.state == "minimized" || info.state == "readonly";
         let side = info.side.to_string();
         app.global::<oa_ui::DockVM>().set_info(info);
@@ -1361,6 +1372,71 @@ impl Controller {
         self.write_action(action);
     }
 
+
+    /// Which program (and exact version) owns `target`; read once per process and cached.
+    fn identity_of(&self, target: &oa_core::WindowRef) -> Option<oa_core::AppIdentity> {
+        if let Some(known) = self.identities.borrow().get(&target.pid) {
+            return known.clone();
+        }
+        #[cfg(windows)]
+        let found = {
+            use oa_platform::WindowSystem as _;
+            let started = std::time::Instant::now();
+            match oa_platform_windows::WinWindows.identify(target) {
+                Ok(id) => {
+                    tracing::info!(
+                        program = %id.program, build = %id.build, product = %id.product, license = %id.license,
+                        channel = %id.channel, bitness = id.bitness, install = %id.install,
+                        ms = started.elapsed().as_millis() as u64, "docked program identified"
+                    );
+                    Some(id)
+                }
+                Err(e) => {
+                    tracing::info!(process = %target.process, "program not identified: {e}");
+                    None
+                }
+            }
+        };
+        #[cfg(not(windows))]
+        let found = None;
+        self.identities.borrow_mut().insert(target.pid, found.clone());
+        found
+    }
+
+    /// The document-info overlay: the program the panel is docked to, in full.
+    fn show_doc_info(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let mut labels: Vec<SharedString> = Vec::new();
+        let mut values: Vec<SharedString> = Vec::new();
+        let mut row = |label: &str, value: &str| {
+            if !value.trim().is_empty() {
+                labels.push(self.i18n.tr(label).into());
+                values.push(value.into());
+            }
+        };
+        let target = self.docked_target();
+        if let Some(t) = &target {
+            row("Window", &t.title);
+            if let Some(id) = self.identity_of(t) {
+                row("Program", &id.program);
+                row("Product", &id.product);
+                row("Version", &id.build);
+                row("License", &id.license);
+                row("Update channel", &id.channel);
+                row("Bitness", &if id.bitness == 0 { String::new() } else { format!("{} 位", id.bitness) });
+                row("Installed as", &id.install);
+            } else {
+                row("Program", &t.process);
+            }
+        }
+        if let Some(doc) = self.agent.borrow().as_ref().and_then(|a| a.document()) {
+            row("Document", &doc.label);
+        }
+        app.global::<oa_ui::DockVM>().set_details(oa_ui::DocDetails {
+            labels: ModelRc::new(VecModel::from(labels)),
+            values: ModelRc::new(VecModel::from(values)),
+        });
+    }
 
     /// The window the panel is docked to, if the engine reports one.
     fn docked_target(self: &Rc<Self>) -> Option<oa_core::WindowRef> {

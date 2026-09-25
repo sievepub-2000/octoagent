@@ -1051,3 +1051,27 @@ msgstr "已切换到后台模式：文件将保存到输出文件夹。"
 
 msgid "Foreground mode: the agent works in the docked window."
 msgstr "已切换到前台模式：agent 将在吸附的窗口中操作。"
+
+msgid "Window"
+msgstr "窗口"
+
+msgid "Program"
+msgstr "程序"
+
+msgid "Product"
+msgstr "产品"
+
+msgid "Version"
+msgstr "版本"
+
+msgid "License"
+msgstr "许可"
+
+msgid "Bitness"
+msgstr "位数"
+
+msgid "Installed as"
+msgstr "安装方式"
+
+msgid "Document"
+msgstr "文档"

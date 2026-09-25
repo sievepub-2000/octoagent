@@ -136,8 +136,14 @@ pub fn make_backup(original: &Path, stamp: &str) -> Result<PathBuf, OfficeError>
 
 /// `WdSaveFormat` for a file name's extension; unknown extensions get the default (.docx).
 pub(crate) fn word_format_for(path: &str) -> i32 {
+    word_known_format(path).unwrap_or(16) // wdFormatDocumentDefault (.docx)
+}
+
+/// `WdSaveFormat` of an extension we know exactly, `None` for anything else.
+fn word_known_format(path: &str) -> Option<i32> {
     let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    match ext.as_str() {
+    Some(match ext.as_str() {
+        "docx" => 16,           // wdFormatDocumentDefault
         "doc" => 0,             // wdFormatDocument97
         "dot" => 1,             // wdFormatTemplate97
         "txt" => 2,             // wdFormatText
@@ -146,14 +152,14 @@ pub(crate) fn word_format_for(path: &str) -> i32 {
         "docm" => 13,           // wdFormatXMLDocumentMacroEnabled
         "dotx" => 14,           // wdFormatXMLTemplate
         "pdf" => WD_FORMAT_PDF, // wdFormatPDF
-        _ => 16,                // wdFormatDocumentDefault (.docx)
-    }
+        _ => return None,
+    })
 }
 
 /// Save a Word document.
 pub(crate) fn word(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
     match target {
-        SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
+        SaveTarget::Save => word_save_in_place(s),
         SaveTarget::SaveAs { path } => {
             // The format is always passed: without it the legacy `SaveAs` fallback writes the old
             // binary .doc format and refuses a .docx name (0x800A1896, measured 2026-09-25 on a
@@ -197,6 +203,28 @@ pub(crate) fn powerpoint(s: &Session, target: &SaveTarget) -> Result<(), OfficeE
     }
 }
 
+/// Word's in-place save.
+///
+/// `Document.Save` in a hidden Word instance opened an interactive "Save As – Web Page" dialog
+/// instead of saving (measured 2026-09-25, twice in a row, on a document created and saved as
+/// .docx in the same hidden instance) — and a dialog nobody can see blocks the automation thread
+/// until the watchdog ends the instance. `SaveAs2` with the document's own full name and an
+/// explicit format writes the same file without any dialog, so that is used whenever the format
+/// is known exactly; other formats (e.g. .odt) keep `Document.Save`, which preserves them.
+fn word_save_in_place(s: &Session) -> Result<(), OfficeError> {
+    let full = s.document.string("FullName").unwrap_or_default();
+    let has_folder = !s.document.string("Path").unwrap_or_default().is_empty();
+    match word_known_format(&full).filter(|_| has_folder) {
+        Some(format) => {
+            s.document
+                .call("SaveAs2", &[Arg::Str(&full), Arg::I32(format)])
+                .or_else(|_| s.document.call("SaveAs", &[Arg::Str(&full), Arg::I32(format)]))?;
+            Ok(())
+        }
+        None => save_in_place(&s.document, s.kind, "Save"),
+    }
+}
+
 /// `Document.Save` — but a document that has never been saved has nowhere to go.
 ///
 /// Office would pop a "Save as" dialog in that case and block the automation thread until someone
@@ -228,6 +256,14 @@ mod tests {
         assert_eq!(word_format_for("a.doc"), 0);
         assert_eq!(word_format_for("a.pdf"), WD_FORMAT_PDF);
         assert_eq!(word_format_for("no-extension"), 16);
+    }
+
+    #[test]
+    fn only_exactly_known_word_formats_are_resaved_with_saveas2() {
+        assert_eq!(word_known_format(r"C:\x\报告.docx"), Some(16));
+        assert_eq!(word_known_format("a.docm"), Some(13), "macros are kept");
+        assert_eq!(word_known_format("a.odt"), None, "an unknown format keeps Document.Save");
+        assert_eq!(word_known_format("文档1"), None, "an unsaved document has no extension");
     }
 
     use super::*;
