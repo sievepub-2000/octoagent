@@ -84,8 +84,10 @@ impl UtcRfc3339 {
     /// Proleptic Gregorian civil date from a day count (Hinnant's algorithm).
     fn civil_from_days(z: i64) -> (i64, u32, u32) {
         let z = z + 719_468;
-        let era = if z >= 0 { z } else { z - 399 } / 400;
-        let doe = z - era * 400; // [0, 146096]
+        // An era is 400 years = 146 097 days. The old code divided by 400 (and without parentheses
+        // `/ 400` bound to the `else` block only), so 2026 came out as year 740000.
+        let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+        let doe = z - era * 146_097; // [0, 146096]
         let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
         let y = yoe + era * 400;
         let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
@@ -382,6 +384,15 @@ impl MetricsWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn civil_dates_are_right_on_both_sides_of_the_epoch() {
+        assert_eq!(UtcRfc3339::civil_from_days(0), (1970, 1, 1));
+        // 2026-09-25 is day 20721 since the epoch (the log that showed "740000-09-05").
+        assert_eq!(UtcRfc3339::civil_from_days(20_721), (2026, 9, 25));
+        assert_eq!(UtcRfc3339::civil_from_days(11_016), (2000, 2, 29), "leap day of a /400 year");
+        assert_eq!(UtcRfc3339::civil_from_days(-1), (1969, 12, 31));
+    }
     use serde_json::json;
 
     // ---- redact_path ----
