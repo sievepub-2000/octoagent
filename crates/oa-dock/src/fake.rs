@@ -233,6 +233,11 @@ impl WindowSystem for FakeWindows {
     fn current_pid(&self) -> u32 {
         self.lock().pid
     }
+
+    fn identify(&self, _window: &WindowRef) -> PResult<oa_core::AppIdentity> {
+        // Fake windows belong to no installed program; docking must not depend on this.
+        Err(PlatformError::Unsupported("the fake window system has no program identity"))
+    }
 }
 
 type SharedSink<T> = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn(T)>>>>;
