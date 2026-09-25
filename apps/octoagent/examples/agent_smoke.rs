@@ -99,6 +99,25 @@ fn run_until_ended(host: &AgentHost) -> anyhow::Result<()> {
                     );
                     return Ok(());
                 }
+                UiMsg::Workflow(ev) => {
+                    use oa_workflow::WorkflowEvent as E;
+                    match ev {
+                        E::Started { title, jobs, .. } => println!("\n[batch] {title}: {} jobs", jobs.len()),
+                        E::JobStep { title, .. } => println!("  [job step] {title}"),
+                        E::Agent { event: oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, .. }, .. } => {
+                            println!("  [job approval #{request_id}] {title} :: {detail} -> allow once");
+                            host.resolve_approval(request_id, oa_core::bus::ApprovalDecision::AllowOnce);
+                        }
+                        E::Agent { event: oa_agent::AgentEvent::ToolFinished { ok, summary, .. }, .. } => {
+                            println!("  [job {}] {summary}", if ok { "ok" } else { "FAIL" });
+                        }
+                        E::JobFinished { outcome, .. } => println!("  [job] {outcome:?}"),
+                        E::Finished { done, failed, cancelled, .. } => {
+                            println!("[batch done] done={done} failed={failed} cancelled={cancelled}");
+                        }
+                        E::JobStarted { .. } | E::Agent { .. } => {}
+                    }
+                }
                 other => println!("\n[ui] {other:?}"),
             }
         }
