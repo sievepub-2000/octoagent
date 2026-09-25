@@ -106,9 +106,28 @@ impl DocSlot {
     }
 }
 
+/// Where the agent works (design §11). The same tools run in both modes; the mode decides the
+/// back end behind them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkMode {
+    /// In the window in front of the user: the visible document, docked panel, the user watching
+    /// (and possibly editing at the same time).
+    #[default]
+    Foreground,
+    /// Out of sight: hidden application instances or plain file writers produce files in an output
+    /// folder; nothing on the user's desktop is touched.
+    Background,
+}
+
 /// Everything a tool may use while running.
 #[derive(Clone)]
 pub struct ToolContext {
+    /// Foreground or background (§11); `office` is the driver of that mode.
+    pub mode: WorkMode,
+    /// Background mode: folder new files are written to. `None` in the foreground (new documents
+    /// then go to the Desktop).
+    pub output_dir: Option<Arc<std::path::PathBuf>>,
     pub session: SessionId,
     pub task: TaskId,
     pub step: StepId,

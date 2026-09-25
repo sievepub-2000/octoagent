@@ -172,6 +172,8 @@ impl AgentHost {
             grants: Arc::clone(&self.grants),
             broker: Arc::clone(&self.broker),
             tool_ctx: ToolContext {
+                mode: oa_agent::WorkMode::Foreground,
+                output_dir: None,
                 session: self.session,
                 task,
                 step: oa_core::StepId::new(),

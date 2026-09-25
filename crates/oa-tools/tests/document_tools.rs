@@ -201,6 +201,8 @@ impl Harness {
         let seen = driver.seen.clone();
         let host_docks = host.docks.clone();
         let ctx = ToolContext {
+            mode: oa_agent::WorkMode::Foreground,
+            output_dir: None,
             session: oa_core::SessionId::new(),
             task: oa_core::TaskId::new(),
             step: oa_core::StepId::new(),

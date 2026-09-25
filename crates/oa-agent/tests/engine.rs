@@ -235,6 +235,8 @@ impl Harness {
         });
         let requests = model.requests.clone();
         let tool_ctx = ToolContext {
+            mode: oa_agent::WorkMode::Foreground,
+            output_dir: None,
             session: oa_core::SessionId::new(),
             task: oa_core::TaskId::new(),
             step: oa_core::StepId::new(),
