@@ -1219,6 +1219,20 @@ impl Controller {
                 self.workflow_titles.borrow_mut().clear();
                 Some(tr2(&self.i18n, "Batch finished: {0} done, {1} failed", &done.to_string(), &failed.to_string()))
             }
+            // A job's step that needs the user (overwriting a file, a macro…) asks through the
+            // same broker as the chat, so its card must show up here or the job waits forever.
+            E::Agent { event: oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, risk, .. }, .. } => {
+                let tr = Tr(Arc::clone(&self.i18n));
+                let ev = oa_core::bus::Event::ApprovalRequested {
+                    request_id,
+                    task: oa_core::TaskId::new(),
+                    title,
+                    detail,
+                    risk: crate::agent_host::risk_name(risk).to_owned(),
+                };
+                self.chat.borrow_mut().apply(&ev, &tr);
+                None
+            }
             E::JobStarted { .. } | E::JobStep { .. } | E::Agent { .. } => None,
         };
         if let Some(note) = note {

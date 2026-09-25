@@ -155,6 +155,7 @@ impl ScriptedModel {
     }
 
     fn next_turn(&self) -> Option<Turn> {
+        self.stats.turns_taken.fetch_add(1, Ordering::SeqCst);
         if let Some((queue, taken)) = &self.shared_turns {
             taken.fetch_add(1, Ordering::SeqCst);
             return queue.lock().expect("lock").pop_front();
@@ -416,6 +417,7 @@ pub struct Harness {
     pub scheduler: Arc<Scheduler>,
     pub events: broadcast::Receiver<AgentEventOrWorkflow>,
     pub registry: Arc<ToolRegistry>,
+    pub broker: Arc<ApprovalBroker>,
 }
 
 /// The scheduler's event type, aliased so the harness field reads uniformly.
@@ -447,6 +449,7 @@ impl Harness {
     }
 
     fn build_with(office: Option<Arc<FakeDriver>>, model: oa_workflow::scheduler::ModelFactory) -> Self {
+        let broker = Arc::new(ApprovalBroker::new());
         let mut reg = ToolRegistry::new();
         oa_tools::register_all(&mut reg);
         let registry = Arc::new(reg);
@@ -459,7 +462,7 @@ impl Harness {
             background_office: dyn_office,
             services: Arc::new(NoopHost),
             grants: Arc::new(SessionGrants::new()),
-            broker: Arc::new(ApprovalBroker::new()),
+            broker: Arc::clone(&broker),
             agent_config: AgentConfig::default(),
             session: SessionId::new(),
             today: "2026-09-12".into(),
@@ -467,7 +470,24 @@ impl Harness {
         };
         let scheduler = Scheduler::new(deps);
         let events = scheduler.subscribe();
-        Self { scheduler, events, registry }
+        Self { scheduler, events, registry, broker }
+    }
+
+    /// Answer every approval a job asks for with "allow once", as the user clicking the card in
+    /// the panel would (the broker is the one the app shares between chat and batch jobs).
+    pub fn auto_approve(&self) {
+        let mut rx = self.scheduler.subscribe();
+        let broker = Arc::clone(&self.broker);
+        tokio::spawn(async move {
+            while let Ok(ev) = rx.recv().await {
+                if let oa_workflow::WorkflowEvent::Agent {
+                    event: oa_agent::AgentEvent::ApprovalNeeded { request_id, .. }, ..
+                } = ev
+                {
+                    broker.resolve(request_id, oa_core::bus::ApprovalDecision::AllowOnce);
+                }
+            }
+        });
     }
 
     /// Drain every event currently buffered on the channel.

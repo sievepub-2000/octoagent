@@ -399,9 +399,15 @@ impl Scheduler {
                                 "The saved file has problems: {}; fix them and save again.",
                                 issues.join("; ")
                             );
+                            // What was found (and then fixed) stays on the record of the final outcome.
+                            let earlier = std::mem::take(notes);
                             outcome = self
                                 .drive_fix(&mut conv, &model, &registry, &grants, &broker, &tool_ctx, job, wf.mode, &fix, cancel, &tx)
                                 .await;
+                            if let JobOutcome::Done { ref mut notes, .. } = outcome {
+                                let later = std::mem::replace(notes, earlier);
+                                notes.extend(later);
+                            }
                         }
                         Err(e) => {
                             // The checker itself broke: do not fail the job over it, but say so.
