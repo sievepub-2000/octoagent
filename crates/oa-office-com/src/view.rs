@@ -85,6 +85,22 @@ pub(crate) fn center_excel(s: &Session, range: &Dispatch) {
     }
 }
 
+/// Show slide `index` (1-based) whole in a visible PowerPoint window: go to it and zoom to fit.
+/// After a batch of edits the slide pane was left scrolled so only half the title showed
+/// (2026-09-26).
+pub(crate) fn center_ppt(s: &Session, index: i64) {
+    if index < 1 || !s.application.boolean("Visible").unwrap_or(false) {
+        return;
+    }
+    let Ok(view) = s.window.obj("View") else { return };
+    let _ = view.call("GotoSlide", &[Arg::I32(i32::try_from(index).unwrap_or(1))]);
+    // In Normal view "zoom to fit" applies to the active pane: make it the slide pane (2) first.
+    if let Ok(pane) = s.window.call("Panes", &[Arg::I32(2)]).and_then(|o| o.object("Panes")) {
+        let _ = pane.call("Activate", &[]);
+    }
+    let _ = view.put("ZoomToFit", Arg::I32(-1)); // msoTrue
+}
+
 /// New `Window.ScrollRow` putting `row` mid-view, or `None` when it is already in the middle half.
 fn excel_scroll_row(row: i64, view_top: i64, view_rows: i64) -> Option<i64> {
     let quarter = (view_rows / 4).max(1);

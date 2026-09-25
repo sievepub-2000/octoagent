@@ -76,6 +76,9 @@ pub(crate) struct DockInner {
 /// Follow-the-target repositioning: no activate, no z-order churn (§7.3).
 const FOLLOW_FLAGS: FrameFlags = FrameFlags { no_activate: true, keep_z_order: true };
 
+/// Raise the panel to the top of the z-order without activating it.
+const RAISE_FLAGS: FrameFlags = FrameFlags { no_activate: true, keep_z_order: false };
+
 /// Width of the collapsed panel: the grip drawn by `CollapseRail`, in dip.
 const COLLAPSED_WIDTH_DIP: i32 = 14;
 
@@ -314,6 +317,8 @@ impl DockInner {
         self.memory.width_by_app.insert(key, self.panel_width_dip);
 
         self.docked = Some(DockedInfo { target: wref.clone(), side: used_side, overlay, panel_rect: rect, squeezed_from });
+        // Above the document window just brought to the front (see `raise_over_target`).
+        self.raise_over_target();
         self.hidden_target_rect = None;
         self.drag = Drag::None;
         self.set_state(DockState::Docked { target: wref, side: used_side });
@@ -502,8 +507,22 @@ impl DockInner {
                 }
             }
             WindowEvent::Foreground(_) => {
-                // Owner mechanism keeps z-order; nothing to do.
+                // The document window was activated: keep the panel right above it. The owner link
+                // alone does not re-stack a window owned across processes — a docked panel stayed
+                // behind a maximized Excel (2026-09-26).
+                if matches!(self.state, DockState::Docked { .. }) {
+                    self.raise_over_target();
+                }
             }
+        }
+    }
+
+    /// Put the panel at the top of the z-order (above the just-activated document window) without
+    /// taking the focus away from the document.
+    fn raise_over_target(&self) {
+        let Some(info) = self.docked.as_ref() else { return };
+        if let Err(e) = self.windows.set_frame(self.panel, info.panel_rect, RAISE_FLAGS) {
+            tracing::debug!(error = %e, "could not raise the panel over the document window");
         }
     }
 

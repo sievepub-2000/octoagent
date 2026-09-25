@@ -47,7 +47,7 @@ switch ($App) {
         $out.comments = $d.Comments.Count
         $out.revisions = $d.Revisions.Count
         $out.track_revisions = $d.TrackRevisions
-        $out.has_vb_project_access = (Try { [void]$d.VBProject.VBComponents.Count; $true } $false)
+        $out.has_vb_project_access = (Try { [int]$d.VBProject.VBComponents.Count -gt 0 } $false)
         $out.vb_components = (Try { $d.VBProject.VBComponents.Count } -1)
         $out.saved = $d.Saved
         $out.ok = $true
@@ -83,7 +83,7 @@ switch ($App) {
             $sheets += [ordered]@{ name = $ws.Name; used = $u.Address(); cells = $cells; charts = $charts; list_objects = $ws.ListObjects.Count }
         }
         $out.sheets = $sheets
-        $out.has_vb_project_access = (Try { [void]$b.VBProject.VBComponents.Count; $true } $false)
+        $out.has_vb_project_access = (Try { [int]$b.VBProject.VBComponents.Count -gt 0 } $false)
         $out.vb_components = (Try { $b.VBProject.VBComponents.Count } -1)
         $out.ok = $true
     }
@@ -108,7 +108,7 @@ switch ($App) {
             }
         }
         $out.slides = $slides
-        $out.has_vb_project_access = (Try { [void]$pr.VBProject.VBComponents.Count; $true } $false)
+        $out.has_vb_project_access = (Try { [int]$pr.VBProject.VBComponents.Count -gt 0 } $false)
         $out.ok = $true
     }
 }

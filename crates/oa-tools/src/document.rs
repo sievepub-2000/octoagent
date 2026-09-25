@@ -32,7 +32,7 @@ use std::sync::Arc;
 use oa_agent::{AppMask, AttachedDoc, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode};
 use oa_core::DocKind;
 use oa_office::{
-    DocInfo, EditOp, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadQuery,
+    DocInfo, DocSession, EditOp, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadQuery,
     SaveTarget, Target,
 };
 use serde::{Deserialize, Serialize};
@@ -200,13 +200,33 @@ pub fn output_path(ctx: &ToolContext, title_or_name: &str, kind: DocKind) -> Pat
     unique(&output_base(ctx).join(with_ext))
 }
 
+/// The attached document, when it is a blank, never-saved document of `kind` that
+/// `document.create` can use instead of opening another window.
+async fn attached_blank(ctx: &ToolContext, kind: DocKind) -> Option<(DocSession, DocInfo, Option<oa_core::WindowRef>)> {
+    let doc = ctx.doc.get().filter(|d| d.kind == kind)?;
+    match submit(ctx, OfficeRequest::Info { session: doc.session }).await.ok()? {
+        OfficeResponse::Info(info) if is_blank(&info) => Some((doc.session, info, doc.window.clone())),
+        _ => None,
+    }
+}
+
+/// A document nobody has worked on yet: never saved and (next to) empty — Word: at most its final
+/// paragraph mark; Excel: at most the one used cell of an empty sheet; PowerPoint: at most one
+/// slide with its two empty placeholders.
+fn is_blank(info: &DocInfo) -> bool {
+    if info.path.as_deref().is_some_and(|p| !p.trim().is_empty()) || info.read_only {
+        return false;
+    }
+    match info.kind {
+        DocKind::Word => info.size_hint <= 1,
+        DocKind::Excel => info.units <= 1 && info.size_hint <= 1,
+        DocKind::PowerPoint => info.units <= 1 && info.size_hint <= 2,
+    }
+}
+
 /// Where a never-saved document goes on its first plain "save": `None` when it already has a
 /// file. Named after its first non-empty line (its title), else the document's own name.
-async fn first_save_path(ctx: &ToolContext, doc: &AttachedDoc) -> Option<String> {
-    let info = match submit(ctx, OfficeRequest::Info { session: doc.session }).await.ok()? {
-        OfficeResponse::Info(info) => info,
-        _ => return None,
-    };
+async fn first_save_path(ctx: &ToolContext, doc: &AttachedDoc, info: &DocInfo) -> Option<String> {
     if info.path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
         return None;
     }
@@ -615,22 +635,28 @@ impl Tool for DocumentSave {
         Box::pin(async move {
             let args = parse_args::<SaveArgs>(args)?;
             let doc = current(ctx)?;
-            let backup = if args.keep_original {
-                let info = submit(ctx, OfficeRequest::Info { session: doc.session }).await?;
-                let path = match info {
-                    OfficeResponse::Info(DocInfo { path, .. }) => path,
+            let mut target = save_target_in(&args, doc.kind, &output_base(ctx));
+            // One Info request serves both the backup and the "never saved yet" check.
+            let info = if args.keep_original || target == SaveTarget::Save {
+                match submit(ctx, OfficeRequest::Info { session: doc.session }).await? {
+                    OfficeResponse::Info(info) => Some(info),
                     _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
-                };
-                backup_of(path.as_deref())?
+                }
             } else {
                 None
             };
-            let mut target = save_target_in(&args, doc.kind, &output_base(ctx));
+            let backup = match (&info, args.keep_original) {
+                (Some(info), true) => backup_of(info.path.as_deref())?,
+                _ => None,
+            };
             // "Save" on a document that has never been saved has no file to go to. Instead of
             // failing (which cost the model a turn and the user a second approval, 2026-09-26),
             // save it under its first line — normally its title — in the usual place.
             if target == SaveTarget::Save {
-                if let Some(path) = first_save_path(ctx, &doc).await {
+                if let Some(path) = match &info {
+                    Some(info) => first_save_path(ctx, &doc, info).await,
+                    None => None,
+                } {
                     target = SaveTarget::SaveAs { path };
                 }
             }
@@ -710,18 +736,28 @@ impl Tool for DocumentCreate {
         Box::pin(async move {
             let args = parse_args::<CreateArgs>(args)?;
             let background = ctx.mode == WorkMode::Background;
-            let reply = submit(
-                ctx,
-                OfficeRequest::Create {
-                    kind: args.kind,
-                    template: None,
-                    visible: !background,
-                },
-            )
-            .await?;
-            let (session, info, window) = match reply {
-                OfficeResponse::Created { session, info, window } => (session, info, window),
-                _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
+            // Foreground: the panel is often already docked to a blank document of this kind (the
+            // tile just made one). Use it instead of opening a second window the panel is not
+            // attached to (2026-09-26: the deck was built in a new window next to the empty one).
+            let reused = if background { None } else { attached_blank(ctx, args.kind).await };
+            let is_reused = reused.is_some();
+            let (session, info, window) = match reused {
+                Some(found) => found,
+                None => {
+                    let reply = submit(
+                        ctx,
+                        OfficeRequest::Create {
+                            kind: args.kind,
+                            template: None,
+                            visible: !background,
+                        },
+                    )
+                    .await?;
+                    match reply {
+                        OfficeResponse::Created { session, info, window } => (session, info, window),
+                        _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
+                    }
+                }
             };
             // Background artefacts are files: a background create without a title still saves,
             // under a default name.
@@ -750,6 +786,8 @@ impl Tool for DocumentCreate {
                 .unwrap_or_else(|| info.name.clone());
             // Background mode never touches the user's desktop layout: no docking (§11.1).
             let docked = match &window {
+                // Already docked to the reused document.
+                Some(_) if is_reused => true,
                 Some(w) if !background => match ctx.services.dock_to(w) {
                     Ok(()) => true,
                     // A panel that refused to dock is not a reason to fail the user's document.
@@ -770,6 +808,7 @@ impl Tool for DocumentCreate {
             Ok(ToolOutput {
                 content: serde_json::json!({
                     "created": true,
+                    "reused_blank_document": is_reused,
                     "name": name,
                     "path": saved_to,
                     "docked": docked,
@@ -950,6 +989,24 @@ mod arg_tests {
 
     #[test]
     fn saving_in_place_carries_no_path() {
+        let blank = |kind, path: Option<&str>, units, size_hint| DocInfo {
+            app: oa_core::AppKind::Word,
+            kind,
+            app_version: String::new(),
+            name: "x".into(),
+            path: path.map(str::to_owned),
+            saved: false,
+            read_only: false,
+            protected_view: false,
+            units,
+            size_hint,
+        };
+        assert!(is_blank(&blank(DocKind::Word, None, 1, 1)), "a fresh Word document");
+        assert!(!is_blank(&blank(DocKind::Word, None, 1, 40)), "has text");
+        assert!(!is_blank(&blank(DocKind::Word, Some(r"C:\a.docx"), 1, 1)), "the user's saved file");
+        assert!(is_blank(&blank(DocKind::PowerPoint, None, 1, 2)), "one slide, two empty placeholders");
+        assert!(!is_blank(&blank(DocKind::PowerPoint, None, 3, 6)), "a deck");
+        assert!(is_blank(&blank(DocKind::Excel, None, 1, 1)));
         let lines = serde_json::json!({ "paragraphs": [{ "index": 1, "text": "  " }, { "index": 2, "text": "年度总结" }] });
         assert_eq!(first_text_line(&lines).as_deref(), Some("年度总结"), "the first non-empty line names the file");
         assert_eq!(first_text_line(&serde_json::json!({ "paragraphs": [] })), None);

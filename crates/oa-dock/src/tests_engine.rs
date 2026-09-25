@@ -50,9 +50,11 @@ fn dock_right_places_panel_beside_target() {
     assert_eq!(last, r(900, 100, 360, 700));
     // Owner set for z-order following.
     assert_eq!(windows.owners().last().copied(), Some((WindowId(PANEL), Some(WindowId(TARGET)))));
-    // Follow flags: no_activate + keep_z_order.
-    let call = windows.frames().into_iter().last().expect("call");
-    assert!(call.flags.no_activate && call.flags.keep_z_order);
+    // Placement uses the follow flags (no activate, keep z-order); then the panel is raised above
+    // the document without ever taking the focus.
+    let panel_calls: Vec<_> = windows.frames().into_iter().filter(|f| f.id == WindowId(PANEL)).collect();
+    assert!(panel_calls.iter().any(|c| c.flags.no_activate && c.flags.keep_z_order), "placement");
+    assert!(panel_calls.iter().all(|c| c.flags.no_activate), "never activates");
 }
 
 fn windows_wref(w: &FakeWindows, id: u64) -> oa_core::WindowRef {
@@ -491,4 +493,17 @@ fn inner_edge_snap_never_fires_far_from_the_edges() {
     assert_eq!(snap_side(r(700, 100, 360, 600), r(0, 0, 1920, 1080), 24), None);
     // Outer edge still wins where both apply.
     assert_eq!(snap_side(r(810, 100, 360, 600), r(0, 0, 800, 900), 24), Some(DockSide::Right));
+}
+
+#[test]
+fn activating_the_document_raises_the_panel_without_taking_focus() {
+    // 2026-09-26: the owner link did not keep the panel above a maximized Excel.
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    let before = windows.frames().len();
+    tracker.deliver(WindowEvent::Foreground(true));
+    let raise = windows.frames().into_iter().skip(before).find(|f| f.id == WindowId(PANEL)).expect("a raise");
+    assert!(raise.flags.no_activate, "the document keeps the focus");
+    assert!(!raise.flags.keep_z_order, "the panel is re-stacked on top");
+    assert_eq!(raise.rect, r(900, 100, 360, 700), "and stays where it is");
 }

@@ -74,10 +74,41 @@ pub(crate) fn application(prog_id: &str) -> Result<Dispatch, OfficeError> {
             return Ok(Dispatch::new(d));
         }
     }
-    // SAFETY: standard out-of-process activation of a registered local server.
-    let d: IDispatch = unsafe { CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER) }
-        .map_err(|e| OfficeError::Com(format!("cannot start {prog_id}: {e}")))?;
-    Ok(Dispatch::new(d))
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        // SAFETY: standard out-of-process activation of a registered local server.
+        match unsafe { CoCreateInstance::<_, IDispatch>(&clsid, None, CLSCTX_LOCAL_SERVER) } {
+            Ok(d) => return Ok(Dispatch::new(d)),
+            Err(e) if attempt < START_ATTEMPTS && slow_start(e.code().0) => {
+                tracing::info!(prog_id, attempt, error = %e, "Office is slow to start; retrying");
+                crate::sta::pumped_sleep(START_RETRY_MS);
+                // It may have come up meanwhile: attach to it rather than starting another.
+                let mut unk: Option<IUnknown> = None;
+                // SAFETY: as above.
+                if unsafe { GetActiveObject(&clsid, None, &mut unk) }.is_ok() {
+                    if let Some(d) = unk.and_then(|u| u.cast::<IDispatch>().ok()) {
+                        return Ok(Dispatch::new(d));
+                    }
+                }
+            }
+            Err(e) => return Err(OfficeError::Com(format!("cannot start {prog_id}: {e}"))),
+        }
+    }
+}
+
+/// Attempts to start an Office server before giving up.
+const START_ATTEMPTS: u32 = 3;
+/// Pause between attempts, in ms.
+const START_RETRY_MS: u64 = 2_000;
+
+/// Start failures that mean "not yet", not "never": `CO_E_SERVER_EXEC_FAILURE` (0x80080005, the
+/// server took too long to register — measured 2026-09-26 on a cold Excel start from the tile)
+/// and `RPC_E_SERVERCALL_RETRYLATER` (0x8001010A).
+fn slow_start(hresult: i32) -> bool {
+    #[allow(clippy::cast_possible_wrap)] // HRESULT bit patterns
+    let codes = [0x8008_0005_u32 as i32, 0x8001_010A_u32 as i32];
+    codes.contains(&hresult)
 }
 
 /// A brand-new out-of-process instance of `prog_id`, never the running one (§11.3).
@@ -95,11 +126,20 @@ pub(crate) fn new_instance(prog_id: &str) -> Result<Dispatch, OfficeError> {
     // SAFETY: `name` is a valid NUL-terminated wide string for the duration of the call.
     let clsid = unsafe { CLSIDFromProgID(PCWSTR(name.as_ptr())) }
         .map_err(|_| OfficeError::Unsupported(format!("{prog_id} is not installed")))?;
-    // SAFETY: standard out-of-process activation of a registered local server; the returned
-    // IDispatch owns one reference which `Dispatch` takes over.
-    let d: IDispatch = unsafe { CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER) }
-        .map_err(|e| OfficeError::Com(format!("cannot start {prog_id}: {e}")))?;
-    Ok(Dispatch::new(d))
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        // SAFETY: standard out-of-process activation of a registered local server; the returned
+        // IDispatch owns one reference which `Dispatch` takes over.
+        match unsafe { CoCreateInstance::<_, IDispatch>(&clsid, None, CLSCTX_LOCAL_SERVER) } {
+            Ok(d) => return Ok(Dispatch::new(d)),
+            Err(e) if attempt < START_ATTEMPTS && slow_start(e.code().0) => {
+                tracing::info!(prog_id, attempt, error = %e, "hidden Office instance is slow to start; retrying");
+                crate::sta::pumped_sleep(START_RETRY_MS);
+            }
+            Err(e) => return Err(OfficeError::Com(format!("cannot start {prog_id}: {e}"))),
+        }
+    }
 }
 
 /// Returns the Office `Window` object (Word/Excel) or `DocumentWindow` (PowerPoint) of `top`.
@@ -117,4 +157,18 @@ pub(crate) fn window_object(top: isize, app: AppKind) -> Result<Dispatch, Office
         }
     }
     Err(OfficeError::NotAttachable)
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::slow_start;
+
+    #[test]
+    fn only_not_yet_failures_are_retried() {
+        #[allow(clippy::cast_possible_wrap)]
+        let (exec_failure, retry_later, class_not_reg) = (0x8008_0005_u32 as i32, 0x8001_010A_u32 as i32, 0x8004_0154_u32 as i32);
+        assert!(slow_start(exec_failure));
+        assert!(slow_start(retry_later));
+        assert!(!slow_start(class_not_reg), "an Office that is not installed is not retried");
+    }
 }

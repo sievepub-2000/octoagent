@@ -459,7 +459,7 @@ impl Controller {
                 dock.set_extra_dockable(extra);
                 // The engine places the panel at this width while docked; keep it in sync with the
                 // window the user sized (§6.2).
-                let width = i32::try_from(self.state.borrow().settings.ui.panel_width).unwrap_or(400);
+                let width = i32::try_from(self.state.borrow().settings.ui.panel_width + COLLAPSE_GRIP).unwrap_or(414);
                 if let Err(e) = dock.set_panel_width(width) {
                     tracing::debug!("initial panel width: {e}");
                 }
@@ -1719,7 +1719,10 @@ impl Controller {
         let mut st = self.state.borrow_mut();
         let old_w = st.settings.ui.panel_width;
         let new_h = if docked { st.settings.ui.panel_height } else { h.clamp(540, 2000) };
-        let new_w = w.clamp(400, 1200);
+        // Docked, the window also holds the collapse grip on the document side: the width the
+        // user chose is the rest.
+        let content_w = if docked { w.saturating_sub(COLLAPSE_GRIP) } else { w };
+        let new_w = content_w.clamp(400, 1200);
         // 1 px either way is DPI rounding of the width the engine itself just applied; answering
         // it with another width change made the two sides trade pixels.
         let width_changed = new_w.abs_diff(old_w) > 1;
@@ -1736,7 +1739,7 @@ impl Controller {
         #[cfg(windows)]
         if width_changed {
             if let Some(d) = self.dock.borrow().as_ref() {
-                if let Err(e) = d.set_panel_width(i32::try_from(new_w).unwrap_or(400)) {
+                if let Err(e) = d.set_panel_width(i32::try_from(new_w + COLLAPSE_GRIP).unwrap_or(414)) {
                     tracing::debug!("panel width: {e}");
                 }
             }
@@ -1982,6 +1985,11 @@ fn apply_panel_size(app: &AppWindow, width_dip: u32, height_dip: u32) {
     let px = |dip: u32| (f64::from(dip) * scale).round() as u32;
     app.window().set_size(slint::PhysicalSize::new(px(width_dip), px(height_dip)));
 }
+
+/// Width of the collapse grip (`CollapseRail`, dip) drawn on the document side while docked. The
+/// docked window is this much wider than the chosen panel width, so the content keeps its full
+/// width — without it the right-hand icon rail was cut by 14 px whenever the panel was docked.
+const COLLAPSE_GRIP: u32 = 14;
 
 /// Tell Windows the smallest size the panel may be dragged to — the same minimum the layout
 /// declares in `app.slint` (400 x 540 expanded, the 14 px grip while collapsed) — so the right-hand

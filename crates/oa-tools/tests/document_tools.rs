@@ -521,10 +521,10 @@ fn create_titles_name_the_kind_and_the_title() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_in_place_save_touches_only_the_save_request() {
-    let h = Harness::with_doc(vec![saved()]);
+async fn an_in_place_save_of_a_saved_file_saves_in_place() {
+    let h = Harness::with_doc(vec![info_reply(Some(r"C:\docs\报告.docx")), saved()]);
     let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place" })).await);
-    assert_eq!(h.seen(), vec!["save"], "no info request unless a backup was asked for");
+    assert_eq!(h.seen(), vec!["info", "save"], "one info request: it already has a file");
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     assert_eq!(v["target"], serde_json::json!("in_place"));
     assert_eq!(v["backup"], serde_json::Value::Null);
@@ -533,11 +533,29 @@ async fn an_in_place_save_touches_only_the_save_request() {
 
 #[tokio::test]
 async fn keeping_the_original_of_an_unsaved_document_is_not_an_error() {
-    let h = Harness::with_doc(vec![info_reply(None), saved()]);
+    let h = Harness::with_doc(vec![
+        info_reply(None),
+        read_reply(serde_json::json!({ "paragraphs": [{ "index": 1, "text": "季度报告" }] }), false),
+        saved(),
+    ]);
     let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place", "keep_original": true })).await);
-    assert_eq!(h.seen(), vec!["info", "save"], "the backup is taken before the save");
+    assert_eq!(h.seen(), vec!["info", "read", "save"], "one info request serves backup and naming");
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     assert_eq!(v["backup"], serde_json::Value::Null, "a document with no path has nothing to back up");
+}
+
+#[tokio::test]
+async fn saving_a_never_saved_document_in_place_names_it_after_its_first_line() {
+    // 2026-09-26: "save" on a new document failed and the model needed a second turn.
+    let h = Harness::with_doc(vec![
+        info_reply(None),
+        read_reply(serde_json::json!({ "paragraphs": [{ "index": 1, "text": "" }, { "index": 2, "text": "年度总结" }] }), false),
+        saved(),
+    ]);
+    let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place" })).await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
+    let target = v["target"].as_str().expect("a target label");
+    assert!(target.contains("年度总结"), "saved under its title: {target}");
 }
 
 #[tokio::test]
@@ -547,7 +565,7 @@ async fn keeping_the_original_of_a_saved_file_copies_it_first() {
     std::fs::write(&file, b"original bytes").expect("write");
     let h = Harness::with_doc(vec![info_reply(Some(&file.display().to_string())), saved()]);
     let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place", "keep_original": true })).await);
-    assert_eq!(h.seen(), vec!["info", "save"]);
+    assert_eq!(h.seen(), vec!["info", "save"], "one info request for backup and the saved-file check");
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     let backup = v["backup"].as_str().expect("a backup path on Windows-capable hosts");
     assert!(backup.contains("备份"), "{backup}");

@@ -84,6 +84,12 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
             break;
         }
         let outcome = one(s, op, ctx)?;
+        // Show the slide the agent just worked on, whole, in the window the user is watching.
+        if outcome.affected.is_some() {
+            if let Some(index) = ppt_op_slide(s, op) {
+                crate::view::center_ppt(s, index);
+            }
+        }
         chars += outcome.chars;
         cancelled |= outcome.cancelled;
         if let Some(where_) = outcome.affected {
@@ -1464,6 +1470,24 @@ fn set_transition(s: &Session, slide: u32, effect: &str, duration_s: Option<f32>
 
 /// Reveal a target in the window (the step card's "locate" button).
 ///
+/// The slide an operation worked on (1-based); a new slide is the one just added.
+fn ppt_op_slide(s: &Session, op: &EditOp) -> Option<i64> {
+    match op {
+        EditOp::AddSlide { after: Some(after), .. } => Some(i64::from(*after) + 1),
+        EditOp::AddSlide { after: None, .. } => s.document.obj("Slides").and_then(|sl| sl.int("Count")).ok(),
+        EditOp::AddTextBox { slide, .. }
+        | EditOp::AddShape { slide, .. }
+        | EditOp::SetNotes { slide, .. }
+        | EditOp::AddAnimation { slide, .. }
+        | EditOp::ClearAnimations { slide, .. }
+        | EditOp::SetTransition { slide, .. } => Some(i64::from(*slide)),
+        EditOp::DuplicateSlide { index } => Some(i64::from(*index) + 1),
+        EditOp::WriteText { target: Target::Shape { slide, .. }, .. } => Some(i64::from(*slide)),
+        EditOp::WriteText { target: Target::Slide { index }, .. } => Some(i64::from(*index)),
+        _ => None,
+    }
+}
+
 /// `DocumentWindow.View.GotoSlide` has to come first: `Shape.Select` only works on the slide the
 /// window is actually showing.
 pub(crate) fn select(s: &Session, target: &Target) -> Result<(), OfficeError> {
