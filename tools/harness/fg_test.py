@@ -95,6 +95,8 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
                 break
         if panel.busy(els):
             seen_busy, idle_polls = True, 0
+            if int(time.time() - t0) % 6 < 2:
+                hx.frame(f"{app}-{n}-working")
         else:
             idle_polls += 1
         if (seen_busy and idle_polls >= 2) or (not seen_busy and idle_polls >= 8):

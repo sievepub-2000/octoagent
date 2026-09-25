@@ -25,6 +25,7 @@ fn todo_op(what: &str) -> OfficeError {
 /// `wdStatisticPages` / `wdStatisticCharacters` (Word `WdStatistic` enumeration).
 const WD_STATISTIC_PAGES: i32 = 2;
 const WD_STATISTIC_CHARACTERS: i32 = 3;
+const WD_PRINT_VIEW: i32 = 3; // WdViewType.wdPrintView
 /// `wdOutlineLevelBodyText`: ordinary body text, i.e. not a heading (`Paragraph.OutlineLevel`).
 const WD_OUTLINE_LEVEL_BODY_TEXT: i64 = 10;
 
@@ -76,6 +77,13 @@ impl Adapter for WordAdapter {
         };
         // Every document Word creates has a window; `ActiveWindow` is that window while it is new.
         let window = document.obj("ActiveWindow")?;
+        // A new document inherits the view Word last used. Web Layout (seen 2026-09-26) spreads
+        // the text across the whole window, leaves no page to scroll the latest line to the
+        // middle, and makes a later save default to "Web page" — the Save As dialog that hung a
+        // hidden instance. Documents the agent creates always start in Print Layout.
+        if let Err(e) = window.obj("View").and_then(|v| v.put("Type", Arg::I32(WD_PRINT_VIEW))) {
+            tracing::debug!(error = %e, "could not switch the new document to Print Layout");
+        }
         Ok((document, window))
     }
 

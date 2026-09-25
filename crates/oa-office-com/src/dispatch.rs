@@ -56,6 +56,8 @@ pub(crate) enum Arg<'a> {
     Bool(bool),
     Obj(&'a Dispatch),
     Missing,
+    /// A by-reference `Long` the method writes back (e.g. Word `Window.GetPoint`).
+    OutI32(&'a std::cell::Cell<i32>),
 }
 
 impl Arg<'_> {
@@ -68,6 +70,7 @@ impl Arg<'_> {
             Arg::Bool(b) => OwnedVariant::from_bool(*b),
             Arg::Obj(d) => OwnedVariant::from_dispatch(&d.inner),
             Arg::Missing => OwnedVariant::missing(),
+            Arg::OutI32(c) => OwnedVariant::byref_i32(c.as_ptr()),
         })
     }
 }

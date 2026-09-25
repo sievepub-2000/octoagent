@@ -96,6 +96,9 @@ pub struct CellFormat {
 pub enum EditOp {
     // ---- text (Word / PowerPoint shape / Excel cell text) ----
     /// Write text. Newlines start new paragraphs. Honours the request's WriteMode (typed/instant).
+    /// Word, no `style` given: lines starting with "# ", "## ", "### " become Heading 1/2/3
+    /// (markers removed) and the rest is body text — a whole structured document can be written
+    /// in one call. With `style`, every written paragraph gets that style.
     WriteText { target: Target, at: InsertAt, text: String, style: Option<String>, format: Option<TextFormat> },
     /// Delete the target range (a table of contents inside it is removed with it).
     Delete { target: Target },

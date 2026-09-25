@@ -164,6 +164,12 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
                 return Err(e);
             }
         };
+        // Keep what the agent just filled in the middle of the window the user is watching.
+        if outcome.affected.is_some() {
+            if let Some(range) = excel_op_range(s, op) {
+                crate::view::center_excel(s, &range);
+            }
+        }
         chars += outcome.chars;
         cancelled |= outcome.cancelled;
         if let Some(where_) = outcome.affected {
@@ -406,6 +412,26 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
 // ---------------------------------------------------------------------------
 
 /// The worksheet a `sheet: Option<String>` denotes; `None` is the active sheet.
+/// The cells an edit touched, to keep them in view (`crate::view`).
+fn excel_op_range(s: &Session, op: &EditOp) -> Option<Dispatch> {
+    match op {
+        EditOp::WriteRange { sheet, top_left, values } => {
+            let start = range_at(s, sheet.as_deref(), top_left).ok()?;
+            let rows = i32::try_from(values.len().max(1)).ok()?;
+            let cols = i32::try_from(values.iter().map(Vec::len).max().unwrap_or(1).max(1)).ok()?;
+            start.call("Resize", &[Arg::I32(rows), Arg::I32(cols)]).ok()?.object("Resize").ok()
+        }
+        EditOp::SetFormula { sheet, address, fill_to, .. } => {
+            range_at(s, sheet.as_deref(), fill_to.as_deref().unwrap_or(address)).ok()
+        }
+        EditOp::FormatCells { sheet, address, .. } | EditOp::Sort { sheet, address, .. } => {
+            range_at(s, sheet.as_deref(), address).ok()
+        }
+        EditOp::WriteText { target, .. } => range_of(s, target).ok(),
+        _ => None,
+    }
+}
+
 fn sheet_of(s: &Session, sheet: Option<&str>) -> Result<Dispatch, OfficeError> {
     match sheet {
         None => s.document.obj("ActiveSheet"),

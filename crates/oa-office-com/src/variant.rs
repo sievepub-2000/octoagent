@@ -62,6 +62,12 @@ impl OwnedVariant {
         Self::with(VT_I4, |u| u.lVal = n)
     }
 
+    /// `VT_BYREF | VT_I4` pointing at `p`, for out-parameters. `p` must outlive the call the
+    /// VARIANT is passed to; clearing a by-reference VARIANT never touches the pointee.
+    pub(crate) fn byref_i32(p: *mut i32) -> Self {
+        Self::with(VARENUM(VT_I4.0 | VT_BYREF.0), |u| u.plVal = p)
+    }
+
     pub(crate) fn from_f64(f: f64) -> Self {
         Self::with(VT_R8, |u| u.dblVal = f)
     }

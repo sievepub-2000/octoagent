@@ -30,6 +30,8 @@ mod ppt;
 #[cfg(windows)]
 mod session;
 #[cfg(windows)]
+mod view;
+#[cfg(windows)]
 mod watchdog;
 #[cfg(windows)]
 mod sta;

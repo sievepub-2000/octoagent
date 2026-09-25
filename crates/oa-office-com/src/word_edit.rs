@@ -56,6 +56,12 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
             break;
         }
         let outcome = one(s, op, ctx)?;
+        // Keep what the agent just edited in the middle of the window the user is watching.
+        if outcome.affected.is_some() {
+            if let Some(range) = op_target(op).and_then(|t| range_of(s, t).ok()) {
+                crate::view::center_word(s, &range);
+            }
+        }
         chars += outcome.chars;
         cancelled |= outcome.cancelled;
         if let Some(where_) = outcome.affected {
@@ -324,6 +330,16 @@ fn write_text(
     }
     // Word paragraphs end with \r; \n alone does not start a new paragraph.
     let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
+    // Markdown headings ("# ", "## ", "### ") become real Word headings: the markers are removed
+    // here and the styles applied after writing. A model that writes a whole structured document
+    // in one call (the natural thing to do) then still gets its headings.
+    let headings = if style.is_none() {
+        let (plain, levels) = markdown_headings(&text);
+        text = plain;
+        levels
+    } else {
+        Vec::new()
+    };
     // Paragraph-level placements write paragraphs of their own. Without this, "end of the
     // document" lands before Word's final paragraph mark and joins the last paragraph — and a
     // heading style then restyles that whole merged paragraph (measured 2026-09-25).
@@ -349,19 +365,92 @@ fn write_text(
 
     // Style and format apply to everything just written.
     let end = range.int("End").unwrap_or(start);
-    if end > start && (style.is_some() || format.is_some()) {
+    if end > start {
         let written = s
             .document
             .call("Range", &[Arg::I32(i32::try_from(start).unwrap_or(0)), Arg::I32(i32::try_from(end).unwrap_or(0))])?
             .object("Range")?;
-        if let Some(style) = style {
-            set_style(&written, style)?;
+        match style {
+            Some(style) => set_style(&written, style)?,
+            None => {
+                // New paragraphs inherit the style of the paragraph they were inserted after —
+                // Word only switches to the "next" style when a person presses Enter. After the
+                // title, every paragraph the agent wrote used to become "Title" (2026-09-26).
+                if own_paragraphs(target, at) && inherits_display_style(&s.document, &written) {
+                    let _ = written.put("Style", Arg::I32(WD_STYLE_NORMAL));
+                }
+                apply_heading_levels(&written, &headings);
+            }
         }
         if let Some(format) = format {
             format_text(&written, format)?;
         }
     }
     Ok(Outcome { chars: typed.chars, cancelled: typed.cancelled, affected: Some(describe(target)) })
+}
+
+/// Heading level (1..=3) of each paragraph of `text` (paragraphs split on `\r`) that is written as
+/// a Markdown heading, with the markers removed from the returned text. `0` = not a heading.
+fn markdown_headings(text: &str) -> (String, Vec<u8>) {
+    let mut levels = Vec::new();
+    let lines: Vec<String> = text
+        .split('\r')
+        .map(|line| {
+            let trimmed = line.trim_start();
+            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+            let rest = &trimmed[hashes.min(trimmed.len())..];
+            if (1..=3).contains(&hashes) && rest.starts_with(' ') && !rest.trim().is_empty() {
+                levels.push(u8::try_from(hashes).unwrap_or(1));
+                rest.trim().trim_end_matches('#').trim_end().to_owned()
+            } else {
+                levels.push(0);
+                line.to_owned()
+            }
+        })
+        .collect();
+    (lines.join("\r"), levels)
+}
+
+/// Style the paragraphs of `written` whose `levels` entry is a heading level.
+fn apply_heading_levels(written: &Dispatch, levels: &[u8]) {
+    if !levels.iter().any(|l| *l > 0) {
+        return;
+    }
+    let Ok(paragraphs) = written.obj("Paragraphs") else { return };
+    for (i, level) in levels.iter().enumerate() {
+        if *level == 0 {
+            continue;
+        }
+        let Ok(index) = i32::try_from(i + 1) else { return };
+        if let Ok(p) = paragraphs.call("Item", &[Arg::I32(index)]).and_then(|o| o.object("Item")) {
+            // wdStyleHeading1 = -2, Heading2 = -3, Heading3 = -4.
+            let _ = p.put("Style", Arg::I32(-1 - i32::from(*level)));
+        }
+    }
+}
+
+/// Whether the first paragraph just written carries a display style it can only have inherited:
+/// Title, Subtitle or a heading (the caller asked for no style).
+fn inherits_display_style(document: &Dispatch, written: &Dispatch) -> bool {
+    let name_of = |d: &Dispatch| d.obj("Style").and_then(|st| st.string("NameLocal")).ok();
+    let Some(current) = written
+        .obj("Paragraphs")
+        .and_then(|ps| ps.call("Item", &[Arg::I32(1)]))
+        .and_then(|o| o.object("Item"))
+        .ok()
+        .and_then(|p| name_of(&p))
+    else {
+        return false;
+    };
+    let Ok(styles) = document.obj("Styles") else { return false };
+    // Title, Subtitle, Heading 1..9 (WdBuiltinStyle).
+    [-63, -75, -2, -3, -4, -5, -6, -7, -8, -9, -10].iter().any(|id| {
+        styles
+            .call("Item", &[Arg::I32(*id)])
+            .and_then(|o| o.object("Item"))
+            .and_then(|st| st.string("NameLocal"))
+            .is_ok_and(|n| n == current)
+    })
 }
 
 /// Whether `at` places the text as paragraph(s) of its own rather than inline: before/after a
@@ -790,6 +879,23 @@ fn summarize(ops: &[EditOp], chars: u64) -> String {
     format!("{} changes, {chars} characters written", ops.len())
 }
 
+/// The place in the document an edit happened, to keep it in view (`crate::view`).
+fn op_target(op: &EditOp) -> Option<&Target> {
+    match op {
+        EditOp::WriteText { target, .. }
+        | EditOp::FormatText { target, .. }
+        | EditOp::FormatParagraph { target, .. }
+        | EditOp::ApplyStyle { target, .. }
+        | EditOp::ListFormat { target, .. }
+        | EditOp::InsertTable { target, .. }
+        | EditOp::InsertImage { target, .. }
+        | EditOp::InsertBreak { target, .. }
+        | EditOp::InsertToc { target, .. }
+        | EditOp::Comment { target, .. } => Some(target),
+        _ => None,
+    }
+}
+
 /// Operation name without its payload, for summaries.
 fn op_name(op: &EditOp) -> &'static str {
     match op {
@@ -817,6 +923,20 @@ fn op_name(op: &EditOp) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_headings_become_levels_and_lose_their_markers() {
+        let (plain, levels) = markdown_headings("# 年度总结\r正文一段\r## 工作回顾\r### 细节 ###\r#不是标题\r#### 太深");
+        assert_eq!(plain, "年度总结\r正文一段\r工作回顾\r细节\r#不是标题\r#### 太深");
+        assert_eq!(levels, vec![1, 0, 2, 3, 0, 0]);
+    }
+
+    #[test]
+    fn text_without_markdown_is_left_alone() {
+        let (plain, levels) = markdown_headings("第一段\r  第二段 # 井号在中间");
+        assert_eq!(plain, "第一段\r  第二段 # 井号在中间");
+        assert!(levels.iter().all(|l| *l == 0));
+    }
 
     #[test]
     fn builtin_styles_cover_the_names_an_agent_uses() {

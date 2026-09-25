@@ -337,6 +337,8 @@ export component ChatView inherits VerticalLayout {
             width: parent.width;
             height: parent.height;
             viewport-height: col.preferred-height;
+            // The user scrolled: follow again only once they are back at the bottom.
+            flicked => { chat-area.follow = self.viewport-y <= chat-area.max-scroll + 24px; }
             col := VerticalLayout {
                 width: parent.width;
                 spacing: Theme.space-m;
@@ -355,13 +357,20 @@ export component ChatView inherits VerticalLayout {
                 }
             }
         }
-        // Auto-scroll: follow the bottom unless the user scrolled up.
+        // Auto-scroll (2026-09-26): follow the newest content — new messages *and* a reply that
+        // keeps growing while it streams — until the user scrolls up to read back. Scrolling (or
+        // jumping) back to the bottom resumes following. Only a user scroll (`flicked`) can stop
+        // it: growing content moves the bottom away without the user doing anything, which the old
+        // "am I near the bottom" test mistook for reading back.
         property <length> max-scroll: min(0px, list.height - col.preferred-height);
-        property <bool> at-bottom: list.viewport-y <= self.max-scroll + 40px;
-        changed count => { if (chat-area.at-bottom) { list.viewport-y = chat-area.max-scroll; } }
+        in-out property <bool> follow: true;
+        property <bool> at-bottom: list.viewport-y <= self.max-scroll + 24px;
+        changed max-scroll => { if (chat-area.follow) { list.viewport-y = chat-area.max-scroll; } }
+        changed count => { if (chat-area.follow) { list.viewport-y = chat-area.max-scroll; } }
         property <int> count: ChatVM.items.length;
+        init => { list.viewport-y = chat-area.max-scroll; }
 
-        if !chat-area.at-bottom: Rectangle {
+        if !chat-area.follow && !chat-area.at-bottom: Rectangle {
             x: parent.width - 40px;
             y: parent.height - 40px;
             width: 32px;
@@ -381,7 +390,10 @@ export component ChatView inherits VerticalLayout {
             }
             TouchArea {
                 mouse-cursor: pointer;
-                clicked => { list.viewport-y = chat-area.max-scroll; }
+                clicked => {
+                    chat-area.follow = true;
+                    list.viewport-y = chat-area.max-scroll;
+                }
             }
         }
     }
