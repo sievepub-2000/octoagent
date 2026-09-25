@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::scheduler::Scheduler;
-use crate::types::{Job, JobId, JobSpec, OutputKind, Workflow, WorkflowId, WorkMode};
+use crate::types::{Job, JobId, JobSpec, Workflow, WorkflowId, WorkMode};
 
 /// Most files one batch may ask for. Beyond this the model has almost certainly lost track of
 /// what the user asked for, and the task panel becomes unreadable.
