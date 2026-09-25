@@ -24,7 +24,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     IsWindow, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCPAINT,
 };
 
 use crate::windows_sys::hwnd_of;
@@ -200,6 +201,18 @@ unsafe extern "system" fn subclass_proc(
                 _ => HTCLIENT,
             };
             LRESULT(ht as isize)
+        }
+        // Move/resize loop: acrylic on Windows 10 makes the window trail the pointer, so the loop
+        // runs with plain blur (see `backdrop::begin_move_loop`).
+        WM_ENTERSIZEMOVE => {
+            crate::backdrop::begin_move_loop(hwnd.0 as isize);
+            // SAFETY: chaining to the next window procedure of this subclass chain.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_EXITSIZEMOVE => {
+            crate::backdrop::end_move_loop(hwnd.0 as isize);
+            // SAFETY: as above.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         // `lparam = -1` keeps DefWindowProc from redrawing the (non-existent) frame on focus change.
         WM_NCACTIVATE => {

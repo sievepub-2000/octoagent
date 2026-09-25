@@ -38,6 +38,41 @@ impl HasDisplayHandle for RawHwnd {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WinBackdrop;
 
+// The effect each window asked for, so a move/resize loop can swap it out and back (UI thread).
+thread_local! {
+    static APPLIED: std::cell::RefCell<std::collections::HashMap<isize, BackdropEffect>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static SWAPPED: std::cell::RefCell<std::collections::HashSet<isize>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// A move/resize loop of `hwnd` begins.
+///
+/// Windows 10 (1903+) repaints the acrylic accent so slowly while a window moves that the window
+/// trails the pointer (measured 2026-09-25: median 9 px behind, p90 18 px, where Notepad keeps
+/// 0 / 10 px); the `window-vibrancy` crate documents the same. For the length of the loop the
+/// window gets the plain blur accent with the same tint, which moves at normal speed and looks
+/// almost the same; `end_move_loop` puts the acrylic back.
+pub(crate) fn begin_move_loop(hwnd: isize) {
+    let Some(BackdropEffect::Acrylic { tint }) = APPLIED.with(|a| a.borrow().get(&hwnd).copied()) else { return };
+    let _ = window_vibrancy::clear_acrylic(RawHwnd(hwnd));
+    if window_vibrancy::apply_blur(RawHwnd(hwnd), Some((tint[0], tint[1], tint[2], tint[3]))).is_ok() {
+        SWAPPED.with(|s| s.borrow_mut().insert(hwnd));
+    }
+}
+
+/// The move/resize loop of `hwnd` ended: restore the acrylic `begin_move_loop` swapped out.
+pub(crate) fn end_move_loop(hwnd: isize) {
+    if !SWAPPED.with(|s| s.borrow_mut().remove(&hwnd)) {
+        return;
+    }
+    let Some(BackdropEffect::Acrylic { tint }) = APPLIED.with(|a| a.borrow().get(&hwnd).copied()) else { return };
+    let _ = window_vibrancy::clear_blur(RawHwnd(hwnd));
+    if let Err(e) = window_vibrancy::apply_acrylic(RawHwnd(hwnd), Some((tint[0], tint[1], tint[2], tint[3]))) {
+        tracing::debug!("restore acrylic after move: {e}");
+    }
+}
+
 fn clear_all(hwnd: isize) {
     for (name, result) in [
         ("acrylic", window_vibrancy::clear_acrylic(RawHwnd(hwnd))),
@@ -57,6 +92,8 @@ impl Backdrop for WinBackdrop {
             return Err(PlatformError::WindowGone(window));
         }
         clear_all(hwnd);
+        APPLIED.with(|a| a.borrow_mut().insert(hwnd, effect));
+        SWAPPED.with(|s| s.borrow_mut().remove(&hwnd));
         let tuple = |t: [u8; 4]| (t[0], t[1], t[2], t[3]);
         match effect {
             BackdropEffect::None => Ok(BackdropEffect::None),
