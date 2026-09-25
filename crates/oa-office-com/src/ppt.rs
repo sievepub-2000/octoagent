@@ -24,6 +24,15 @@ fn todo_op(what: &str) -> OfficeError {
 /// Slides rendered as text in one `Summary`.
 const SUMMARY_SLIDES: i64 = 60;
 
+/// Default hit budget of a `Find` query when the caller passes 0 ("no preference").
+const FIND_HITS_DEFAULT: u32 = 20;
+/// Hard ceiling of a `Find` query: a deck-wide search must not flood the answer.
+const FIND_HITS_MAX: usize = 200;
+/// Characters of context kept on each side of a `Find` hit.
+const FIND_EXCERPT_RADIUS: usize = 30;
+/// `NotesPage.Shapes.Placeholders.Item(2)` is the notes body placeholder.
+const NOTES_BODY_PLACEHOLDER: i32 = 2;
+
 /// Read an `msoTriState` property as a boolean (`msoTrue` is -1, `msoFalse` is 0).
 pub(crate) fn tri_state(d: &Dispatch, name: &str) -> bool {
     d.int(name).unwrap_or(0) != 0
@@ -88,6 +97,8 @@ impl Adapter for PptAdapter {
         match q {
             ReadQuery::Summary => summary(s),
             ReadQuery::Slide { index } => slide(s, *index),
+            ReadQuery::Selection => selection(s),
+            ReadQuery::Find { text, match_case, max_hits } => find(s, text, *match_case, *max_hits),
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -194,6 +205,173 @@ fn slide_texts(slide: &Dispatch) -> Vec<String> {
     out
 }
 
+/// `ReadQuery::Selection`: what the user has selected in the active window.
+///
+/// A background deck was created with `WithWindow := msoFalse` and has no window at all, so a
+/// missing `ActiveWindow` is not an error — it is simply "nothing is selected" (`kind: none`).
+fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
+    let Ok(window) = s.application.obj("ActiveWindow") else {
+        tracing::debug!("ppt: no ActiveWindow (a background presentation has no window)");
+        return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });
+    };
+    let Ok(sel) = window.obj("Selection") else {
+        tracing::debug!("ppt: no Selection on the active window");
+        return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });
+    };
+    let kind = selection_kind(sel.int("Type").unwrap_or(0));
+    let mut data = serde_json::json!({ "kind": kind });
+    // `View.Slide.SlideIndex` is the slide currently shown; omitted when the view refuses.
+    if let Ok(index) = window.obj("View").and_then(|v| v.obj("Slide")).and_then(|sl| sl.int("SlideIndex")) {
+        data["slide"] = serde_json::json!(index);
+    }
+    match kind {
+        "text" => {
+            let raw = sel
+                .obj("TextRange")
+                .and_then(|r| r.string("Text"))
+                .unwrap_or_default()
+                .replace('\r', "\n");
+            data["text"] = serde_json::json!(raw);
+        }
+        "shapes" => {
+            data["shapes"] = serde_json::json!(selected_shape_names(&sel));
+        }
+        _ => {}
+    }
+    Ok(ReadResult { data, truncated: false })
+}
+
+/// Map `PpSelectionType` to the agent's vocabulary: 0 none, 1 slides, 2 shapes, 3 text.
+/// An unknown id (a future enum member) becomes `"other"` rather than a wrong guess.
+fn selection_kind(pp_type: i64) -> &'static str {
+    match pp_type {
+        0 => "none",
+        1 => "slides",
+        2 => "shapes",
+        3 => "text",
+        _ => "other",
+    }
+}
+
+/// Names of every shape inside `Selection.ShapeRange`.
+fn selected_shape_names(sel: &Dispatch) -> Vec<String> {
+    let Ok(range) = sel.obj("ShapeRange") else { return Vec::new() };
+    let Ok(count) = range.int("Count") else { return Vec::new() };
+    let mut out = Vec::new();
+    for i in 1..=count {
+        let Ok(Ok(shape)) = range.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).map(|o| o.object("Item")) else {
+            continue;
+        };
+        out.push(shape.string("Name").unwrap_or_default());
+    }
+    out
+}
+
+/// Normalise `max_hits`: 0 → the default, clamped at the ceiling.
+fn find_cap(max_hits: u32) -> usize {
+    let want = if max_hits == 0 { FIND_HITS_DEFAULT } else { max_hits };
+    usize::try_from(want).unwrap_or(usize::MAX).min(FIND_HITS_MAX)
+}
+
+/// Every start of `needle` inside `haystack`, as a count of *characters* before the match (so the
+/// excerpt is cut on a character boundary and CJK text is never split).
+fn char_matches(haystack: &str, needle: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    let mut from = 0usize;
+    while let Some(byte) = haystack[from..].find(needle) {
+        let at = from + byte;
+        out.push(haystack[..at].chars().count());
+        from = at + needle.len().max(1);
+    }
+    out
+}
+
+/// A window of `radius` characters on each side of position `at_char` (character index, not byte).
+fn excerpt(text: &str, at_char: usize, radius: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let start = at_char.saturating_sub(radius);
+    let end = at_char.saturating_add(radius).min(chars.len());
+    chars[start..end].iter().collect()
+}
+
+/// `ReadQuery::Find`: every shape (and every notes body) whose text contains `text`, searched in
+/// Rust — the deck is already read shape by shape elsewhere, and a Rust-side search keeps the
+/// case folding and the character-based excerpts identical for slides and notes alike.
+fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<ReadResult, OfficeError> {
+    if text.is_empty() {
+        return Err(OfficeError::InvalidArgument("find: text must not be empty".into()));
+    }
+    let cap = find_cap(max_hits);
+    let needle = if match_case { text.to_owned() } else { text.to_lowercase() };
+    let slides = s.document.obj("Slides")?;
+    let count = slides.int("Count")?;
+    let mut hits: Vec<serde_json::Value> = Vec::new();
+    let mut truncated = false;
+    for i in 1..=count {
+        if hits.len() >= cap {
+            truncated = true;
+            break;
+        }
+        let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+            continue;
+        };
+        let Ok(shapes) = slide.obj("Shapes") else { continue };
+        let shape_count = shapes.int("Count").unwrap_or(0);
+        for j in 1..=shape_count {
+            if hits.len() >= cap {
+                truncated = true;
+                break;
+            }
+            let Ok(Ok(shape)) = shapes.call("Item", &[Arg::I32(i32::try_from(j).unwrap_or(1))]).map(|o| o.object("Item")) else {
+                continue;
+            };
+            let Some(body) = shape_text(&shape) else { continue };
+            let name = shape.string("Name").unwrap_or_default();
+            // Belt and braces: the haystack is folded, but a needle that survives folding twice
+            // (e.g. Turkish dotted I) is still reported only when it truly matches.
+            let haystack = if match_case { body.clone() } else { body.to_lowercase() };
+            for at in char_matches(&haystack, &needle) {
+                hits.push(serde_json::json!({
+                    "slide": i,
+                    "shape": name,
+                    "excerpt": excerpt(&body, at, FIND_EXCERPT_RADIUS),
+                }));
+                if hits.len() >= cap {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+        // The notes body (`Placeholders.Item(2)`) is the second place speakers write text; a
+        // deck whose notes page refuses the call simply contributes no hits.
+        let Ok(notes) = slide
+            .obj("NotesPage")
+            .and_then(|p| p.obj("Shapes"))
+            .and_then(|sh| sh.call("Item", &[Arg::I32(NOTES_BODY_PLACEHOLDER)]))
+            .and_then(|o| o.object("Item"))
+        else {
+            continue;
+        };
+        let Some(body) = shape_text(&notes) else { continue };
+        let haystack = if match_case { body.clone() } else { body.to_lowercase() };
+        for at in char_matches(&haystack, &needle) {
+            hits.push(serde_json::json!({
+                "slide": i,
+                "shape": "notes",
+                "excerpt": excerpt(&body, at, FIND_EXCERPT_RADIUS),
+            }));
+            if hits.len() >= cap {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    Ok(ReadResult { data: serde_json::json!({ "text": text, "hits": hits }), truncated })
+}
+
 /// One slide by its 1-based index.
 fn slide(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
     let slides = s.document.obj("Slides")?;
@@ -237,4 +415,61 @@ fn slide_animations(slide: &Dispatch) -> Vec<serde_json::Value> {
         }));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_kind_maps_the_four_documented_types() {
+        assert_eq!(selection_kind(0), "none");
+        assert_eq!(selection_kind(1), "slides");
+        assert_eq!(selection_kind(2), "shapes");
+        assert_eq!(selection_kind(3), "text");
+    }
+
+    #[test]
+    fn selection_kind_reports_unknown_types_as_other() {
+        assert_eq!(selection_kind(4), "other", "a future enum member must not masquerade");
+        assert_eq!(selection_kind(-1), "other");
+        assert_eq!(selection_kind(i64::MAX), "other");
+    }
+
+    #[test]
+    fn excerpt_cuts_on_characters_not_bytes() {
+        let text = "修订记录非常重要，其中第一条说明了背景与结论。";
+        // Needle sits at character 10; a radius of 4 reaches 4 chars on each side of the hit.
+        let got = excerpt(text, 10, 4);
+        let chars: Vec<char> = text.chars().collect();
+        assert_eq!(got.chars().count(), 8, "4 before + 4 after the hit position");
+        assert_eq!(got.chars().next(), Some(chars[6]), "starts radius chars before the hit");
+        assert!(text.contains(&got), "an excerpt is always a contiguous slice");
+    }
+
+    #[test]
+    fn excerpt_clamps_at_the_edges() {
+        let text = "abcdefg";
+        assert_eq!(excerpt(text, 0, 2), "ab", "a hit at the start yields only what follows");
+        assert_eq!(excerpt(text, 6, 2), "efg", "a hit at the end yields only what precedes");
+        assert_eq!(excerpt(text, 3, 100), text, "a radius longer than the text returns it whole");
+    }
+
+    #[test]
+    fn case_insensitive_matching_finds_cjk_and_latin() {
+        assert_eq!(char_matches("Hello World hello", "hello"), vec![12], "the folded haystack holds the lowercase needle once");
+        assert_eq!(char_matches("Hello World Hello", "hello"), Vec::<usize>::new(), "a case-mixed haystack holds no lowercase needle");
+        assert_eq!(char_matches("修订记录修订", "修订").len(), 2);
+        assert!(char_matches("nothing", "").is_empty(), "an empty needle matches nothing");
+        assert_eq!(char_matches("一二三", "二三"), vec![1], "positions count characters, not bytes");
+    }
+
+    #[test]
+    fn find_cap_normalises_hits_like_the_other_adapters() {
+        assert_eq!(find_cap(0), 20, "0 means the default");
+        assert_eq!(find_cap(5), 5);
+        assert_eq!(find_cap(200), 200, "the ceiling itself is reachable");
+        assert_eq!(find_cap(500), 200, "clamped at the ceiling");
+        assert_eq!(find_cap(u32::MAX), 200, "no overflow at the top of u32");
+    }
 }

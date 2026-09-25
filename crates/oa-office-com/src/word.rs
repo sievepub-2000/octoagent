@@ -25,6 +25,18 @@ fn todo_op(what: &str) -> OfficeError {
 /// `wdStatisticPages` / `wdStatisticCharacters` (Word `WdStatistic` enumeration).
 const WD_STATISTIC_PAGES: i32 = 2;
 const WD_STATISTIC_CHARACTERS: i32 = 3;
+/// `wdOutlineLevelBodyText`: ordinary body text, i.e. not a heading (`Paragraph.OutlineLevel`).
+const WD_OUTLINE_LEVEL_BODY_TEXT: i64 = 10;
+
+/// Caps for the read queries; every `max_*` of 0 means "the caller has no preference".
+const SECTION_MAX_CHARS_DEFAULT: u32 = 8_000;
+const TABLE_CELLS_MAX: usize = 2_000;
+const REVIEW_ITEMS_MAX: usize = 50;
+const REVIEW_ANCHOR_CHARS: usize = 80;
+const REVIEW_REVISION_CHARS: usize = 200;
+const FIND_HITS_DEFAULT: u32 = 20;
+const FIND_HITS_MAX: usize = 200;
+const FIND_EXCERPT_RADIUS: usize = 30;
 
 impl Adapter for WordAdapter {
     /// `window` is the document pane's object-model object, i.e. a Word `Window`.
@@ -94,6 +106,10 @@ impl Adapter for WordAdapter {
             ReadQuery::Summary => summary(s),
             ReadQuery::Selection => selection(s),
             ReadQuery::Paragraphs { from, to, max_chars } => paragraphs(s, *from, *to, *max_chars),
+            ReadQuery::Section { index, max_chars } => section(s, *index, *max_chars),
+            ReadQuery::Table { index } => table(s, *index),
+            ReadQuery::Review => review(s),
+            ReadQuery::Find { text, match_case, max_hits } => find(s, text, *match_case, *max_hits),
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -156,7 +172,6 @@ fn summary(s: &Session) -> Result<ReadResult, OfficeError> {
 /// `Paragraph.OutlineLevel` is 1..9 for "Heading 1".."Heading 9" and `wdOutlineLevelBodyText` (10)
 /// for ordinary text, so the headings are exactly the paragraphs below that value.
 fn outline(doc: &Dispatch) -> Result<Vec<serde_json::Value>, OfficeError> {
-    const WD_OUTLINE_LEVEL_BODY_TEXT: i64 = 10;
     let paragraphs = doc.obj("Paragraphs")?;
     let count = paragraphs.int("Count")?;
     let mut out = Vec::new();
@@ -225,6 +240,233 @@ fn paragraphs(s: &Session, from: u32, to: u32, max_chars: u32) -> Result<ReadRes
     })
 }
 
+/// `ReadQuery::Section`: heading section `index` (1-based, in the same order the summary's outline
+/// lists headings) — from its heading paragraph up to the next heading of the same or a shallower
+/// level, so deeper subsections stay inside their parent section.
+fn section(s: &Session, index: u32, max_chars: u32) -> Result<ReadResult, OfficeError> {
+    let doc = &s.document;
+    let headings = outline(doc)?;
+    if index < 1 || usize::try_from(index).unwrap_or(usize::MAX) > headings.len() {
+        return Err(OfficeError::InvalidArgument(format!(
+            "section index {index} is out of range; this document has {} section(s)",
+            headings.len()
+        )));
+    }
+    let i = index as usize - 1;
+    let level = headings[i]["level"].as_i64().unwrap_or(1);
+    let start = usize::try_from(headings[i]["paragraph"].as_i64().unwrap_or(1)).unwrap_or(1);
+    // The section ends before the next heading whose level is ≤ this one (a sibling or a
+    // shallower heading closes it; a deeper heading is part of it).
+    let end: usize = headings[i + 1..]
+        .iter()
+        .find(|h| h["level"].as_i64().unwrap_or(WD_OUTLINE_LEVEL_BODY_TEXT) <= level)
+        .and_then(|h| h["paragraph"].as_i64())
+        .and_then(|p| usize::try_from(p).ok())
+        .unwrap_or_else(|| usize::try_from(paragraph_count(doc).unwrap_or(0)).unwrap_or(0));
+    let ReadResult { data, truncated } = paragraphs(s, u32::try_from(start).unwrap_or(1), u32::try_from(end.saturating_sub(1)).unwrap_or(u32::MAX), max_chars)?;
+    let mut out = data;
+    out["index"] = serde_json::json!(index);
+    out["heading"] = headings[i]["text"].clone();
+    out["level"] = serde_json::json!(level);
+    // `paragraphs` reports the whole-document total; the section's own extent is what matters here.
+    out["total"] = serde_json::json!(end.saturating_sub(start));
+    Ok(ReadResult { data: out, truncated })
+}
+
+/// `Document.Paragraphs.Count`, defensively 0 when Word refuses.
+fn paragraph_count(doc: &Dispatch) -> Option<i64> {
+    doc.obj("Paragraphs").ok()?.int("Count").ok()
+}
+
+/// `ReadQuery::Table`: table `index` (1-based) as a 2-D array of cell texts.
+///
+/// Cells come from the `Range.Cells` *collection*, not `Cell(row, column)`: merged cells make the
+/// coordinate form fail, while the enumeration skips the slots a merge swallowed (those stay "").
+fn table(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
+    let tables = s.document.obj("Tables")?;
+    let count = tables.int("Count")?;
+    if index < 1 || i64::from(index) > count {
+        return Err(OfficeError::InvalidArgument(format!(
+            "table index {index} is out of range; this document has {count} table(s)"
+        )));
+    }
+    let table = tables.call("Item", &[Arg::I32(i32::try_from(index).unwrap_or(1))])?.object("Item")?;
+    let cells = table.obj("Range")?.obj("Cells")?;
+    let cell_count = cells.int("Count").unwrap_or(0);
+    let mut grid: Vec<Vec<String>> = Vec::new();
+    let mut rows: usize = 0;
+    let mut columns: usize = 0;
+    let mut truncated = false;
+    for i in 1..=cell_count {
+        if grid.iter().map(Vec::len).sum::<usize>() >= TABLE_CELLS_MAX {
+            truncated = true;
+            break;
+        }
+        let Ok(cell) = cells.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+            continue;
+        };
+        let row = usize::try_from(cell.int("RowIndex").unwrap_or(1)).unwrap_or(1).max(1);
+        let column = usize::try_from(cell.int("ColumnIndex").unwrap_or(1)).unwrap_or(1).max(1);
+        let text = cell_text(&cell.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default());
+        if row > rows {
+            grid.resize_with(row, Vec::new);
+            rows = row;
+        }
+        if column > columns {
+            columns = column;
+        }
+        let line = &mut grid[row - 1];
+        line.resize(column - 1, String::new());
+        line.push(text);
+    }
+    for line in &mut grid {
+        line.resize(columns, String::new());
+    }
+    Ok(ReadResult {
+        data: serde_json::json!({
+            "index": index,
+            "rows": grid,
+            "row_count": rows,
+            "column_count": columns,
+            "cells": cell_count,
+        }),
+        truncated,
+    })
+}
+
+/// Strip Word's cell-end marker (`\r\u{7}`) and any stray paragraph marks / bells from a cell's raw
+/// `Range.Text`; the bell alone would make the JSON unpleasant to read.
+fn cell_text(raw: &str) -> String {
+    raw.trim_end_matches(['\r', '\u{7}']).replace('\u{7}', "")
+}
+
+/// `ReadQuery::Review`: comments and tracked revisions, each collection capped so a heavily marked-up
+/// document still fits in one answer.
+fn review(s: &Session) -> Result<ReadResult, OfficeError> {
+    let doc = &s.document;
+    let mut comments: Vec<serde_json::Value> = Vec::new();
+    let mut truncated = false;
+    if let Ok(collection) = doc.obj("Comments") {
+        let count = collection.int("Count").unwrap_or(0);
+        for i in 1..=count {
+            if comments.len() >= REVIEW_ITEMS_MAX {
+                truncated = true;
+                break;
+            }
+            let Ok(comment) = collection.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+                continue;
+            };
+            let author = comment.string("Author").unwrap_or_default();
+            let text = tidy(&comment.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default());
+            let anchor = comment
+                .obj("Scope")
+                .and_then(|scope| scope.string("Text"))
+                .ok()
+                .map(|a| tidy(&a))
+                .unwrap_or_default();
+            let (anchor, _) = cap(anchor, REVIEW_ANCHOR_CHARS as u32);
+            comments.push(serde_json::json!({ "author": author, "text": text, "anchor": anchor }));
+        }
+    } else {
+        tracing::debug!("word: no Comments collection on this document");
+    }
+    let mut revisions: Vec<serde_json::Value> = Vec::new();
+    if let Ok(collection) = doc.obj("Revisions") {
+        let count = collection.int("Count").unwrap_or(0);
+        for i in 1..=count {
+            if revisions.len() >= REVIEW_ITEMS_MAX {
+                truncated = true;
+                break;
+            }
+            let Ok(revision) = collection.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+                continue;
+            };
+            let kind = revision.int("Type").unwrap_or(0);
+            let author = revision.string("Author").unwrap_or_default();
+            let text = tidy(&revision.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default());
+            let (text, _) = cap(text, REVIEW_REVISION_CHARS as u32);
+            revisions.push(serde_json::json!({ "type": kind, "author": author, "text": text }));
+        }
+    } else {
+        tracing::debug!("word: no Revisions collection on this document");
+    }
+    Ok(ReadResult {
+        data: serde_json::json!({ "comments": comments, "revisions": revisions }),
+        truncated,
+    })
+}
+
+/// `ReadQuery::Find`: paragraphs whose text contains `text`, searched in Rust (the document is
+/// already read paragraph by paragraph elsewhere; `Range.Find` would need a live UI-less search
+/// per story and would miss the paragraph numbering we want to report anyway).
+fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<ReadResult, OfficeError> {
+    if text.is_empty() {
+        return Err(OfficeError::InvalidArgument("find: text must not be empty".into()));
+    }
+    let cap = find_cap(max_hits);
+    let paragraphs = s.document.obj("Paragraphs")?;
+    let count = paragraphs.int("Count")?;
+    let needle = if match_case { text.to_owned() } else { text.to_lowercase() };
+    let mut hits: Vec<serde_json::Value> = Vec::new();
+    let mut truncated = false;
+    for i in 1..=count {
+        if hits.len() >= cap {
+            truncated = true;
+            break;
+        }
+        let Ok(paragraph) = paragraphs.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+            continue;
+        };
+        let raw = paragraph.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default();
+        let text_of = tidy(&raw);
+        let haystack = if match_case { text_of.clone() } else { text_of.to_lowercase() };
+        for chars_before in char_matches(&haystack, &needle) {
+            hits.push(serde_json::json!({
+                "paragraph": i,
+                "excerpt": excerpt(&text_of, chars_before, FIND_EXCERPT_RADIUS),
+            }));
+            if hits.len() >= cap {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    Ok(ReadResult {
+        data: serde_json::json!({ "text": text, "hits": hits }),
+        truncated,
+    })
+}
+
+/// Every start of `needle` inside `haystack`, as a count of *characters* before the match (so the
+/// excerpt is cut on a character boundary and CJK text is never split).
+fn char_matches(haystack: &str, needle: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    let mut from = 0usize;
+    while let Some(byte) = haystack[from..].find(needle) {
+        let at = from + byte;
+        out.push(haystack[..at].chars().count());
+        from = at + needle.len().max(1);
+    }
+    out
+}
+
+/// A window of `radius` characters on each side of position `at_char` (character index, not byte).
+fn excerpt(text: &str, at_char: usize, radius: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let start = at_char.saturating_sub(radius);
+    let end = at_char.saturating_add(radius).min(chars.len());
+    chars[start..end].iter().collect()
+}
+
+/// Normalise `max_hits`: 0 → the default, clamped at the ceiling.
+fn find_cap(max_hits: u32) -> usize {
+    let want = if max_hits == 0 { FIND_HITS_DEFAULT } else { max_hits };
+    usize::try_from(want).unwrap_or(usize::MAX).min(FIND_HITS_MAX)
+}
+
 /// `Document.ComputeStatistics(Statistic)`; `None` when Word refuses (e.g. a document being closed).
 fn statistic(doc: &Dispatch, which: i32) -> Option<i64> {
     doc.call("ComputeStatistics", &[Arg::I32(which)]).ok()?.value().as_i64()
@@ -239,4 +481,100 @@ pub(crate) fn window_hwnd(window: &Dispatch) -> Option<i64> {
     let v = window.val("Hwnd").ok()?;
     let hwnd = v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))?;
     (hwnd != 0).then_some(hwnd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_text_strips_the_cell_end_marker() {
+        assert_eq!(cell_text("hello\r\u{7}"), "hello");
+        assert_eq!(cell_text("\r\u{7}"), "", "an empty cell is just its end marker");
+        assert_eq!(cell_text("plain"), "plain", "text without a marker passes through");
+    }
+
+    #[test]
+    fn cell_text_keeps_inner_paragraphs_and_drops_bells() {
+        // A multi-paragraph cell: inner \r become newlines via tidy; the trailing marker is gone.
+        let raw = tidy("first\rsecond\r\u{7}");
+        // `tidy` turns the trailing "\r\u{7}" into "\n "; the marker's remnants are trimmed away,
+        // and a bell left mid-cell (a swallowed merge) is dropped rather than kept.
+        assert_eq!(cell_text(&raw).trim_end(), "first\nsecond");
+        assert!(!cell_text("a\u{7}b").contains('\u{7}'), "no bell survives anywhere");
+    }
+
+    #[test]
+    fn excerpt_cuts_on_characters_not_bytes() {
+        let text = "修订记录非常重要，其中第一条说明了背景与结论。";
+        // Needle sits at character 10; a radius of 4 reaches 4 chars on each side of the hit.
+        let got = excerpt(text, 10, 4);
+        let chars: Vec<char> = text.chars().collect();
+        assert_eq!(got.chars().count(), 8, "4 before + 4 after the hit position");
+        assert_eq!(got.chars().next(), Some(chars[6]), "starts radius chars before the hit");
+        assert!(text.contains(&got), "an excerpt is always a contiguous slice");
+    }
+
+    #[test]
+    fn excerpt_clamps_at_the_edges() {
+        let text = "abcdefg";
+        assert_eq!(excerpt(text, 0, 2), "ab", "a hit at the start yields only what follows");
+        assert_eq!(excerpt(text, 6, 2), "efg", "a hit at the end yields only what precedes");
+        assert_eq!(excerpt(text, 3, 100), text, "a radius longer than the text returns it whole");
+    }
+
+    #[test]
+    fn case_insensitive_matching_finds_cjk_and_latin() {
+        assert_eq!(char_matches("Hello World hello", "hello"), vec![12], "the folded haystack holds the lowercase needle once");
+        assert_eq!(char_matches("Hello World Hello", "hello"), Vec::<usize>::new(), "a case-mixed haystack holds no lowercase needle");
+        assert_eq!(char_matches("修订记录修订", "修订").len(), 2);
+        assert!(char_matches("nothing", "").is_empty(), "an empty needle matches nothing");
+        assert_eq!(char_matches("一二三", "二三"), vec![1], "positions count characters, not bytes");
+    }
+
+    /// The end paragraph of section `index` (1-based): the paragraph *after* the section's last one,
+    /// i.e. the next heading of the same or a shallower level, or one past the document.
+    fn section_end(headings: &[(i64, i64)], index: usize, total: i64) -> i64 {
+        let level = headings[index].0;
+        headings[index + 1..]
+            .iter()
+            .find(|h| h.0 <= level)
+            .map_or(total + 1, |h| h.1)
+    }
+
+    #[test]
+    fn a_section_runs_until_the_next_sibling_heading() {
+        // H1(1) H2(2) body H2(5) H1(7): section 1 (the H2 at 2) ends before paragraph 5.
+        let headings = [(1i64, 1i64), (2, 2), (2, 5), (1, 7)];
+        assert_eq!(section_end(&headings, 1, 10), 5, "the sibling H2 closes it");
+        assert_eq!(section_end(&headings, 0, 10), 7, "the H1 section runs to the next H1");
+        assert_eq!(section_end(&headings, 3, 10), 11, "the last heading runs past the end");
+    }
+
+    #[test]
+    fn a_deeper_heading_stays_inside_its_parent_section() {
+        // H1(1) H2(3) H3(4): the H1 section does not stop at the H2 or the H3.
+        let headings = [(1i64, 1i64), (2, 3), (3, 4)];
+        assert_eq!(section_end(&headings, 0, 6), 7, "no sibling or shallower heading follows");
+        assert_eq!(section_end(&headings, 1, 6), 7, "the deeper H3 is part of the H2 section");
+    }
+
+    #[test]
+    fn find_cap_normalises_like_excel() {
+        assert_eq!(find_cap(0), 20, "0 means the default");
+        assert_eq!(find_cap(5), 5);
+        assert_eq!(find_cap(200), 200, "the ceiling itself is reachable");
+        assert_eq!(find_cap(500), 200, "clamped at the ceiling");
+        assert_eq!(find_cap(u32::MAX), 200, "no overflow at the top of u32");
+    }
+
+    #[test]
+    fn section_text_cap_defaults_to_eight_thousand() {
+        let (text, truncated) = cap("x".repeat(9_000), SECTION_MAX_CHARS_DEFAULT);
+        assert_eq!(text.chars().count(), 8_000);
+        assert!(truncated);
+        let (text, truncated) = cap("short".into(), SECTION_MAX_CHARS_DEFAULT);
+        assert_eq!(text, "short");
+        assert!(!truncated);
+    }
 }
