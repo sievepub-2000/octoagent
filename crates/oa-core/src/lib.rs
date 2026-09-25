@@ -52,6 +52,24 @@ impl AppKind {
     /// Document family used to pick tools ("word" tools also serve WPS Writer).
     ///
     /// The reserved plug-in apps (§11.7) have no family yet: no editing tools serve them.
+    /// Windows the panel may dock to by default (§7.6): Office / WPS document windows, the reserved
+    /// Office plug-in apps, Outlook, PDF readers and plain-text editors. Browsers, IDEs, chat apps
+    /// and everything else are never docked to unless the user lists them (`dock.custom_apps`):
+    /// docking means the panel and that window move as one, which must never happen by accident.
+    pub fn is_dockable(self) -> bool {
+        self.has_object_model()
+            || matches!(
+                self,
+                Self::PdfViewer
+                    | Self::TextEditor
+                    | Self::Outlook
+                    | Self::Visio
+                    | Self::OneNote
+                    | Self::Publisher
+                    | Self::SharePointDesigner
+            )
+    }
+
     pub fn family(self) -> Option<DocKind> {
         match self {
             Self::Word | Self::WpsWriter => Some(DocKind::Word),

@@ -207,6 +207,16 @@ fn output_dir(settings: &Settings) -> std::path::PathBuf {
         .join(format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()))
 }
 
+/// What to tell the user when a dock request was refused.
+fn dock_refusal(e: &oa_platform::PlatformError) -> &'static str {
+    match e {
+        oa_platform::PlatformError::Unsupported(_) => {
+            "The panel docks to Office, WPS, PDF and text-editor windows. Other programs can be added under Settings → Docking → custom programs."
+        }
+        _ => "Could not dock to that window.",
+    }
+}
+
 /// Pick the renderer (ADR-0003): software by default, OpenGL only on request.
 fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
     let from_settings = match settings.advanced.renderer {
@@ -422,6 +432,18 @@ impl Controller {
         ) {
             Ok(dock) => {
                 dock.set_memory(self.dock_memory());
+                // Besides Office/WPS/PDF/text editors, only programs the user listed may be docked to.
+                let extra: Vec<String> = self
+                    .state
+                    .borrow()
+                    .settings
+                    .dock
+                    .custom_apps
+                    .iter()
+                    .filter(|a| a.dockable)
+                    .map(|a| a.process.clone())
+                    .collect();
+                dock.set_extra_dockable(extra);
                 // The engine places the panel at this width while docked; keep it in sync with the
                 // window the user sized (§6.2).
                 let width = i32::try_from(self.state.borrow().settings.ui.panel_width).unwrap_or(400);
@@ -947,7 +969,7 @@ impl Controller {
             Some(Ok(())) => {}
             Some(Err(e)) => {
                 tracing::warn!("dock to foreground: {e}");
-                self.chat.borrow_mut().push_system(&self.i18n.tr("Could not dock to that window."), "", "");
+                self.chat.borrow_mut().push_system(&self.i18n.tr(dock_refusal(&e)), "", "");
             }
             None => {}
         }
@@ -963,6 +985,7 @@ impl Controller {
         let result = self.dock.borrow().as_ref().map(|d| d.dock_to(oa_core::WindowId(id), None));
         if let Some(Err(e)) = result {
             tracing::warn!("dock to {id}: {e}");
+            self.chat.borrow_mut().push_system(&self.i18n.tr(dock_refusal(&e)), "", "");
         }
         self.refresh_dock();
     }
@@ -1604,19 +1627,38 @@ impl Controller {
         if let Some(app) = self.window.upgrade() {
             app.global::<ShellVM>().set_compact(w < 400);
         }
+        // While docked the engine owns the geometry: the height is the document window's, not a
+        // size the user chose, so it must not replace the floating height (it used to, and the
+        // panel came back from a tall Word window just as tall).
+        #[cfg(windows)]
+        let docked = self.dock.borrow().as_ref().is_some_and(|d| {
+            matches!(d.state(), oa_core::bus::DockState::Docked { .. } | oa_core::bus::DockState::TargetHidden { .. })
+        });
+        #[cfg(not(windows))]
+        let docked = false;
         let mut st = self.state.borrow_mut();
-        if st.settings.ui.panel_width == w && st.settings.ui.panel_height == h {
+        let old_w = st.settings.ui.panel_width;
+        let new_h = if docked { st.settings.ui.panel_height } else { h.clamp(540, 2000) };
+        let new_w = w.clamp(400, 1200);
+        // 1 px either way is DPI rounding of the width the engine itself just applied; answering
+        // it with another width change made the two sides trade pixels.
+        let width_changed = new_w.abs_diff(old_w) > 1;
+        if !width_changed && st.settings.ui.panel_height == new_h {
             return;
         }
-        st.settings.ui.panel_width = w.clamp(400, 1200);
-        st.settings.ui.panel_height = h.clamp(540, 2000);
+        if width_changed {
+            st.settings.ui.panel_width = new_w;
+        }
+        st.settings.ui.panel_height = new_h;
         st.dirty = true;
         drop(st);
         // While docked the engine owns the geometry: tell it the new width.
         #[cfg(windows)]
-        if let Some(d) = self.dock.borrow().as_ref() {
-            if let Err(e) = d.set_panel_width(i32::try_from(w).unwrap_or(400)) {
-                tracing::debug!("panel width: {e}");
+        if width_changed {
+            if let Some(d) = self.dock.borrow().as_ref() {
+                if let Err(e) = d.set_panel_width(i32::try_from(new_w).unwrap_or(400)) {
+                    tracing::debug!("panel width: {e}");
+                }
             }
         }
         // The rounded clip region is built for one window size: without this the right (or bottom)

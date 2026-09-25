@@ -5,7 +5,8 @@
 //! fake. Event delivery (WinEvent hooks) lives in `win.rs` and feeds
 //! [`DockInner::on_window_event`] / [`DockInner::on_own_move`] on the UI thread.
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use oa_core::bus::{DockSide, DockState};
@@ -54,6 +55,11 @@ pub(crate) struct DockInner {
     /// tell restore from a fullscreen exit.
     hidden_target_rect: Option<PhysRect>,
     drag: Drag,
+    /// Panel rect when the current move/size loop started: a loop that changed the size was a
+    /// resize, and a resize must never snap the panel to anything.
+    drag_start: Option<PhysRect>,
+    /// Extra process names (lowercase) the user allowed as dock targets (`dock.custom_apps`).
+    extra_dockable: Vec<String>,
     /// Panel width in logical pixels (dip), remembered per process.
     panel_width_dip: i32,
     /// Folded away next to the target: only the collapse grip stays visible (§7.4).
@@ -62,6 +68,9 @@ pub(crate) struct DockInner {
     latency_samples: Vec<u64>,
     target_watch: Option<oa_platform::WatchHandle>,
     own_watch: Option<oa_platform::WatchHandle>,
+    /// This engine's own cell, so every docking path — including the snap that happens inside a
+    /// drag-end event — can subscribe to the target's moves itself.
+    self_weak: Weak<RefCell<DockInner>>,
 }
 
 /// Follow-the-target repositioning: no activate, no z-order churn (§7.3).
@@ -91,18 +100,36 @@ impl DockInner {
             docked: None,
             hidden_target_rect: None,
             drag: Drag::None,
+            drag_start: None,
+            extra_dockable: Vec::new(),
             panel_width_dip,
             collapsed: false,
             memory: Memory::default(),
             latency_samples: Vec::new(),
             target_watch: None,
             own_watch: None,
+            self_weak: Weak::new(),
         }
     }
 
-    /// The tracker this engine was built with (used by `crate::Dock` to install hooks).
-    pub(crate) fn tracker(&self) -> &Rc<dyn WindowTracker> {
-        &self.tracker
+    /// Give the engine a handle to its own cell (set once by `crate::Dock::new`).
+    pub(crate) fn set_self(&mut self, me: Weak<RefCell<DockInner>>) {
+        self.self_weak = me;
+    }
+
+    /// Subscribe to `target`'s moves / minimize / close, routing them back into this engine.
+    fn watch_target(&self, target: WindowId) -> PResult<oa_platform::WatchHandle> {
+        let weak = self.self_weak.clone();
+        let sink: Box<dyn Fn(WindowEvent)> = Box::new(move |ev| {
+            if let Some(cell) = weak.upgrade() {
+                // See `crate::Dock::new`: a nested event is dropped rather than re-entering.
+                match cell.try_borrow_mut() {
+                    Ok(mut inner) => inner.on_window_event(ev),
+                    Err(_) => tracing::trace!("nested target event dropped"),
+                }
+            }
+        });
+        self.tracker.watch(target, sink)
     }
 
     /// The panel window this engine drives.
@@ -113,12 +140,6 @@ impl DockInner {
     /// `(target, side)` when docked, for `Dock::swap_side`.
     pub(crate) fn docked_target_side(&self) -> Option<(WindowId, DockSide)> {
         self.docked.as_ref().map(|i| (i.target.id, i.side))
-    }
-
-    /// Install the target watch handle (the hook itself is created by
-    /// `crate::Dock`, which can route events back into this engine).
-    pub(crate) fn attach_target_watch(&mut self, handle: oa_platform::WatchHandle) {
-        self.target_watch = Some(handle);
     }
 
     /// Keep the panel's own move/size watch handle alive inside the engine.
@@ -153,11 +174,23 @@ impl DockInner {
         }
     }
 
-    /// Admissible snap targets: everything except our own panel.
+    /// Extra process names the user allows as dock targets (`dock.custom_apps`).
+    pub(crate) fn set_extra_dockable(&mut self, processes: Vec<String>) {
+        self.extra_dockable = processes.into_iter().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
+    }
+
+    /// Whether the panel may dock to `w`: a document window of a supported app, or one the user
+    /// listed. Anything else (browsers, chat apps, IDEs…) is never a target — docking makes the
+    /// two windows move as one, so a wrong target drags an unrelated app around.
+    pub(crate) fn admissible(&self, w: &WindowRef) -> bool {
+        w.id != self.panel && (w.app.is_dockable() || self.extra_dockable.iter().any(|p| *p == w.process.to_lowercase()))
+    }
+
+    /// Admissible snap targets: supported document windows other than our own panel.
     pub(crate) fn candidates(&self) -> Vec<WindowRef> {
         let filter = WindowFilter { exclude_pid: Some(self.windows.current_pid()), ..Default::default() };
         match self.windows.enumerate(&filter) {
-            Ok(list) => list.into_iter().filter(|w| w.id != self.panel).collect(),
+            Ok(list) => list.into_iter().filter(|w| self.admissible(w)).collect(),
             Err(e) => {
                 tracing::warn!(error = %e, "candidate enumeration failed");
                 Vec::new()
@@ -218,11 +251,20 @@ impl DockInner {
     /// to the side with more free space (§7.2 step 2).
     pub(crate) fn dock_to(&mut self, target: WindowId, side: Option<DockSide>) -> PResult<()> {
         let wref = self.windows.describe(target)?;
+        if !self.admissible(&wref) {
+            return Err(oa_platform::PlatformError::Unsupported(
+                "not a document window the panel can dock to (Office, WPS, PDF, text editors, or dock.custom_apps)",
+            ));
+        }
         let mut side = side;
         if side.is_none() {
             let key = wref.process.to_lowercase();
             side = self.memory.side_by_app.get(&key).copied();
         }
+        // Subscribe before moving anything, so no move of the target is missed. Every docking
+        // path comes through here (menu, pick, swap, and the snap at the end of a drag — which
+        // used to dock without subscribing, so the panel never followed the document window).
+        let watch = self.watch_target(target)?;
         let panel_w = self.panel_width_phys(target);
         let gap = self.gap_phys(target);
         let work = self.windows.work_area(target)?;
@@ -259,6 +301,12 @@ impl DockInner {
         self.windows.set_owner(self.panel, Some(target))?;
         self.windows.set_frame(self.panel, rect, FOLLOW_FLAGS)?;
         self.windows.show(self.panel, true)?;
+        // Docking brings the pair to the front: the document window is activated and the panel,
+        // owned by it, sits right above it — until the user clicks some other window.
+        if let Err(e) = self.windows.bring_to_front(target) {
+            tracing::debug!(error = %e, "could not bring the docked window to the front");
+        }
+        self.target_watch = Some(watch);
 
         // Remember side + width per process (lowercased) (§7.2 step 2/5).
         let key = wref.process.to_lowercase();
@@ -493,6 +541,7 @@ impl DockInner {
         match ev {
             OwnMoveEvent::Started => {
                 self.drag = if self.docked.is_some() { Drag::Docked } else { Drag::Floating };
+                self.drag_start = self.windows.frame(self.panel).ok();
             }
             OwnMoveEvent::Moving(_) => {
                 if self.drag == Drag::Docked {
@@ -501,6 +550,12 @@ impl DockInner {
             }
             OwnMoveEvent::Ended(_) => {
                 let kind = std::mem::replace(&mut self.drag, Drag::None);
+                let start = self.drag_start.take();
+                // The same start/end events frame a resize loop: only a real move may snap.
+                let resized = match (start, self.windows.frame(self.panel).ok()) {
+                    (Some(a), Some(b)) => a.w != b.w || a.h != b.h,
+                    _ => false,
+                };
                 match kind {
                     Drag::Docked => {
                         // Dragging a docked panel moves the pair; it separates them only when the
@@ -512,9 +567,12 @@ impl DockInner {
                             self.snap_back();
                         }
                     }
-                    Drag::Floating | Drag::None => {
+                    // `None`: an end without a start (the hook was installed mid-loop) —
+                    // nothing is known about that loop, so it snaps nothing.
+                    Drag::Floating if !resized => {
                         self.try_snap_after_drag();
                     }
+                    Drag::Floating | Drag::None => {}
                 }
             }
         }

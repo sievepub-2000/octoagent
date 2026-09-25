@@ -49,48 +49,47 @@ unsafe extern "system" fn hook_proc(
         | wm::EVENT_SYSTEM_MINIMIZEEND
         | wm::EVENT_OBJECT_DESTROY
         | wm::EVENT_SYSTEM_FOREGROUND => {
-            TARGET_SINKS.with(|map| {
-                if let Some(sink) = map.borrow().get(&key).cloned() {
-                    let ev = match event {
-                        wm::EVENT_OBJECT_LOCATIONCHANGE => WindowEvent::Moved(PhysRect::default()),
-                        wm::EVENT_SYSTEM_MINIMIZESTART => WindowEvent::Minimized,
-                        wm::EVENT_SYSTEM_MINIMIZEEND => WindowEvent::Restored(PhysRect::default()),
-                        wm::EVENT_OBJECT_DESTROY => WindowEvent::Destroyed,
-                        _ => WindowEvent::Foreground(true),
-                    };
-                    sink(ev);
-                }
-            });
+            // Take the sink out of the registry *before* calling it: the sink may undock (the
+            // target closed), which drops the watch and removes this very entry. Calling it while
+            // the registry was still borrowed panicked inside this callback and aborted the whole
+            // process (2026-09-25: closing the docked window killed OctoAgent).
+            if let Some(sink) = TARGET_SINKS.with(|map| map.borrow().get(&key).cloned()) {
+                let ev = match event {
+                    wm::EVENT_OBJECT_LOCATIONCHANGE => WindowEvent::Moved(PhysRect::default()),
+                    wm::EVENT_SYSTEM_MINIMIZESTART => WindowEvent::Minimized,
+                    wm::EVENT_SYSTEM_MINIMIZEEND => WindowEvent::Restored(PhysRect::default()),
+                    wm::EVENT_OBJECT_DESTROY => WindowEvent::Destroyed,
+                    _ => WindowEvent::Foreground(true),
+                };
+                sink(ev);
+            }
         }
         wm::EVENT_SYSTEM_MOVESIZESTART | wm::EVENT_SYSTEM_MOVESIZEEND => {
-            OWN_SINKS.with(|map| {
-                if let Some(sink) = map.borrow().get(&key).cloned() {
-                    let ev = if event == wm::EVENT_SYSTEM_MOVESIZESTART {
-                        OwnMoveEvent::Started
-                    } else {
-                        OwnMoveEvent::Ended(PhysRect::default())
-                    };
-                    sink(ev);
-                }
-            });
+            // Same rule: never call a sink while the registry is borrowed.
+            if let Some(sink) = OWN_SINKS.with(|map| map.borrow().get(&key).cloned()) {
+                let ev = if event == wm::EVENT_SYSTEM_MOVESIZESTART {
+                    OwnMoveEvent::Started
+                } else {
+                    OwnMoveEvent::Ended(PhysRect::default())
+                };
+                sink(ev);
+            }
         }
         _ => {}
     }
     // The panel's own geometry changes are reported separately from a target's: while the user
     // drags a docked panel, the engine moves the target along with it (§7.4 "drag as one").
     if event == wm::EVENT_OBJECT_LOCATIONCHANGE {
-        OWN_SINKS.with(|map| {
-            if let Some(sink) = map.borrow().get(&key).cloned() {
-                sink(OwnMoveEvent::Moving(PhysRect::default()));
-            }
-        });
+        if let Some(sink) = OWN_SINKS.with(|map| map.borrow().get(&key).cloned()) {
+            sink(OwnMoveEvent::Moving(PhysRect::default()));
+        }
     }
 }
 
 /// Keeps one hook + registry entry alive; dropping unhooks (§ task spec).
 struct TargetWatch {
     hwnd: HWND,
-    hook: HWINEVENTHOOK,
+    hooks: Vec<HWINEVENTHOOK>,
     /// Kept alive for as long as the registry entry exists.
     _sink: Sink,
 }
@@ -100,12 +99,14 @@ impl Drop for TargetWatch {
         // SAFETY: `self.hook` is a live handle returned by SetWinEventHook for
         // this thread; unhooks are thread-safe for out-of-context hooks and we
         // drop on the installing thread (WatchHandle is not Send).
-        let ok = unsafe { UnhookWinEvent(self.hook) };
-        if !ok.as_bool() {
+        let ok = self.hooks.iter().all(|h| unsafe { UnhookWinEvent(*h) }.as_bool());
+        if !ok {
             tracing::warn!("UnhookWinEvent(target) failed");
         }
         TARGET_SINKS.with(|map| {
-            map.borrow_mut().remove(&(self.hwnd.0 as isize));
+            if let Ok(mut m) = map.try_borrow_mut() {
+                m.remove(&(self.hwnd.0 as isize));
+            }
         });
     }
 }
@@ -127,7 +128,9 @@ impl Drop for OwnWatch {
             tracing::warn!("UnhookWinEvent(own) failed");
         }
         OWN_SINKS.with(|map| {
-            map.borrow_mut().remove(&(self.hwnd.0 as isize));
+            if let Ok(mut m) = map.try_borrow_mut() {
+                m.remove(&(self.hwnd.0 as isize));
+            }
         });
     }
 }
@@ -155,13 +158,17 @@ fn install_hook(hwnd: HWND, pid: u32, events: &[(u32, u32)], skip_own: bool) -> 
     Ok(hook)
 }
 
-/// Target lifecycle/geometry events (the hook proc filters what it cannot
-/// express as a range).
-fn target_events() -> Vec<(u32, u32)> {
-    vec![
+/// Target lifecycle/geometry events, one hook per range.
+///
+/// They used to share one hook spanning 0x0003..0x800B, which subscribes to nearly every
+/// accessibility event the target raises (caret, focus, selection, show/hide of every child
+/// object) — Word produces thousands while the user types, each marshalled to our UI thread only
+/// to be dropped by the filter, which made following the target lag.
+fn target_events() -> [(u32, u32); 4] {
+    [
         (wm::EVENT_SYSTEM_FOREGROUND, wm::EVENT_SYSTEM_FOREGROUND),
-        (wm::EVENT_OBJECT_DESTROY, wm::EVENT_OBJECT_DESTROY),
         (wm::EVENT_SYSTEM_MINIMIZESTART, wm::EVENT_SYSTEM_MINIMIZEEND),
+        (wm::EVENT_OBJECT_DESTROY, wm::EVENT_OBJECT_DESTROY),
         (wm::EVENT_OBJECT_LOCATIONCHANGE, wm::EVENT_OBJECT_LOCATIONCHANGE),
     ]
 }
@@ -196,14 +203,28 @@ impl WindowTracker for WinTracker {
         let pid = self.pid_of(id)?;
         let hwnd = HWND(id.0 as *mut core::ffi::c_void);
         let sink: Sink = Rc::from(sink);
-        let hook = install_hook(hwnd, pid, &target_events(), true)?;
+        let mut hooks = Vec::with_capacity(4);
+        for range in target_events() {
+            match install_hook(hwnd, pid, &[range], true) {
+                Ok(h) => hooks.push(h),
+                Err(e) => {
+                    for h in hooks {
+                        // SAFETY: unhook the ones already installed before giving up.
+                        unsafe {
+                            let _ = UnhookWinEvent(h);
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
         // The hook may already have fired for unrelated events; registering
         // slightly late only means a few missed LOCATIONCHANGEs, and the
         // engine re-reads the frame on every event anyway.
         TARGET_SINKS.with(|map| {
             map.borrow_mut().insert(hwnd.0 as isize, Rc::clone(&sink));
         });
-        Ok(WatchHandle(Box::new(TargetWatch { hwnd, hook, _sink: sink })))
+        Ok(WatchHandle(Box::new(TargetWatch { hwnd, hooks, _sink: sink })))
     }
 
     fn watch_own_moves(&self, panel: WindowId, sink: Box<dyn Fn(OwnMoveEvent)>) -> PResult<WatchHandle> {

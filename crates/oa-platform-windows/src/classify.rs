@@ -36,11 +36,7 @@ pub fn classify_app(process: &str, class: &str) -> AppKind {
 /// Windows the panel may dock to by default (§7.6): every Office / WPS document window, PDF
 /// readers, and plain-text or Markdown editors. Anything else needs an entry in `dock.custom_apps`.
 pub fn is_dockable(app: AppKind) -> bool {
-    app.has_object_model()
-        || matches!(
-            app,
-            AppKind::PdfViewer | AppKind::TextEditor | AppKind::Outlook | AppKind::Visio | AppKind::OneNote | AppKind::Publisher | AppKind::SharePointDesigner
-        )
+    app.is_dockable()
 }
 
 #[cfg(test)]

@@ -58,6 +58,11 @@ impl FakeWindows {
     }
 
     pub fn add(&self, id: u64, process: &str, rect: PhysRect) {
+        self.add_app(id, process, AppKind::Word, rect);
+    }
+
+    /// A window of any application kind (e.g. a browser, which must never be a dock target).
+    pub fn add_app(&self, id: u64, process: &str, app: AppKind, rect: PhysRect) {
         let mut inner = self.lock();
         inner.windows.insert(
             WindowId(id),
@@ -65,7 +70,7 @@ impl FakeWindows {
                 wref: WindowRef {
                     id: WindowId(id),
                     pid: 42,
-                    app: AppKind::Word,
+                    app,
                     title: format!("{process} window"),
                     process: process.to_string(),
                     class: "FakeClass".into(),

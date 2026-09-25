@@ -346,3 +346,77 @@ fn latency_percentiles_over_follow_samples() {
     assert!(lat.p95_us >= lat.p50_us);
     assert!(lat.max_us >= lat.p95_us);
 }
+
+// ---- admissible targets (2026-09-25: the panel docked to claude.exe and dragged it around) ----
+
+const CHAT: u64 = 7;
+
+#[test]
+fn dropping_the_panel_next_to_a_non_document_window_never_docks() {
+    let (windows, tracker, dock, _e) = setup();
+    // A chat app right where the panel is dropped (10 px from its right edge).
+    windows.add_app(CHAT, "claude.exe", oa_core::AppKind::Other, r(0, 0, 800, 900));
+    let chat_before = windows.rect_of(CHAT);
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(810, 100, 360, 600));
+    tracker.deliver_own(OwnMoveEvent::Moving(r(810, 100, 360, 600)));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(810, 100, 360, 600)));
+    assert_eq!(dock.state(), DockState::Floating, "a plain drag stays a plain drag");
+    assert!(windows.owners().is_empty(), "no owner relationship with the chat app");
+    assert_eq!(windows.rect_of(CHAT), chat_before, "the other app is never moved");
+    assert_eq!(windows.rect_of(PANEL), Some(r(810, 100, 360, 600)), "the panel stays where it was dropped");
+}
+
+#[test]
+fn docking_to_an_unsupported_window_is_refused() {
+    let (windows, _t, dock, _e) = setup();
+    windows.add_app(CHAT, "chrome.exe", oa_core::AppKind::Browser, r(0, 0, 800, 900));
+    assert!(dock.dock_to(WindowId(CHAT), Some(DockSide::Right)).is_err());
+    assert_eq!(dock.state(), DockState::Floating);
+    assert!(windows.panel_frames(PANEL).is_empty(), "the panel was not moved");
+}
+
+#[test]
+fn a_process_the_user_listed_may_be_docked_to() {
+    let (windows, _t, dock, _e) = setup();
+    windows.add_app(CHAT, "MyEditor.exe", oa_core::AppKind::Other, r(0, 0, 800, 900));
+    dock.set_extra_dockable(vec!["myeditor.EXE".into()]);
+    windows.move_window(PANEL, r(810, 100, 360, 600));
+    assert!(dock.try_snap_after_drag());
+    assert!(matches!(dock.state(), DockState::Docked { .. }));
+}
+
+#[test]
+fn resizing_a_floating_panel_next_to_a_document_never_snaps() {
+    let (windows, tracker, dock, _e) = setup();
+    // Word's right edge is at 900; the user drags the panel's left edge to 905 (a resize).
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(905, 100, 955, 600));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(905, 100, 955, 600)));
+    assert_eq!(dock.state(), DockState::Floating);
+}
+
+#[test]
+fn moving_a_floating_panel_next_to_a_document_snaps() {
+    let (windows, tracker, dock, _e) = setup();
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(910, 120, 360, 600));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(910, 120, 360, 600)));
+    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }));
+    assert_eq!(windows.last_frame(PANEL), Some(r(900, 100, 360, 700)), "flush and as tall as Word");
+}
+
+#[test]
+fn a_panel_snapped_by_dragging_follows_the_document_window() {
+    // 2026-09-25: after a drag-snap the panel never followed — the snap docked without
+    // subscribing to the target's moves.
+    let (windows, tracker, dock, _e) = setup();
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(910, 120, 360, 600));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(910, 120, 360, 600)));
+    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }));
+    // The user drags Word 150 right, 80 down.
+    windows.move_window(TARGET, r(550, 180, 500, 700));
+    tracker.deliver(WindowEvent::Moved(r(550, 180, 500, 700)));
+    assert_eq!(windows.last_frame(PANEL), Some(r(1050, 180, 360, 700)), "the panel followed");
+}

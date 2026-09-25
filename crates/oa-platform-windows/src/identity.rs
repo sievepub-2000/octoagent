@@ -273,6 +273,13 @@ impl WinIdentity {
             return Ok(id);
         }
 
+        // Office install facts describe Office programs only: a browser or chat app next to an
+        // Office install is not "Office 专业版 2021" (seen 2026-09-25 for claude.exe).
+        if !is_office_app(app) {
+            id.program = if res.product_name.is_empty() { process.to_string() } else { res.product_name.clone() };
+            return Ok(id);
+        }
+
         // Click-to-run first: the authoritative source on modern Office installs.
         if let Some(c2r) = read_c2r_config() {
             id.install = "click_to_run".into();
@@ -298,6 +305,21 @@ impl WinIdentity {
         }
         Ok(id)
     }
+}
+
+/// Programs whose identity comes from the Office install (click-to-run / MSI registry).
+fn is_office_app(app: AppKind) -> bool {
+    matches!(
+        app,
+        AppKind::Word
+            | AppKind::Excel
+            | AppKind::PowerPoint
+            | AppKind::Outlook
+            | AppKind::Visio
+            | AppKind::OneNote
+            | AppKind::Publisher
+            | AppKind::SharePointDesigner
+    )
 }
 
 /// What the version resource of an executable tells us.

@@ -35,7 +35,7 @@ use std::rc::Rc;
 
 use oa_core::bus::{DockSide, DockState};
 use oa_core::WindowId;
-use oa_platform::{OwnMoveEvent, PlatformError, PResult, WindowEvent, WindowSystem, WindowTracker};
+use oa_platform::{OwnMoveEvent, PlatformError, PResult, WindowSystem, WindowTracker};
 
 use crate::geometry::MaximizedBehavior;
 use crate::state::DockInner;
@@ -43,9 +43,9 @@ use crate::state::DockInner;
 /// Tuning knobs; all values are device-independent pixels (96 dpi reference).
 #[derive(Clone, Copy, Debug)]
 pub struct DockConfig {
-    /// Magnetic snap distance when the user drops the panel (§7.4).
+    /// Magnetic snap distance when the user drops the panel (搂7.4).
     pub snap_threshold_dip: i32,
-    /// Drag-away distance that undocks (§7.4). Only used when `undock_by_drag` is on.
+    /// Drag-away distance that undocks (搂7.4). Only used when `undock_by_drag` is on.
     pub undock_threshold_dip: i32,
     /// Whether dragging a docked panel far enough separates it from the target.
     ///
@@ -88,7 +88,7 @@ pub struct Memory {
     pub width_by_app: BTreeMap<String, i32>,
 }
 
-/// Latency statistics of the follow-the-target repositioning path (§7.3).
+/// Latency statistics of the follow-the-target repositioning path (搂7.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Latency {
     pub samples: u64,
@@ -130,12 +130,20 @@ impl Dock {
             config,
             Rc::from(on_event),
         )));
+        inner.borrow_mut().set_self(Rc::downgrade(&inner));
         // Route the panel's own move/size loop into the engine. The closure
         // holds a Weak so dropping the Dock unhooks cleanly.
         let weak = Rc::downgrade(&inner);
         let sink: Box<dyn Fn(OwnMoveEvent)> = Box::new(move |ev| {
             if let Some(cell) = weak.upgrade() {
-                cell.borrow_mut().on_own_move(ev);
+                // A WinEvent can arrive while the engine is inside a call of its own (a
+                // cross-process SetWindowPos waits and dispatches). Re-entering would panic inside
+                // a Windows callback, which aborts the process; the engine re-reads every frame on
+                // the next event anyway, so a nested event is simply dropped.
+                match cell.try_borrow_mut() {
+                    Ok(mut inner) => inner.on_own_move(ev),
+                    Err(_) => tracing::trace!("nested panel move event dropped"),
+                }
             }
         });
         let own = tracker.watch_own_moves(panel, sink)?;
@@ -143,7 +151,7 @@ impl Dock {
         Ok(Dock { inner })
     }
 
-    /// Current state machine state (§7.1).
+    /// Current state machine state (搂7.1).
     pub fn state(&self) -> DockState {
         self.inner.borrow().state()
     }
@@ -154,21 +162,18 @@ impl Dock {
     /// lives as long as the returned guard-like subscription (until the next
     /// dock/undock or drop of `Dock`).
     pub fn dock_to(&self, target: WindowId, side: Option<DockSide>) -> PResult<()> {
-        // Install the watch first so no event between dock and watch is lost.
-        let weak = Rc::downgrade(&self.inner);
-        let sink: Box<dyn Fn(WindowEvent)> = Box::new(move |ev| {
-            if let Some(cell) = weak.upgrade() {
-                cell.borrow_mut().on_window_event(ev);
-            }
-        });
-        let handle = self.inner.borrow().tracker().watch(target, sink)?;
-        self.inner.borrow_mut().dock_to(target, side)?;
-        self.inner.borrow_mut().attach_target_watch(handle);
-        Ok(())
+        // The engine subscribes to the target itself (for every docking path).
+        self.inner.borrow_mut().dock_to(target, side)
+    }
+
+    /// Process names (any case) the user allows as dock targets besides the supported document
+    /// apps (`dock.custom_apps`).
+    pub fn set_extra_dockable(&self, processes: Vec<String>) {
+        self.inner.borrow_mut().set_extra_dockable(processes);
     }
 
     /// Dock to the current foreground window (the app layer runs the picking
-    /// countdown, §7.1).
+    /// countdown, 搂7.1).
     pub fn dock_to_foreground(&self) -> PResult<()> {
         self.inner.borrow_mut().dock_to_foreground().map(|_| ())
     }
@@ -207,7 +212,7 @@ impl Dock {
         self.inner.borrow_mut().set_panel_width(dip)
     }
 
-    /// Fold the panel away beside the target so only its grip shows, or bring it back (§7.4).
+    /// Fold the panel away beside the target so only its grip shows, or bring it back (搂7.4).
     /// The panel stays docked either way.
     pub fn set_collapsed(&self, on: bool) -> PResult<()> {
         self.inner.borrow_mut().set_collapsed(on)
@@ -224,13 +229,13 @@ impl Dock {
     }
 
     /// Called when the user finished dragging the panel: snap to the nearest
-    /// admissible edge if within threshold (§7.4). True if docked.
+    /// admissible edge if within threshold (搂7.4). True if docked.
     pub fn try_snap_after_drag(&self) -> bool {
         self.inner.borrow_mut().try_snap_after_drag()
     }
 
     /// While docked and dragged by the user: undock past the threshold, else
-    /// snap back (§7.4). True if undocked.
+    /// snap back (搂7.4). True if undocked.
     pub fn check_drag_away(&self) -> bool {
         self.inner.borrow_mut().check_drag_away()
     }
