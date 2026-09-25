@@ -396,7 +396,8 @@ pub fn model_config(profile: &LlmProfile, llm: &LlmSettings, api_key: Option<Str
 /// Dialect of a profile's preset: a local runtime preset, a models.dev provider id, or generic.
 pub fn compat_for(preset: &str) -> oa_llm::Compat {
     match oa_llm::catalog::LOCAL_PRESETS.iter().find(|p| p.id == preset) {
-        Some(local) => oa_llm::Compat { thinking_wire: local.thinking_wire, ..oa_llm::Compat::default() },
+        // A self-hosted runtime is always reached directly (see `Compat::direct`).
+        Some(local) => oa_llm::Compat { thinking_wire: local.thinking_wire, direct: true, ..oa_llm::Compat::default() },
         None => oa_llm::Compat::for_provider(preset),
     }
 }
@@ -476,6 +477,14 @@ mod tests {
         }
         p.preset = "google".into();
         assert_eq!(compat_for(&p.preset).thinking_wire, oa_llm::ThinkingWire::GeminiThinking);
+    }
+
+    #[test]
+    fn self_hosted_presets_connect_directly_and_cloud_ones_do_not() {
+        assert!(compat_for("vllm").direct, "the default local profile (omlx on 2.2.2.2) bypasses proxies");
+        assert!(compat_for("ollama").direct);
+        assert!(!compat_for("openai").direct, "cloud providers keep the system proxy");
+        assert!(!compat_for("").direct);
     }
 
     #[test]

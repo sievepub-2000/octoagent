@@ -585,6 +585,7 @@ mod tests {
             max_tokens_field: MaxTokensField::MaxCompletionTokens,
             stream_usage: true,
             think_tags: true,
+            direct: false,
         };
         // No request temperature → still absent.
         let body = build_request(&c, &user_req("hi"));

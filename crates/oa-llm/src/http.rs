@@ -25,6 +25,10 @@ const ERROR_BODY_CAP: usize = 512;
 ///   never-proxy matcher for loopback / LAN hosts.
 pub(crate) fn build_client(cfg: &ModelConfig) -> Result<reqwest::Client, LlmError> {
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+    if cfg.compat.direct && cfg.proxy.is_none() {
+        // Self-hosted runtime: never through the system / env proxy.
+        return builder.no_proxy().build().map_err(|e| LlmError::Network(format!("http client: {e}")));
+    }
     match &cfg.proxy {
         Some(p) => {
             // Explicit proxy: route everything through it (no system proxy).

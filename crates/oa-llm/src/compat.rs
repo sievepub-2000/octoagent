@@ -71,6 +71,11 @@ pub struct Compat {
     pub stream_usage: bool,
     /// Split `<think>…</think>` tags found inside `content` into Reasoning deltas.
     pub think_tags: bool,
+    /// Connect directly, never through a proxy: the profile talks to a self-hosted runtime
+    /// (vLLM, omlx, Ollama, LM Studio, llama.cpp) the user reaches on their own network. Such a
+    /// server may sit on a public-range address (2.2.2.2 on a direct cable), which the private-range
+    /// rule does not catch; through Clash a request there hung until it timed out (2026-09-25).
+    pub direct: bool,
 }
 
 impl Default for Compat {
@@ -80,6 +85,7 @@ impl Default for Compat {
             max_tokens_field: MaxTokensField::MaxTokens,
             stream_usage: true,
             think_tags: true,
+            direct: false,
         }
     }
 }

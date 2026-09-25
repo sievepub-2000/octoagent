@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Read-only object-model snapshot of the running Word / Excel / PowerPoint, as JSON, for the
   foreground simulated-human test (verifies what the agent did independently of the agent).
@@ -6,7 +6,7 @@
 .EXAMPLE
   powershell -NoProfile -File tools\harness\om_read.ps1 -App word
 #>
-param([ValidateSet('word', 'excel', 'ppt')][string]$App = 'word', [int]$MaxItems = 60)
+param([ValidateSet('word', 'excel', 'ppt')][string]$App = 'word', [int]$MaxItems = 60, [string]$OutFile = '')
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -112,4 +112,10 @@ switch ($App) {
         $out.ok = $true
     }
 }
-$out | ConvertTo-Json -Depth 8
+$json = $out | ConvertTo-Json -Depth 8
+if ($OutFile) {
+    # Windows PowerShell 5.1 does not reliably emit UTF-8 on a redirected stdout: write a file.
+    [IO.File]::WriteAllText($OutFile, $json, (New-Object Text.UTF8Encoding $false))
+} else {
+    $json
+}
