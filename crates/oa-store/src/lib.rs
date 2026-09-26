@@ -525,7 +525,9 @@ impl Store {
     /// Uses FTS5 with the trigram tokenizer (works for Chinese substrings);
     /// queries shorter than 3 characters fall back to `LIKE`.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>, StoreError> {
-        if query.chars().count() < 3 {
+        // FTS5's default tokenizer keeps a run of CJK characters as one token, so a Chinese word
+        // inside a sentence never matches a phrase query: those go through LIKE.
+        if query.chars().count() < 3 || !query.is_ascii() {
             return self.search_like(query, limit);
         }
         // Quote the query as a single FTS5 string phrase so operators are literal.

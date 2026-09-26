@@ -156,6 +156,7 @@ fn new_agent_host(
     settings: &Settings,
     extra_dirs: &[std::path::PathBuf],
     ext: &crate::extensions::Extensions,
+    kb: Option<Arc<oa_kb::KnowledgeBase>>,
 ) -> Option<crate::agent_host::AgentHost> {
     use oa_core::settings::WorkModeSetting;
     let mode = match settings.agent.work_mode {
@@ -197,6 +198,7 @@ fn new_agent_host(
             .collect(),
         skills: Arc::new(ext.enabled_skills(settings)),
         mcp: ext.enabled_servers(settings),
+        kb,
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -343,6 +345,15 @@ pub struct Controller {
     mcp_status: RefCell<std::collections::HashMap<String, String>>,
     /// Extensions changed while a task ran: restart the agent when it ends.
     reload_pending: std::cell::Cell<bool>,
+    /// The local knowledge base (Knowledge base page, `kb.*` tools).
+    kb: Option<Arc<oa_kb::KnowledgeBase>>,
+    /// Material added to the knowledge base in this session.
+    kb_sources: RefCell<Vec<oa_ui::KbSourceRow>>,
+    /// Inbox entries (finished / failed tasks, approvals).
+    inbox: RefCell<Vec<oa_ui::InboxRow>>,
+    next_inbox: std::cell::Cell<u32>,
+    /// First line of the task running now, for its inbox entry.
+    task_title: RefCell<String>,
 }
 
 /// File work finished on a worker thread.
@@ -350,6 +361,7 @@ enum Bg {
     Attached(Result<crate::attachments::Attachment, String>),
     Template(Result<String, String>),
     McpTested(String, Result<usize, String>),
+    KbAdded(String, Result<String, String>),
 }
 
 impl Controller {
@@ -360,7 +372,8 @@ impl Controller {
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
         let templates_dir = paths.data_dir.join("templates");
         let ext = crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.data_dir.join("plugins"));
-        let agent = new_agent_host(&settings, std::slice::from_ref(&templates_dir), &ext);
+        let kb = crate::knowledge::open_default(&paths.data_dir.join("kb"));
+        let agent = new_agent_host(&settings, std::slice::from_ref(&templates_dir), &ext, kb.clone());
         Rc::new(Controller {
             window,
             store,
@@ -394,6 +407,11 @@ impl Controller {
             ext,
             mcp_status: RefCell::new(std::collections::HashMap::new()),
             reload_pending: std::cell::Cell::new(false),
+            kb,
+            kb_sources: RefCell::new(Vec::new()),
+            inbox: RefCell::new(Vec::new()),
+            next_inbox: std::cell::Cell::new(1),
+            task_title: RefCell::new(String::new()),
         })
     }
 
@@ -1222,6 +1240,7 @@ impl Controller {
         if text.is_empty() {
             return;
         }
+        *self.task_title.borrow_mut() = crate::history::title_of(&text);
         // A plugin's slash command ("/battlecard ACME") becomes its full instructions.
         let expanded = {
             let settings = self.settings();
@@ -1356,6 +1375,7 @@ impl Controller {
                             Some(Event::StepFinished { step, status, summary, undoable })
                         }
                         oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, risk, .. } => {
+                            self.push_inbox("approval", &title, &self.i18n.tr("Waiting for your approval in the conversation"));
                             let risk = crate::agent_host::risk_name(risk).to_owned();
                             Some(Event::ApprovalRequested { request_id, task, title, detail, risk })
                         }
@@ -1371,6 +1391,14 @@ impl Controller {
                             }
                             self.log.borrow_mut().task_finished();
                             history_changed = true;
+                            let failed = !ok && reason != oa_agent::FinishReason::Cancelled;
+                            let detail = if text.trim().is_empty() {
+                                if ok { self.i18n.tr("Done.") } else { self.i18n.tr("Stopped.") }
+                            } else {
+                                text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(120).collect()
+                            };
+                            let title = self.task_title.borrow().clone();
+                            self.push_inbox(if failed { "failed" } else { "done" }, &title, &detail);
                             Some(Event::TaskFinished { task, ok })
                         }
                         oa_agent::AgentEvent::Reasoning(_) => None,
@@ -1429,7 +1457,7 @@ impl Controller {
                 doc: s.doc_key.unwrap_or_default().into(),
                 app: s.app.unwrap_or_default().into(),
                 time: crate::history::when(s.updated_at, now).into(),
-                group: SharedString::new(),
+                group: self.day_group(s.updated_at, now).into(),
                 pinned: s.pinned,
             })
             .collect();
@@ -1632,6 +1660,7 @@ impl Controller {
         });
         self.refresh_attachments();
         self.refresh_templates();
+        self.install_pages(app);
     }
 
     /// Bottom-bar commands that are not pages.
@@ -1732,6 +1761,27 @@ impl Controller {
                     };
                     self.mcp_status.borrow_mut().insert(id, status);
                     self.refresh_extensions();
+                }
+                Bg::KbAdded(id, result) => {
+                    let mut sources = self.kb_sources.borrow_mut();
+                    if let Some(row) = sources.iter_mut().find(|r| r.id.as_str() == id) {
+                        match result {
+                            Ok(rel) => {
+                                row.status = self.i18n.tr("done").into();
+                                row.rel_path = rel.into();
+                            }
+                            Err(e) => {
+                                row.status = "failed".into();
+                                row.error = e.into();
+                            }
+                        }
+                    }
+                    drop(sources);
+                    if let Some(app) = self.window.upgrade() {
+                        let pending = self.kb_sources.borrow().iter().any(|r| r.status.as_str() == "queued");
+                        app.global::<oa_ui::KbVM>().set_busy(pending);
+                        self.refresh_kb(&app);
+                    }
                 }
                 Bg::Template(Ok(name)) => {
                     if let Some(app) = self.window.upgrade() {
@@ -1927,6 +1977,363 @@ impl Controller {
         self.refresh_attachments();
     }
 
+    // ── pages: history groups, search, files, inbox, about, quick settings, knowledge base ──
+
+    /// "Today" / "Yesterday" / "Earlier" for a timestamp.
+    fn day_group(&self, unix: i64, now: i64) -> String {
+        let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+        let day = |t: i64| time::OffsetDateTime::from_unix_timestamp(t).map(|d| d.to_offset(offset).date()).ok();
+        match (day(unix), day(now)) {
+            (Some(d), Some(n)) if d == n => self.i18n.tr("Today"),
+            (Some(d), Some(n)) if d.next_day() == Some(n) => self.i18n.tr("Yesterday"),
+            _ => self.i18n.tr("Earlier"),
+        }
+    }
+
+    fn install_pages(self: &Rc<Self>, app: &AppWindow) {
+        // Search
+        let this = Rc::clone(self);
+        app.global::<oa_ui::SearchVM>().on_search(move |q, _| this.search(&q));
+        let this = Rc::clone(self);
+        app.global::<oa_ui::SearchVM>().on_open(move |id| this.open_session(&id));
+        // Files
+        let this = Rc::clone(self);
+        app.global::<oa_ui::FilesVM>().on_open(move |path| open_path(std::path::Path::new(path.as_str())));
+        let this2 = Rc::clone(&this);
+        app.global::<oa_ui::FilesVM>().on_attach(move |path| {
+            if let Some(app) = this2.window.upgrade() {
+                app.global::<ManageVM>().set_tab("attachments".into());
+                app.global::<Nav>().set_page("manage".into());
+            }
+            this2.add_attachments(vec![std::path::PathBuf::from(path.as_str())]);
+        });
+        let this = Rc::clone(self);
+        app.global::<oa_ui::FilesVM>().on_open_folder(move || this.open_output_dir());
+        // Inbox
+        let this = Rc::clone(self);
+        app.global::<oa_ui::InboxVM>().on_open(move |id| {
+            if let Some(row) = this.inbox.borrow_mut().iter_mut().find(|r| r.id.as_str() == id.as_str()) {
+                row.unread = false;
+            }
+            this.refresh_inbox();
+            if let Some(app) = this.window.upgrade() {
+                app.global::<Nav>().invoke_go("chat".into());
+            }
+        });
+        let this = Rc::clone(self);
+        app.global::<oa_ui::InboxVM>().on_action(move |id, action| {
+            if action.as_str() == "dismiss" {
+                this.inbox.borrow_mut().retain(|r| r.id.as_str() != id.as_str());
+                this.refresh_inbox();
+            }
+        });
+        let this = Rc::clone(self);
+        app.global::<oa_ui::InboxVM>().on_mark_all_read(move || {
+            for r in this.inbox.borrow_mut().iter_mut() {
+                r.unread = false;
+            }
+            this.refresh_inbox();
+        });
+        // About
+        let this = Rc::clone(self);
+        app.global::<oa_ui::AboutVM>().on_open_log_folder(move || open_path(&this.paths.logs_dir));
+        let this = Rc::clone(self);
+        app.global::<oa_ui::AboutVM>().on_open_notices(move || {
+            let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+            let notice = exe_dir
+                .iter()
+                .flat_map(|d| ["THIRD-PARTY-NOTICES.txt", "LICENSE.txt", "LICENSE"].map(|f| d.join(f)))
+                .find(|p| p.is_file());
+            match notice {
+                Some(p) => open_path(&p),
+                None => {
+                    if let Some(app) = this.window.upgrade() {
+                        app.global::<oa_ui::AboutVM>().set_update_status(this.i18n.tr("The licence file ships with the installer.").into());
+                    }
+                }
+            }
+        });
+        let this = Rc::clone(self);
+        app.global::<oa_ui::AboutVM>().on_check_update(move || {
+            if let Some(app) = this.window.upgrade() {
+                app.global::<oa_ui::AboutVM>().set_update_status(this.i18n.tr("Automatic updates are not set up in this build; new versions come with the installer.").into());
+            }
+        });
+        // Knowledge base
+        let kb = app.global::<oa_ui::KbVM>();
+        let this = Rc::clone(self);
+        kb.on_pick_files(move || this.kb_pick_files());
+        let this = Rc::clone(self);
+        kb.on_add_urls(move |text| this.kb_add_urls(&text));
+        let this = Rc::clone(self);
+        kb.on_add_current_doc(move || this.kb_add_current_doc());
+        let this = Rc::clone(self);
+        kb.on_open_page(move |path| this.kb_open_page(&path));
+        let this = Rc::clone(self);
+        kb.on_search(move |q| {
+            if let Some(app) = this.window.upgrade() {
+                this.refresh_kb(&app);
+            }
+            let _ = q;
+        });
+        let this = Rc::clone(self);
+        kb.on_open_folder(move || {
+            if let Some(kb) = &this.kb {
+                open_path(kb.vault().root());
+            }
+        });
+        kb.set_enabled(self.kb.is_some());
+        self.fill_quick(app);
+    }
+
+    fn search(self: &Rc<Self>, q: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        let now = oa_store::now_unix();
+        let rows: Vec<oa_ui::SearchRow> = if q.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.log
+                .borrow()
+                .search(q, 50)
+                .into_iter()
+                .map(|(id, title, snippet, t)| oa_ui::SearchRow {
+                    session_id: id.to_string().into(),
+                    title: title.into(),
+                    snippet: snippet.replace('\n', " ").into(),
+                    time: crate::history::when(t, now).into(),
+                    app: SharedString::new(),
+                })
+                .collect()
+        };
+        app.global::<oa_ui::SearchVM>().set_results(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    /// Recent documents (30 days) on the Desktop, in Documents and in the output folder.
+    fn refresh_files(&self, app: &AppWindow) {
+        const EXTS: &[&str] = &["docx", "doc", "xlsx", "xls", "pptx", "ppt", "pdf", "md", "txt", "csv", "rtf", "png", "jpg", "jpeg"];
+        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
+        let roots = [(home.join("Desktop"), 1usize), (home.join("Documents"), 2), (output_dir(&self.settings()), 3)];
+        let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 3600);
+        let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+        for (root, depth) in roots {
+            let mut stack = vec![(root, 0usize)];
+            while let Some((dir, d)) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                for e in rd.flatten().take(2000) {
+                    let p = e.path();
+                    let Ok(meta) = e.metadata() else { continue };
+                    if meta.is_dir() {
+                        if d + 1 < depth && !e.file_name().to_string_lossy().starts_with('.') {
+                            stack.push((p, d + 1));
+                        }
+                        continue;
+                    }
+                    let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if !EXTS.contains(&ext.as_str()) || name.starts_with("~$") {
+                        continue;
+                    }
+                    if let Ok(m) = meta.modified() {
+                        if m >= cutoff {
+                            found.push((m, p));
+                        }
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        found.dedup_by(|a, b| a.1 == b.1);
+        found.truncate(200);
+        let now = oa_store::now_unix();
+        let rows: Vec<oa_ui::FileRow> = found
+            .into_iter()
+            .map(|(m, p)| {
+                let t = m.duration_since(std::time::UNIX_EPOCH).map(|d| i64::try_from(d.as_secs()).unwrap_or(0)).unwrap_or(0);
+                let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                oa_ui::FileRow {
+                    name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
+                    kind: if ["png", "jpg", "jpeg"].contains(&ext.as_str()) { "image".into() } else { "doc".into() },
+                    time: crate::history::when(t, now).into(),
+                    group: self.day_group(t, now).into(),
+                    path: p.display().to_string().into(),
+                }
+            })
+            .collect();
+        let vm = app.global::<oa_ui::FilesVM>();
+        vm.set_folder(self.i18n.tr("Desktop, Documents and the output folder — last 30 days").into());
+        vm.set_files(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    fn push_inbox(&self, kind: &str, title: &str, detail: &str) {
+        let n = self.next_inbox.get();
+        self.next_inbox.set(n + 1);
+        let now = oa_store::now_unix();
+        let mut inbox = self.inbox.borrow_mut();
+        inbox.insert(0, oa_ui::InboxRow {
+            id: format!("in-{n}").into(),
+            kind: kind.into(),
+            title: title.into(),
+            detail: detail.into(),
+            time: crate::history::when(now, now).into(),
+            unread: true,
+        });
+        inbox.truncate(100);
+        drop(inbox);
+        self.refresh_inbox();
+    }
+
+    fn refresh_inbox(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let rows = self.inbox.borrow().clone();
+        let unread = i32::try_from(rows.iter().filter(|r| r.unread).count()).unwrap_or(0);
+        app.global::<oa_ui::InboxVM>().set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+        // The rail's inbox icon shows how many are unread.
+        use slint::Model as _;
+        let vm = app.global::<ShellVM>();
+        let items: Vec<oa_ui::RailItem> = vm
+            .get_rail()
+            .iter()
+            .map(|mut it| {
+                if it.id.as_str() == "inbox" {
+                    it.badge = unread;
+                }
+                it
+            })
+            .collect();
+        vm.set_rail(ModelRc::from(Rc::new(VecModel::from(items))));
+    }
+
+    fn fill_about(&self, app: &AppWindow) {
+        let vm = app.global::<oa_ui::AboutVM>();
+        vm.set_version(env!("CARGO_PKG_VERSION").into());
+        vm.set_build(format!("Windows x64 · Rust · Slint · {}", if cfg!(debug_assertions) { "debug" } else { "release" }).into());
+        vm.set_license_text(
+            "OctoAgent — Office agent panel.\n\nThird-party components (all permissive licences): Slint (royalty-free desktop licence), tokio, reqwest, rusqlite / SQLite, windows-rs, zip, roxmltree, image, serde, schemars, pdf-extract, dom_smoothie, htmd and others; the full list with licence texts ships in THIRD-PARTY-NOTICES.txt next to the program.\n\nNo AGPL or GPL code is bundled."
+                .into(),
+        );
+    }
+
+    fn fill_quick(&self, app: &AppWindow) {
+        let st = self.state.borrow();
+        let vm = app.global::<oa_ui::QuickVM>();
+        vm.set_opacity(f32::from(st.settings.theme.glass_opacity));
+        vm.set_opacity_follow_theme(st.settings.theme.glass_opacity_follow_theme);
+        vm.set_model(crate::agent_host::chat_profile(&st.settings.llm).map(|p| p.name.clone()).unwrap_or_default().into());
+    }
+
+    fn refresh_kb(&self, app: &AppWindow) {
+        let vm = app.global::<oa_ui::KbVM>();
+        vm.set_sources(ModelRc::from(Rc::new(VecModel::from(self.kb_sources.borrow().clone()))));
+        let Some(kb) = &self.kb else { return };
+        let q = vm.get_query().trim().to_owned();
+        let rows: Vec<oa_ui::KbPageRow> = if q.is_empty() {
+            kb.list_pages(None)
+                .unwrap_or_default()
+                .into_iter()
+                .take(500)
+                .map(|p| oa_ui::KbPageRow {
+                    title: std::path::Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone()).into(),
+                    path: p.into(),
+                    depth: 0,
+                    folder: false,
+                })
+                .collect()
+        } else {
+            kb.search(&q, 40)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|h| oa_ui::KbPageRow { title: h.title.into(), path: h.path.into(), depth: 0, folder: false })
+                .collect()
+        };
+        vm.set_pages(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    fn kb_queue(self: &Rc<Self>, title: &str, kind: &str, src: oa_kb::Source) {
+        let Some(kb) = self.kb.clone() else { return };
+        let n = self.next_inbox.get();
+        self.next_inbox.set(n + 1);
+        let id = format!("kb-{n}");
+        let now = oa_store::now_unix();
+        self.kb_sources.borrow_mut().insert(0, oa_ui::KbSourceRow {
+            id: id.clone().into(),
+            title: title.into(),
+            kind: kind.into(),
+            status: "queued".into(),
+            error: SharedString::new(),
+            time: crate::history::when(now, now).into(),
+            rel_path: SharedString::new(),
+        });
+        if let Some(app) = self.window.upgrade() {
+            let vm = app.global::<oa_ui::KbVM>();
+            vm.set_busy(true);
+            vm.set_busy_text(format!("{} {title}", self.i18n.tr("Adding")).into());
+            self.refresh_kb(&app);
+        }
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(kb.ingest_simple(src)).map_err(|e| e.to_string()))
+                .and_then(|status| match status {
+                    oa_kb::IngestStatus::Stored { rel_path } | oa_kb::IngestStatus::Duplicate { rel_path } => Ok(rel_path),
+                    oa_kb::IngestStatus::Failed { error, .. } => Err(error),
+                    other => Err(format!("{other:?}")),
+                });
+            let _ = tx.send(Bg::KbAdded(id, result));
+        });
+    }
+
+    fn kb_pick_files(self: &Rc<Self>) {
+        let docs = self.i18n.tr("Documents");
+        let paths = self.pick(
+            &self.i18n.tr("Add to the knowledge base"),
+            &[(&docs, "*.docx;*.docm;*.pptx;*.xlsx;*.pdf;*.md;*.txt;*.csv;*.html;*.htm;*.json")],
+            true,
+        );
+        for p in paths {
+            let title = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.kb_queue(&title, "file", oa_kb::Source::File(p));
+        }
+    }
+
+    fn kb_add_urls(self: &Rc<Self>, text: &str) {
+        for url in text.lines().map(str::trim).filter(|l| l.starts_with("http://") || l.starts_with("https://")) {
+            self.kb_queue(url, "url", oa_kb::Source::Url(url.to_owned()));
+        }
+        if let Some(app) = self.window.upgrade() {
+            app.global::<oa_ui::KbVM>().set_url_text(SharedString::new());
+        }
+    }
+
+    fn kb_add_current_doc(self: &Rc<Self>) {
+        let text = self.document_text.borrow().clone();
+        let label = self.agent.borrow().as_ref().and_then(crate::agent_host::AgentHost::document).map(|d| d.label).unwrap_or_default();
+        if text.trim().is_empty() {
+            let note = self.i18n.tr("Dock the panel to a document first; its text is added once it has been read.");
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        }
+        let title = if label.is_empty() { self.i18n.tr("Open document") } else { label.clone() };
+        self.kb_queue(&title, "doc", oa_kb::Source::Text { title: title.clone(), markdown: text, origin: format!("document:{label}") });
+    }
+
+    fn kb_open_page(&self, path: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<oa_ui::KbVM>();
+        if path.is_empty() {
+            vm.set_preview_title(SharedString::new());
+            vm.set_preview(ModelRc::from(Rc::new(VecModel::from(Vec::<oa_ui::MdBlock>::new()))));
+            return;
+        }
+        let Some(kb) = &self.kb else { return };
+        let text = kb.read_page(path, 60_000).unwrap_or_default();
+        let title = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        vm.set_preview_title(title.into());
+        vm.set_preview(ModelRc::from(Rc::new(VecModel::from(oa_ui::markdown::to_blocks(&text)))));
+    }
+
     // ── skills / MCP / plugins ─────────────────────────────────────────────────────────────
 
     fn refresh_extensions(&self) {
@@ -2003,7 +2410,7 @@ impl Controller {
         if let Some(old) = self.agent.borrow_mut().take() {
             old.shutdown();
         }
-        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext);
+        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
         *self.agent.borrow_mut() = new;
         // The conversation on screen continues in the new agent.
         let rows = self.log.borrow().current().and_then(|id| self.log.borrow_mut().load(id));
@@ -2331,7 +2738,7 @@ impl Controller {
         }
         self.undo_tokens.borrow_mut().clear();
         self.workflow_titles.borrow_mut().clear();
-        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext);
+        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
         let started = new.is_some();
         *self.agent.borrow_mut() = new;
         if let Some(app) = self.window.upgrade() {
@@ -2836,6 +3243,7 @@ impl Controller {
         self.save();
         if let Some(app) = self.window.upgrade() {
             self.refresh_settings(&app);
+            self.fill_quick(&app);
         }
     }
 
@@ -2893,8 +3301,13 @@ impl Controller {
     /// Re-fill the models a page needs when it is opened.
     fn refresh_page(self: &Rc<Self>, page: &str) {
         let Some(app) = self.window.upgrade() else { return };
-        if page == "settings" {
-            self.refresh_settings(&app);
+        match page {
+            "settings" => self.refresh_settings(&app),
+            "files" => self.refresh_files(&app),
+            "kb" => self.refresh_kb(&app),
+            "about" => self.fill_about(&app),
+            "inbox" => self.refresh_inbox(),
+            _ => {}
         }
     }
 }

@@ -4517,6 +4517,7 @@ dependencies = [
  "oa-ui",
  "oa-workflow",
  "raw-window-handle",
+ "schemars",
  "serde",
  "serde_json",
  "slint",

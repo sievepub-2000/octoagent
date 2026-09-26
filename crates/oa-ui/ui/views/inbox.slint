@@ -1,2 +1,44 @@
-// STUB — replaced by task card.
-export component InboxView inherits Rectangle { }
+// Inbox page (rail → 收件箱): what happened while you looked elsewhere — finished and failed
+// tasks, approvals waiting, files produced.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, InboxVM } from "../vm.slint";
+import { Button, EmptyState, PageHeader } from "../components/basics.slint";
+import { ListRow, ScrollList } from "../components/page.slint";
+
+export component InboxView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("Inbox", I18n.rev);
+            back => { Nav.back(); }
+            if InboxVM.rows.length > 0: Button {
+                icon: "check";
+                text: I18n.tr("Mark all read", I18n.rev);
+                variant: "ghost";
+                clicked => { InboxVM.mark-all-read(); }
+            }
+        }
+        if InboxVM.rows.length == 0: EmptyState {
+            icon: "inbox";
+            title: I18n.tr("All caught up", I18n.rev);
+            body: I18n.tr("Finished tasks, failures and approvals show up here.", I18n.rev);
+        }
+        ScrollList {
+            for r in InboxVM.rows: ListRow {
+                icon: r.kind == "approval" ? "shield" : (r.kind == "failed" ? "warning" : (r.kind == "file" ? "file" : "check"));
+                title: r.title;
+                detail: r.detail;
+                note: r.time;
+                highlight: r.unread;
+                clickable: true;
+                clicked => { InboxVM.open(r.id); }
+                VerticalLayout {
+                    alignment: center;
+                    Button { icon: "close"; variant: "ghost"; clicked => { InboxVM.action(r.id, "dismiss"); } }
+                }
+            }
+        }
+    }
+}

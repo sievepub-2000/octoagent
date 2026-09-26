@@ -1,2 +1,22 @@
-// STUB — replaced by task card.
-export component MobileView inherits Rectangle { }
+// Mobile page (rail → 手机联动): not built yet — says so plainly instead of showing a blank page.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav } from "../vm.slint";
+import { EmptyState, PageHeader } from "../components/basics.slint";
+
+export component MobileView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("Mobile", I18n.rev);
+            back => { Nav.back(); }
+        }
+        EmptyState {
+            vertical-stretch: 1;
+            icon: "phone";
+            title: I18n.tr("Phone link is coming", I18n.rev);
+            body: I18n.tr("Send tasks from your phone to this computer and get the finished files back. Not available in this version yet.", I18n.rev);
+        }
+    }
+}

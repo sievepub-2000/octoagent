@@ -123,6 +123,26 @@ impl ConversationLog {
         self.store.as_ref().and_then(|s| s.list_sessions(limit, false).ok()).unwrap_or_default()
     }
 
+    /// Full-text search over every saved message: (session, title, snippet, time), one hit per
+    /// conversation, best first.
+    pub fn search(&self, query: &str, limit: u32) -> Vec<(SessionId, String, String, i64)> {
+        let Some(store) = self.store.as_ref() else { return Vec::new() };
+        let Ok(hits) = store.search(query.trim(), limit.saturating_mul(4)) else { return Vec::new() };
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for h in hits {
+            if !seen.insert(h.session_id) {
+                continue;
+            }
+            let title = store.get_session(h.session_id).ok().flatten().map(|s| s.title).unwrap_or_default();
+            out.push((h.session_id, title, h.snippet, h.created_at));
+            if out.len() >= limit as usize {
+                break;
+            }
+        }
+        out
+    }
+
     /// Switch to conversation `id`; returns its messages.
     pub fn load(&mut self, id: SessionId) -> Option<Vec<MessageRow>> {
         let rows = self.store.as_ref()?.list_messages(id).ok()?;

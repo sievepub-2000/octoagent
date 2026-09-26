@@ -1,2 +1,44 @@
-// STUB — replaced by task card.
-export component FilesView inherits Rectangle { }
+// Files page (rail → 文件): recent Office / PDF / Markdown files from the Desktop, Documents and
+// the background output folder — open one, or attach it to the conversation.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, FilesVM } from "../vm.slint";
+import { Button, EmptyState, PageHeader } from "../components/basics.slint";
+import { ListRow, ScrollList, Intro } from "../components/page.slint";
+
+export component FilesView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("Files", I18n.rev);
+            back => { Nav.back(); }
+            Button {
+                icon: "folder";
+                text: I18n.tr("Output folder", I18n.rev);
+                variant: "ghost";
+                clicked => { FilesVM.open-folder(); }
+            }
+        }
+        Intro { text: FilesVM.folder; }
+        if FilesVM.files.length == 0: EmptyState {
+            icon: "folder";
+            title: I18n.tr("No recent files", I18n.rev);
+            body: I18n.tr("Documents you and the agent work on (last 30 days) appear here.", I18n.rev);
+        }
+        ScrollList {
+            for f in FilesVM.files: ListRow {
+                icon: f.kind == "image" ? "image" : "file";
+                title: f.name;
+                detail: f.path;
+                note: f.group != "" ? f.group + " · " + f.time : f.time;
+                clickable: true;
+                clicked => { FilesVM.open(f.path); }
+                VerticalLayout {
+                    alignment: center;
+                    Button { icon: "paperclip"; variant: "ghost"; clicked => { FilesVM.attach(f.path); } }
+                }
+            }
+        }
+    }
+}

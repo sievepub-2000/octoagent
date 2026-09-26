@@ -1,2 +1,45 @@
-// STUB — replaced by task card.
-export component HistoryView inherits Rectangle { }
+// History page (rail → 历史): every saved conversation, full width, with its day group.
+// Same data as the left conversations rail.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, HistoryVM } from "../vm.slint";
+import { Button, EmptyState, PageHeader } from "../components/basics.slint";
+import { ListRow, ScrollList, Intro } from "../components/page.slint";
+
+export component HistoryView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("History", I18n.rev);
+            back => { Nav.back(); }
+            Button {
+                icon: "plus";
+                text: I18n.tr("New chat", I18n.rev);
+                variant: "primary";
+                clicked => { HistoryVM.new-chat(); }
+            }
+        }
+        Intro { text: I18n.tr("Open a conversation to continue it: the chat and the agent's context come back. Search looks inside the messages too.", I18n.rev); }
+        if HistoryVM.sessions.length == 0: EmptyState {
+            icon: "clock";
+            title: I18n.tr("No conversations yet", I18n.rev);
+            body: I18n.tr("Conversations are saved on this computer as soon as you send a message.", I18n.rev);
+        }
+        ScrollList {
+            for s in HistoryVM.sessions: ListRow {
+                icon: s.app == "word" ? "file" : (s.app == "excel" ? "grid" : (s.app == "powerpoint" ? "layers" : "clock"));
+                title: s.title;
+                detail: s.doc;
+                note: s.group != "" ? s.group + " · " + s.time : s.time;
+                highlight: s.id == HistoryVM.current;
+                clickable: true;
+                clicked => { HistoryVM.open(s.id); }
+                VerticalLayout {
+                    alignment: center;
+                    Button { icon: "trash"; variant: "ghost"; clicked => { HistoryVM.delete(s.id); } }
+                }
+            }
+        }
+    }
+}

@@ -1261,3 +1261,240 @@ msgstr "Word、Excel、PowerPoint 文件（模板或成品文档）、Markdown�
 
 msgid "Working out the template of"
 msgstr "正在总结模板："
+
+msgid "A plugin folder has skills/, commands/ and/or .mcp.json."
+msgstr "插件文件夹包含 skills/、commands/ 或 .mcp.json。"
+
+msgid "Add links"
+msgstr "添加链接"
+
+msgid "Add material"
+msgstr "添加资料"
+
+msgid "Add one above, or install a plugin that brings its own."
+msgstr "在上方添加，或安装自带服务的插件。"
+
+msgid "Add server"
+msgstr "添加服务"
+
+msgid "Add to the knowledge base"
+msgstr "添加到知识库"
+
+msgid "Added by you"
+msgstr "手动添加"
+
+msgid "Adding"
+msgstr "正在添加"
+
+msgid "All caught up"
+msgstr "没有新消息"
+
+msgid "All settings"
+msgstr "全部设置"
+
+msgid "Automatic updates are not set up in this build; new versions come with the installer."
+msgstr "此版本未启用自动更新，新版本随安装包提供。"
+
+msgid "Background: produces files without opening windows"
+msgstr "后台：直接生成文件，不打开窗口"
+
+msgid "Command, e.g. npx -y @modelcontextprotocol/server-filesystem D:\\Docs"
+msgstr "启动命令，例如 npx -y @modelcontextprotocol/server-filesystem D:\\Docs"
+
+msgid "commands"
+msgstr "个命令"
+
+msgid "Conversations are saved on this computer as soon as you send a message."
+msgstr "发送第一条消息后，对话就会保存在这台电脑上。"
+
+msgid "Delete this plugin?"
+msgstr "删除这个插件？"
+
+msgid "Delete this skill?"
+msgstr "删除这个技能？"
+
+msgid "Desktop, Documents and the output folder — last 30 days"
+msgstr "桌面、文档和输出文件夹 — 最近 30 天"
+
+msgid "Dock the panel to a document first; its text is added once it has been read."
+msgstr "请先把面板吸附到文档；读取完成后即可加入它的文字。"
+
+msgid "Documents you and the agent work on (last 30 days) appear here."
+msgstr "你和 agent 处理过的文档（最近 30 天）会显示在这里。"
+
+msgid "done"
+msgstr "已完成"
+
+msgid "Done."
+msgstr "已完成。"
+
+msgid "Earlier"
+msgstr "更早"
+
+msgid "failed:"
+msgstr "失败："
+
+msgid "Files (Word, Excel, PowerPoint, PDF, Markdown…) and web pages are converted to Markdown pages and indexed; the agent can look things up in them."
+msgstr "文件（Word、Excel、PowerPoint、PDF、Markdown…）和网页会转换成 Markdown 页面并建立索引，agent 可以从中查找资料。"
+
+msgid "Finished tasks, failures and approvals show up here."
+msgstr "完成的任务、失败和待批准的操作会显示在这里。"
+
+msgid "Foreground: works in the window in front of you"
+msgstr "前台：在你眼前的窗口里操作"
+
+msgid "From plugin"
+msgstr "来自插件"
+
+msgid "Import a plugin: its plugin.json or a .zip"
+msgstr "导入插件：选择它的 plugin.json 或 .zip"
+
+msgid "Import a skill folder, its SKILL.md, or a .zip. Skills inside plugins appear here too."
+msgstr "导入技能文件夹（选择 SKILL.md）或 .zip。插件里的技能也会列在这里。"
+
+msgid "Import a skill: its SKILL.md or a .zip"
+msgstr "导入技能：选择它的 SKILL.md 或 .zip"
+
+msgid "Import plugin…"
+msgstr "导入插件…"
+
+msgid "Import skill…"
+msgstr "导入技能…"
+
+msgid "Its folder goes to the Recycle Bin, where it can be restored."
+msgstr "它的文件夹会移到回收站，可以还原。"
+
+msgid "Licences"
+msgstr "许可证"
+
+msgid "Log folder"
+msgstr "日志文件夹"
+
+msgid "Mark all read"
+msgstr "全部已读"
+
+msgid "MCP servers are external programs that give the agent more tools (files, calendars, databases…). Each call asks for your approval."
+msgstr "MCP 服务是为 agent 提供更多工具（文件、日历、数据库…）的外部程序。每次调用都会先征求你的同意。"
+
+msgid "Model"
+msgstr "模型"
+
+msgid "Name, e.g. filesystem"
+msgstr "名称，例如 filesystem"
+
+msgid "No MCP servers"
+msgstr "没有 MCP 服务"
+
+msgid "No pages yet"
+msgstr "还没有页面"
+
+msgid "No plugin was found in it."
+msgstr "里面没有找到插件。"
+
+msgid "No plugins yet"
+msgstr "还没有插件"
+
+msgid "No recent files"
+msgstr "没有最近的文件"
+
+msgid "No SKILL.md was found in it."
+msgstr "里面没有找到 SKILL.md。"
+
+msgid "No skills yet"
+msgstr "还没有技能"
+
+msgid "Nothing added yet"
+msgstr "还没有添加资料"
+
+msgid "Nothing found"
+msgstr "没有找到"
+
+msgid "only stdio servers (a command) are supported"
+msgstr "仅支持以命令启动的 stdio 服务"
+
+msgid "Open a conversation to continue it: the chat and the agent's context come back. Search looks inside the messages too."
+msgstr "打开一个对话即可继续：聊天记录和 agent 的上下文都会恢复。搜索会查找消息内容。"
+
+msgid "Open document"
+msgstr "当前文档"
+
+msgid "Open Manage"
+msgstr "打开管理"
+
+msgid "Output folder"
+msgstr "输出文件夹"
+
+msgid "Pages"
+msgstr "页面"
+
+msgid "Phone link is coming"
+msgstr "手机联动即将推出"
+
+msgid "plugin"
+msgstr "插件"
+
+msgid "Plugin (plugin.json, .zip)"
+msgstr "插件（plugin.json、.zip）"
+
+msgid "Plugins"
+msgstr "插件"
+
+msgid "Plugins bundle skills, slash commands (type / in the composer) and MCP servers — e.g. the knowledge-work plugins. Import a plugin folder or .zip."
+msgstr "插件打包了技能、斜杠命令（在输入框输入 /）和 MCP 服务，例如 knowledge-work 插件。可导入插件文件夹或 .zip。"
+
+msgid "Program and document"
+msgstr "程序与文档"
+
+msgid "Search conversations — words from any message"
+msgstr "搜索对话 — 任意消息里的文字"
+
+msgid "Search the knowledge base"
+msgstr "搜索知识库"
+
+msgid "Send tasks from your phone to this computer and get the finished files back. Not available in this version yet."
+msgstr "从手机把任务发到这台电脑，并取回完成的文件。此版本暂未提供。"
+
+msgid "Skill (SKILL.md, .zip)"
+msgstr "技能（SKILL.md、.zip）"
+
+msgid "skills"
+msgstr "个技能"
+
+msgid "Skills are folders with a SKILL.md (the open Agent Skills format). The agent sees their names and loads one when a task needs it. Nothing in a skill is run."
+msgstr "技能是包含 SKILL.md 的文件夹（开放的 Agent Skills 格式）。agent 能看到技能名称，任务需要时再加载。技能里的内容不会被执行。"
+
+msgid "Skills, templates and plugins live in Manage"
+msgstr "技能、模板和插件都在「管理」里"
+
+msgid "Switch"
+msgstr "切换"
+
+msgid "testing…"
+msgstr "测试中…"
+
+msgid "The licence file ships with the installer."
+msgstr "许可证文件随安装包提供。"
+
+msgid "This theme is solid."
+msgstr "当前主题不透明。"
+
+msgid "Today"
+msgstr "今天"
+
+msgid "tools:"
+msgstr "工具数："
+
+msgid "Try fewer or different words."
+msgstr "试试更少或不同的关键词。"
+
+msgid "Type to search. Results open the conversation they come from."
+msgstr "输入即可搜索，点击结果打开对应的对话。"
+
+msgid "Waiting for your approval in the conversation"
+msgstr "在对话中等待你的批准"
+
+msgid "Web links, one per line"
+msgstr "网页链接，每行一个"
+
+msgid "Yesterday"
+msgstr "昨天"

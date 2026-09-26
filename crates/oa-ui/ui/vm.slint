@@ -247,6 +247,10 @@ export global KbVM {
     callback open-page(path: string);
     callback cite-page(path: string);
     callback save-profile(p: KbProfileView);
+    // Search inside the knowledge base (results replace the page list while a query is set).
+    in-out property <string> query;
+    callback search(q: string);
+    in-out property <string> url-text;
 }
 
 export global HistoryVM {

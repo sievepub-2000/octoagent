@@ -1,2 +1,41 @@
-// STUB — replaced by task card.
-export component SearchView inherits Rectangle { }
+// Search page (bottom bar → 搜索): full-text search over every saved conversation.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, SearchVM } from "../vm.slint";
+import { EmptyState, PageHeader, Spinner, TextField } from "../components/basics.slint";
+import { ListRow, ScrollList, Intro } from "../components/page.slint";
+
+export component SearchView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("Search", I18n.rev);
+            back => { Nav.back(); }
+            if SearchVM.searching: VerticalLayout { alignment: center; Spinner { } }
+        }
+        TextField {
+            icon: "search";
+            placeholder: I18n.tr("Search conversations — words from any message", I18n.rev);
+            text <=> SearchVM.query;
+            edited(t) => { SearchVM.search(t, SearchVM.filter-index); }
+            accepted(t) => { SearchVM.search(t, SearchVM.filter-index); }
+        }
+        if SearchVM.query == "": Intro { text: I18n.tr("Type to search. Results open the conversation they come from.", I18n.rev); }
+        if SearchVM.query != "" && SearchVM.results.length == 0 && !SearchVM.searching: EmptyState {
+            icon: "search";
+            title: I18n.tr("Nothing found", I18n.rev);
+            body: I18n.tr("Try fewer or different words.", I18n.rev);
+        }
+        ScrollList {
+            for r in SearchVM.results: ListRow {
+                icon: "clock";
+                title: r.title;
+                detail: r.snippet;
+                note: r.time;
+                clickable: true;
+                clicked => { SearchVM.open(r.session-id); }
+            }
+        }
+    }
+}

@@ -54,6 +54,8 @@ pub struct HostOptions {
     pub skills: Arc<Vec<oa_tools::skills::SkillInfo>>,
     /// Enabled MCP servers (reached with `mcp.list` / `mcp.call`).
     pub mcp: Vec<oa_tools::mcp::ServerSpec>,
+    /// The local knowledge base (`kb.search` / `kb.read`), when it opened.
+    pub kb: Option<Arc<oa_kb::KnowledgeBase>>,
 }
 
 struct Running {
@@ -181,6 +183,11 @@ impl AgentHost {
         if !opts.skills.is_empty() {
             registry.register(Arc::new(oa_tools::skills::SkillLoad(Arc::clone(&opts.skills))));
             registry.register(Arc::new(oa_tools::skills::SkillRead(Arc::clone(&opts.skills))));
+        }
+        if let Some(kb) = &opts.kb {
+            skill_index.push(("kb".into(), "the user's knowledge base (their documents and saved pages) - look things up with kb.search".into()));
+            registry.register(Arc::new(crate::knowledge::KbSearch(Arc::clone(kb))));
+            registry.register(Arc::new(crate::knowledge::KbRead(Arc::clone(kb))));
         }
         if !opts.mcp.is_empty() {
             for s in &opts.mcp {

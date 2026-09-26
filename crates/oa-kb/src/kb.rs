@@ -89,6 +89,18 @@ impl KnowledgeBase {
         Ok(status)
     }
 
+    /// [`KnowledgeBase::ingest`] with the default fetch policy and a fresh HTTP client — for
+    /// callers that add one file, link or text now and then (the Knowledge base page, the agent).
+    pub async fn ingest_simple(&self, src: Source) -> Result<IngestStatus, KbError> {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent(concat!("OctoAgent/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| KbError::Http(e.to_string()))?;
+        let conv = Converters::builtin();
+        self.ingest(&conv, src, &FetchPolicy::default(), &http, &|_| {}).await
+    }
+
     /// Full-text search over all indexed pages.
     pub fn search(&self, q: &str, top_k: usize) -> Result<Vec<Hit>, KbError> {
         self.index.search(q, top_k, None)

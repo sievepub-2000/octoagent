@@ -173,6 +173,8 @@ export component Button inherits Rectangle {
 
     height: Theme.control-height;
     min-width: 32px;
+    // Natural width by default: a header button must not stretch across the free space.
+    horizontal-stretch: 0;
     border-radius: Theme.radius-control;
     background: root.fill;
     border-width: root.is-ghost || root.is-primary ? 0px : 1px;
@@ -519,6 +521,8 @@ export component TextField inherits Rectangle {
     height: Theme.control-height;
     border-radius: Theme.radius-control;
     background: Theme.input-bg;
+    // A long placeholder or value stays inside the field.
+    clip: true;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent-focus : Theme.input-border;
     opacity: root.enabled ? 1.0 : 0.5;

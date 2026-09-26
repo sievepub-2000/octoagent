@@ -1,2 +1,61 @@
-// STUB — replaced by task card.
-export component AboutView inherits Rectangle { }
+// About page (rail footer → version): version, build, licences, logs.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, AboutVM } from "../vm.slint";
+import { Button, PageHeader } from "../components/basics.slint";
+
+export component AboutView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("About OctoAgent", I18n.rev);
+            back => { Nav.back(); }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Image { source: @image-url("../icons/logo.svg"); width: 48px; height: 48px; image-fit: contain; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text { text: "OctoAgent"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
+                Text { text: I18n.tr("Version", I18n.rev) + " " + AboutVM.version; font-size: 12px; color: Theme.text-secondary; }
+                Text { text: AboutVM.build; font-size: 11px; color: Theme.text-muted; wrap: word-wrap; }
+            }
+        }
+        if AboutVM.update-status != "": Text { text: AboutVM.update-status; font-size: 12px; color: Theme.text-secondary; wrap: word-wrap; }
+        // Buttons wrap under each other on narrow panels.
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                Button { icon: "refresh"; text: I18n.tr("Check for updates", I18n.rev); clicked => { AboutVM.check-update(); } }
+                Button { icon: "file"; text: I18n.tr("Licences", I18n.rev); clicked => { AboutVM.open-notices(); } }
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button { icon: "folder"; text: I18n.tr("Log folder", I18n.rev); variant: "ghost"; clicked => { AboutVM.open-log-folder(); } }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius-card;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            Flickable {
+                viewport-height: lic.preferred-height + 20px;
+                lic := Text {
+                    x: 10px;
+                    y: 10px;
+                    width: parent.width - 20px;
+                    text: AboutVM.license-text;
+                    font-size: 11px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

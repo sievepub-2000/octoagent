@@ -1,2 +1,122 @@
-// STUB — replaced by task card.
-export component KbView inherits Rectangle { }
+// Knowledge base page (rail → 知识库): add material (files, links, the open document), browse
+// and search its pages, read one. The agent's knowledge lives in a local Markdown vault.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, KbVM } from "../vm.slint";
+import { Button, EmptyState, IconButton, PageHeader, Spinner, TextArea, TextField } from "../components/basics.slint";
+import { MdView } from "../components/markdown.slint";
+import { WrapTabs } from "../components/tabs.slint";
+import { ListRow, ScrollList, Intro } from "../components/page.slint";
+
+export component KbView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("Knowledge base", I18n.rev);
+            back => { Nav.back(); }
+            Button { icon: "folder"; variant: "ghost"; clicked => { KbVM.open-folder(); } }
+        }
+        WrapTabs {
+            items: [
+                { id: "sources", title: I18n.tr("Add material", I18n.rev), icon: "plus" },
+                { id: "pages", title: I18n.tr("Pages", I18n.rev), icon: "book" },
+            ];
+            selected: KbVM.tab;
+            picked(id) => { KbVM.tab = id; }
+        }
+        if KbVM.busy: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout { alignment: center; Spinner { } }
+            Text { text: KbVM.busy-text; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; }
+        }
+
+        // ── add material ───────────────────────────────────────────────
+        if KbVM.tab == "sources": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Intro { text: I18n.tr("Files (Word, Excel, PowerPoint, PDF, Markdown…) and web pages are converted to Markdown pages and indexed; the agent can look things up in them.", I18n.rev); }
+            HorizontalLayout {
+                spacing: 6px;
+                Button { icon: "file"; text: I18n.tr("Add files…", I18n.rev); variant: "primary"; clicked => { KbVM.pick-files(); } }
+                Button { icon: "import"; text: I18n.tr("Open document", I18n.rev); clicked => { KbVM.add-current-doc(); } }
+            }
+            TextArea {
+                placeholder: I18n.tr("Web links, one per line", I18n.rev);
+                text <=> KbVM.url-text;
+                min-h: 56px;
+                max-h: 120px;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    icon: "globe";
+                    text: I18n.tr("Add links", I18n.rev);
+                    enabled: KbVM.url-text != "";
+                    clicked => { KbVM.add-urls(KbVM.url-text); }
+                }
+            }
+            if KbVM.sources.length == 0: EmptyState {
+                icon: "book";
+                title: I18n.tr("Nothing added yet", I18n.rev);
+            }
+            ScrollList {
+                for s in KbVM.sources: ListRow {
+                    icon: s.kind == "url" ? "globe" : "file";
+                    title: s.title;
+                    detail: s.error != "" ? s.error : s.rel-path;
+                    note: s.status + " · " + s.time;
+                    dim: s.status == "failed";
+                    clickable: s.rel-path != "";
+                    clicked => { KbVM.open-page(s.rel-path); KbVM.tab = "pages"; }
+                }
+            }
+        }
+
+        // ── pages ──────────────────────────────────────────────────────
+        if KbVM.tab == "pages": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            TextField {
+                icon: "search";
+                placeholder: I18n.tr("Search the knowledge base", I18n.rev);
+                text <=> KbVM.query;
+                edited(t) => { KbVM.search(t); }
+                accepted(t) => { KbVM.search(t); }
+            }
+            if KbVM.preview-title != "": Rectangle {
+                vertical-stretch: 2;
+                border-radius: Theme.radius-card;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        Text { text: KbVM.preview-title; font-size: Theme.size-body; font-weight: 700; color: Theme.text-primary; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                        IconButton { icon: "close"; clicked => { KbVM.open-page(""); } }
+                    }
+                    Flickable {
+                        viewport-height: md.preferred-height;
+                        md := MdView { width: parent.width; blocks: KbVM.preview; }
+                    }
+                }
+            }
+            if KbVM.pages.length == 0: EmptyState {
+                icon: "book";
+                title: KbVM.query == "" ? I18n.tr("No pages yet", I18n.rev) : I18n.tr("Nothing found", I18n.rev);
+            }
+            ScrollList {
+                vertical-stretch: 1;
+                for pg in KbVM.pages: ListRow {
+                    icon: pg.folder ? "folder" : "file";
+                    title: pg.title;
+                    detail: pg.path;
+                    clickable: !pg.folder;
+                    clicked => { KbVM.open-page(pg.path); }
+                }
+            }
+        }
+    }
+}

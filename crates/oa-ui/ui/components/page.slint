@@ -1,0 +1,90 @@
+// Shared page furniture (2026-09-26): every page is a header, an optional intro, and a list that
+// reflows to the panel's width — the same look on a 320 px glass area and on a wide window.
+
+import { Theme } from "../theme.slint";
+import { Icon } from "../icons.slint";
+
+// One entry: icon badge, title + detail (two lines at most), actions on the right.
+export component ListRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> note;
+    in property <bool> dim;
+    in property <bool> highlight;
+    in property <bool> clickable;
+    callback clicked();
+
+    min-height: 56px;
+    border-radius: Theme.radius-card;
+    background: root.highlight ? Theme.rail-active-bg : (root.clickable && ta.has-hover ? Theme.surface-card-hover : Theme.surface-card);
+    border-width: 1px;
+    border-color: root.highlight ? Theme.accent.with-alpha(0.5) : Theme.border-subtle;
+    opacity: root.dim ? 0.62 : 1.0;
+    animate background { duration: Theme.motion-fast; }
+
+    ta := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.surface-card-hover;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: root.icon;
+                    color: Theme.text-secondary;
+                    size: 18px;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            min-width: 60px;
+            Text { text: root.title; color: Theme.text-primary; font-size: Theme.size-body; font-weight: 600; overflow: elide; }
+            if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; max-height: 30px; vertical-alignment: top; overflow: elide; }
+            if root.note != "": Text { text: root.note; color: Theme.text-secondary; font-size: 11px; overflow: elide; }
+        }
+        @children
+    }
+}
+
+// Scrolling column of rows.
+export component ScrollList inherits Flickable {
+    vertical-stretch: 1;
+    viewport-height: col.preferred-height;
+    col := VerticalLayout {
+        width: parent.width;
+        spacing: 6px;
+        alignment: start;
+        @children
+    }
+}
+
+// Group caption inside a list ("今天", "更早"…).
+export component GroupCaption inherits Text {
+    color: Theme.text-muted;
+    font-size: 11px;
+    font-weight: 600;
+    height: 20px;
+    vertical-alignment: bottom;
+}
+
+// Muted explanation under a page header.
+export component Intro inherits Text {
+    color: Theme.text-muted;
+    font-size: 12px;
+    wrap: word-wrap;
+}
