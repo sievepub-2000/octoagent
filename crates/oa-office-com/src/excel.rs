@@ -272,7 +272,8 @@ fn range_query(s: &Session, sheet: Option<&str>, address: &str, formulas: bool, 
 /// `ReadQuery::Selection`: the selected range when there is one; never an error, because a hidden
 /// instance has no window and therefore no selection at all.
 fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
-    let Ok(selection) = s.application.obj("Selection") else {
+    // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
+    let Ok(selection) = s.window.obj("Selection") else {
         tracing::debug!("excel: no Selection (a background instance has no window)");
         return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });
     };

@@ -447,7 +447,7 @@ fn type_into(range: &Dispatch, text: &str, at: InsertAt, ctx: &ApplyCtx<'_>) -> 
     }
     let cursor = RefCell::new(range.clone());
     let mut anchor_before = matches!(at, InsertAt::Before | InsertAt::Start);
-    crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, |chunk| {
+    crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
         let member = if anchor_before { "InsertBefore" } else { "InsertAfter" };
         let inserted = cursor.borrow().call(member, &[Arg::Str(chunk)])?.object(member)?;
         *cursor.borrow_mut() = inserted;
@@ -664,6 +664,7 @@ fn add_slide(
     notes: Option<&str>,
     ctx: &ApplyCtx<'_>,
 ) -> Result<Outcome, OfficeError> {
+    pace_new_slide();
     let slides = s.document.obj("Slides")?;
     let count = slides.int("Count").unwrap_or(0);
     let position = match after {
@@ -709,6 +710,23 @@ fn add_slide(
     }
 
     Ok(Outcome { chars, cancelled, affected: Some(format!("slide {position}")) })
+}
+
+thread_local! {
+    /// When the last slide was added on this STA thread (slide pacing).
+    static LAST_SLIDE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// At most one new slide per second (`oa_office::pace::SLIDE_INTERVAL_MS`).
+fn pace_new_slide() {
+    let interval = std::time::Duration::from_millis(oa_office::pace::SLIDE_INTERVAL_MS);
+    if let Some(last) = LAST_SLIDE.with(std::cell::Cell::get) {
+        let elapsed = last.elapsed();
+        if elapsed < interval {
+            crate::sta::pumped_sleep(u64::try_from((interval - elapsed).as_millis()).unwrap_or(0));
+        }
+    }
+    LAST_SLIDE.with(|l| l.set(Some(std::time::Instant::now())));
 }
 
 /// The range body text goes into: the content placeholder, or a text box standing in for it.

@@ -417,8 +417,11 @@ mod driver {
                     self.inner.sessions.lock().insert(id, key);
                     let prog = prog_id(kind, self.inner.prefer_wps);
                     let background = self.inner.background;
-                    // Background mode never docks, whatever the caller asked for.
-                    let visible = visible && !background;
+                    // The mode decides visibility, not the caller: a background driver never shows
+                    // anything, and a foreground driver never creates anything hidden — foreground
+                    // mode is strictly foreground (user decision 2026-09-26).
+                    let _requested = visible;
+                    let visible = !background;
                     let pids = std::sync::Arc::clone(&self.inner.pids);
                     self.dispatch_job(key, tx, move |st| {
                         let application = create_application(st, key, prog, kind, background, &pids)?;

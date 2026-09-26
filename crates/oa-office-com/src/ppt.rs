@@ -210,10 +210,12 @@ fn slide_texts(slide: &Dispatch) -> Vec<String> {
 /// A background deck was created with `WithWindow := msoFalse` and has no window at all, so a
 /// missing `ActiveWindow` is not an error — it is simply "nothing is selected" (`kind: none`).
 fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
-    let Ok(window) = s.application.obj("ActiveWindow") else {
-        tracing::debug!("ppt: no ActiveWindow (a background presentation has no window)");
+    // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile. A background deck has no window: nothing is selected.
+    let window = &s.window;
+    if window.obj("View").is_err() {
+        tracing::debug!("ppt: no document window (a background presentation has no window)");
         return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });
-    };
+    }
     let Ok(sel) = window.obj("Selection") else {
         tracing::debug!("ppt: no Selection on the active window");
         return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });

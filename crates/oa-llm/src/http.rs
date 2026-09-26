@@ -166,10 +166,16 @@ fn truncate(s: &str, cap: usize) -> String {
     s.chars().take(cap).collect()
 }
 
+/// Longest a single streamed answer may run in total, however steadily it streams.
+const STREAM_TOTAL_CAP: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// POST `body` to `url`, stream the SSE response and map each event through
 /// `handle`. Retries (connect failure / 429 / 5xx) happen only before any
-/// delta was produced. The whole exchange is bounded by `cfg.timeout`; the
-/// wait for response headers additionally by [`FIRST_BYTE_TIMEOUT`].
+/// delta was produced. Opening the request (up to the first byte) is bounded by
+/// `cfg.timeout`; once streaming, `cfg.timeout` is the longest *silence* between two
+/// chunks (a steady stream may run up to [`STREAM_TOTAL_CAP`]). A total bound
+/// killed every answer longer than two minutes — a local model writing one chapter
+/// of a paper at ~20 tokens/s (2026-09-26: 11 of 12 chapters lost).
 pub(crate) async fn stream_deltas<H>(
     cfg: ModelConfig,
     url: String,
@@ -214,7 +220,9 @@ where
         resp,
         parser: SseParser::new(),
         ready: std::collections::VecDeque::new(),
-        deadline,
+        deadline: tokio::time::Instant::now() + STREAM_TOTAL_CAP,
+        idle: cfg.timeout,
+        pending: Vec::new(),
         secret,
         cancel,
         finished: false,
@@ -230,7 +238,12 @@ struct Pump<H> {
     resp: reqwest::Response,
     parser: SseParser,
     ready: std::collections::VecDeque<ChatDelta>,
+    /// Absolute cap for the whole stream.
     deadline: tokio::time::Instant,
+    /// Longest silence between two chunks.
+    idle: std::time::Duration,
+    /// Bytes of a UTF-8 character split across two network chunks.
+    pending: Vec<u8>,
     secret: Option<String>,
     cancel: CancellationToken,
     finished: bool,
@@ -278,14 +291,11 @@ where
             // Need more bytes from the wire.
             match self.next_chunk().await {
                 Ok(Some(chunk)) => {
-                    if let Ok(text) = String::from_utf8(chunk) {
-                        self.parser.push_str(&text);
-                    } else {
-                        self.finished = true;
-                        return Some(Err(LlmError::Protocol(
-                            "invalid utf8 in sse stream".to_string(),
-                        )));
-                    }
+                    // A chunk can end in the middle of a multi-byte character (Chinese text
+                    // did, 2026-09-26): decode only the complete part, keep the rest.
+                    self.pending.extend_from_slice(&chunk);
+                    let text = take_utf8(&mut self.pending);
+                    self.parser.push_str(&text);
                 }
                 Ok(None) => {
                     // Transport ended cleanly; dispatch a trailing event.
@@ -326,15 +336,48 @@ where
         if remaining.is_zero() {
             return Err(LlmError::Timeout);
         }
+        let idle_until = (tokio::time::Instant::now() + self.idle).min(self.deadline);
         let chunk = tokio::select! {
             c = self.resp.chunk() => {
                 // Convert to owned Vec<u8> so we do not depend on the bytes crate.
                 c.map(|b| b.map(|b| b.to_vec())).map_err(|e| map_reqwest_error(&e))?
             }
             _ = self.cancel.cancelled() => return Err(LlmError::Cancelled),
-            _ = tokio::time::sleep_until(self.deadline) => return Err(LlmError::Timeout),
+            _ = tokio::time::sleep_until(idle_until) => return Err(LlmError::Timeout),
         };
         Ok(chunk)
+    }
+}
+
+/// Take the longest complete UTF-8 prefix out of `buf`, leaving an incomplete trailing
+/// character for the next chunk. Bytes that can never become valid are replaced (U+FFFD)
+/// rather than failing the whole answer.
+fn take_utf8(buf: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(buf) {
+            Ok(s) => {
+                out.push_str(s);
+                buf.clear();
+                return out;
+            }
+            Err(e) => {
+                let valid = e.valid_up_to();
+                // SAFETY-free: `valid` bytes were just checked to be UTF-8.
+                out.push_str(std::str::from_utf8(&buf[..valid]).unwrap_or_default());
+                match e.error_len() {
+                    // Incomplete character at the end: wait for more bytes.
+                    None => {
+                        buf.drain(..valid);
+                        return out;
+                    }
+                    Some(bad) => {
+                        out.push('\u{FFFD}');
+                        buf.drain(..valid + bad);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -472,6 +515,20 @@ mod tests {
         assert!(is_local_host("fd12::3"));
         assert!(!is_local_host("2001:db8::1"));
         assert!(!is_local_host("2.2.2.2"));
+    }
+
+    #[test]
+    fn utf8_split_across_chunks_is_reassembled() {
+        let text = "龙山文化";
+        let bytes = text.as_bytes();
+        let mut buf = bytes[..4].to_vec(); // "龙" (3 bytes) + first byte of "山"
+        assert_eq!(take_utf8(&mut buf), "龙");
+        assert_eq!(buf.len(), 1, "the partial character waits");
+        buf.extend_from_slice(&bytes[4..]);
+        assert_eq!(take_utf8(&mut buf), "山文化");
+        assert!(buf.is_empty());
+        let mut bad = vec![b'a', 0xFF, b'b'];
+        assert_eq!(take_utf8(&mut bad), "a\u{FFFD}b", "garbage is replaced, not fatal");
     }
 
     #[test]

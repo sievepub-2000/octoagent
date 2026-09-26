@@ -35,7 +35,7 @@ fn word_typed_write_roundtrip() {
                 seen.store(done_chars, std::sync::atomic::Ordering::Relaxed);
             }
         });
-        let typed = crate::typing::run("你好，OctoAgent！Hello world.", &WriteMode::Typed(profile), &RunControl::new(), &sink, |chunk| {
+        let typed = crate::typing::run("你好，OctoAgent！Hello world.", &WriteMode::Typed(profile), &RunControl::new(), &sink, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
             selection.call("TypeText", &[Arg::Str(chunk)]).map(|_| ())
         })
         .expect("typed");

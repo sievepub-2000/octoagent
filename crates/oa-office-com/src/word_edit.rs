@@ -231,7 +231,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
 /// The `Range` a target denotes.
 fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
     match target {
-        Target::Selection => s.application.obj("Selection")?.obj("Range").or_else(|_| s.application.obj("Selection")),
+        // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
+        Target::Selection => s.window.obj("Selection")?.obj("Range"),
         Target::Document => s.document.obj("Content"),
         Target::Paragraphs { from, to } => {
             let paragraphs = s.document.obj("Paragraphs")?;
@@ -356,7 +357,7 @@ fn write_text(
     }
     let start = range.int("End").unwrap_or(0);
 
-    let typed = crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, |chunk| {
+    let typed = crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
         range.call("InsertAfter", &[Arg::Str(chunk)])?;
         // InsertAfter extends the range; collapse so the next chunk appends rather than replaces.
         range.call("Collapse", &[Arg::I32(WD_COLLAPSE_END)])?;

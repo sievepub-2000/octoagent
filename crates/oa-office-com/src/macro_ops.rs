@@ -97,7 +97,11 @@ pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Resul
             "\u{201c}{module}\u{201d} cannot be a VBA module name (letters, digits and underscores, not starting with a digit, and not already in use)"
         ))
     })?;
-    added.obj("CodeModule")?.call("AddFromString", &[Arg::Str(code)])?;
+    // `ActiveDocument` / `ActiveWorkbook` are whatever the user activated last — maybe another
+    // file they opened while the agent works. The module lives in the agent's own document, so
+    // `ThisDocument` / `ThisWorkbook` always mean that one.
+    let code = bind_to_own_document(code);
+    added.obj("CodeModule")?.call("AddFromString", &[Arg::Str(&code)])?;
     Ok(format!("added the VBA module \u{201c}{module}\u{201d} ({} lines)", code.lines().count()))
 }
 
@@ -147,6 +151,52 @@ fn structure_problem(code: &str) -> Option<String> {
         }
     }
     open.pop().map(|(kind, name)| format!("{kind} {name} has no End {kind}"))
+}
+
+/// Rewrite `ActiveDocument` → `ThisDocument` and `ActiveWorkbook` → `ThisWorkbook` (whole words,
+/// outside string literals and comments), so a macro works on the document it was added to.
+fn bind_to_own_document(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    for (n, line) in code.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let mut in_str = false;
+        let mut i = 0;
+        let bytes = line.as_bytes();
+        while i < line.len() {
+            let c = bytes[i];
+            if c == b'"' {
+                in_str = !in_str;
+            }
+            if !in_str && c == b'\'' {
+                out.push_str(&line[i..]); // comment: copied as is
+                break;
+            }
+            let rest = &line[i..];
+            let word_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.');
+            let mut replaced = false;
+            if !in_str && word_start {
+                for (from, to) in [("activedocument", "ThisDocument"), ("activeworkbook", "ThisWorkbook")] {
+                    if rest.len() >= from.len() && rest[..from.len()].eq_ignore_ascii_case(from) {
+                        let after = rest.as_bytes().get(from.len()).copied();
+                        if after.is_none_or(|a| !(a.is_ascii_alphanumeric() || a == b'_')) {
+                            out.push_str(to);
+                            i += from.len();
+                            replaced = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !replaced {
+                let ch = rest.chars().next().unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    out
 }
 
 /// The first interactive VBA call in `code` (outside comments), if any. MsgBox / InputBox wait
@@ -202,6 +252,16 @@ mod tests {
     fn macro_ops_are_the_two_the_card_defines() {
         assert!(is_macro_op(&EditOp::RunMacro { name: "Module1.Format".into(), args: vec![] }));
         assert!(is_macro_op(&EditOp::AddMacroModule { module: "M".into(), code: "Sub X(): End Sub".into() }));
+    }
+
+    #[test]
+    fn macros_are_bound_to_their_own_document() {
+        let code = "Set d = ActiveDocument\nFor Each p In activedocument.Paragraphs\nx = \"ActiveDocument\" ' ActiveDocument\nSet b = ActiveWorkbook\nmyActiveDocumentCount = 1";
+        let out = bind_to_own_document(code);
+        assert_eq!(
+            out,
+            "Set d = ThisDocument\nFor Each p In ThisDocument.Paragraphs\nx = \"ActiveDocument\" ' ActiveDocument\nSet b = ThisWorkbook\nmyActiveDocumentCount = 1"
+        );
     }
 
     #[test]

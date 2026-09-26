@@ -117,6 +117,29 @@ fn safe_file_name(name: &str) -> Result<String, ToolError> {
 
 /// The folder `file.write` writes into: the run's output folder in background mode, the Desktop
 /// in foreground mode.
+/// Write `bom` + `content` to `path`, releasing at most
+/// [`oa_office::pace::TEXT_CHARS_PER_SEC`] characters per second; stops early (leaving what was
+/// written) when the task is cancelled.
+async fn write_paced(path: &Path, bom: &[u8], content: &str, ctx: &ToolContext) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bom)?;
+    let per_tick = oa_office::pace::chars_per_tick(oa_office::pace::TEXT_CHARS_PER_SEC);
+    let chars: Vec<char> = content.chars().collect();
+    for (i, slice) in chars.chunks(per_tick).enumerate() {
+        if i > 0 {
+            file.flush()?;
+            tokio::time::sleep(std::time::Duration::from_millis(oa_office::pace::TICK_MS)).await;
+            if ctx.control.is_cancelled() {
+                return Ok(());
+            }
+        }
+        let piece: String = slice.iter().collect();
+        file.write_all(piece.as_bytes())?;
+    }
+    file.flush()
+}
+
 fn target_dir(ctx: &ToolContext) -> PathBuf {
     match ctx.mode {
         WorkMode::Background => ctx
@@ -231,9 +254,13 @@ impl Tool for FileWrite {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(format.bom());
             bytes.extend_from_slice(args.content.as_bytes());
-            std::fs::write(&path, &bytes).map_err(|e| {
+            // Written progressively at no more than 1000 characters per second (`oa_office::pace`).
+            write_paced(&path, format.bom(), &args.content, ctx).await.map_err(|e| {
                 ToolError::Fatal(format!("could not write {}: {e}", path.display()))
             })?;
+            if ctx.control.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
             // Read back and compare: a "written" reply must mean the bytes are really there.
             let back = std::fs::read(&path)
                 .map_err(|e| ToolError::Fatal(format!("could not read back {}: {e}", path.display())))?;

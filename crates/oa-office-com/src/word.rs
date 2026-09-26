@@ -206,9 +206,8 @@ fn outline(doc: &Dispatch) -> Result<Vec<serde_json::Value>, OfficeError> {
 
 /// What the user has selected right now, with the paragraph it sits in.
 fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
-    // `Selection` belongs to the application, not the document: it is whatever is selected in the
-    // active window.
-    let selection = s.application.obj("Selection")?;
+    // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
+    let selection = s.window.obj("Selection")?;
     let text = tidy(&selection.string("Text").unwrap_or_default());
     let (text, truncated) = cap(text, 20_000);
     Ok(ReadResult {

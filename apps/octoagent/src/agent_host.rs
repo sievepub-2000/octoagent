@@ -95,6 +95,9 @@ pub struct AgentHost {
     tx: std::sync::mpsc::Sender<UiMsg>,
     rx: std::sync::mpsc::Receiver<UiMsg>,
     running: RefCell<Option<Running>>,
+    /// A window the panel was docked to while a task ran: attached when the task ends, so the
+    /// running task keeps writing into the document it started with.
+    pending_attach: RefCell<Option<WindowRef>>,
     on_shutdown: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -157,7 +160,12 @@ impl AgentHost {
 
         let mut registry = ToolRegistry::new();
         oa_tools::register_all(&mut registry);
-        oa_workflow::register(&mut registry, scheduler, opts.mode, opts.concurrency);
+        // Batch generation is what background mode is for. In the foreground the agent works in
+        // the window the user watches: offering the batch tool there made it split a paper into
+        // twelve chapter "jobs" that never appeared in the visible document (2026-09-26).
+        if opts.mode == WorkMode::Background {
+            oa_workflow::register(&mut registry, scheduler, opts.mode, opts.concurrency);
+        }
         Ok(AgentHost {
             rt,
             mode: opts.mode,
@@ -174,6 +182,7 @@ impl AgentHost {
             tx,
             rx,
             running: RefCell::new(None),
+            pending_attach: RefCell::new(None),
             on_shutdown: opts.on_shutdown,
         })
     }
@@ -205,9 +214,19 @@ impl AgentHost {
     pub fn try_recv(&self) -> Option<UiMsg> {
         let msg = self.rx.try_recv().ok()?;
         if let UiMsg::Ended { task, .. } = &msg {
-            let mut running = self.running.borrow_mut();
-            if running.as_ref().is_some_and(|r| r.task == *task) {
-                *running = None;
+            let finished = {
+                let mut running = self.running.borrow_mut();
+                let mine = running.as_ref().is_some_and(|r| r.task == *task);
+                if mine {
+                    *running = None;
+                }
+                mine
+            };
+            // The task is over: now switch to the window the panel was docked to meanwhile.
+            if finished {
+                if let Some(window) = self.pending_attach.borrow_mut().take() {
+                    self.attach(&window);
+                }
             }
         }
         Some(msg)
@@ -226,6 +245,21 @@ impl AgentHost {
         if self.mode == WorkMode::Background {
             return;
         }
+        // A task is running: it keeps the document it works on, whatever the user docks the
+        // panel to (or activates) meanwhile; the switch happens when the task ends.
+        if self.busy() {
+            let same = self.doc.get().is_some_and(|d| d.window.as_ref().is_some_and(|w| w.id == window.id));
+            if !same {
+                let label = self.doc.get().map(|d| d.label).unwrap_or_default();
+                *self.pending_attach.borrow_mut() = Some(window.clone());
+                let _ = self.tx.send(UiMsg::Notice(format!(
+                    "正在处理「{label}」，这个任务会继续写在原文档里；任务结束后再切换到「{}」。",
+                    window.title
+                )));
+            }
+            return;
+        }
+        self.pending_attach.borrow_mut().take();
         if !window.app.has_object_model() {
             self.doc.set(None);
             return;
@@ -250,8 +284,11 @@ impl AgentHost {
         });
     }
 
-    /// The panel left its document.
+    /// The panel left its document. A running task keeps its document until it ends.
     pub fn detach(&self) {
+        if self.busy() {
+            return;
+        }
         self.doc.set(None);
     }
 

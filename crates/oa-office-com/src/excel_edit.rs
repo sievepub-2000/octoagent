@@ -289,7 +289,7 @@ impl Outcome {
 
 fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Result<Outcome, OfficeError> {
     match op {
-        EditOp::WriteRange { sheet, top_left, values } => write_range(s, sheet.as_deref(), top_left, values, shots),
+        EditOp::WriteRange { sheet, top_left, values } => write_range(s, sheet.as_deref(), top_left, values, shots, ctx),
         EditOp::SetFormula { sheet, address, formula, fill_to } => {
             set_formula(s, sheet.as_deref(), address, formula, fill_to.as_deref(), shots)?;
             Ok(Outcome::at(where_of(sheet.as_deref(), address)))
@@ -473,7 +473,8 @@ fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
         Target::Range { sheet, address } => range_at(s, sheet.as_deref(), address),
         // `Application.Selection` is a Range while a worksheet is active and something else on a
         // chart sheet; the caller then gets Excel's error rather than a write to the wrong place.
-        Target::Selection => s.application.obj("Selection"),
+        // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
+        Target::Selection => s.window.obj("Selection"),
         other => Err(OfficeError::Unsupported(format!("Excel has no such location: {other:?}"))),
     }
 }
@@ -630,15 +631,41 @@ fn write_range(
     top_left: &str,
     values: &[Vec<Value>],
     shots: &mut Snapshot,
+    ctx: &ApplyCtx<'_>,
 ) -> Result<Outcome, OfficeError> {
     let payload = normalize_values(values)?;
     let cols = values.iter().map(Vec::len).max().unwrap_or(1);
     let address = block_address(top_left, values.len(), cols)?;
     let range = range_at(s, sheet, &address)?;
     capture(shots, &range, "writing values");
-    // One `Value2` assignment of a SAFEARRAY, not a loop over cells: a per-cell loop is a COM
-    // round trip each time and takes minutes on a few thousand rows.
-    range.put("Value2", Arg::Json(&payload))?;
+    // One `Value2` assignment of a SAFEARRAY per block, not a loop over cells: a per-cell loop is
+    // a COM round trip each time and takes minutes on a few thousand rows. Blocks keep the speed
+    // at one printed page per second (`oa_office::pace`); a table that fits goes in at once.
+    let rows_per_block = oa_office::pace::excel_rows_per_sec(cols);
+    let rows = payload.as_array().map_or(0, Vec::len);
+    if rows <= rows_per_block {
+        range.put("Value2", Arg::Json(&payload))?;
+    } else {
+        let all = payload.as_array().cloned().unwrap_or_default();
+        let first = range.call("Cells", &[Arg::I32(1), Arg::I32(1)])?.object("Cells")?;
+        for (i, block) in all.chunks(rows_per_block).enumerate() {
+            if i > 0 {
+                crate::sta::pumped_sleep(1_000);
+                if ctx.control.is_cancelled() {
+                    return Ok(Outcome { chars: 0, cancelled: true, affected: Some(where_of(sheet, &address)) });
+                }
+            }
+            let offset = i32::try_from(i * rows_per_block).unwrap_or(0);
+            let height = i32::try_from(block.len()).unwrap_or(1);
+            let width = i32::try_from(cols).unwrap_or(1);
+            let part = first
+                .call("Offset", &[Arg::I32(offset), Arg::I32(0)])?
+                .object("Offset")?
+                .call("Resize", &[Arg::I32(height), Arg::I32(width)])?
+                .object("Resize")?;
+            part.put("Value2", Arg::Json(&Value::Array(block.to_vec())))?;
+        }
+    }
     Ok(Outcome {
         chars: values_chars(&payload),
         cancelled: false,
@@ -1397,7 +1424,7 @@ fn write_text(
     };
 
     let mut typed = String::new();
-    let written = crate::typing::run(text, ctx.mode, ctx.control, ctx.progress, |chunk| {
+    let written = crate::typing::run(text, ctx.mode, ctx.control, ctx.progress, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
         typed.push_str(chunk);
         range.put("Value2", Arg::Str(&format!("{head}{typed}{tail}")))?;
         Ok(())
