@@ -8,6 +8,7 @@
 pub mod agent_host;
 pub mod bridge;
 pub mod cli;
+pub mod history;
 pub mod i18n;
 pub mod reading;
 pub mod startup;

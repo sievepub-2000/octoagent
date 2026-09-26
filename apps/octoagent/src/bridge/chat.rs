@@ -136,6 +136,65 @@ impl ChatModel {
         });
     }
 
+    /// A saved user message, shown again with its own time.
+    pub fn restore_user(&mut self, text: &str, time: &str) {
+        self.close_bubble();
+        self.bubble_seq += 1;
+        self.push(ChatItem {
+            id: format!("user-r{}", self.bubble_seq).into(),
+            kind: "user".into(),
+            text: text.into(),
+            time: time.into(),
+            ..Default::default()
+        });
+    }
+
+    /// A saved agent reply.
+    pub fn restore_agent(&mut self, text: &str, time: &str) {
+        self.close_bubble();
+        self.bubble_seq += 1;
+        self.push(ChatItem {
+            id: format!("agent-r{}", self.bubble_seq).into(),
+            kind: "agent".into(),
+            text: text.into(),
+            blocks: blocks((self.md)(text)),
+            model: self.model_name.clone().into(),
+            time: time.into(),
+            ..Default::default()
+        });
+    }
+
+    /// A saved step card: a record only (its undo belonged to the session that made it).
+    pub fn restore_step(&mut self, title: &str, tool: &str, status: &str, summary: &str, time: &str) {
+        self.close_bubble();
+        self.bubble_seq += 1;
+        self.push(ChatItem {
+            id: format!("step-r{}", self.bubble_seq).into(),
+            kind: "step".into(),
+            title: title.into(),
+            app: app_of_tool(tool).into(),
+            status: status.into(),
+            progress: if status == "done" { 1.0 } else { -1.0 },
+            subtitle: summary.into(),
+            detail: tool.into(),
+            time: time.into(),
+            ..Default::default()
+        });
+    }
+
+    /// A saved note.
+    pub fn restore_system(&mut self, text: &str, time: &str) {
+        self.close_bubble();
+        self.bubble_seq += 1;
+        self.push(ChatItem {
+            id: format!("sys-r{}", self.bubble_seq).into(),
+            kind: "system".into(),
+            text: text.into(),
+            time: time.into(),
+            ..Default::default()
+        });
+    }
+
     /// Change a step / approval / plan status (e.g. after the user clicks a button).
     pub fn set_status(&mut self, id: &str, status: &str) {
         self.update(id, |it| it.status = status.into());

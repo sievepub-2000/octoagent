@@ -1090,3 +1090,81 @@ msgstr "{0} 弹出了「{1}」，正在等你处理——处理完 agent 会继�
 
 msgid "dialog"
 msgstr "对话框"
+
+msgid "Background (produce files)"
+msgstr "后台（生成文件）"
+
+msgid "Background mode"
+msgstr "后台模式"
+
+msgid "Background output folder"
+msgstr "后台输出文件夹"
+
+msgid "Click the window to dock to…"
+msgstr "点击要吸附的窗口…"
+
+msgid "Collapse history"
+msgstr "收起对话栏"
+
+msgid "Conversations"
+msgstr "对话"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Delete conversation"
+msgstr "删除对话"
+
+msgid "Delete this conversation?"
+msgstr "删除这个对话？"
+
+msgid "Describe the files to produce — several at once is fine…"
+msgstr "描述要生成的文件——可以一次多个…"
+
+msgid "Empty = Desktop\\OctoAgent 输出\\<date>"
+msgstr "留空 = 桌面\\OctoAgent 输出\\<日期>"
+
+msgid "Files produced at once"
+msgstr "同时生成的文件数"
+
+msgid "Foreground (in the window)"
+msgstr "前台（在窗口里）"
+
+msgid "Foreground works in the window in front of you; background produces files without opening them"
+msgstr "前台在你眼前的窗口里操作；后台直接生成文件、不打开窗口"
+
+msgid "Its messages are removed from this computer. Documents the agent edited are not affected."
+msgstr "对话内容会从这台电脑上删除。agent 编辑过的文档不受影响。"
+
+msgid "New chat"
+msgstr "新建对话"
+
+msgid "No conversations yet"
+msgstr "还没有对话"
+
+msgid "No dockable window found"
+msgstr "没有找到可吸附的窗口"
+
+msgid "No model is configured. Add one in Settings → Models."
+msgstr "还没有配置模型。请在 设置 → 模型 中添加。"
+
+msgid "Open windows"
+msgstr "已打开的窗口"
+
+msgid "Show conversations"
+msgstr "显示对话栏"
+
+msgid "Sidebar width"
+msgstr "侧栏宽度"
+
+msgid "Stopped."
+msgstr "已停止。"
+
+msgid "The agent could not start; see the log for details."
+msgstr "agent 无法启动，详情见日志。"
+
+msgid "The agent is still working — stop it first or wait for it to finish."
+msgstr "agent 仍在工作——请先停止，或等它完成。"
+
+msgid "Work mode"
+msgstr "工作模式"

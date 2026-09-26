@@ -1,0 +1,263 @@
+//! Saved conversations (the left rail, 2026-09-26): what was said in the panel, kept in the local
+//! database (`oa-store`, `data\octoagent.db`) so a conversation can be reopened — in the chat and
+//! in the agent's own context — or deleted.
+//!
+//! A conversation is created lazily with its first user message (an empty "new chat" leaves no
+//! row behind). Agent text is gathered while it streams and saved as one message when a step card
+//! or the end of the task closes it, so the saved order is the order the chat showed.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use oa_core::SessionId;
+use oa_store::{MessageRow, Role, SessionRow, Store};
+
+/// Longest conversation title, in characters (taken from the first user message).
+const TITLE_CHARS: usize = 40;
+
+/// What a saved step card needs to be shown again.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StepRecord {
+    pub title: String,
+    pub tool: String,
+    pub status: String,
+    pub summary: String,
+}
+
+/// The panel's conversation log.
+pub struct ConversationLog {
+    store: Option<Store>,
+    current: Option<SessionId>,
+    agent_text: String,
+    steps: HashMap<String, (String, String)>,
+}
+
+impl ConversationLog {
+    /// Open (or create) the database at `path`. Without one the panel still works; nothing is kept.
+    pub fn open(path: &Path) -> ConversationLog {
+        let store = Store::open(path)
+            .map_err(|e| tracing::warn!(error = %e, path = %path.display(), "conversation history unavailable"))
+            .ok();
+        ConversationLog { store, current: None, agent_text: String::new(), steps: HashMap::new() }
+    }
+
+    /// An in-memory log (tests).
+    pub fn in_memory() -> ConversationLog {
+        ConversationLog { store: Store::open_in_memory().ok(), current: None, agent_text: String::new(), steps: HashMap::new() }
+    }
+
+    /// The conversation being shown, once it has been saved.
+    pub fn current(&self) -> Option<SessionId> {
+        self.current
+    }
+
+    fn append(&mut self, role: Role, content: &str, meta: Option<&str>) {
+        let (Some(store), Some(id)) = (self.store.as_ref(), self.current) else { return };
+        if let Err(e) = store.append_message(id, role, content, meta) {
+            tracing::warn!(error = %e, "saving a conversation message failed");
+        }
+    }
+
+    /// The user sent `text`; the first message starts a saved conversation named after it.
+    pub fn user(&mut self, text: &str, doc: Option<&str>, app: Option<&str>) {
+        self.flush_agent();
+        if self.current.is_none() {
+            if let Some(store) = self.store.as_ref() {
+                match store.create_session(&title_of(text), doc, app, None) {
+                    Ok(row) => self.current = Some(row.id),
+                    Err(e) => tracing::warn!(error = %e, "creating a conversation failed"),
+                }
+            }
+        }
+        self.append(Role::User, text, None);
+    }
+
+    /// Streaming agent text.
+    pub fn agent_delta(&mut self, text: &str) {
+        self.agent_text.push_str(text);
+    }
+
+    fn flush_agent(&mut self) {
+        if self.agent_text.trim().is_empty() {
+            self.agent_text.clear();
+            return;
+        }
+        let text = std::mem::take(&mut self.agent_text);
+        self.append(Role::Assistant, &text, None);
+    }
+
+    /// A step card opened: the agent bubble before it is complete.
+    pub fn step_started(&mut self, id: &str, title: &str, tool: &str) {
+        self.flush_agent();
+        self.steps.insert(id.to_owned(), (title.to_owned(), tool.to_owned()));
+    }
+
+    /// A step card closed with `status` ("done" / "failed").
+    pub fn step_finished(&mut self, id: &str, status: &str, summary: &str) {
+        let Some((title, tool)) = self.steps.remove(id) else { return };
+        let record = StepRecord { title: title.clone(), tool, status: status.to_owned(), summary: summary.to_owned() };
+        let meta = serde_json::to_string(&record).ok();
+        self.append(Role::Tool, &title, meta.as_deref());
+    }
+
+    /// A note shown in the conversation (errors, "Stopped.").
+    pub fn system(&mut self, text: &str) {
+        self.flush_agent();
+        self.append(Role::System, text, None);
+    }
+
+    /// The task ended: keep the last agent bubble.
+    pub fn task_finished(&mut self) {
+        self.flush_agent();
+        self.steps.clear();
+    }
+
+    /// Start a new conversation (saved once its first message is sent).
+    pub fn start_new(&mut self) {
+        self.task_finished();
+        self.current = None;
+    }
+
+    /// Saved conversations, most recent first.
+    pub fn sessions(&self, limit: u32) -> Vec<SessionRow> {
+        self.store.as_ref().and_then(|s| s.list_sessions(limit, false).ok()).unwrap_or_default()
+    }
+
+    /// Switch to conversation `id`; returns its messages.
+    pub fn load(&mut self, id: SessionId) -> Option<Vec<MessageRow>> {
+        let rows = self.store.as_ref()?.list_messages(id).ok()?;
+        self.task_finished();
+        self.current = Some(id);
+        Some(rows)
+    }
+
+    /// Delete conversation `id`. Returns true when it was the one being shown.
+    pub fn delete(&mut self, id: SessionId) -> bool {
+        if let Some(store) = self.store.as_ref() {
+            if let Err(e) = store.delete_session(id) {
+                tracing::warn!(error = %e, "deleting a conversation failed");
+            }
+        }
+        let was_current = self.current == Some(id);
+        if was_current {
+            self.agent_text.clear();
+            self.steps.clear();
+            self.current = None;
+        }
+        was_current
+    }
+}
+
+/// First line of the first message, shortened.
+pub fn title_of(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let mut t: String = line.chars().take(TITLE_CHARS).collect();
+    if line.chars().count() > TITLE_CHARS {
+        t.push('…');
+    }
+    t
+}
+
+/// The agent-side transcript of saved messages: user and assistant turns only (tool results and
+/// notes are for the eye). Consecutive assistant texts — split by step cards — are joined.
+pub fn agent_messages(rows: &[MessageRow]) -> Vec<oa_llm::ChatMessage> {
+    use oa_llm::{ChatMessage, ContentPart};
+    let mut out: Vec<ChatMessage> = Vec::new();
+    for r in rows {
+        match r.role {
+            Role::User => out.push(ChatMessage::User(vec![ContentPart::Text(r.content.clone())])),
+            Role::Assistant => {
+                if let Some(ChatMessage::Assistant { text, .. }) = out.last_mut() {
+                    text.push_str("\n\n");
+                    text.push_str(&r.content);
+                } else {
+                    out.push(ChatMessage::Assistant { text: r.content.clone(), tool_calls: Vec::new() });
+                }
+            }
+            Role::Tool | Role::System => {}
+        }
+    }
+    out
+}
+
+/// "HH:MM" for today, "MM-DD" before today, "YYYY-MM-DD" in another year.
+pub fn when(unix: i64, now_unix: i64) -> String {
+    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    let (Ok(t), Ok(now)) = (time::OffsetDateTime::from_unix_timestamp(unix), time::OffsetDateTime::from_unix_timestamp(now_unix))
+    else {
+        return String::new();
+    };
+    let (t, now) = (t.to_offset(offset), now.to_offset(offset));
+    if t.date() == now.date() {
+        format!("{:02}:{:02}", t.hour(), t.minute())
+    } else if t.year() == now.year() {
+        format!("{:02}-{:02}", u8::from(t.month()), t.day())
+    } else {
+        format!("{:04}-{:02}-{:02}", t.year(), u8::from(t.month()), t.day())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_is_saved_in_the_order_the_chat_showed() {
+        let mut log = ConversationLog::in_memory();
+        assert!(log.sessions(10).is_empty());
+        log.user("写一篇论文\n第二行", Some("Word · 文档1"), Some("word"));
+        log.agent_delta("好的，");
+        log.agent_delta("开始写。");
+        log.step_started("step-1", "写入第一章", "document.edit");
+        log.step_finished("step-1", "done", "wrote 500 characters");
+        log.agent_delta("写完了。");
+        log.task_finished();
+
+        let sessions = log.sessions(10);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].title, "写一篇论文");
+        let rows = log.load(sessions[0].id).expect("rows");
+        let kinds: Vec<(Role, &str)> = rows.iter().map(|r| (r.role, r.content.as_str())).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (Role::User, "写一篇论文\n第二行"),
+                (Role::Assistant, "好的，开始写。"),
+                (Role::Tool, "写入第一章"),
+                (Role::Assistant, "写完了。"),
+            ]
+        );
+        let step: StepRecord = serde_json::from_str(rows[2].meta_json.as_deref().expect("meta")).expect("json");
+        assert_eq!(step.status, "done");
+
+        // The agent gets the two turns back, the split reply joined.
+        let msgs = agent_messages(&rows);
+        assert_eq!(msgs.len(), 2);
+        assert!(matches!(&msgs[1], oa_llm::ChatMessage::Assistant { text, .. } if text == "好的，开始写。\n\n写完了。"));
+    }
+
+    #[test]
+    fn a_new_chat_leaves_no_row_until_something_is_said_and_delete_forgets_it() {
+        let mut log = ConversationLog::in_memory();
+        log.start_new();
+        assert!(log.sessions(10).is_empty());
+        log.user("第一次", None, None);
+        let first = log.current().expect("saved");
+        log.start_new();
+        log.user("第二次", None, None);
+        assert_eq!(log.sessions(10).len(), 2);
+        assert!(!log.delete(first), "not the one shown");
+        assert_eq!(log.sessions(10).len(), 1);
+        let second = log.current().expect("current");
+        assert!(log.delete(second));
+        assert!(log.current().is_none());
+        assert!(log.sessions(10).is_empty());
+    }
+
+    #[test]
+    fn titles_are_the_first_line_shortened() {
+        assert_eq!(title_of("\n  你好  \n世界"), "你好");
+        let long = "字".repeat(60);
+        assert_eq!(title_of(&long).chars().count(), TITLE_CHARS + 1);
+    }
+}

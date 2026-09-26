@@ -119,6 +119,15 @@ export component TitleBar inherits Rectangle {
                     clicked => { ShellVM.toggle-topmost(); }
                 }
             }
+            // The conversations rail is folded away: bring it back from here.
+            if ShellVM.history-hidden: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "clock";
+                    tooltip: I18n.tr("Show conversations", I18n.rev);
+                    clicked => { ShellVM.toggle-history(); }
+                }
+            }
             // The rail is folded away: bring it back from here.
             if ShellVM.rail-hidden: VerticalLayout {
                 alignment: center;

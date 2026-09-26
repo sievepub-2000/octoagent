@@ -47,6 +47,14 @@ export global ShellVM {
     // The right icon rail is folded away (only the chat area shows); `toggle-rail` flips it.
     in property <bool> rail-hidden: false;
     callback toggle-rail();
+    // Rail widths: 56 px = icons only; dragging a rail's inner edge widens it (labels / the list).
+    in-out property <length> rail-width: 56px;
+    in-out property <length> history-width: 56px;
+    // The left conversations rail is folded away; `toggle-history` flips it.
+    in property <bool> history-hidden: false;
+    callback toggle-history();
+    // A rail was resized (drag ended): Rust remembers both widths and the new minimum size.
+    callback rail-widths-changed();
     // Release the docked window: no more following, no more takeover of its input (§7.4).
     callback detach();
     in property <[RailItem]> rail: [
@@ -246,6 +254,10 @@ export global KbVM {
 
 export global HistoryVM {
     in property <[SessionRow]> sessions;
+    // Id of the conversation shown in the chat ("" = a new, unsaved one).
+    in property <string> current;
+    callback new-chat();
+    callback delete(id: string);
     in-out property <string> query;
     callback search(q: string);
     callback open(id: string);

@@ -105,6 +105,10 @@ pub fn placement(target: PhysRect, work: PhysRect, panel_w: i32, side: Option<Do
     if y < work.y {
         y = work.y;
     }
+    // Never past the edge of the screen: a maximized window's frame reaches 8 px beyond the work
+    // area (its invisible resize border), and a panel hugging that edge lost its last 8 px — the
+    // rail looked off-centre (2026-09-26).
+    let x = if panel_w <= work.w { x.clamp(work.x, work.right() - panel_w) } else { work.x };
 
     Placement { rect: PhysRect { x, y, w: panel_w, h }, side: used, overlay }
 }
@@ -178,6 +182,18 @@ pub fn percentile(sorted: &[u64], p: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_panel_inside_a_maximized_window_stays_on_screen() {
+        // Maximized on a 1920x1040 work area: the frame runs from -8 to 1928.
+        let work = PhysRect { x: 0, y: 0, w: 1920, h: 1040 };
+        let target = PhysRect { x: -8, y: -8, w: 1936, h: 1056 };
+        let p = placement(target, work, 414, Some(DockSide::Right), 0);
+        assert!(p.overlay);
+        assert_eq!(p.rect.x + p.rect.w, 1920, "right edge on the screen edge, not 8 px past it");
+        let p = placement(target, work, 414, Some(DockSide::Left), 0);
+        assert_eq!(p.rect.x, 0);
+    }
+
     use super::*;
 
     fn r(l: i32, t: i32, w: i32, h: i32) -> PhysRect {

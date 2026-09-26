@@ -130,6 +130,7 @@ fn start(args: Args) -> Result<()> {
                     let _ = oa_platform_windows::install_frameless(id);
                     oa_platform_windows::windows_sys::strip_caption(id);
                     sync_min_size(&app);
+                    update_compact(&app);
                 }
             }
         });
@@ -317,11 +318,14 @@ pub struct Controller {
     seen_dialogs: RefCell<std::collections::HashSet<isize>>,
     /// The last "document read" note, so re-reading the same document does not repeat it.
     last_read_note: RefCell<String>,
+    /// Saved conversations (left rail).
+    log: RefCell<crate::history::ConversationLog>,
 }
 
 impl Controller {
     fn new(window: slint::Weak<AppWindow>, store: SettingsStore, settings: Settings, i18n: Arc<I18n>, paths: Paths) -> Rc<Controller> {
         let themes = oa_theme::ThemeRegistry::new(paths.themes_dir.clone());
+        let paths_db = paths.data_dir.join("octoagent.db");
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
         let agent = new_agent_host(&settings);
         Rc::new(Controller {
@@ -347,6 +351,7 @@ impl Controller {
             dialog_timer: RefCell::new(None),
             seen_dialogs: RefCell::new(std::collections::HashSet::new()),
             last_read_note: RefCell::new(String::new()),
+            log: RefCell::new(crate::history::ConversationLog::open(&paths_db)),
         })
     }
 
@@ -421,6 +426,19 @@ impl Controller {
         vm.set_rail_hidden(self.state.borrow().settings.ui.rail_hidden);
         let this = Rc::clone(self);
         vm.on_toggle_rail(move || this.toggle_rail());
+        {
+            let ui = &self.state.borrow().settings.ui;
+            vm.set_history_hidden(ui.history_hidden);
+            #[allow(clippy::cast_precision_loss)] // 56..=320 logical pixels
+            {
+                vm.set_rail_width(ui.rail_width as f32);
+                vm.set_history_width(ui.history_width as f32);
+            }
+        }
+        let this = Rc::clone(self);
+        vm.on_toggle_history(move || this.toggle_history());
+        let this = Rc::clone(self);
+        vm.on_rail_widths_changed(move || this.rail_widths_changed());
         let this = Rc::clone(self);
         vm.on_detach(move || this.detach());
         let this = Rc::clone(self);
@@ -466,7 +484,10 @@ impl Controller {
                 dock.set_extra_dockable(extra);
                 // The engine places the panel at this width while docked; keep it in sync with the
                 // window the user sized (§6.2).
-                let width = i32::try_from(self.state.borrow().settings.ui.panel_width + COLLAPSE_GRIP).unwrap_or(414);
+                let width = {
+                    let ui = &self.state.borrow().settings.ui;
+                    i32::try_from(ui.panel_width.max(min_content_width(ui)) + COLLAPSE_GRIP).unwrap_or(470)
+                };
                 if let Err(e) = dock.set_panel_width(width) {
                     tracing::debug!("initial panel width: {e}");
                 }
@@ -569,7 +590,7 @@ impl Controller {
         if was_docked && !docked && info.state != "picking" {
             let (w, h) = {
                 let st = self.state.borrow();
-                (st.settings.ui.panel_width, st.settings.ui.panel_height)
+                (st.settings.ui.panel_width.max(min_content_width(&st.settings.ui)), st.settings.ui.panel_height)
             };
             apply_panel_size(&app, w, h);
         }
@@ -911,6 +932,9 @@ impl Controller {
             st.settings.ui.rail_hidden
         };
         app.global::<ShellVM>().set_rail_hidden(hidden);
+        sync_min_size(&app);
+        self.ensure_min_width(&app);
+        update_compact(&app);
         tracing::info!(hidden, "sidebar toggled");
     }
 
@@ -1110,7 +1134,18 @@ impl Controller {
             if ok && token == "switch-mode" {
                 this.switch_mode();
             }
+            if let (true, Some(id)) = (ok, token.strip_prefix("delete-session:")) {
+                this.delete_session(id);
+            }
         });
+        // Conversations (left rail).
+        let this = Rc::clone(self);
+        app.global::<oa_ui::HistoryVM>().on_new_chat(move || this.new_chat());
+        let this = Rc::clone(self);
+        app.global::<oa_ui::HistoryVM>().on_open(move |id| this.open_session(&id));
+        let this = Rc::clone(self);
+        app.global::<oa_ui::HistoryVM>().on_delete(move |id| this.ask_delete_session(&id));
+        self.refresh_history();
         self.show_work_mode();
         let this = Rc::clone(self);
         app.global::<ChatVM>().on_suggestion_clicked(move |text| {
@@ -1147,6 +1182,16 @@ impl Controller {
             let mut chat = self.chat.borrow_mut();
             let id = format!("user-{}", chat.len());
             chat.push_user(&id, &text, &[]);
+        }
+        {
+            let doc = self.agent.borrow().as_ref().and_then(crate::agent_host::AgentHost::document);
+            let label = doc.as_ref().map(|d| d.label.clone());
+            let app = doc.as_ref().map(|d| format!("{:?}", d.app).to_lowercase());
+            let fresh = self.log.borrow().current().is_none();
+            self.log.borrow_mut().user(&text, label.as_deref(), app.as_deref());
+            if fresh {
+                self.refresh_history();
+            }
         }
         // Editors without an object model (Notepad, WordPad) keep the keyboard channel: the text
         // is typed into them as written. Everything else goes through the agent.
@@ -1230,16 +1275,26 @@ impl Controller {
         let Some(agent) = agent_ref.as_ref() else { return };
         let tr = Tr(Arc::clone(&self.i18n));
         let mut changed = false;
+        let mut history_changed = false;
         while let Some(msg) = agent.try_recv() {
             changed = true;
             match msg {
                 UiMsg::Agent { task, event } => {
                     let ev = match event {
-                        oa_agent::AgentEvent::Text(text) => Some(Event::AssistantDelta { task, text }),
+                        oa_agent::AgentEvent::Text(text) => {
+                            self.log.borrow_mut().agent_delta(&text);
+                            Some(Event::AssistantDelta { task, text })
+                        }
                         oa_agent::AgentEvent::ToolStarted { step, tool, title, .. } => {
+                            self.log.borrow_mut().step_started(&crate::bridge::chat::step_id(step), &title, &tool);
                             Some(Event::ToolStarted { task, step, tool, title })
                         }
                         oa_agent::AgentEvent::ToolFinished { step, ok, summary, undo } => {
+                            self.log.borrow_mut().step_finished(
+                                &crate::bridge::chat::step_id(step),
+                                if ok { "done" } else { "failed" },
+                                &summary,
+                            );
                             let undoable = ok && undo.as_ref().is_some_and(|u| *u != oa_office::UndoToken::None);
                             if let Some(token) = undo.filter(|_| undoable) {
                                 self.undo_tokens.borrow_mut().insert(crate::bridge::chat::step_id(step), token);
@@ -1255,10 +1310,14 @@ impl Controller {
                         oa_agent::AgentEvent::Finished { ok, text, reason } => {
                             if !ok && !text.is_empty() {
                                 self.chat.borrow_mut().push_system(&text, "", "");
+                                self.log.borrow_mut().system(&text);
                             } else if reason == oa_agent::FinishReason::Cancelled {
                                 let note = self.i18n.tr("Stopped.");
                                 self.chat.borrow_mut().push_system(&note, "", "");
+                                self.log.borrow_mut().system(&note);
                             }
+                            self.log.borrow_mut().task_finished();
+                            history_changed = true;
                             Some(Event::TaskFinished { task, ok })
                         }
                         oa_agent::AgentEvent::Reasoning(_) => None,
@@ -1280,13 +1339,225 @@ impl Controller {
                 UiMsg::DockTo(window) => self.dock_to_id(window.id.0),
                 UiMsg::Attached(Ok(label)) => tracing::info!(%label, "document attached for the agent"),
                 UiMsg::Attached(Err(why)) => tracing::warn!(%why, "attaching the document for the agent failed"),
-                UiMsg::Notice(text) => self.chat.borrow_mut().push_system(&text, "", ""),
+                UiMsg::Notice(text) => {
+                    self.chat.borrow_mut().push_system(&text, "", "");
+                    self.log.borrow_mut().system(&text);
+                }
                 UiMsg::Workflow(ev) => self.workflow_event(ev),
             }
         }
         if changed {
             self.chat.borrow_mut().flush();
         }
+        drop(agent_ref);
+        if history_changed {
+            // The finished conversation moves to the top of the list.
+            self.refresh_history();
+        }
+    }
+
+    // ── conversations (left rail) ─────────────────────────────────────────────────────────
+
+    /// Fill the conversation list.
+    fn refresh_history(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let log = self.log.borrow();
+        let now = oa_store::now_unix();
+        let rows: Vec<oa_ui::SessionRow> = log
+            .sessions(200)
+            .into_iter()
+            .map(|s| oa_ui::SessionRow {
+                id: s.id.to_string().into(),
+                title: s.title.into(),
+                doc: s.doc_key.unwrap_or_default().into(),
+                app: s.app.unwrap_or_default().into(),
+                time: crate::history::when(s.updated_at, now).into(),
+                group: SharedString::new(),
+                pinned: s.pinned,
+            })
+            .collect();
+        let vm = app.global::<oa_ui::HistoryVM>();
+        vm.set_sessions(ModelRc::from(Rc::new(VecModel::from(rows))));
+        vm.set_current(log.current().map(|c| c.to_string()).unwrap_or_default().into());
+    }
+
+    /// Refuse to switch conversations under a running task.
+    fn busy_note(&self) -> bool {
+        let busy = self.agent.borrow().as_ref().is_some_and(crate::agent_host::AgentHost::busy);
+        if busy {
+            let note = self.i18n.tr("The agent is still working — stop it first or wait for it to finish.");
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
+        busy
+    }
+
+    /// Empty chat, fresh agent context; saved once something is said.
+    fn new_chat(self: &Rc<Self>) {
+        if self.busy_note() {
+            return;
+        }
+        if let Some(agent) = self.agent.borrow().as_ref() {
+            agent.reset();
+        }
+        self.chat.borrow_mut().clear();
+        self.undo_tokens.borrow_mut().clear();
+        self.log.borrow_mut().start_new();
+        if let Some(app) = self.window.upgrade() {
+            app.global::<Nav>().invoke_go(SharedString::from("chat"));
+        }
+        self.refresh_history();
+    }
+
+    /// Reopen a saved conversation: the chat shows it and the agent continues from it.
+    fn open_session(self: &Rc<Self>, id: &str) {
+        let Ok(sid) = id.parse::<oa_core::SessionId>() else { return };
+        if self.log.borrow().current() == Some(sid) {
+            if let Some(app) = self.window.upgrade() {
+                app.global::<Nav>().invoke_go(SharedString::from("chat"));
+            }
+            return;
+        }
+        if self.busy_note() {
+            return;
+        }
+        let Some(rows) = self.log.borrow_mut().load(sid) else { return };
+        let now = oa_store::now_unix();
+        {
+            let mut chat = self.chat.borrow_mut();
+            chat.clear();
+            for r in &rows {
+                let time = crate::history::when(r.created_at, now);
+                match r.role {
+                    oa_store::Role::User => chat.restore_user(&r.content, &time),
+                    oa_store::Role::Assistant => chat.restore_agent(&r.content, &time),
+                    oa_store::Role::System => chat.restore_system(&r.content, &time),
+                    oa_store::Role::Tool => {
+                        let rec = r
+                            .meta_json
+                            .as_deref()
+                            .and_then(|m| serde_json::from_str::<crate::history::StepRecord>(m).ok());
+                        match rec {
+                            Some(s) => chat.restore_step(&s.title, &s.tool, &s.status, &s.summary, &time),
+                            None => chat.restore_step(&r.content, "", "done", "", &time),
+                        }
+                    }
+                }
+            }
+        }
+        self.undo_tokens.borrow_mut().clear();
+        if let Some(agent) = self.agent.borrow().as_ref() {
+            agent.load_conversation(crate::history::agent_messages(&rows));
+        }
+        if let Some(app) = self.window.upgrade() {
+            app.global::<Nav>().invoke_go(SharedString::from("chat"));
+        }
+        self.refresh_history();
+    }
+
+    /// Deleting is permanent (the rows leave the database), so it is confirmed first.
+    fn ask_delete_session(self: &Rc<Self>, id: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        let title = self
+            .log
+            .borrow()
+            .sessions(200)
+            .into_iter()
+            .find(|s| s.id.to_string() == id)
+            .map(|s| s.title)
+            .unwrap_or_default();
+        app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
+            visible: true,
+            title: self.i18n.tr("Delete this conversation?").into(),
+            body: format!("「{title}」\n\n{}", self.i18n.tr("Its messages are removed from this computer. Documents the agent edited are not affected.")).into(),
+            ok: self.i18n.tr("Delete").into(),
+            cancel: SharedString::new(),
+            danger: true,
+            token: format!("delete-session:{id}").into(),
+        });
+    }
+
+    fn delete_session(self: &Rc<Self>, id: &str) {
+        let Ok(sid) = id.parse::<oa_core::SessionId>() else { return };
+        let was_current = self.log.borrow_mut().delete(sid);
+        if was_current {
+            // The conversation on screen is gone: continue in an empty one.
+            if self.agent.borrow().as_ref().is_some_and(crate::agent_host::AgentHost::busy) {
+                if let Some(agent) = self.agent.borrow().as_ref() {
+                    agent.stop();
+                }
+            }
+            if let Some(agent) = self.agent.borrow().as_ref() {
+                agent.reset();
+            }
+            self.chat.borrow_mut().clear();
+            self.undo_tokens.borrow_mut().clear();
+        }
+        self.refresh_history();
+    }
+
+    /// After a rail grew or came back: widen the panel if its content no longer fits (docked, the
+    /// engine places it; floating, the window grows). Rails that shrink leave the size alone.
+    fn ensure_min_width(self: &Rc<Self>, app: &AppWindow) {
+        let (min, current, height) = {
+            let ui = &self.state.borrow().settings.ui;
+            (min_content_width(ui), ui.panel_width, ui.panel_height)
+        };
+        if current >= min {
+            return;
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            st.settings.ui.panel_width = min;
+            st.dirty = true;
+        }
+        #[cfg(windows)]
+        let docked = self.dock.borrow().as_ref().is_some_and(|d| {
+            matches!(d.state(), oa_core::bus::DockState::Docked { .. } | oa_core::bus::DockState::TargetHidden { .. })
+        });
+        #[cfg(not(windows))]
+        let docked = false;
+        if docked {
+            #[cfg(windows)]
+            if let Some(d) = self.dock.borrow().as_ref() {
+                if let Err(e) = d.set_panel_width(i32::try_from(min + COLLAPSE_GRIP).unwrap_or(470)) {
+                    tracing::debug!("panel width: {e}");
+                }
+            }
+        } else {
+            apply_panel_size(app, min, height);
+        }
+    }
+
+    /// Fold the left conversations rail away or bring it back (the window keeps its size).
+    fn toggle_history(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let hidden = {
+            let mut st = self.state.borrow_mut();
+            st.settings.ui.history_hidden = !st.settings.ui.history_hidden;
+            st.dirty = true;
+            st.settings.ui.history_hidden
+        };
+        app.global::<ShellVM>().set_history_hidden(hidden);
+        sync_min_size(&app);
+        self.ensure_min_width(&app);
+        update_compact(&app);
+    }
+
+    /// A rail was dragged to a new width: remember both and update the window's minimum size.
+    fn rail_widths_changed(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<ShellVM>();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 56..=320 logical px
+        let (rail, history) = (vm.get_rail_width().round() as u32, vm.get_history_width().round() as u32);
+        {
+            let mut st = self.state.borrow_mut();
+            st.settings.ui.rail_width = rail.clamp(56, 320);
+            st.settings.ui.history_width = history.clamp(56, 320);
+            st.dirty = true;
+        }
+        sync_min_size(&app);
+        self.ensure_min_width(&app);
+        update_compact(&app);
     }
 
     /// One line in the conversation per batch milestone; the task panel shows the rest (§11.5).
@@ -1712,7 +1983,7 @@ impl Controller {
         let (w, h) = (u32::try_from(width).unwrap_or(400), u32::try_from(height).unwrap_or(720));
         // Narrow layout: decided here rather than inside the layout, which would loop (§6.2).
         if let Some(app) = self.window.upgrade() {
-            app.global::<ShellVM>().set_compact(w < 400);
+            update_compact(&app);
         }
         // While docked the engine owns the geometry: the height is the document window's, not a
         // size the user chose, so it must not replace the floating height (it used to, and the
@@ -1830,7 +2101,7 @@ impl Controller {
             reduce_motion: matches!(st.settings.ui.reduce_motion, oa_core::settings::ReduceMotion::On),
         };
         oa_ui::theme::apply(app, &resolved, &opts);
-        apply_panel_size(app, st.settings.ui.panel_width, st.settings.ui.panel_height);
+        apply_panel_size(app, st.settings.ui.panel_width.max(min_content_width(&st.settings.ui)), st.settings.ui.panel_height);
         apply_backdrop(app, &resolved, st.settings.theme.backdrop);
         // Contrast check against the worst-case desktop (pure black / pure white behind the glass).
         // Built-in themes are compensated at runtime by the text scrim (§6.11.2), so their findings
@@ -1993,19 +2264,48 @@ fn apply_panel_size(app: &AppWindow, width_dip: u32, height_dip: u32) {
     app.window().set_size(slint::PhysicalSize::new(px(width_dip), px(height_dip)));
 }
 
+/// Narrow layout (icon-only tiles, shortened bottom bar) when the glass area beside the two rails
+/// is narrower than the full tile row. Decided here rather than inside the layout, which would
+/// loop (§6.2); re-run whenever the window or a rail changes width.
+fn update_compact(app: &AppWindow) {
+    let vm = app.global::<ShellVM>();
+    let rails = if vm.get_rail_hidden() { 0.0 } else { vm.get_rail_width() }
+        + if vm.get_history_hidden() { 0.0 } else { vm.get_history_width() };
+    let grip = if vm.get_docked() { 14.0 } else { 0.0 };
+    let width = app.window().size().to_logical(app.window().scale_factor()).width;
+    #[allow(clippy::cast_precision_loss)]
+    vm.set_compact(width - rails - grip < GLASS_MIN as f32);
+}
+
+/// The glass area's own minimum width (tile row + padding), logical pixels.
+const GLASS_MIN: u32 = 344;
+
+/// Narrowest content width for the current rails: the glass minimum plus both visible rails.
+fn min_content_width(ui: &oa_core::settings::UiSettings) -> u32 {
+    GLASS_MIN
+        + if ui.rail_hidden { 0 } else { ui.rail_width }
+        + if ui.history_hidden { 0 } else { ui.history_width }
+}
+
 /// Width of the collapse grip (`CollapseRail`, dip) drawn on the document side while docked. The
 /// docked window is this much wider than the chosen panel width, so the content keeps its full
 /// width — without it the right-hand icon rail was cut by 14 px whenever the panel was docked.
 const COLLAPSE_GRIP: u32 = 14;
 
 /// Tell Windows the smallest size the panel may be dragged to — the same minimum the layout
-/// declares in `app.slint` (400 x 540 expanded, the 14 px grip while collapsed) — so the right-hand
+/// declares in `app.slint` (glass minimum + rails x 540 expanded, the 14 px grip while collapsed) — so the right-hand
 /// icon column always stays fully inside the window.
 #[cfg(windows)]
 fn sync_min_size(app: &AppWindow) {
     if let Some(id) = panel_window_id(app) {
-        let (w, h) = if app.global::<ShellVM>().get_collapsed() { (14, 80) } else { (400, 540) };
-        oa_platform_windows::set_min_size(id, w, h);
+        // Mirrors `min-width` in app.slint: glass minimum + both rails + the docked grip.
+        let vm = app.global::<ShellVM>();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let rails = (if vm.get_rail_hidden() { 0.0 } else { vm.get_rail_width() }
+            + if vm.get_history_hidden() { 0.0 } else { vm.get_history_width() }) as u32;
+        let grip = if vm.get_docked() { COLLAPSE_GRIP } else { 0 };
+        let (w, h) = if vm.get_collapsed() { (14, 80) } else { (GLASS_MIN + rails + grip, 540) };
+        oa_platform_windows::set_min_size(id, i32::try_from(w).unwrap_or(400), h);
     }
 }
 

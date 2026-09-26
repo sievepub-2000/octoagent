@@ -388,6 +388,18 @@ impl AgentHost {
         });
     }
 
+    /// Continue a saved conversation: the agent's context becomes `messages` (grants forgotten).
+    pub fn load_conversation(&self, messages: Vec<oa_llm::ChatMessage>) {
+        self.stop();
+        self.grants.clear();
+        let conversation = Arc::clone(&self.conversation);
+        self.rt.spawn(async move {
+            let mut conv = conversation.lock().await;
+            *conv = Conversation::new(AgentConfig::default());
+            conv.restore(messages);
+        });
+    }
+
     /// Start over: a new conversation, grants forgotten.
     pub fn reset(&self) {
         self.stop();

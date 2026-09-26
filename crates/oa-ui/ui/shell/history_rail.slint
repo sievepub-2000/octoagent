@@ -1,0 +1,164 @@
+// Left rail: conversations (2026-09-26). Built exactly like the right rail — solid, a fold button
+// on top, 56 px at its narrowest with centred icons, wider when its inner edge is dragged — and
+// once wide it lists the saved conversations: open one, start a new one, delete one.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ShellVM, HistoryVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import { RailMetrics, RailGrip, SideButton } from "rail.slint";
+
+component SessionItem inherits Rectangle {
+    in property <string> id;
+    in property <string> title;
+    in property <string> time;
+    in property <bool> current;
+
+    height: 44px;
+    border-radius: Theme.radius-control;
+    background: root.current ? Theme.rail-active-bg : (ta.has-hover ? Theme.surface-card-hover : transparent);
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { HistoryVM.open(root.id); }
+    animate background { duration: Theme.motion-fast; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { HistoryVM.open(root.id); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: root.current ? Theme.rail-icon-active : Theme.text-primary;
+                font-size: Theme.size-body;
+                overflow: elide;
+            }
+            Text {
+                text: root.time;
+                color: Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        // Delete shows on hover (and stays for the current conversation).
+        VerticalLayout {
+            alignment: center;
+            del := Rectangle {
+                opacity: ta.has-hover || del-ta.has-hover || root.current ? 1 : 0;
+                width: 28px;
+                height: 28px;
+                border-radius: Theme.radius-control;
+                background: del-ta.has-hover ? Theme.surface-card-hover : transparent;
+                accessible-role: button;
+                accessible-label: I18n.tr("Delete conversation", I18n.rev);
+                accessible-action-default => { HistoryVM.delete(root.id); }
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "trash";
+                    size: 16px;
+                    color: del-ta.has-hover ? Theme.status-danger : Theme.rail-icon;
+                }
+                del-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { HistoryVM.delete(root.id); }
+                }
+            }
+        }
+    }
+}
+
+export component HistoryRail inherits Rectangle {
+    width: ShellVM.history-width;
+    horizontal-stretch: 0;
+    background: Theme.surface-sidebar;
+    property <bool> wide: root.width >= 150px;
+
+    Rectangle {   // 1px separator on the glass side
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border-subtle;
+    }
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: Theme.space-s;
+
+        // Fold the rail away (the title bar offers the way back).
+        SideButton {
+            height: 28px;
+            icon: "chevron-left";
+            icon-size: 18px;
+            label: I18n.tr("Collapse history", I18n.rev);
+            wide: root.wide;
+            clicked => { ShellVM.toggle-history(); }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        SideButton {
+            icon: "plus";
+            label: I18n.tr("New chat", I18n.rev);
+            wide: root.wide;
+            clicked => { HistoryVM.new-chat(); }
+        }
+        // Narrow: one button opens the list by widening the rail.
+        if !root.wide: SideButton {
+            icon: "clock";
+            label: I18n.tr("Conversations", I18n.rev);
+            clicked => {
+                ShellVM.history-width = 240px;
+                ShellVM.rail-widths-changed();
+            }
+        }
+
+        if root.wide: Text {
+            text: I18n.tr("Conversations", I18n.rev);
+            color: Theme.text-muted;
+            font-size: 11px;
+        }
+        if root.wide && HistoryVM.sessions.length == 0: Text {
+            text: I18n.tr("No conversations yet", I18n.rev);
+            color: Theme.text-muted;
+            font-size: Theme.size-body;
+            wrap: word-wrap;
+        }
+        if root.wide: Flickable {
+            vertical-stretch: 1;
+            viewport-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+                for s in HistoryVM.sessions: SessionItem {
+                    id: s.id;
+                    title: s.title;
+                    time: s.time;
+                    current: s.id == HistoryVM.current;
+                }
+            }
+        }
+        if !root.wide: Rectangle { vertical-stretch: 1; }
+    }
+
+    RailGrip {
+        x: parent.width - self.width;
+        height: parent.height;
+        on-left: false;
+        value <=> ShellVM.history-width;
+        done => { ShellVM.rail-widths-changed(); }
+    }
+}

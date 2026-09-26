@@ -434,6 +434,12 @@ pub struct UiSettings {
     /// `ui.rail_hidden` - the right icon rail is folded away: only the chat area shows, and it
     /// takes the rail's width (the window keeps its size).
     pub rail_hidden: bool,
+    /// `ui.history_hidden` - the left conversations rail is folded away.
+    pub history_hidden: bool,
+    /// `ui.rail_width` / `ui.history_width` - widths of the right and left rails in logical
+    /// pixels: 56 shows icons only; wider shows labels (right) or the conversation list (left).
+    pub rail_width: u32,
+    pub history_width: u32,
 }
 
 impl Default for UiSettings {
@@ -449,6 +455,9 @@ impl Default for UiSettings {
             density: Density::Comfortable,
             reduce_motion: ReduceMotion::System,
             rail_hidden: false,
+            history_hidden: false,
+            rail_width: 56,
+            history_width: 56,
         }
     }
 }
@@ -1111,6 +1120,8 @@ impl Settings {
         clamp(&mut self.ui.max_panels, 1, 5, "ui.max_panels", &mut notes);
         clamp(&mut self.ui.panel_width, 400, 1200, "ui.panel_width", &mut notes);
         clamp(&mut self.ui.panel_height, 540, 2000, "ui.panel_height", &mut notes);
+        clamp(&mut self.ui.rail_width, 56, 320, "ui.rail_width", &mut notes);
+        clamp(&mut self.ui.history_width, 56, 320, "ui.history_width", &mut notes);
 
         clamp(&mut self.theme.glass_opacity, 0, 100, "theme.glass_opacity", &mut notes);
 

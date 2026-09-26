@@ -20,7 +20,8 @@ import { DockStrip } from "shell/dockstrip.slint";
 import { TileBar } from "shell/tiles.slint";
 import { Composer } from "shell/composer.slint";
 import { BottomBar } from "shell/bottombar.slint";
-import { Rail } from "shell/rail.slint";
+import { Rail, RailMetrics } from "shell/rail.slint";
+import { HistoryRail } from "shell/history_rail.slint";
 import { CollapseRail } from "shell/collapse.slint";
 import { Button, Card } from "components/basics.slint";   // keeps the library compiled even while pages are stubs
 import { MdView } from "components/markdown.slint";
@@ -58,10 +59,14 @@ export component AppWindow inherits Window {
     // `ui.panel_width` / `ui.panel_height`; while docked the height follows the target (§6.2).
     preferred-width: 400px;
     preferred-height: 720px;
-    // Minimums: the solid rail is always 56 px and the glass area needs 304 px for the tile row;
-    // vertically the title bar, dock strip, tiles, one message, the composer and the bottom bar fit.
-    // Collapsed next to a document, only the 14 px grip is drawn, so the minimum drops to it.
-    min-width: ShellVM.collapsed ? 14px : 400px;
+    // Minimums: the glass area keeps RailMetrics.glass-min, plus whatever the two solid rails take
+    // (56 px each at their narrowest); vertically the title bar, dock strip, tiles, one message,
+    // the composer and the bottom bar fit. Collapsed next to a document, only the 14 px grip is
+    // drawn, so the minimum drops to it. `sync_min_size` in Rust mirrors this.
+    property <length> left-rail: ShellVM.history-hidden ? 0px : ShellVM.history-width;
+    property <length> right-rail: ShellVM.rail-hidden ? 0px : ShellVM.rail-width;
+    property <length> grip: ShellVM.docked ? 14px : 0px;
+    min-width: ShellVM.collapsed ? 14px : RailMetrics.glass-min + root.left-rail + root.right-rail + root.grip;
     min-height: ShellVM.collapsed ? 80px : 540px;
     default-font-family: Theme.font-family-ui;
     default-font-size: Theme.size-body;
@@ -99,6 +104,9 @@ export component AppWindow inherits Window {
             // ── collapse grip, on the edge facing the document ─────────
             // Docked on the document's right → the document is to our left, so the grip is too.
             if ShellVM.docked && ShellVM.docked-side == "right": CollapseRail { edge: "left"; }
+
+            // ── conversations rail (left) ──────────────────────────────
+            if !ShellVM.collapsed && !ShellVM.history-hidden: HistoryRail { }
 
             // ── main glass area ────────────────────────────────────────
             if !ShellVM.collapsed: main := VerticalLayout {
