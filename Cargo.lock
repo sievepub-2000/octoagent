@@ -4016,6 +4016,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-research"
+version = "1.0.0"
+dependencies = [
+ "futures-util",
+ "oa-agent",
+ "regex",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "oa-store"
 version = "1.0.0"
 dependencies = [

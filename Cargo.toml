@@ -35,6 +35,7 @@ oa-ui = { path = "crates/oa-ui" }
 oa-ipc = { path = "crates/oa-ipc" }
 oa-kb = { path = "crates/oa-kb" }
 oa-workflow = { path = "crates/oa-workflow" }
+oa-research = { path = "crates/oa-research" }
 
 # third party
 anyhow = "1"

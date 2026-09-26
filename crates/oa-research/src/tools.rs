@@ -1,0 +1,149 @@
+//! `research.search` and `research.verify` as agent tools.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use oa_agent::{AppMask, Risk, Tool, ToolContext, ToolError, ToolOutput};
+use serde::Deserialize;
+
+use crate::{Catalogue, Research, ResearchError, Verdict};
+
+/// Abstract characters returned per work (the model rarely needs more to judge relevance).
+const MAX_ABSTRACT: usize = 600;
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct SearchArgs {
+    /// Topic, title words or author names (any language; English finds more).
+    pub(crate) query: String,
+    /// How many works (default 8, at most 25).
+    #[serde(default)]
+    pub(crate) limit: Option<usize>,
+    /// Which catalogue to use (default: all).
+    #[serde(default)]
+    pub(crate) catalogue: Option<Catalogue>,
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct VerifyArgs {
+    /// One reference exactly as written in the document (with its DOI if it has one).
+    pub(crate) citation: String,
+}
+
+fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default()
+}
+
+fn parse<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T, ToolError> {
+    serde_json::from_value(v).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+}
+
+fn tool_error(e: ResearchError) -> ToolError {
+    ToolError::Retryable(format!("学术数据库暂时不可用：{e}"))
+}
+
+fn arg<'a>(args: &'a serde_json::Value, key: &str) -> &'a str {
+    args.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() { format!("{head}…") } else { head }
+}
+
+/// `research.search`
+pub struct ResearchSearch(pub Arc<Research>);
+/// `research.verify`
+pub struct ResearchVerify(pub Arc<Research>);
+
+impl Tool for ResearchSearch {
+    fn name(&self) -> &'static str {
+        "research.search"
+    }
+    fn description(&self) -> &'static str {
+        "Search scholarly literature (OpenAlex and Crossref: journal articles, conference papers, \
+         books) and get titles, authors, year, venue, DOI, citation count, abstract and a free \
+         full-text link when one exists. Use it to find real sources before citing anything; never \
+         invent references. Example: {\"query\":\"Longshan culture pottery\",\"limit\":5}"
+    }
+    fn schema(&self) -> serde_json::Value {
+        schema::<SearchArgs>()
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::Network
+    }
+    fn title(&self, args: &serde_json::Value) -> String {
+        format!("学术检索：{}", clip(arg(args, "query"), 40))
+    }
+    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse::<SearchArgs>(args)?;
+            let query = args.query.trim();
+            if query.is_empty() {
+                return Err(ToolError::InvalidArgs("`query` is empty".into()));
+            }
+            let mut works = self
+                .0
+                .search(query, args.limit.unwrap_or(8), args.catalogue.unwrap_or_default())
+                .await
+                .map_err(tool_error)?;
+            for w in &mut works {
+                w.abstract_text = w.abstract_text.as_deref().map(|a| clip(a, MAX_ABSTRACT));
+            }
+            let n = works.len();
+            let open = works.iter().filter(|w| w.oa_url.is_some()).count();
+            Ok(ToolOutput {
+                content: serde_json::json!({ "works": works }).to_string(),
+                summary: format!("找到 {n} 篇，其中 {open} 篇可免费获取全文"),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+impl Tool for ResearchVerify {
+    fn name(&self) -> &'static str {
+        "research.verify"
+    }
+    fn description(&self) -> &'static str {
+        "Check one reference against the Crossref DOI registry: whether the work exists and whether \
+         its title, year and first author match. Verdicts: verified, mismatch (real DOI, wrong \
+         details), uncertain, not_found (probably fabricated). Run it on every reference before it \
+         goes into a document, and fix or drop anything that is not verified. Example: \
+         {\"citation\":\"LeCun Y, Bengio Y, Hinton G. Deep learning. Nature, 2015. doi:10.1038/nature14539\"}"
+    }
+    fn schema(&self) -> serde_json::Value {
+        schema::<VerifyArgs>()
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::Network
+    }
+    fn title(&self, args: &serde_json::Value) -> String {
+        format!("核验引文：{}", clip(arg(args, "citation"), 40))
+    }
+    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse::<VerifyArgs>(args)?;
+            if args.citation.trim().is_empty() {
+                return Err(ToolError::InvalidArgs("`citation` is empty".into()));
+            }
+            let v = self.0.verify(&args.citation).await.map_err(tool_error)?;
+            let summary = match v.verdict {
+                Verdict::Verified => "引文已核实",
+                Verdict::Mismatch => "引文与登记信息不符",
+                Verdict::Uncertain => "无法确认，需人工核对",
+                Verdict::NotFound => "未找到，可能是编造的",
+            };
+            let content = serde_json::to_string(&v).map_err(|e| ToolError::Fatal(e.to_string()))?;
+            Ok(ToolOutput { content, summary: summary.into(), undo: None, snapshot: None })
+        })
+    }
+}
