@@ -10,9 +10,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Two agents push to main; queue runs instead of cancelling, otherwise a cold build never
+# finishes and the cargo cache is never saved.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,7 +24,7 @@ env:
 jobs:
   build-test:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150   # a cold build of Slint + windows-rs on a 2-core runner is slow
     steps:
       - uses: actions/checkout@v4
 
