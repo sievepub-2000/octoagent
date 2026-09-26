@@ -198,4 +198,19 @@ SCENARIOS["files"] = [
 
 def office_of(app: str) -> str:
     """The Office application a scenario group runs in."""
-    return {"files": "word"}.get(app, app)
+    return {"files": "word", "long": "word"}.get(app, app)
+
+
+# --- Long document in the foreground (task 1, 2026-09-26): every chapter must land in the visible
+# document itself — no separate files, no background jobs.
+def long_paper(r):
+    heads = [p for p in _paras(r) if p.get("outline", 10) < 10]
+    body = "\n".join(_texts(r))
+    return (_need(r.get("paragraph_count", 0) >= 25, f"only {r.get('paragraph_count')} paragraphs in the window")
+            or _need(len(heads) >= 5, f"expected >=5 headings, got {len(heads)}")
+            or _need("龙山" in body, "topic missing"))
+
+
+SCENARIOS["long"] = [
+    ("写一篇关于龙山文化的论文，题目《龙山文化的社会复杂化研究》，包括摘要、引言、五个正文章节和结论，每章三四段。直接写在这个文档里。", long_paper),
+]

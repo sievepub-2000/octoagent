@@ -583,6 +583,16 @@ and what remains."
             Err(ToolError::Fatal(m)) => (false, format!("FATAL: {m}"), m, None),
             Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
         };
+        // One line per call in the local log, arguments shortened (they may carry document text):
+        // enough to see which target an edit used when a result looks wrong afterwards.
+        tracing::info!(
+            step = ?step,
+            tool = tool.name(),
+            ok,
+            args = %call.arguments.chars().take(300).collect::<String>(),
+            summary = %summary.chars().take(200).collect::<String>(),
+            "tool call"
+        );
         if let Some(hint) = guards.on_tool_result(tool.name(), &call.arguments, ok) {
             content.push('\n');
             content.push_str(&hint);

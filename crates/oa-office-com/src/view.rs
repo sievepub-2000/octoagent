@@ -28,6 +28,18 @@ pub(crate) fn center_word(s: &Session, range: &Dispatch) {
     if !s.application.boolean("Visible").unwrap_or(false) {
         return;
     }
+    scroll_to_middle(s, range);
+    refresh_word(s);
+}
+
+/// Repaint Word's document canvas. While Word is not the active window (the user is in the
+/// panel, or in another program), text inserted and scrolled through COM is not always redrawn:
+/// on 2026-09-26 the pane showed half-blank, stale pages for minutes during a long paper.
+pub(crate) fn refresh_word(s: &Session) {
+    let _ = s.application.call("ScreenRefresh", &[]);
+}
+
+fn scroll_to_middle(s: &Session, range: &Dispatch) {
     let Some(hwnd) = crate::word::window_hwnd(&s.window) else { return };
     let Some(pane_rect) = pane_rect(hwnd) else { return };
     let Ok(point) = range.call("Duplicate", &[]).and_then(|d| d.object("Duplicate")) else { return };

@@ -341,6 +341,10 @@ fn write_text(
     } else {
         Vec::new()
     };
+    // Inline **bold** loses its markers and becomes real bold (2026-09-26: "**关键词：**" was
+    // written literally into a paper).
+    let (plain, bold) = markdown_bold(&text);
+    text = plain;
     // Paragraph-level placements write paragraphs of their own. Without this, "end of the
     // document" lands before Word's final paragraph mark and joins the last paragraph — and a
     // heading style then restyles that whole merged paragraph (measured 2026-09-25).
@@ -357,10 +361,16 @@ fn write_text(
     }
     let start = range.int("End").unwrap_or(0);
 
+    let chunks = std::cell::Cell::new(0u32);
     let typed = crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
         range.call("InsertAfter", &[Arg::Str(chunk)])?;
         // InsertAfter extends the range; collapse so the next chunk appends rather than replaces.
         range.call("Collapse", &[Arg::I32(WD_COLLAPSE_END)])?;
+        // About once a second keep the text being written on screen and painted.
+        chunks.set(chunks.get() + 1);
+        if chunks.get() % 10 == 0 && s.application.boolean("Visible").unwrap_or(false) {
+            crate::view::center_word(s, &range);
+        }
         Ok(())
     })?;
 
@@ -383,6 +393,7 @@ fn write_text(
                 apply_heading_levels(&written, &headings);
             }
         }
+        apply_bold_spans(s, start, end, &bold);
         if let Some(format) = format {
             format_text(&written, format)?;
         }
@@ -410,6 +421,57 @@ fn markdown_headings(text: &str) -> (String, Vec<u8>) {
         })
         .collect();
     (lines.join("\r"), levels)
+}
+
+/// `text` with Markdown `**bold**` markers removed, plus the bold spans as (offset, length) in
+/// UTF-16 units (Word's character positions) of the returned text. A pair must close within the
+/// same paragraph and enclose something; anything else is left as written.
+fn markdown_bold(text: &str) -> (String, Vec<(i64, i64)>) {
+    let mut out = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    let mut pos: i64 = 0; // UTF-16 offset in `out`
+    let mut rest = text;
+    while let Some(open) = rest.find("**") {
+        let after = &rest[open + 2..];
+        let close = after.find("**").filter(|c| *c > 0 && !after[..*c].contains('\r'));
+        let Some(close) = close else {
+            let keep = &rest[..open + 2];
+            out.push_str(keep);
+            pos += utf16_len(keep);
+            rest = after;
+            continue;
+        };
+        let before = &rest[..open];
+        out.push_str(before);
+        pos += utf16_len(before);
+        let inner = &after[..close];
+        out.push_str(inner);
+        spans.push((pos, utf16_len(inner)));
+        pos += utf16_len(inner);
+        rest = &after[close + 2..];
+    }
+    out.push_str(rest);
+    (out, spans)
+}
+
+fn utf16_len(s: &str) -> i64 {
+    i64::try_from(s.encode_utf16().count()).unwrap_or(0)
+}
+
+/// Bold the `spans` (offsets from `start`) of what was just written, clipped to `end`.
+fn apply_bold_spans(s: &Session, start: i64, end: i64, spans: &[(i64, i64)]) {
+    for (off, len) in spans {
+        let (a, b) = (start + off, (start + off + len).min(end));
+        if b <= a {
+            continue;
+        }
+        let (Ok(a), Ok(b)) = (i32::try_from(a), i32::try_from(b)) else { continue };
+        if let Ok(r) = s.document.call("Range", &[Arg::I32(a), Arg::I32(b)]).and_then(|o| o.object("Range")) {
+            if let Ok(font) = r.obj("Font") {
+                let _ = font.put("Bold", Arg::I32(-1));
+            }
+        }
+    }
 }
 
 /// Style the paragraphs of `written` whose `levels` entry is a heading level.
@@ -930,6 +992,16 @@ mod tests {
         let (plain, levels) = markdown_headings("# 年度总结\r正文一段\r## 工作回顾\r### 细节 ###\r#不是标题\r#### 太深");
         assert_eq!(plain, "年度总结\r正文一段\r工作回顾\r细节\r#不是标题\r#### 太深");
         assert_eq!(levels, vec![1, 0, 2, 3, 0, 0]);
+    }
+
+    #[test]
+    fn markdown_bold_loses_its_markers_and_keeps_utf16_spans() {
+        let (plain, spans) = markdown_bold("**关键词：** 龙山文化\r普通 **粗** 与 ** 孤立");
+        assert_eq!(plain, "关键词： 龙山文化\r普通 粗 与 ** 孤立");
+        assert_eq!(spans, vec![(0, 4), (13, 1)]);
+        let (plain, spans) = markdown_bold("跨段 **不\r闭合** 不算");
+        assert_eq!(plain, "跨段 **不\r闭合** 不算");
+        assert!(spans.is_empty());
     }
 
     #[test]
