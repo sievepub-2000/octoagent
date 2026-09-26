@@ -3932,6 +3932,7 @@ dependencies = [
  "pdf-extract",
  "regex",
  "reqwest",
+ "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3944,6 +3945,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "zip",
 ]
 
 [[package]]
@@ -4010,6 +4012,7 @@ dependencies = [
  "tracing",
  "window-vibrancy",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -4493,11 +4496,13 @@ name = "octoagent"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "image",
  "oa-agent",
  "oa-config",
  "oa-core",
  "oa-dock",
  "oa-i18n",
+ "oa-kb",
  "oa-llm",
  "oa-office",
  "oa-office-com",

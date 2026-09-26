@@ -42,7 +42,11 @@ export struct ChatItem {
 
 export struct Suggestion { text: string }
 
-export struct Attachment { id: string, name: string, kind: string /* "file" | "image" | "selection" | "doc" | "kb" | "session" */ }
+export struct Attachment { id: string, name: string, kind: string /* "file" | "image" | "selection" | "doc" | "kb" | "session" | "template" */ }
+// Manage → attachments: files of this conversation (sent with the next message, or already sent).
+export struct AttachmentRow { id: string, name: string, kind: string /* "image" | "doc" */, detail: string, sent: bool }
+// Manage → templates: saved template descriptions, used for as long as the user keeps them.
+export struct TemplateRow { id: string, name: string, family: string /* "word" | "excel" | "powerpoint" | "text" */, detail: string, active: bool }
 
 // ── title bar / dock strip / tiles ─────────────────────────────────────
 export struct ModelBadge { name: string, health: string /* "ok" | "slow" | "down" | "unknown" */, busy: bool }

@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use oa_config::{Paths, SettingsStore};
 use oa_core::settings::Settings;
 use oa_i18n::I18n;
-use oa_ui::{AppWindow, ChatVM, ComposerVM, Nav, SettingsVM, ShellVM};
+use oa_ui::{AppWindow, ChatVM, ComposerVM, ManageVM, Nav, SettingsVM, ShellVM};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::bridge::chat::ChatModel;
@@ -152,7 +152,7 @@ type OfficeParts = (Option<Arc<dyn oa_office::OfficeDriver>>, Option<Box<dyn FnO
 ///
 /// The mode (`agent.work_mode`) is fixed for the host's lifetime (§11.0): the foreground agent
 /// drives the user's visible windows, the background agent only its own hidden instances.
-fn new_agent_host(settings: &Settings) -> Option<crate::agent_host::AgentHost> {
+fn new_agent_host(settings: &Settings, extra_dirs: &[std::path::PathBuf]) -> Option<crate::agent_host::AgentHost> {
     use oa_core::settings::WorkModeSetting;
     let mode = match settings.agent.work_mode {
         WorkModeSetting::Foreground => oa_agent::WorkMode::Foreground,
@@ -188,6 +188,8 @@ fn new_agent_host(settings: &Settings) -> Option<crate::agent_host::AgentHost> {
             .iter()
             .map(|d| std::path::PathBuf::from(oa_tools::file_ops::expand_env(d)))
             .filter(|d| d.is_absolute())
+            // The template library: `document.create` may build documents from its files.
+            .chain(extra_dirs.iter().cloned())
             .collect(),
     };
     match crate::agent_host::AgentHost::new(opts) {
@@ -320,14 +322,31 @@ pub struct Controller {
     last_read_note: RefCell<String>,
     /// Saved conversations (left rail).
     log: RefCell<crate::history::ConversationLog>,
+    /// Attachments of the current conversation (Manage → attachments, paperclip, Import).
+    attachments: RefCell<Vec<crate::attachments::Attachment>>,
+    next_attachment: std::cell::Cell<u32>,
+    /// Template library and the template in use for the next tasks.
+    templates: crate::templates::Library,
+    active_template: RefCell<Option<String>>,
+    /// Results of file work done off the UI thread (attachments read, templates extracted).
+    bg_tx: std::sync::mpsc::Sender<Bg>,
+    bg_rx: std::sync::mpsc::Receiver<Bg>,
+}
+
+/// File work finished on a worker thread.
+enum Bg {
+    Attached(Result<crate::attachments::Attachment, String>),
+    Template(Result<String, String>),
 }
 
 impl Controller {
     fn new(window: slint::Weak<AppWindow>, store: SettingsStore, settings: Settings, i18n: Arc<I18n>, paths: Paths) -> Rc<Controller> {
         let themes = oa_theme::ThemeRegistry::new(paths.themes_dir.clone());
         let paths_db = paths.data_dir.join("octoagent.db");
+        let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
-        let agent = new_agent_host(&settings);
+        let templates_dir = paths.data_dir.join("templates");
+        let agent = new_agent_host(&settings, std::slice::from_ref(&templates_dir));
         Rc::new(Controller {
             window,
             store,
@@ -352,6 +371,12 @@ impl Controller {
             seen_dialogs: RefCell::new(std::collections::HashSet::new()),
             last_read_note: RefCell::new(String::new()),
             log: RefCell::new(crate::history::ConversationLog::open(&paths_db)),
+            attachments: RefCell::new(Vec::new()),
+            next_attachment: std::cell::Cell::new(1),
+            templates: crate::templates::Library::new(templates_dir),
+            active_template: RefCell::new(None),
+            bg_tx,
+            bg_rx,
         })
     }
 
@@ -426,19 +451,11 @@ impl Controller {
         vm.set_rail_hidden(self.state.borrow().settings.ui.rail_hidden);
         let this = Rc::clone(self);
         vm.on_toggle_rail(move || this.toggle_rail());
-        {
-            let ui = &self.state.borrow().settings.ui;
-            vm.set_history_hidden(ui.history_hidden);
-            #[allow(clippy::cast_precision_loss)] // 56..=320 logical pixels
-            {
-                vm.set_rail_width(ui.rail_width as f32);
-                vm.set_history_width(ui.history_width as f32);
-            }
-        }
+        vm.set_history_hidden(self.state.borrow().settings.ui.history_hidden);
         let this = Rc::clone(self);
         vm.on_toggle_history(move || this.toggle_history());
         let this = Rc::clone(self);
-        vm.on_rail_widths_changed(move || this.rail_widths_changed());
+        vm.on_bar_action(move |action| this.bar_action(&action));
         let this = Rc::clone(self);
         vm.on_detach(move || this.detach());
         let this = Rc::clone(self);
@@ -1137,6 +1154,9 @@ impl Controller {
             if let (true, Some(id)) = (ok, token.strip_prefix("delete-session:")) {
                 this.delete_session(id);
             }
+            if let (true, Some(id)) = (ok, token.strip_prefix("delete-template:")) {
+                this.delete_template(id);
+            }
         });
         // Conversations (left rail).
         let this = Rc::clone(self);
@@ -1146,6 +1166,7 @@ impl Controller {
         let this = Rc::clone(self);
         app.global::<oa_ui::HistoryVM>().on_delete(move |id| this.ask_delete_session(&id));
         self.refresh_history();
+        self.install_manage(app);
         self.show_work_mode();
         let this = Rc::clone(self);
         app.global::<ChatVM>().on_suggestion_clicked(move |text| {
@@ -1178,10 +1199,12 @@ impl Controller {
         if text.is_empty() {
             return;
         }
+        // Attachments not yet sent, and the template in use, go with this message.
+        let (task_text, images, names) = self.outgoing(&text);
         {
             let mut chat = self.chat.borrow_mut();
             let id = format!("user-{}", chat.len());
-            chat.push_user(&id, &text, &[]);
+            chat.push_user(&id, &text, &names);
         }
         {
             let doc = self.agent.borrow().as_ref().and_then(crate::agent_host::AgentHost::document);
@@ -1200,11 +1223,11 @@ impl Controller {
             self.write_into_target(&text);
             return;
         }
-        self.run_agent(&text, target.as_ref());
+        self.run_agent(&task_text, images, target.as_ref());
     }
 
     /// Hand the message to the agent loop.
-    fn run_agent(self: &Rc<Self>, text: &str, target: Option<&oa_core::WindowRef>) {
+    fn run_agent(self: &Rc<Self>, text: &str, images_png: Vec<Vec<u8>>, target: Option<&oa_core::WindowRef>) {
         let agent_ref = self.agent.borrow();
         let Some(agent) = agent_ref.as_ref() else {
             let note = self.i18n.tr("The agent could not start; see the log for details.");
@@ -1252,7 +1275,7 @@ impl Controller {
         };
         let input = oa_agent::engine::TaskInput {
             text: text.to_owned(),
-            images_png: Vec::new(),
+            images_png,
             app: doc.as_ref().map(|d| d.app).or(target.map(|t| t.app)),
             doc_label: doc.as_ref().map(|d| d.label.clone()),
             doc_summary: doc.as_ref().and(summary),
@@ -1271,6 +1294,7 @@ impl Controller {
     fn drain_agent(self: &Rc<Self>) {
         use crate::agent_host::UiMsg;
         use oa_core::bus::{Event, StepStatus};
+        self.drain_bg();
         let agent_ref = self.agent.borrow();
         let Some(agent) = agent_ref.as_ref() else { return };
         let tr = Tr(Arc::clone(&self.i18n));
@@ -1402,6 +1426,8 @@ impl Controller {
         self.chat.borrow_mut().clear();
         self.undo_tokens.borrow_mut().clear();
         self.log.borrow_mut().start_new();
+        self.attachments.borrow_mut().clear();
+        self.refresh_attachments();
         if let Some(app) = self.window.upgrade() {
             app.global::<Nav>().invoke_go(SharedString::from("chat"));
         }
@@ -1445,6 +1471,8 @@ impl Controller {
             }
         }
         self.undo_tokens.borrow_mut().clear();
+        self.attachments.borrow_mut().clear();
+        self.refresh_attachments();
         if let Some(agent) = self.agent.borrow().as_ref() {
             agent.load_conversation(crate::history::agent_messages(&rows));
         }
@@ -1495,6 +1523,335 @@ impl Controller {
         self.refresh_history();
     }
 
+    // ── attachments and templates (Manage, paperclip, Import) ─────────────────────────────────
+
+    fn install_manage(self: &Rc<Self>, app: &AppWindow) {
+        let vm = app.global::<ManageVM>();
+        let this = Rc::clone(self);
+        vm.on_add_attachments(move || this.pick_attachments());
+        let this = Rc::clone(self);
+        vm.on_remove_attachment(move |id| this.remove_attachment(&id));
+        let this = Rc::clone(self);
+        vm.on_attachment_to_template(move |id| {
+            let path = this.attachments.borrow().iter().find(|a| a.id == id.as_str()).map(|a| a.path.clone());
+            if let Some(path) = path {
+                this.extract_template(path);
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_extract_template(move || this.pick_template_source());
+        let this = Rc::clone(self);
+        vm.on_use_template(move |id| this.use_template(&id));
+        let this = Rc::clone(self);
+        vm.on_open_template(move |id| {
+            if let Some(t) = this.templates.get(&id) {
+                open_path(&t.description_path());
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_delete_template(move |id| this.ask_delete_template(&id));
+        let composer = app.global::<ComposerVM>();
+        let this = Rc::clone(self);
+        composer.on_attach_menu(move |_, _| this.pick_attachments());
+        let this = Rc::clone(self);
+        composer.on_remove_attachment(move |id| {
+            if id.as_str() == "template" {
+                *this.active_template.borrow_mut() = None;
+                this.refresh_templates();
+                this.refresh_attachments();
+            } else {
+                this.remove_attachment(&id);
+            }
+        });
+        self.refresh_attachments();
+        self.refresh_templates();
+    }
+
+    /// Bottom-bar commands that are not pages.
+    fn bar_action(self: &Rc<Self>, action: &str) {
+        if action == "import" {
+            self.pick_attachments();
+        }
+    }
+
+    fn panel_id(&self) -> Option<oa_core::WindowId> {
+        #[cfg(windows)]
+        {
+            self.window.upgrade().and_then(|app| panel_window_id(&app))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    #[cfg(windows)]
+    fn pick(&self, title: &str, filters: &[(&str, &str)], multiple: bool) -> Vec<std::path::PathBuf> {
+        let rows: Vec<oa_platform_windows::dialogs::Filter<'_>> =
+            filters.iter().map(|(label, patterns)| oa_platform_windows::dialogs::Filter { label, patterns }).collect();
+        oa_platform_windows::dialogs::pick_files(self.panel_id(), title, &rows, multiple)
+    }
+
+    #[cfg(not(windows))]
+    fn pick(&self, _title: &str, _filters: &[(&str, &str)], _multiple: bool) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    /// Choose files and attach them to this conversation (read on worker threads).
+    fn pick_attachments(self: &Rc<Self>) {
+        let all = self.i18n.tr("Pictures and documents");
+        let pics = self.i18n.tr("Pictures");
+        let docs = self.i18n.tr("Documents");
+        let paths = self.pick(
+            &self.i18n.tr("Attach files"),
+            &[
+                (&all, "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.docx;*.docm;*.dotx;*.pptx;*.pptm;*.potx;*.xlsx;*.xlsm;*.xltx;*.pdf;*.md;*.txt;*.csv;*.json;*.html;*.htm"),
+                (&pics, "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp"),
+                (&docs, "*.docx;*.docm;*.dotx;*.pptx;*.pptm;*.potx;*.xlsx;*.xlsm;*.xltx;*.pdf;*.md;*.txt;*.csv;*.json;*.html;*.htm"),
+            ],
+            true,
+        );
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(app) = self.window.upgrade() {
+            app.global::<ManageVM>().set_tab("attachments".into());
+            app.global::<Nav>().invoke_go(SharedString::from("manage"));
+        }
+        self.add_attachments(paths);
+    }
+
+    fn add_attachments(self: &Rc<Self>, paths: Vec<std::path::PathBuf>) {
+        for path in paths {
+            if !crate::attachments::supported(&path) {
+                let note = format!("{}: {}", path.display(), self.i18n.tr("this kind of file cannot be attached"));
+                self.chat.borrow_mut().push_system(&note, "", "");
+                continue;
+            }
+            let n = self.next_attachment.get();
+            self.next_attachment.set(n + 1);
+            let tx = self.bg_tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Bg::Attached(crate::attachments::load(&path, format!("att-{n}"))));
+            });
+        }
+    }
+
+    fn remove_attachment(self: &Rc<Self>, id: &str) {
+        self.attachments.borrow_mut().retain(|a| a.id != id || a.sent);
+        self.refresh_attachments();
+    }
+
+    /// Results from the worker threads.
+    fn drain_bg(self: &Rc<Self>) {
+        let mut attachments_changed = false;
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            match msg {
+                Bg::Attached(Ok(a)) => {
+                    self.attachments.borrow_mut().push(a);
+                    attachments_changed = true;
+                }
+                Bg::Attached(Err(e)) | Bg::Template(Err(e)) => {
+                    if let Some(app) = self.window.upgrade() {
+                        app.global::<ManageVM>().set_extracting(SharedString::new());
+                    }
+                    self.chat.borrow_mut().push_system(&e, "", "");
+                    self.chat.borrow_mut().flush();
+                }
+                Bg::Template(Ok(name)) => {
+                    if let Some(app) = self.window.upgrade() {
+                        app.global::<ManageVM>().set_extracting(SharedString::new());
+                        app.global::<ManageVM>().set_tab("templates".into());
+                    }
+                    tracing::info!(%name, "template saved");
+                    self.refresh_templates();
+                }
+            }
+        }
+        if attachments_changed {
+            self.refresh_attachments();
+        }
+    }
+
+    /// The composer's chips and the Manage list.
+    fn refresh_attachments(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let atts = self.attachments.borrow();
+        let mut chips: Vec<oa_ui::Attachment> = atts
+            .iter()
+            .filter(|a| !a.sent)
+            .map(|a| oa_ui::Attachment {
+                id: a.id.clone().into(),
+                name: a.name.clone().into(),
+                kind: if a.kind == crate::attachments::Kind::Image { "image".into() } else { "doc".into() },
+            })
+            .collect();
+        if let Some(t) = self.active_template.borrow().as_deref().and_then(|id| self.templates.get(id)) {
+            chips.push(oa_ui::Attachment {
+                id: "template".into(),
+                name: format!("{} {}", self.i18n.tr("Template:"), t.meta.name).into(),
+                kind: "template".into(),
+            });
+        }
+        app.global::<ComposerVM>().set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
+        let rows: Vec<oa_ui::AttachmentRow> = atts
+            .iter()
+            .map(|a| oa_ui::AttachmentRow {
+                id: a.id.clone().into(),
+                name: a.name.clone().into(),
+                kind: if a.kind == crate::attachments::Kind::Image { "image".into() } else { "doc".into() },
+                detail: a.detail.clone().into(),
+                sent: a.sent,
+            })
+            .collect();
+        app.global::<ManageVM>().set_attachments(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    fn refresh_templates(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let active = self.active_template.borrow().clone();
+        let now = oa_store::now_unix();
+        let rows: Vec<oa_ui::TemplateRow> = self
+            .templates
+            .list()
+            .into_iter()
+            .map(|t| {
+                let family = match t.meta.family.as_str() {
+                    "word" => "Word",
+                    "excel" => "Excel",
+                    "powerpoint" => "PowerPoint",
+                    _ => "Text",
+                };
+                oa_ui::TemplateRow {
+                    active: active.as_deref() == Some(t.meta.id.as_str()),
+                    id: t.meta.id.clone().into(),
+                    name: t.meta.name.clone().into(),
+                    family: t.meta.family.clone().into(),
+                    detail: format!("{family} · {} · {}", t.meta.source_name, crate::history::when(t.meta.created, now)).into(),
+                }
+            })
+            .collect();
+        app.global::<ManageVM>().set_templates(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    /// This message's text for the agent (template instructions + attachment contents), its
+    /// pictures, and the names shown on the message. Marks the attachments sent.
+    fn outgoing(&self, text: &str) -> (String, Vec<Vec<u8>>, Vec<String>) {
+        let mut atts = self.attachments.borrow_mut();
+        let pending: Vec<&crate::attachments::Attachment> = atts.iter().filter(|a| !a.sent).collect();
+        let mut names: Vec<String> = pending.iter().map(|a| a.name.clone()).collect();
+        let (mut body, images) = crate::attachments::compose(text, &pending);
+        if let Some(t) = self.active_template.borrow().as_deref().and_then(|id| self.templates.get(id)) {
+            body = format!("{}
+
+{body}", t.instructions());
+            names.push(format!("{} {}", self.i18n.tr("Template:"), t.meta.name));
+        }
+        for a in atts.iter_mut() {
+            a.sent = true;
+        }
+        drop(atts);
+        self.refresh_attachments();
+        (body, images, names)
+    }
+
+    fn pick_template_source(self: &Rc<Self>) {
+        let office = self.i18n.tr("Office documents and templates");
+        let other = self.i18n.tr("Markdown, text, PDF");
+        let paths = self.pick(
+            &self.i18n.tr("Extract a template from a document"),
+            &[
+                (&office, "*.docx;*.docm;*.dotx;*.dotm;*.pptx;*.pptm;*.potx;*.potm;*.xlsx;*.xlsm;*.xltx;*.xltm"),
+                (&other, "*.md;*.txt;*.pdf;*.html;*.htm"),
+            ],
+            false,
+        );
+        if let Some(path) = paths.into_iter().next() {
+            self.extract_template(path);
+        }
+    }
+
+    /// Work out a template from `path` on a worker thread: format facts from the file, content
+    /// and style from the model (when one is configured), then save it in the library.
+    fn extract_template(self: &Rc<Self>, path: std::path::PathBuf) {
+        let Some(app) = self.window.upgrade() else { return };
+        if !app.global::<ManageVM>().get_extracting().is_empty() {
+            return;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        app.global::<ManageVM>().set_extracting(name.into());
+        app.global::<ManageVM>().set_tab("templates".into());
+        app.global::<Nav>().invoke_go(SharedString::from("manage"));
+        let cfg = self.chat_model_config();
+        let locale = self.i18n.locale();
+        let root = self.templates.root().to_path_buf();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<String, String> {
+                let draft = crate::templates::extract(&path)?;
+                let content = match cfg {
+                    Some(cfg) => summarize_template(&draft, cfg, &locale).unwrap_or_else(|e| {
+                        tracing::warn!(error = %e, "template summary failed; saving the format only");
+                        String::new()
+                    }),
+                    None => String::new(),
+                };
+                crate::templates::Library::new(root).save(&draft, &content, oa_store::now_unix()).map(|t| t.meta.name)
+            })();
+            let _ = tx.send(Bg::Template(result));
+        });
+    }
+
+    /// The chat model's config (settings + stored key), if one is configured.
+    fn chat_model_config(&self) -> Option<oa_llm::ModelConfig> {
+        let st = self.state.borrow();
+        let llm = &st.settings.llm;
+        crate::agent_host::chat_profile(llm).map(|profile| {
+            let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id)).unwrap_or(None);
+            crate::agent_host::model_config(profile, llm, key)
+        })
+    }
+
+    /// Use a template for the next tasks (again: stop using it).
+    fn use_template(self: &Rc<Self>, id: &str) {
+        {
+            let mut active = self.active_template.borrow_mut();
+            *active = if active.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
+        }
+        self.refresh_templates();
+        self.refresh_attachments();
+    }
+
+    fn ask_delete_template(self: &Rc<Self>, id: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        let name = self.templates.get(id).map(|t| t.meta.name).unwrap_or_default();
+        app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
+            visible: true,
+            title: self.i18n.tr("Delete this template?").into(),
+            body: format!("「{name}」\n\n{}", self.i18n.tr("It goes to the Recycle Bin, where it can be restored.")).into(),
+            ok: self.i18n.tr("Delete").into(),
+            cancel: SharedString::new(),
+            danger: true,
+            token: format!("delete-template:{id}").into(),
+        });
+    }
+
+    fn delete_template(self: &Rc<Self>, id: &str) {
+        let Some(t) = self.templates.get(id) else { return };
+        #[cfg(windows)]
+        let gone = oa_platform_windows::windows_sys::recycle(&t.dir);
+        #[cfg(not(windows))]
+        let gone: Result<(), String> = std::fs::remove_dir_all(&t.dir).map_err(|e| e.to_string());
+        if let Err(e) = gone {
+            self.chat.borrow_mut().push_system(&e, "", "");
+        }
+        if self.active_template.borrow().as_deref() == Some(id) {
+            *self.active_template.borrow_mut() = None;
+        }
+        self.refresh_templates();
+        self.refresh_attachments();
+    }
+
     /// After a rail grew or came back: widen the panel if its content no longer fits (docked, the
     /// engine places it; floating, the window grows). Rails that shrink leave the size alone.
     fn ensure_min_width(self: &Rc<Self>, app: &AppWindow) {
@@ -1538,23 +1895,6 @@ impl Controller {
             st.settings.ui.history_hidden
         };
         app.global::<ShellVM>().set_history_hidden(hidden);
-        sync_min_size(&app);
-        self.ensure_min_width(&app);
-        update_compact(&app);
-    }
-
-    /// A rail was dragged to a new width: remember both and update the window's minimum size.
-    fn rail_widths_changed(self: &Rc<Self>) {
-        let Some(app) = self.window.upgrade() else { return };
-        let vm = app.global::<ShellVM>();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 56..=320 logical px
-        let (rail, history) = (vm.get_rail_width().round() as u32, vm.get_history_width().round() as u32);
-        {
-            let mut st = self.state.borrow_mut();
-            st.settings.ui.rail_width = rail.clamp(56, 320);
-            st.settings.ui.history_width = history.clamp(56, 320);
-            st.dirty = true;
-        }
         sync_min_size(&app);
         self.ensure_min_width(&app);
         update_compact(&app);
@@ -1666,7 +2006,7 @@ impl Controller {
         }
         self.undo_tokens.borrow_mut().clear();
         self.workflow_titles.borrow_mut().clear();
-        let new = new_agent_host(&self.settings());
+        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()]);
         let started = new.is_some();
         *self.agent.borrow_mut() = new;
         if let Some(app) = self.window.upgrade() {
@@ -2264,27 +2604,58 @@ fn apply_panel_size(app: &AppWindow, width_dip: u32, height_dip: u32) {
     app.window().set_size(slint::PhysicalSize::new(px(width_dip), px(height_dip)));
 }
 
+/// Ask the chat model for a template's content and style part (one request, off the UI thread).
+fn summarize_template(draft: &crate::templates::Draft, cfg: oa_llm::ModelConfig, locale: &str) -> Result<String, String> {
+    use oa_llm::ChatModel as _;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let model = oa_llm::client(cfg).map_err(|e| e.to_string())?;
+        let req = oa_llm::ChatRequest {
+            messages: crate::templates::content_prompt(draft, locale),
+            tools: Vec::new(),
+            temperature: Some(0.3),
+            max_tokens: Some(3_000),
+        };
+        let run = async {
+            let stream = model.stream(req, tokio_util::sync::CancellationToken::new()).await?;
+            oa_llm::collect(stream, |_| {}).await
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(300), run).await {
+            Ok(Ok(resp)) => Ok(resp.text),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("the model did not answer within 5 minutes".into()),
+        }
+    })
+}
+
 /// Narrow layout (icon-only tiles, shortened bottom bar) when the glass area beside the two rails
 /// is narrower than the full tile row. Decided here rather than inside the layout, which would
 /// loop (§6.2); re-run whenever the window or a rail changes width.
 fn update_compact(app: &AppWindow) {
     let vm = app.global::<ShellVM>();
-    let rails = if vm.get_rail_hidden() { 0.0 } else { vm.get_rail_width() }
-        + if vm.get_history_hidden() { 0.0 } else { vm.get_history_width() };
-    let grip = if vm.get_docked() { 14.0 } else { 0.0 };
+    let rails = shown_rails(vm.get_rail_hidden(), vm.get_history_hidden());
+    let grip = if vm.get_docked() { COLLAPSE_GRIP } else { 0 };
     let width = app.window().size().to_logical(app.window().scale_factor()).width;
     #[allow(clippy::cast_precision_loss)]
-    vm.set_compact(width - rails - grip < GLASS_MIN as f32);
+    vm.set_compact(width - ((rails + grip) as f32) < FULL_TILE_ROW as f32);
 }
 
-/// The glass area's own minimum width (tile row + padding), logical pixels.
-const GLASS_MIN: u32 = 344;
+/// The glass area's minimum width, logical pixels (`glass-min` in app.slint).
+const GLASS_MIN: u32 = 320;
+/// Below this glass width the tiles show icons only.
+const FULL_TILE_ROW: u32 = 344;
+/// Fixed rail widths (`RailMetrics` in rail.slint): only the window resizes.
+const RIGHT_RAIL: u32 = 57;
+const LEFT_RAIL: u32 = 208;
 
-/// Narrowest content width for the current rails: the glass minimum plus both visible rails.
+/// Width the shown rails take.
+fn shown_rails(rail_hidden: bool, history_hidden: bool) -> u32 {
+    (if rail_hidden { 0 } else { RIGHT_RAIL }) + if history_hidden { 0 } else { LEFT_RAIL }
+}
+
+/// Narrowest content width for the current rails: the glass minimum plus the rails shown.
 fn min_content_width(ui: &oa_core::settings::UiSettings) -> u32 {
-    GLASS_MIN
-        + if ui.rail_hidden { 0 } else { ui.rail_width }
-        + if ui.history_hidden { 0 } else { ui.history_width }
+    GLASS_MIN + shown_rails(ui.rail_hidden, ui.history_hidden)
 }
 
 /// Width of the collapse grip (`CollapseRail`, dip) drawn on the document side while docked. The
@@ -2300,9 +2671,7 @@ fn sync_min_size(app: &AppWindow) {
     if let Some(id) = panel_window_id(app) {
         // Mirrors `min-width` in app.slint: glass minimum + both rails + the docked grip.
         let vm = app.global::<ShellVM>();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let rails = (if vm.get_rail_hidden() { 0.0 } else { vm.get_rail_width() }
-            + if vm.get_history_hidden() { 0.0 } else { vm.get_history_width() }) as u32;
+        let rails = shown_rails(vm.get_rail_hidden(), vm.get_history_hidden());
         let grip = if vm.get_docked() { COLLAPSE_GRIP } else { 0 };
         let (w, h) = if vm.get_collapsed() { (14, 80) } else { (GLASS_MIN + rails + grip, 540) };
         oa_platform_windows::set_min_size(id, i32::try_from(w).unwrap_or(400), h);

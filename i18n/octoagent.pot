@@ -34,7 +34,7 @@ msgstr ""
 msgid "90%"
 msgstr ""
 
-#: apps/octoagent/src/bridge/menu.rs:63 crates/oa-ui/ui/app.slint:194 crates/oa-ui/ui/shell/rail.slint:194
+#: apps/octoagent/src/bridge/menu.rs:63 crates/oa-ui/ui/app.slint:225 crates/oa-ui/ui/shell/rail.slint:182
 msgid "About OctoAgent"
 msgstr ""
 
@@ -44,6 +44,14 @@ msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:104
 msgid "Acrylic"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:83
+msgid "Add files…"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:91
+msgid "Add pictures, Word / Excel / PowerPoint files, PDFs or text files."
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:71
@@ -114,6 +122,10 @@ msgstr ""
 msgid "Approval policy"
 msgstr ""
 
+#: crates/oa-ui/ui/views/manage.slint:108
+msgid "As template"
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:173
 msgid "Ask after each task"
 msgstr ""
@@ -132,6 +144,14 @@ msgstr ""
 
 #: crates/oa-ui/ui/shell/composer.slint:103
 msgid "Attach"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1606
+msgid "Attach files"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:57
+msgid "Attachments"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:104 apps/octoagent/src/bridge/settings.rs:119 apps/octoagent/src/bridge/settings.rs:167 apps/octoagent/src/bridge/settings.rs:227 crates/oa-ui/ui/views/settings.slint:63
@@ -158,7 +178,7 @@ msgstr ""
 msgid "Background mode"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1684
+#: apps/octoagent/src/startup.rs:2024
 msgid "Background mode: files go to the output folder."
 msgstr ""
 
@@ -186,11 +206,15 @@ msgstr ""
 msgid "Character"
 msgstr ""
 
+#: crates/oa-ui/ui/shell/bottombar.slint:67
+msgid "Chat"
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:210
 msgid "Check"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:193
+#: crates/oa-ui/ui/app.slint:224
 msgid "Check for updates"
 msgstr ""
 
@@ -226,20 +250,12 @@ msgstr ""
 msgid "Click the window to dock to…"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:152
+#: crates/oa-ui/ui/shell/titlebar.slint:137
 msgid "Close"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:89
 msgid "Close button"
-msgstr ""
-
-#: crates/oa-ui/ui/shell/history_rail.slint:104
-msgid "Collapse history"
-msgstr ""
-
-#: crates/oa-ui/ui/shell/rail.slint:158
-msgid "Collapse sidebar"
 msgstr ""
 
 #: crates/oa-ui/ui/shell/collapse.slint:19
@@ -282,7 +298,7 @@ msgstr ""
 msgid "Continue"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/history_rail.slint:122 crates/oa-ui/ui/shell/history_rail.slint:130
+#: crates/oa-ui/ui/shell/history_rail.slint:111
 msgid "Conversations"
 msgstr ""
 
@@ -294,7 +310,7 @@ msgstr ""
 msgid "Crash reports"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:780 apps/octoagent/src/startup.rs:829
+#: apps/octoagent/src/startup.rs:797 apps/octoagent/src/startup.rs:846
 msgid "Creating a document…"
 msgstr ""
 
@@ -330,7 +346,7 @@ msgstr ""
 msgid "Default write mode"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1472
+#: apps/octoagent/src/startup.rs:1500 apps/octoagent/src/startup.rs:1832
 msgid "Delete"
 msgstr ""
 
@@ -338,8 +354,12 @@ msgstr ""
 msgid "Delete conversation"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1470
+#: apps/octoagent/src/startup.rs:1498
 msgid "Delete this conversation?"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1830
+msgid "Delete this template?"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:194
@@ -362,11 +382,11 @@ msgstr ""
 msgid "Describe the files to produce — several at once is fine…"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:109
+#: crates/oa-ui/ui/shell/titlebar.slint:112
 msgid "Detach from this window"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:956
+#: apps/octoagent/src/startup.rs:973
 msgid "Detached: the document window is yours again."
 msgstr ""
 
@@ -382,7 +402,7 @@ msgstr ""
 msgid "Diagnostic mode"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1746
+#: apps/octoagent/src/startup.rs:2086
 msgid "dialog"
 msgstr ""
 
@@ -398,7 +418,7 @@ msgstr ""
 msgid "Dock automatically"
 msgstr ""
 
-#: apps/octoagent/src/bridge/settings.rs:181 crates/oa-ui/ui/app.slint:176
+#: apps/octoagent/src/bridge/settings.rs:181 crates/oa-ui/ui/app.slint:207
 msgid "Dock to current window"
 msgstr ""
 
@@ -420,6 +440,10 @@ msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:134
 msgid "Document read limit per call"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1604
+msgid "Documents"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:174
@@ -478,10 +502,6 @@ msgstr ""
 msgid "Excel snapshot limit"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:136
-msgid "Expand sidebar"
-msgstr ""
-
 #: crates/oa-ui/ui/shell/collapse.slint:19
 msgid "Expand the panel"
 msgstr ""
@@ -514,11 +534,23 @@ msgstr ""
 msgid "Extra instructions"
 msgstr ""
 
+#: apps/octoagent/src/startup.rs:1762
+msgid "Extract a template from a document"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:141
+msgid "Extract from a document…"
+msgstr ""
+
 #: crates/oa-i18n/tests/i18n_tests.rs:84 crates/oa-i18n/tests/i18n_tests.rs:85
 msgid "file"
 msgid_plural "files"
 msgstr[0] ""
 msgstr[1] ""
+
+#: crates/oa-ui/ui/views/manage.slint:74
+msgid "Files for this conversation: pictures are shown to the model, documents are read as text. They go with your next message."
+msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:139
 msgid "Files produced at once"
@@ -536,7 +568,7 @@ msgstr ""
 msgid "Folders the agent may access"
 msgstr ""
 
-#: apps/octoagent/src/bridge/menu.rs:46 apps/octoagent/src/bridge/settings.rs:74 crates/oa-ui/ui/app.slint:189
+#: apps/octoagent/src/bridge/menu.rs:46 apps/octoagent/src/bridge/settings.rs:74 crates/oa-ui/ui/app.slint:220
 msgid "Follow system"
 msgstr ""
 
@@ -556,7 +588,7 @@ msgstr ""
 msgid "Foreground (in the window)"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1685
+#: apps/octoagent/src/startup.rs:2025
 msgid "Foreground mode: the agent works in the docked window."
 msgstr ""
 
@@ -576,11 +608,11 @@ msgstr ""
 msgid "Glass transparency"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:184
+#: crates/oa-ui/ui/app.slint:215
 msgid "Glass · Dark"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:185
+#: crates/oa-ui/ui/app.slint:216
 msgid "Glass · Light"
 msgstr ""
 
@@ -588,15 +620,23 @@ msgstr ""
 msgid "Global search"
 msgstr ""
 
+#: crates/oa-ui/ui/app.slint:169
+msgid "Hide conversations"
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:124
 msgid "Hide during full screen or slide show"
+msgstr ""
+
+#: crates/oa-ui/ui/app.slint:177
+msgid "Hide sidebar"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:90
 msgid "Hide to tray"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:188
+#: crates/oa-ui/ui/app.slint:219
 msgid "High contrast"
 msgstr ""
 
@@ -616,8 +656,20 @@ msgstr ""
 msgid "Human-like typing"
 msgstr ""
 
+#: crates/oa-ui/ui/shell/bottombar.slint:69
+msgid "Import"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:131
+msgid "Import a document and OctoAgent works out its template: format (page, fonts, styles, layouts) and content (structure, tone). Saved templates stay until you delete them."
+msgstr ""
+
 #: crates/oa-ui/ui/views/settings.slint:295
 msgid "Import…"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:177
+msgid "In use"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:208
@@ -644,7 +696,11 @@ msgstr ""
 msgid "Intranet hosts allowed for fetching"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1471
+#: apps/octoagent/src/startup.rs:1831
+msgid "It goes to the Recycle Bin, where it can be restored."
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1499
 msgid "Its messages are removed from this computer. Documents the agent edited are not affected."
 msgstr ""
 
@@ -660,7 +716,7 @@ msgstr ""
 msgid "Keep on this computer"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:118
+#: crates/oa-ui/ui/shell/titlebar.slint:121
 msgid "Keep on top"
 msgstr ""
 
@@ -700,7 +756,7 @@ msgstr ""
 msgid "Locate"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:43
+#: crates/oa-ui/ui/shell/titlebar.slint:46
 msgid "Main menu"
 msgstr ""
 
@@ -708,8 +764,12 @@ msgstr ""
 msgid "Make room beside it"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/bottombar.slint:58
+#: crates/oa-ui/ui/shell/bottombar.slint:68
 msgid "Manage"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1760
+msgid "Markdown, text, PDF"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:135
@@ -740,7 +800,7 @@ msgstr ""
 msgid "Microsoft Office"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:144
+#: crates/oa-ui/ui/shell/titlebar.slint:129
 msgid "Minimize"
 msgstr ""
 
@@ -748,7 +808,7 @@ msgstr ""
 msgid "Model profiles"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:79
+#: crates/oa-ui/ui/shell/titlebar.slint:82
 msgid "Model: {0}"
 msgstr ""
 
@@ -760,7 +820,7 @@ msgstr ""
 msgid "More"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:190
+#: crates/oa-ui/ui/app.slint:221
 msgid "More themes…"
 msgstr ""
 
@@ -784,7 +844,7 @@ msgstr ""
 msgid "Never save automatically"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/history_rail.slint:115
+#: crates/oa-ui/ui/shell/history_rail.slint:106
 msgid "New chat"
 msgstr ""
 
@@ -792,11 +852,15 @@ msgstr ""
 msgid "New documents use"
 msgstr ""
 
-#: apps/octoagent/src/bridge/settings.rs:182 crates/oa-ui/ui/app.slint:175
+#: apps/octoagent/src/bridge/settings.rs:182 crates/oa-ui/ui/app.slint:206
 msgid "New panel"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/history_rail.slint:135
+#: crates/oa-ui/ui/views/manage.slint:90
+msgid "No attachments"
+msgstr ""
+
+#: crates/oa-ui/ui/shell/history_rail.slint:116
 msgid "No conversations yet"
 msgstr ""
 
@@ -804,12 +868,16 @@ msgstr ""
 msgid "No dockable window found"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1234
+#: apps/octoagent/src/startup.rs:1257
 msgid "No model is configured. Add one in Settings → Models."
 msgstr ""
 
 #: crates/oa-i18n/tests/i18n_tests.rs:24
 msgid "No such key"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:160
+msgid "No templates yet"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:267 apps/octoagent/src/bridge/settings.rs:104
@@ -834,6 +902,10 @@ msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:176
 msgid "Office call timeout"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1759
+msgid "Office documents and templates"
 msgstr ""
 
 #: crates/oa-ui/ui/components/overlays.slint:113
@@ -896,7 +968,7 @@ msgstr ""
 msgid "Pause"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:178
+#: crates/oa-ui/ui/app.slint:209
 msgid "Pause all agents"
 msgstr ""
 
@@ -904,7 +976,7 @@ msgstr ""
 msgid "Pause when I type or click in the document"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1900
+#: apps/octoagent/src/startup.rs:2240
 msgid "Paused: you are editing the document. Continue?"
 msgstr ""
 
@@ -914,6 +986,14 @@ msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:170
 msgid "Per task"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1603
+msgid "Pictures"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1602
+msgid "Pictures and documents"
 msgstr ""
 
 #: apps/octoagent/src/bridge/chat.rs:318
@@ -944,7 +1024,7 @@ msgstr ""
 msgid "Proxy"
 msgstr ""
 
-#: apps/octoagent/src/bridge/menu.rs:65 crates/oa-i18n/tests/pack_tests.rs:38 crates/oa-ui/ui/app.slint:196
+#: apps/octoagent/src/bridge/menu.rs:65 crates/oa-i18n/tests/pack_tests.rs:38 crates/oa-ui/ui/app.slint:227
 msgid "Quit"
 msgstr ""
 
@@ -1024,7 +1104,7 @@ msgstr ""
 msgid "Reset window positions"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1644
+#: apps/octoagent/src/startup.rs:1984
 msgid "Restart the agent"
 msgstr ""
 
@@ -1036,7 +1116,7 @@ msgstr ""
 msgid "Resume"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:178
+#: crates/oa-ui/ui/app.slint:209
 msgid "Resume all agents"
 msgstr ""
 
@@ -1076,7 +1156,7 @@ msgstr ""
 msgid "Saving"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/bottombar.slint:59
+#: crates/oa-ui/ui/shell/bottombar.slint:70
 msgid "Search"
 msgstr ""
 
@@ -1105,15 +1185,19 @@ msgstr ""
 msgid "Sends a minimal request and reports latency and tool support"
 msgstr ""
 
+#: crates/oa-ui/ui/views/manage.slint:102
+msgid "Sent"
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:159
 msgid "Sentence"
 msgstr ""
 
-#: apps/octoagent/src/bridge/menu.rs:60 crates/oa-i18n/tests/i18n_tests.rs:22 crates/oa-ui/ui/shell/bottombar.slint:57 crates/oa-ui/ui/views/settings.slint:292
+#: apps/octoagent/src/bridge/menu.rs:60 crates/oa-i18n/tests/i18n_tests.rs:22 crates/oa-ui/ui/shell/bottombar.slint:66 crates/oa-ui/ui/views/settings.slint:292
 msgid "Settings"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:192
+#: crates/oa-ui/ui/app.slint:223
 msgid "Settings…"
 msgstr ""
 
@@ -1125,11 +1209,11 @@ msgstr ""
 msgid "Show \"OctoAgent is typing\" in the Office status bar"
 msgstr ""
 
-#: apps/octoagent/src/bridge/settings.rs:180 crates/oa-ui/ui/app.slint:174
+#: apps/octoagent/src/bridge/settings.rs:180 crates/oa-ui/ui/app.slint:205
 msgid "Show / hide panel"
 msgstr ""
 
-#: crates/oa-ui/ui/shell/titlebar.slint:127
+#: crates/oa-ui/ui/app.slint:169
 msgid "Show conversations"
 msgstr ""
 
@@ -1141,15 +1225,15 @@ msgstr ""
 msgid "Show performance metrics"
 msgstr ""
 
+#: crates/oa-ui/ui/app.slint:177
+msgid "Show sidebar"
+msgstr ""
+
 #: crates/oa-ui/ui/views/chat.slint:350
 msgid "Show {n} earlier message"
 msgid_plural "Show {n} earlier messages"
 msgstr[0] ""
 msgstr[1] ""
-
-#: crates/oa-ui/ui/shell/rail.slint:35
-msgid "Sidebar width"
-msgstr ""
 
 #: crates/oa-ui/ui/shell/composer.slint:123
 msgid "Skill"
@@ -1171,11 +1255,11 @@ msgstr ""
 msgid "Software"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:186
+#: crates/oa-ui/ui/app.slint:217
 msgid "Solid · Dark"
 msgstr ""
 
-#: crates/oa-ui/ui/app.slint:187
+#: crates/oa-ui/ui/app.slint:218
 msgid "Solid · Light"
 msgstr ""
 
@@ -1203,11 +1287,11 @@ msgstr ""
 msgid "Stop current task"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1915
+#: apps/octoagent/src/startup.rs:2255
 msgid "Stopped after {done} of {total} characters"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1315
+#: apps/octoagent/src/startup.rs:1339
 msgid "Stopped."
 msgstr ""
 
@@ -1215,11 +1299,11 @@ msgstr ""
 msgid "Switch side"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1627
+#: apps/octoagent/src/startup.rs:1967
 msgid "Switch to background mode?"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1632
+#: apps/octoagent/src/startup.rs:1972
 msgid "Switch to foreground mode?"
 msgstr ""
 
@@ -1243,6 +1327,14 @@ msgstr ""
 msgid "Target minimized"
 msgstr ""
 
+#: apps/octoagent/src/startup.rs:1692 apps/octoagent/src/startup.rs:1748
+msgid "Template:"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:63
+msgid "Templates"
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:153
 msgid "Test"
 msgstr ""
@@ -1255,40 +1347,44 @@ msgstr ""
 msgid "Text size"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:759
+#: apps/octoagent/src/startup.rs:776
 msgid "That tile is not connected yet."
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1210 apps/octoagent/src/startup.rs:1683
+#: apps/octoagent/src/startup.rs:1233 apps/octoagent/src/startup.rs:2023
 msgid "The agent could not start; see the log for details."
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1215 apps/octoagent/src/startup.rs:1388
+#: apps/octoagent/src/startup.rs:1238 apps/octoagent/src/startup.rs:1412
 msgid "The agent is still working — stop it first or wait for it to finish."
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1628
+#: apps/octoagent/src/startup.rs:1968
 msgid "The agent restarts and then only produces files in the output folder, in hidden Office instances. Your open windows are not touched."
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1633
+#: apps/octoagent/src/startup.rs:1973
 msgid "The agent restarts and then works in the Office window the panel is docked to, where you can watch and edit at the same time."
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:791 apps/octoagent/src/startup.rs:845
+#: apps/octoagent/src/startup.rs:808 apps/octoagent/src/startup.rs:862
 msgid "The application did not answer in time."
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:878
+#: apps/octoagent/src/startup.rs:895
 msgid "The document was created, but its window could not be found."
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1638
+#: apps/octoagent/src/startup.rs:1978
 msgid "The running task will be stopped."
 msgstr ""
 
-#: apps/octoagent/src/bridge/menu.rs:42 crates/oa-ui/ui/app.slint:183 crates/oa-ui/ui/views/settings.slint:159
+#: apps/octoagent/src/bridge/menu.rs:42 crates/oa-ui/ui/app.slint:214 crates/oa-ui/ui/views/settings.slint:159
 msgid "Theme"
+msgstr ""
+
+#: apps/octoagent/src/startup.rs:1627
+msgid "this kind of file cannot be attached"
 msgstr ""
 
 #: apps/octoagent/src/bridge/menu.rs:52
@@ -1331,6 +1427,10 @@ msgstr ""
 msgid "Updates"
 msgstr ""
 
+#: crates/oa-ui/ui/views/manage.slint:177
+msgid "Use"
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:108
 msgid "Use the theme's own transparency"
 msgstr ""
@@ -1363,15 +1463,23 @@ msgstr ""
 msgid "Word"
 msgstr ""
 
+#: crates/oa-ui/ui/views/manage.slint:161
+msgid "Word, Excel and PowerPoint files (templates or finished documents), Markdown, text or PDF."
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:136
 msgid "Work mode"
+msgstr ""
+
+#: crates/oa-ui/ui/views/manage.slint:150
+msgid "Working out the template of"
 msgstr ""
 
 #: apps/octoagent/src/bridge/settings.rs:167
 msgid "WPS Office"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1847
+#: apps/octoagent/src/startup.rs:2187
 msgid "Writing into {doc}"
 msgstr ""
 
@@ -1383,11 +1491,11 @@ msgstr ""
 msgid "{0}: new or open document"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1890
+#: apps/octoagent/src/startup.rs:2230
 msgid "{done}/{total} characters"
 msgstr ""
 
-#: apps/octoagent/src/startup.rs:1912
+#: apps/octoagent/src/startup.rs:2252
 msgid "{n} characters written"
 msgstr ""
 

@@ -28,6 +28,8 @@ sha2.workspace = true
 hex.workspace = true
 url.workspace = true
 mime_guess.workspace = true
+zip.workspace = true
+roxmltree.workspace = true
 time.workspace = true
 
 [dev-dependencies]

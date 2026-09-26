@@ -15,6 +15,7 @@ raw-window-handle.workspace = true
 window-vibrancy.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows-core.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -34,6 +35,7 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",          # COMDLG_FILTERSPEC (file dialogs)
     "Win32_UI_WindowsAndMessaging",
 ] }
 

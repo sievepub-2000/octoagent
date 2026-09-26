@@ -123,6 +123,10 @@ pub struct CreateArgs {
     /// Save it to disk straight away. With a title, that is `<Desktop>/<title>.<ext>`.
     #[serde(default = "yes")]
     pub save_now: bool,
+    /// Full path of a template file to build the document from (a saved OctoAgent template or an
+    /// Office .dotx / .potx / .xltx / .docx / .pptx / .xlsx the user named).
+    #[serde(default)]
+    pub template: Option<String>,
 }
 
 const fn yes() -> bool {
@@ -254,6 +258,25 @@ fn save_target_for(ctx: &ToolContext, args: &SaveArgs, kind: DocKind) -> Result<
         SaveWhere::InPlace => args.clone(),
     };
     Ok(save_target_in(&local, kind, &output_base(ctx)))
+}
+
+/// A template file the document may be built from: an existing Office file of the right family
+/// inside the folders the agent may use (the template library is one of them).
+fn template_path(ctx: &ToolContext, raw: &str, kind: DocKind) -> Result<String, ToolError> {
+    let path = crate::file_ops::resolve(ctx, raw)?;
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let fits = match kind {
+        DocKind::Word => matches!(ext.as_str(), "dotx" | "dotm" | "dot" | "docx" | "docm" | "doc"),
+        DocKind::Excel => matches!(ext.as_str(), "xltx" | "xltm" | "xlt" | "xlsx" | "xlsm" | "xls"),
+        DocKind::PowerPoint => matches!(ext.as_str(), "potx" | "potm" | "pot" | "pptx" | "pptm" | "ppt"),
+    };
+    if !fits {
+        return Err(ToolError::InvalidArgs(format!("{} is not a {} template", path.display(), kind_name(kind))));
+    }
+    if !path.is_file() {
+        return Err(ToolError::InvalidArgs(format!("template {} does not exist", path.display())));
+    }
+    Ok(path.display().to_string())
 }
 
 /// Last path component of a model-supplied path (its folder is not honoured here).
@@ -732,8 +755,8 @@ impl Tool for DocumentCreate {
     fn description(&self) -> &'static str {
         "Create a new document and switch this task to it. With a `title` it is saved to the \
          Desktop as `<title>.<ext>` (never over an existing file). In background mode the file \
-         always goes into the output folder and no window is shown. Example: \
-         {\"kind\":\"word\",\"title\":\"a history note\",\"save_now\":true}"
+         always goes into the output folder and no window is shown. `template`: a template file to \
+         build it from. Example: {\"kind\":\"word\",\"title\":\"a history note\",\"save_now\":true}"
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -784,10 +807,15 @@ impl Tool for DocumentCreate {
         Box::pin(async move {
             let args = parse_args::<CreateArgs>(args)?;
             let background = ctx.mode == WorkMode::Background;
+            let template = match args.template.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                Some(t) => Some(template_path(ctx, t, args.kind)?),
+                None => None,
+            };
             // Foreground: the panel is often already docked to a blank document of this kind (the
             // tile just made one). Use it instead of opening a second window the panel is not
             // attached to (2026-09-26: the deck was built in a new window next to the empty one).
-            let reused = if background { None } else { attached_blank(ctx, args.kind).await };
+            // A template needs a document built from it, so it always gets a new one.
+            let reused = if background || template.is_some() { None } else { attached_blank(ctx, args.kind).await };
             let is_reused = reused.is_some();
             let (session, info, window) = match reused {
                 Some(found) => found,
@@ -796,7 +824,7 @@ impl Tool for DocumentCreate {
                         ctx,
                         OfficeRequest::Create {
                             kind: args.kind,
-                            template: None,
+                            template: template.clone(),
                             visible: !background,
                         },
                     )

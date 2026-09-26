@@ -7,7 +7,7 @@
 import {
     ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView, MdBlock,
-    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog,
+    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow,
 } from "types.slint";
 
 // Page routing inside the main (glass) area.
@@ -47,14 +47,11 @@ export global ShellVM {
     // The right icon rail is folded away (only the chat area shows); `toggle-rail` flips it.
     in property <bool> rail-hidden: false;
     callback toggle-rail();
-    // Rail widths: 56 px = icons only; dragging a rail's inner edge widens it (labels / the list).
-    in-out property <length> rail-width: 56px;
-    in-out property <length> history-width: 56px;
     // The left conversations rail is folded away; `toggle-history` flips it.
     in property <bool> history-hidden: false;
     callback toggle-history();
-    // A rail was resized (drag ended): Rust remembers both widths and the new minimum size.
-    callback rail-widths-changed();
+    // Bottom-bar commands that are not pages ("import").
+    callback bar-action(action: string);
     // Release the docked window: no more following, no more takeover of its input (§7.4).
     callback detach();
     in property <[RailItem]> rail: [
@@ -272,6 +269,19 @@ export global InboxVM {
 }
 
 export global ManageVM {
+    // "attachments" | "templates"
+    in-out property <string> tab: "attachments";
+    in property <[AttachmentRow]> attachments;
+    in property <[TemplateRow]> templates;
+    // A template is being extracted (the model summarises the style); its source file name.
+    in property <string> extracting;
+    callback add-attachments();
+    callback remove-attachment(id: string);
+    callback attachment-to-template(id: string);
+    callback extract-template();
+    callback use-template(id: string);
+    callback open-template(id: string);
+    callback delete-template(id: string);
     in property <[ConnRow]> panels;
     in property <[TaskRow]> tasks;
     in property <[ConnRow]> office;

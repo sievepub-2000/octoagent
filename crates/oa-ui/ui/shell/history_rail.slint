@@ -1,12 +1,12 @@
-// Left rail: conversations (2026-09-26). Built exactly like the right rail — solid, a fold button
-// on top, 56 px at its narrowest with centred icons, wider when its inner edge is dragged — and
-// once wide it lists the saved conversations: open one, start a new one, delete one.
+// Left rail: conversations (2026-09-26). Solid, fixed width, folded away and brought back with the
+// edge toggle in the window's top-left corner (whose slot is the top of this rail). Lists the saved
+// conversations: open one, start a new one, delete one.
 
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
-import { ShellVM, HistoryVM } from "../vm.slint";
+import { HistoryVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { RailMetrics, RailGrip, SideButton } from "rail.slint";
+import { RailMetrics, SideButton } from "rail.slint";
 
 component SessionItem inherits Rectangle {
     in property <string> id;
@@ -76,10 +76,10 @@ component SessionItem inherits Rectangle {
 }
 
 export component HistoryRail inherits Rectangle {
-    width: ShellVM.history-width;
+    min-width: RailMetrics.left;
+    max-width: RailMetrics.left;
     horizontal-stretch: 0;
     background: Theme.surface-sidebar;
-    property <bool> wide: root.width >= 150px;
 
     Rectangle {   // 1px separator on the glass side
         x: parent.width - 1px;
@@ -90,54 +90,35 @@ export component HistoryRail inherits Rectangle {
     }
 
     VerticalLayout {
-        padding-top: 10px;
+        width: parent.width - 1px;
+        padding-top: RailMetrics.toggle-slot;
         padding-bottom: 8px;
         padding-left: 8px;
         padding-right: 8px;
         spacing: Theme.space-s;
 
-        // Fold the rail away (the title bar offers the way back).
-        SideButton {
-            height: 28px;
-            icon: "chevron-left";
-            icon-size: 18px;
-            label: I18n.tr("Collapse history", I18n.rev);
-            wide: root.wide;
-            clicked => { ShellVM.toggle-history(); }
-        }
-        Rectangle {
+        Rectangle {   // hairline under the toggle slot
             height: 1px;
             background: Theme.border-subtle;
         }
-
         SideButton {
             icon: "plus";
             label: I18n.tr("New chat", I18n.rev);
-            wide: root.wide;
+            wide: true;
             clicked => { HistoryVM.new-chat(); }
         }
-        // Narrow: one button opens the list by widening the rail.
-        if !root.wide: SideButton {
-            icon: "clock";
-            label: I18n.tr("Conversations", I18n.rev);
-            clicked => {
-                ShellVM.history-width = 240px;
-                ShellVM.rail-widths-changed();
-            }
-        }
-
-        if root.wide: Text {
+        Text {
             text: I18n.tr("Conversations", I18n.rev);
             color: Theme.text-muted;
             font-size: 11px;
         }
-        if root.wide && HistoryVM.sessions.length == 0: Text {
+        if HistoryVM.sessions.length == 0: Text {
             text: I18n.tr("No conversations yet", I18n.rev);
             color: Theme.text-muted;
             font-size: Theme.size-body;
             wrap: word-wrap;
         }
-        if root.wide: Flickable {
+        Flickable {
             vertical-stretch: 1;
             viewport-height: list.preferred-height;
             list := VerticalLayout {
@@ -151,14 +132,5 @@ export component HistoryRail inherits Rectangle {
                 }
             }
         }
-        if !root.wide: Rectangle { vertical-stretch: 1; }
-    }
-
-    RailGrip {
-        x: parent.width - self.width;
-        height: parent.height;
-        on-left: false;
-        value <=> ShellVM.history-width;
-        done => { ShellVM.rail-widths-changed(); }
     }
 }

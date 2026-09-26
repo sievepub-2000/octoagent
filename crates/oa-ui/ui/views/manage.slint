@@ -1,2 +1,203 @@
-// STUB — replaced by task card.
-export component ManageView inherits Rectangle { }
+// Manage (bottom bar): attachments of this conversation and the template library (2026-09-26).
+//
+// * Attachments are for this conversation: images go to the model as pictures, documents as their
+//   text; they are sent with the next message.
+// * Templates are kept: a document's format (page, fonts, styles, layouts, sheets) and its writing
+//   style and structure, extracted once and saved as a template description; "Use" applies one to
+//   the following tasks (a new document is built from its file when it has one).
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ManageVM } from "../vm.slint";
+import { Icon } from "../icons.slint";
+import { Button, Chip, EmptyState, Spinner } from "../components/basics.slint";
+
+component Row inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> dim;
+    in property <bool> highlight;
+
+    min-height: 52px;
+    border-radius: Theme.radius-card;
+    background: root.highlight ? Theme.rail-active-bg : Theme.surface-card;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    opacity: root.dim ? 0.65 : 1.0;
+
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon { name: root.icon; color: Theme.text-secondary; size: 20px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.title; color: Theme.text-primary; font-size: Theme.size-body; overflow: elide; }
+            Text { text: root.detail; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+        }
+        @children
+    }
+}
+
+export component ManageView inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.space-m;
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Chip {
+                icon: "paperclip";
+                text: I18n.tr("Attachments", I18n.rev);
+                selected: ManageVM.tab == "attachments";
+                clicked => { ManageVM.tab = "attachments"; }
+            }
+            Chip {
+                icon: "template";
+                text: I18n.tr("Templates", I18n.rev);
+                selected: ManageVM.tab == "templates";
+                clicked => { ManageVM.tab = "templates"; }
+            }
+        }
+
+        // ── attachments ────────────────────────────────────────────────
+        if ManageVM.tab == "attachments": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Text {
+                text: I18n.tr("Files for this conversation: pictures are shown to the model, documents are read as text. They go with your next message.", I18n.rev);
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    icon: "plus";
+                    text: I18n.tr("Add files…", I18n.rev);
+                    variant: "primary";
+                    clicked => { ManageVM.add-attachments(); }
+                }
+            }
+            if ManageVM.attachments.length == 0: EmptyState {
+                icon: "paperclip";
+                title: I18n.tr("No attachments", I18n.rev);
+                body: I18n.tr("Add pictures, Word / Excel / PowerPoint files, PDFs or text files.", I18n.rev);
+            }
+            Flickable {
+                vertical-stretch: 1;
+                viewport-height: att-list.preferred-height;
+                att-list := VerticalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for a in ManageVM.attachments: Row {
+                        icon: a.kind == "image" ? "image" : "file";
+                        title: a.name;
+                        detail: a.sent ? I18n.tr("Sent", I18n.rev) + " · " + a.detail : a.detail;
+                        dim: a.sent;
+                        if a.kind == "doc": VerticalLayout {
+                            alignment: center;
+                            Button {
+                                icon: "template";
+                                text: I18n.tr("As template", I18n.rev);
+                                variant: "ghost";
+                                clicked => { ManageVM.attachment-to-template(a.id); }
+                            }
+                        }
+                        if !a.sent: VerticalLayout {
+                            alignment: center;
+                            Button {
+                                icon: "close";
+                                variant: "ghost";
+                                clicked => { ManageVM.remove-attachment(a.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── templates ──────────────────────────────────────────────────
+        if ManageVM.tab == "templates": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Text {
+                text: I18n.tr("Import a document and OctoAgent works out its template: format (page, fonts, styles, layouts) and content (structure, tone). Saved templates stay until you delete them.", I18n.rev);
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Button {
+                    icon: "import";
+                    text: I18n.tr("Extract from a document…", I18n.rev);
+                    variant: "primary";
+                    enabled: ManageVM.extracting == "";
+                    clicked => { ManageVM.extract-template(); }
+                }
+                if ManageVM.extracting != "": HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout { alignment: center; Spinner { } }
+                    Text {
+                        text: I18n.tr("Working out the template of", I18n.rev) + " " + ManageVM.extracting + "…";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            if ManageVM.templates.length == 0: EmptyState {
+                icon: "template";
+                title: I18n.tr("No templates yet", I18n.rev);
+                body: I18n.tr("Word, Excel and PowerPoint files (templates or finished documents), Markdown, text or PDF.", I18n.rev);
+            }
+            Flickable {
+                vertical-stretch: 1;
+                viewport-height: tpl-list.preferred-height;
+                tpl-list := VerticalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for t in ManageVM.templates: Row {
+                        icon: "template";
+                        title: t.name;
+                        detail: t.detail;
+                        highlight: t.active;
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: t.active ? I18n.tr("In use", I18n.rev) : I18n.tr("Use", I18n.rev);
+                                variant: t.active ? "secondary" : "primary";
+                                clicked => { ManageVM.use-template(t.id); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                icon: "file";
+                                variant: "ghost";
+                                clicked => { ManageVM.open-template(t.id); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                icon: "trash";
+                                variant: "ghost";
+                                clicked => { ManageVM.delete-template(t.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

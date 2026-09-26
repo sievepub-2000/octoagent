@@ -22,6 +22,8 @@ pub mod reader;
 pub mod stubs;
 #[cfg(windows)]
 pub mod windows_sys;
+#[cfg(windows)]
+pub mod dialogs;
 
 pub use classify::{classify_app, is_dockable};
 #[cfg(windows)]

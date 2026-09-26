@@ -1,5 +1,6 @@
-// G · right rail (§6.9): solid, always visible. 56 px at its narrowest (icons centred), wider when
-// the user drags its inner edge — then every icon gets its label beside it (2026-09-26).
+// G · right rail (§6.9): solid icon column of fixed width. The rails are not resizable — only the
+// window is; each rail folds away and comes back with its toggle in the window's top corner
+// (`EdgeToggle`, 2026-09-26). The top of the rail is that toggle's slot.
 
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
@@ -7,59 +8,52 @@ import { Nav, ShellVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
 import { Badge, StatusDot } from "../components/basics.slint";
 
-// Narrowest rail: 8 px padding either side of a 40 px button.
 export global RailMetrics {
-    out property <length> min: 56px;
-    out property <length> max: 320px;
-    // From this width on, buttons show their label next to the icon.
-    out property <length> labels-from: 120px;
-    // The glass area keeps at least this much when a rail is widened.
-    out property <length> glass-min: 344px;
+    // Right rail: 8 px either side of a 40 px button (plus the 1 px separator).
+    out property <length> right: 57px;
+    // Left rail: wide enough for conversation titles.
+    out property <length> left: 208px;
+    // Height reserved at the top of each rail (and beside the title bar) for the edge toggle.
+    out property <length> toggle-slot: 52px;
+    // The toggle button itself and its inset from the window corner.
+    out property <length> toggle-size: 36px;
+    out property <length> toggle-inset: 10px;
 }
 
-// Drag handle on a rail's inner edge. Works in absolute coordinates: the handle itself moves while
-// the rail grows, so coordinates relative to it would feed back into the drag.
-export component RailGrip inherits Rectangle {
-    // True when the handle sits on the rail's left edge (dragging left widens the rail).
-    in property <bool> on-left;
-    in property <length> upper: RailMetrics.max;
-    in-out property <length> value;
-    callback done();
+// Bold, bright-blue fold / unfold button pinned to a top corner of the window. The arrow points
+// towards the middle while its rail is shown and towards the edge while it is folded away.
+export component EdgeToggle inherits Rectangle {
+    in property <bool> left-side;
+    in property <bool> shown;
+    in property <string> label;
+    callback toggled();
 
-    width: 6px;
-    property <length> start-value;
-    property <length> start-x;
-    background: ta.has-hover || ta.pressed ? Theme.accent.with-alpha(0.35) : transparent;
+    width: RailMetrics.toggle-size;
+    height: RailMetrics.toggle-size;
+    border-radius: Theme.radius-control;
+    background: ta.pressed ? Theme.toggle-blue.with-alpha(0.30) : (ta.has-hover ? Theme.toggle-blue.with-alpha(0.18) : Theme.toggle-blue.with-alpha(0.08));
+    border-width: 1px;
+    border-color: Theme.toggle-blue.with-alpha(0.45);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.toggled(); }
     animate background { duration: Theme.motion-fast; }
-    accessible-role: slider;
-    accessible-label: I18n.tr("Sidebar width", I18n.rev);
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: root.left-side == root.shown ? "chevron-right" : "chevron-left";
+        color: Theme.toggle-blue;
+        size: 22px;
+        stroke-width: 3px;
+    }
     ta := TouchArea {
-        mouse-cursor: ew-resize;
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) {
-                root.start-value = root.value;
-                root.start-x = self.absolute-position.x + self.mouse-x;
-            } else if (e.kind == PointerEventKind.up) {
-                root.done();
-            }
-        }
-        moved => {
-            if (self.pressed) {
-                let dx = self.absolute-position.x + self.mouse-x - root.start-x;
-                root.value = clamp(root.start-value + (root.on-left ? -dx : dx), RailMetrics.min, root.upper);
-                // Live: the window grows with the rail so the chat area keeps its minimum.
-                root.done();
-            }
-        }
-        // Double-click: back to the narrow icon rail.
-        double-clicked => {
-            root.value = RailMetrics.min;
-            root.done();
-        }
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
     }
 }
 
-// One rail entry: the icon centred while the rail is narrow, icon + label once it is wide.
+// One rail entry: icon centred; with `wide`, icon + label.
 export component SideButton inherits Rectangle {
     in property <string> icon;
     in property <string> label;
@@ -108,8 +102,8 @@ export component SideButton inherits Rectangle {
     }
     if root.badge > 0: Badge {
         count: root.badge;
-        x: root.wide ? parent.width - self.width - 8px : parent.width - self.width - 2px;
-        y: root.wide ? (parent.height - self.height) / 2 : 2px;
+        x: parent.width - self.width - 2px;
+        y: 2px;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -130,10 +124,10 @@ component RailButton inherits SideButton {
 }
 
 export component Rail inherits Rectangle {
-    width: ShellVM.rail-width;
+    min-width: RailMetrics.right;
+    max-width: RailMetrics.right;
     horizontal-stretch: 0;
     background: Theme.surface-sidebar;
-    property <bool> wide: root.width >= RailMetrics.labels-from;
 
     Rectangle {   // 1px separator on the glass side
         x: 0; y: 0;
@@ -142,24 +136,19 @@ export component Rail inherits Rectangle {
         background: Theme.border-subtle;
     }
 
+    // Laid out over the 56 px right of the separator: 8 + 40 + 8, so every icon sits exactly in
+    // the middle of the visible column (2026-09-26: the right-hand gap was narrower).
     VerticalLayout {
-        padding-top: 10px;
+        x: 1px;
+        width: parent.width - 1px;
+        padding-top: RailMetrics.toggle-slot;
         padding-bottom: 8px;
         padding-left: 8px;
         padding-right: 8px;
         spacing: Theme.space-s;
         alignment: start;
 
-        // Fold the rail away: only the chat area remains (the title bar offers the way back).
-        SideButton {
-            height: 28px;
-            icon: "chevron-right";
-            icon-size: 18px;
-            label: I18n.tr("Collapse sidebar", I18n.rev);
-            wide: root.wide;
-            clicked => { ShellVM.toggle-rail(); }
-        }
-        Rectangle {   // hairline between the fold button and the pages
+        Rectangle {   // hairline under the toggle slot
             height: 1px;
             background: Theme.border-subtle;
         }
@@ -169,7 +158,6 @@ export component Rail inherits Rectangle {
             icon: item.icon;
             label: I18n.tr(item.label, I18n.rev);
             badge: item.badge;
-            wide: root.wide;
         }
 
         Rectangle { vertical-stretch: 1; }
@@ -213,13 +201,5 @@ export component Rail inherits Rectangle {
                 clicked => { Nav.go("about"); }
             }
         }
-    }
-
-    RailGrip {
-        x: 0;
-        height: parent.height;
-        on-left: true;
-        value <=> ShellVM.rail-width;
-        done => { ShellVM.rail-widths-changed(); }
     }
 }

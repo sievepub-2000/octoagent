@@ -1,4 +1,4 @@
-// F · bottom bar (§6.8): settings, manage, search.
+// F · bottom bar (§6.8): settings, chat, manage, import, search.
 
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
@@ -12,6 +12,8 @@ component BarButton inherits Rectangle {
     in property <string> label;
     in property <bool> compact;
     in property <int> badge: 0;
+    // Not a page: a command for Rust (e.g. "import" opens the file picker).
+    in property <string> action;
 
     horizontal-stretch: 1;
     height: root.compact ? 40px : 48px;
@@ -21,7 +23,14 @@ component BarButton inherits Rectangle {
     property <color> tint: root.active ? Theme.accent : Theme.text-secondary;
     accessible-role: button;
     accessible-label: root.label;
-    accessible-action-default => { Nav.go(root.page); }
+    accessible-action-default => { root.activate(); }
+    function activate() {
+        if (root.action != "") {
+            ShellVM.bar-action(root.action);
+        } else {
+            Nav.go(root.page);
+        }
+    }
     animate background { duration: Theme.motion-fast; }
 
     VerticalLayout {
@@ -45,7 +54,7 @@ component BarButton inherits Rectangle {
     }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { Nav.go(root.page); }
+        clicked => { root.activate(); }
     }
 }
 
@@ -55,6 +64,8 @@ export component BottomBar inherits HorizontalLayout {
     spacing: Theme.space-s;
 
     BarButton { page: "settings"; icon: "gear"; label: I18n.tr("Settings", I18n.rev); compact: root.compact; }
+    BarButton { page: "chat"; icon: "chat"; label: I18n.tr("Chat", I18n.rev); compact: root.compact; }
     BarButton { page: "manage"; icon: "grid"; label: I18n.tr("Manage", I18n.rev); compact: root.compact; badge: ShellVM.manage-badge; }
+    BarButton { action: "import"; icon: "import"; label: I18n.tr("Import", I18n.rev); compact: root.compact; }
     BarButton { page: "search"; icon: "search"; label: I18n.tr("Search", I18n.rev); compact: root.compact; }
 }

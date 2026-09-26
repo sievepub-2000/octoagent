@@ -1,6 +1,7 @@
 //! Converters: source bytes → Markdown (§12.5).
 
 pub mod html;
+pub mod ooxml;
 pub mod pdf;
 pub mod text;
 
@@ -59,11 +60,12 @@ pub struct Converters {
 }
 
 impl Converters {
-    /// Registry with the built-in HTML / PDF / text converters.
+    /// Registry with the built-in HTML / Office Open XML / PDF / text converters.
     pub fn builtin() -> Converters {
         Converters {
             builtin: vec![
                 Arc::new(html::HtmlConverter),
+                Arc::new(ooxml::OoxmlConverter),
                 Arc::new(pdf::PdfConverter),
                 Arc::new(text::TextConverter),
             ],

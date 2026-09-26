@@ -1168,3 +1168,96 @@ msgstr "agent 仍在工作——请先停止，或等它完成。"
 
 msgid "Work mode"
 msgstr "工作模式"
+
+msgid "Add files…"
+msgstr "添加文件…"
+
+msgid "Add pictures, Word / Excel / PowerPoint files, PDFs or text files."
+msgstr "可添加图片、Word / Excel / PowerPoint 文件、PDF 或文本文件。"
+
+msgid "As template"
+msgstr "存为模板"
+
+msgid "Attach files"
+msgstr "添加附件"
+
+msgid "Attachments"
+msgstr "附件"
+
+msgid "Chat"
+msgstr "对话"
+
+msgid "Delete this template?"
+msgstr "删除这个模板？"
+
+msgid "Documents"
+msgstr "文档"
+
+msgid "Extract a template from a document"
+msgstr "从文档提取模板"
+
+msgid "Extract from a document…"
+msgstr "从文档提取…"
+
+msgid "Files for this conversation: pictures are shown to the model, documents are read as text. They go with your next message."
+msgstr "本次对话使用的文件：图片交给模型看，文档读取为文字。随下一条消息一起发送。"
+
+msgid "Hide conversations"
+msgstr "收起对话栏"
+
+msgid "Hide sidebar"
+msgstr "收起侧栏"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Import a document and OctoAgent works out its template: format (page, fonts, styles, layouts) and content (structure, tone). Saved templates stay until you delete them."
+msgstr "导入一份文档，OctoAgent 自动总结出它的模板：格式（页面、字体、样式、版式）和内容（结构、语气）。保存的模板长期可用，直到你删除。"
+
+msgid "In use"
+msgstr "使用中"
+
+msgid "It goes to the Recycle Bin, where it can be restored."
+msgstr "模板会移到回收站，可以还原。"
+
+msgid "Markdown, text, PDF"
+msgstr "Markdown、文本、PDF"
+
+msgid "No attachments"
+msgstr "没有附件"
+
+msgid "No templates yet"
+msgstr "还没有模板"
+
+msgid "Office documents and templates"
+msgstr "Office 文档与模板"
+
+msgid "Pictures"
+msgstr "图片"
+
+msgid "Pictures and documents"
+msgstr "图片与文档"
+
+msgid "Sent"
+msgstr "已发送"
+
+msgid "Show sidebar"
+msgstr "展开侧栏"
+
+msgid "Template:"
+msgstr "模板："
+
+msgid "Templates"
+msgstr "模板"
+
+msgid "this kind of file cannot be attached"
+msgstr "不支持作为附件的文件类型"
+
+msgid "Use"
+msgstr "使用"
+
+msgid "Word, Excel and PowerPoint files (templates or finished documents), Markdown, text or PDF."
+msgstr "Word、Excel、PowerPoint 文件（模板或成品文档）、Markdown、文本或 PDF。"
+
+msgid "Working out the template of"
+msgstr "正在总结模板："

@@ -9,7 +9,7 @@ import { Icons, Icon } from "icons.slint";
 import {
     MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
-    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog,
+    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow,
 } from "types.slint";
 import {
     Nav, ShellVM, MenuVM, DockVM, TilesVM, ChatVM, ComposerVM, SettingsVM, QuickVM, KbVM,
@@ -20,7 +20,7 @@ import { DockStrip } from "shell/dockstrip.slint";
 import { TileBar } from "shell/tiles.slint";
 import { Composer } from "shell/composer.slint";
 import { BottomBar } from "shell/bottombar.slint";
-import { Rail, RailMetrics } from "shell/rail.slint";
+import { Rail, RailMetrics, EdgeToggle } from "shell/rail.slint";
 import { HistoryRail } from "shell/history_rail.slint";
 import { CollapseRail } from "shell/collapse.slint";
 import { Button, Card } from "components/basics.slint";   // keeps the library compiled even while pages are stubs
@@ -47,7 +47,7 @@ export {
     HistoryVM, InboxVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
     MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
-    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog,
+    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow,
 }
 
 export component AppWindow inherits Window {
@@ -59,14 +59,16 @@ export component AppWindow inherits Window {
     // `ui.panel_width` / `ui.panel_height`; while docked the height follows the target (§6.2).
     preferred-width: 400px;
     preferred-height: 720px;
-    // Minimums: the glass area keeps RailMetrics.glass-min, plus whatever the two solid rails take
-    // (56 px each at their narrowest); vertically the title bar, dock strip, tiles, one message,
-    // the composer and the bottom bar fit. Collapsed next to a document, only the 14 px grip is
-    // drawn, so the minimum drops to it. `sync_min_size` in Rust mirrors this.
-    property <length> left-rail: ShellVM.history-hidden ? 0px : ShellVM.history-width;
-    property <length> right-rail: ShellVM.rail-hidden ? 0px : ShellVM.rail-width;
-    property <length> grip: ShellVM.docked ? 14px : 0px;
-    min-width: ShellVM.collapsed ? 14px : RailMetrics.glass-min + root.left-rail + root.right-rail + root.grip;
+    // Minimums: the glass area keeps `glass-min`, plus the rails that are shown (fixed widths —
+    // only the window resizes); vertically the title bar, dock strip, tiles, one message, the
+    // composer and the bottom bar fit. Collapsed next to a document, only the 14 px grip is drawn,
+    // so the minimum drops to it. `sync_min_size` in Rust mirrors this.
+    property <length> glass-min: 320px;
+    property <length> left-rail: ShellVM.history-hidden ? 0px : RailMetrics.left;
+    property <length> right-rail: ShellVM.rail-hidden ? 0px : RailMetrics.right;
+    property <length> grip-left: ShellVM.docked && ShellVM.docked-side == "right" ? 14px : 0px;
+    property <length> grip-right: ShellVM.docked && ShellVM.docked-side == "left" ? 14px : 0px;
+    min-width: ShellVM.collapsed ? 14px : root.glass-min + root.left-rail + root.right-rail + root.grip-left + root.grip-right;
     min-height: ShellVM.collapsed ? 80px : 540px;
     default-font-family: Theme.font-family-ui;
     default-font-size: Theme.size-body;
@@ -109,13 +111,22 @@ export component AppWindow inherits Window {
             if !ShellVM.collapsed && !ShellVM.history-hidden: HistoryRail { }
 
             // ── main glass area ────────────────────────────────────────
-            if !ShellVM.collapsed: main := VerticalLayout {
+            // Its own minimum must never push the fixed rails out of the window (2026-09-26: the
+            // right rail lost 14 px that way): the area is clipped at `glass-min` instead.
+            if !ShellVM.collapsed: Rectangle {
                 horizontal-stretch: 1;
+                min-width: root.glass-min;
+                clip: true;
+              main := VerticalLayout {
                 padding: Theme.space-l;
                 padding-top: Theme.space-s;
                 spacing: Theme.space-m;
 
-                TitleBar { }
+                // A folded rail leaves its corner toggle over the title bar: keep that spot free.
+                TitleBar {
+                    reserve-left: ShellVM.history-hidden ? RailMetrics.toggle-size + RailMetrics.toggle-inset - Theme.space-l + 6px : 0px;
+                    reserve-right: ShellVM.rail-hidden ? RailMetrics.toggle-size + RailMetrics.toggle-inset - Theme.space-l + 6px : 0px;
+                }
                 if Nav.page == "chat": DockStrip { }
                 if Nav.page == "chat": TileBar { compact: ShellVM.compact; }
 
@@ -138,6 +149,7 @@ export component AppWindow inherits Window {
 
                 composer := Composer { visible: Nav.page == "chat"; height: Nav.page == "chat" ? self.preferred-height : 0; }
                 BottomBar { compact: ShellVM.compact; }
+              }
             }
 
             // ── solid rail ─────────────────────────────────────────────
@@ -145,6 +157,25 @@ export component AppWindow inherits Window {
 
             // Mirror image when docked on the document's left side (F3: same feel for both hands).
             if ShellVM.docked && ShellVM.docked-side == "left": CollapseRail { edge: "right"; }
+        }
+
+        // Fold / unfold toggles, always in the window's top corners (beside the collapse grip when
+        // docked): the top of each rail is their slot, and a folded rail leaves the toggle behind.
+        if !ShellVM.collapsed: EdgeToggle {
+            x: root.grip-left + RailMetrics.toggle-inset;
+            y: (RailMetrics.toggle-slot - self.height) / 2;
+            left-side: true;
+            shown: !ShellVM.history-hidden;
+            label: ShellVM.history-hidden ? I18n.tr("Show conversations", I18n.rev) : I18n.tr("Hide conversations", I18n.rev);
+            toggled => { ShellVM.toggle-history(); }
+        }
+        if !ShellVM.collapsed: EdgeToggle {
+            x: parent.width - root.grip-right - RailMetrics.toggle-inset - self.width;
+            y: (RailMetrics.toggle-slot - self.height) / 2;
+            left-side: false;
+            shown: !ShellVM.rail-hidden;
+            label: ShellVM.rail-hidden ? I18n.tr("Show sidebar", I18n.rev) : I18n.tr("Hide sidebar", I18n.rev);
+            toggled => { ShellVM.toggle-rail(); }
         }
 
         // Floating layers (above pages, below menus).
