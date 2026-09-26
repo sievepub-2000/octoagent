@@ -36,7 +36,10 @@ jobs:
           rustc --version
           cargo --version
 
+      # Save the cache even when a later step fails or times out: a cold build takes ~50 min.
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Build
         run: cargo build --workspace --all-targets --locked
