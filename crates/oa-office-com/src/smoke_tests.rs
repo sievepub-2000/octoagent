@@ -75,3 +75,27 @@ fn policy_blocks_before_reaching_office() {
     let call = oa_office::OmCall { path: "VBProject".into(), member: "Name".into(), kind: oa_office::OmCallKind::Get, args: vec![] };
     assert!(matches!(crate::policy::check(&call), Err(oa_office::OfficeError::Blocked(_))));
 }
+
+#[test]
+#[ignore = "needs Microsoft Word"]
+fn word_batch_is_one_undo_step() {
+    // A hidden instance of our own: the user's Word is never touched.
+    let (before, after) = on_sta(|| {
+        let app = crate::attach::new_instance("Word.Application").expect("word");
+        let doc = app.obj("Documents").expect("Documents").call("Add", &[]).expect("Add").object("Document").expect("doc");
+        let content = || doc.obj("Content").expect("Content");
+        let record = crate::word_edit::UndoRecord::start(&app, "OA batch");
+        for piece in ["one ", "two ", "three"] {
+            content().call("InsertAfter", &[Arg::Str(piece)]).expect("insert");
+        }
+        record.end();
+        let before = content().string("Text").expect("Text");
+        doc.call("Undo", &[Arg::I32(1)]).expect("Undo");
+        let after = content().string("Text").expect("Text");
+        let _ = doc.call("Close", &[Arg::Bool(false)]);
+        let _ = app.call("Quit", &[]);
+        (before, after)
+    });
+    assert_eq!(before.trim(), "one two three");
+    assert_eq!(after.trim(), "", "one Undo must roll back the whole batch");
+}

@@ -1,7 +1,7 @@
 //! Word editing (§8.2): turn [`EditOp`]s into Word object-model calls.
 //!
 //! Every batch runs inside one `UndoRecord`, so a whole step is one Ctrl+Z for the user — that is
-//! what `Document.UndoRecord.StartCustomRecord` exists for, and it is why the batch is applied here
+//! what `Application.UndoRecord.StartCustomRecord` exists for, and it is why the batch is applied here
 //! rather than one operation at a time from the agent.
 //!
 //! Only documented members are used (Microsoft's Word VBA reference): `Range.InsertAfter`,
@@ -45,7 +45,7 @@ const POINTS_PER_CM: f32 = 28.346_46;
 
 /// Apply a batch of operations inside one undo record.
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
-    let record = UndoRecord::start(&s.document, ctx.label);
+    let record = UndoRecord::start(&s.application, ctx.label);
     let mut chars = 0u64;
     let mut affected = Vec::new();
     let mut cancelled = false;
@@ -96,22 +96,30 @@ pub(crate) fn undo(s: &Session, token: &UndoToken) -> Result<(), OfficeError> {
 }
 
 /// An open `UndoRecord`, closed on `end` (and on drop, so an error cannot leave it open).
-struct UndoRecord {
+pub(crate) struct UndoRecord {
     record: Option<Dispatch>,
 }
 
 impl UndoRecord {
-    /// `Document.UndoRecord.StartCustomRecord(Name)` — Word 2010 and later. Older versions have no
-    /// undo record at all; there the batch simply becomes several undo steps, which still works.
-    fn start(document: &Dispatch, label: &str) -> UndoRecord {
-        let record = document.obj("UndoRecord").ok();
-        if let Some(record) = &record {
-            let _ = record.call("StartCustomRecord", &[Arg::Str(label)]);
+    /// `Application.UndoRecord.StartCustomRecord(Name)` — Word 2010 and later. It lives on the
+    /// *application*: `Document.UndoRecord` does not exist (measured 2026-09-26: it returned
+    /// nothing, so no batch was ever grouped and "undo" rolled back only the last write). Older
+    /// versions have no undo record at all; there the batch becomes several undo steps. A record
+    /// someone else already opened (a running macro) is left alone rather than nested.
+    pub(crate) fn start(application: &Dispatch, label: &str) -> UndoRecord {
+        let Ok(record) = application.obj("UndoRecord") else { return UndoRecord { record: None } };
+        if record.boolean("IsRecordingCustomRecord").unwrap_or(false) {
+            return UndoRecord { record: None };
         }
-        UndoRecord { record }
+        // Word caps the name at 64 characters.
+        let name: String = label.chars().take(64).collect();
+        match record.call("StartCustomRecord", &[Arg::Str(&name)]) {
+            Ok(_) => UndoRecord { record: Some(record) },
+            Err(_) => UndoRecord { record: None },
+        }
     }
 
-    fn end(mut self) {
+    pub(crate) fn end(mut self) {
         self.close();
     }
 
