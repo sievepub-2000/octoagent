@@ -243,6 +243,10 @@ pub enum OfficeError {
     InvalidArgument(String),
     #[error("operation not supported by this driver: {0}")]
     Unsupported(String),
+    /// The application's window stopped responding (Windows reports it hung) while a call was
+    /// pending or before one was sent. Nothing more is sent until it responds again.
+    #[error("the office application is not responding")]
+    NotResponding,
 }
 
 impl oa_core::error::HasErrorCode for OfficeError {
@@ -260,6 +264,7 @@ impl oa_core::error::HasErrorCode for OfficeError {
             Self::UnknownSession => 9,
             Self::InvalidArgument(_) => 10,
             Self::Unsupported(_) => 11,
+            Self::NotResponding => 12,
         };
         oa_core::ErrorCode::new(Office, n)
     }

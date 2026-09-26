@@ -561,6 +561,9 @@ and what remains."
         if guards.on_step().is_some() {
             return CallOutcome::StepLimited;
         }
+        // Logged before the call too: a call that never returns (a hung Office) is then still
+        // attributable to its tool and arguments.
+        tracing::info!(step = ?step, tool = tool.name(), args = %call.arguments.chars().take(300).collect::<String>(), "tool start");
         let _ = events.send(AgentEvent::ToolStarted { step, tool: tool.name().to_string(), title: title.clone(), risk });
         let mut ctx = deps.tool_ctx.clone();
         ctx.step = step;
@@ -589,7 +592,6 @@ and what remains."
             step = ?step,
             tool = tool.name(),
             ok,
-            args = %call.arguments.chars().take(300).collect::<String>(),
             summary = %summary.chars().take(200).collect::<String>(),
             "tool call"
         );

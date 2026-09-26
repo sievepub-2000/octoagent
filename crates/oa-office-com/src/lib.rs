@@ -32,6 +32,8 @@ mod session;
 #[cfg(windows)]
 mod view;
 #[cfg(windows)]
+mod hang;
+#[cfg(windows)]
 mod watchdog;
 #[cfg(windows)]
 mod sta;
@@ -188,6 +190,8 @@ mod driver {
         background: bool,
         /// Background mode: process ids of the hidden instances we started, by worker key.
         pids: crate::watchdog::PidTable,
+        /// Foreground: top-level window of each session, to notice a hung Office (see `hang`).
+        hwnds: std::sync::Arc<Mutex<HashMap<DocSession, isize>>>,
     }
 
     /// The Windows COM Office driver.
@@ -231,6 +235,7 @@ mod driver {
                     prefer_wps,
                     background,
                     pids: std::sync::Arc::default(),
+                    hwnds: std::sync::Arc::default(),
                 }),
             }
         }
@@ -319,6 +324,7 @@ mod driver {
         /// that may already be gone.
         fn forget_session(&self, session: DocSession) {
             self.inner.sessions.lock().remove(&session);
+            self.inner.hwnds.lock().remove(&session);
         }
 
         fn worker(&self, key: u32) -> Result<Arc<StaWorker>, OfficeError> {
@@ -401,6 +407,7 @@ mod driver {
                     };
                     let id = DocSession(self.inner.next.fetch_add(1, Ordering::Relaxed));
                     self.inner.sessions.lock().insert(id, window.pid);
+                    self.inner.hwnds.lock().insert(id, window.id.0 as isize);
                     self.dispatch_job(window.pid, tx, move |st| {
                         let win = crate::attach::window_object(window.id.0 as isize, window.app)?;
                         let a = adapter(kind);
@@ -423,6 +430,7 @@ mod driver {
                     let _requested = visible;
                     let visible = !background;
                     let pids = std::sync::Arc::clone(&self.inner.pids);
+                    let hwnds = std::sync::Arc::clone(&self.inner.hwnds);
                     self.dispatch_job(key, tx, move |st| {
                         let application = create_application(st, key, prog, kind, background, &pids)?;
                         if visible {
@@ -450,6 +458,9 @@ mod driver {
                             class: String::new(),
                         });
                         st.sessions.insert(id, s);
+                        if let (false, Some(h)) = (background, handle) {
+                            hwnds.lock().insert(id, h as isize);
+                        }
                         // Background: nothing to dock to, so no window is reported back.
                         Ok(OfficeResponse::Created {
                             session: id,
@@ -461,6 +472,7 @@ mod driver {
                 OfficeRequest::Detach { session } => match self.key_of(session) {
                     Ok(key) => {
                         self.inner.sessions.lock().remove(&session);
+                        self.inner.hwnds.lock().remove(&session);
                         self.dispatch_job(key, tx, move |st| {
                             st.sessions.remove(&session);
                             Ok(OfficeResponse::Detached)
@@ -493,10 +505,22 @@ mod driver {
                         Ok(key) => {
                             // A closed document is dropped from the routing table whatever the
                             // application answered: we must not keep pointing at a dead document.
+                            let hwnd = this.inner.hwnds.lock().get(&session).copied();
                             if matches!(other, OfficeRequest::Close { .. }) {
                                 this.forget_session(session);
                             }
-                            self.dispatch_job(key, tx, move |st| handle(st, session, other))
+                            match hwnd {
+                                // Foreground: never queue more work behind a hung Office.
+                                Some(h) if crate::hang::is_hung(h) => {
+                                    let _ = tx.send(Err(OfficeError::NotResponding));
+                                }
+                                Some(h) => {
+                                    let (itx, irx) = tokio::sync::oneshot::channel();
+                                    self.dispatch_job(key, itx, move |st| handle(st, session, other));
+                                    crate::hang::relay(h, irx, tx);
+                                }
+                                None => self.dispatch_job(key, tx, move |st| handle(st, session, other)),
+                            }
                         }
                         Err(e) => {
                             let _ = tx.send(Err(e));

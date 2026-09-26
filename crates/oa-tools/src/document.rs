@@ -421,6 +421,12 @@ async fn submit(ctx: &ToolContext, req: OfficeRequest) -> Result<OfficeResponse,
 /// only burn steps.
 fn map_office_error(e: OfficeError) -> ToolError {
     match e {
+        OfficeError::NotResponding => ToolError::Fatal(
+            "The Office window is not responding (Windows reports it hung: it is busy with a long \
+             operation or stuck). Do not retry. Stop and tell the user the Office window is not \
+             responding and to wait until it responds again (or save their work and restart it)."
+                .into(),
+        ),
         OfficeError::Busy(ms) => ToolError::Retryable(format!(
             "Office is busy (a dialog is open or the user is editing a cell). Wait a moment and \
              retry the same call. (busy for {ms} ms)"
