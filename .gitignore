@@ -15,3 +15,5 @@ metrics.jsonl
 /spikes/slint-glass/target/
 /tools/harness/bin/
 /tools/harness/runs/
+__pycache__/
+*.pyc
