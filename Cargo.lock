@@ -3949,6 +3949,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-kernel"
+version = "1.0.0"
+dependencies = [
+ "parking_lot",
+ "proptest",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
 name = "oa-llm"
 version = "1.0.0"
 dependencies = [
