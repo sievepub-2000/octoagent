@@ -154,6 +154,10 @@ pub trait HostServices: Send + Sync {
     fn ask_user(&self, task: TaskId, question: &str, options: &[String]) -> Result<String, String>;
     /// Docks the panel beside `window` (a document the agent just created) and starts following it.
     fn dock_to(&self, window: &oa_core::WindowRef) -> Result<(), String>;
+    /// Move a file to the Recycle Bin (never a permanent delete).
+    fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
+        Err(format!("the Recycle Bin is not available here; {} was not deleted", path.display()))
+    }
 }
 
 /// A callable tool (§10.4).

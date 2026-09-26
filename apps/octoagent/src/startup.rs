@@ -181,6 +181,13 @@ fn new_agent_host(settings: &Settings) -> Option<crate::agent_host::AgentHost> {
         output_dir: output_dir(settings),
         concurrency: usize::try_from(settings.agent.background_concurrency.clamp(1, 8)).unwrap_or(2),
         on_shutdown,
+        allowed_dirs: settings
+            .security
+            .allowed_dirs
+            .iter()
+            .map(|d| std::path::PathBuf::from(oa_tools::file_ops::expand_env(d)))
+            .filter(|d| d.is_absolute())
+            .collect(),
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {

@@ -224,6 +224,43 @@ fn is_blank(info: &DocInfo) -> bool {
     }
 }
 
+/// The driver request for `args` in this context. Foreground: a folder the user named is honoured
+/// when it is one of the allowed folders (2026-09-26: "save it to D:\\报告" always went to the
+/// Desktop). Background: only the file name counts, the file stays in the output folder.
+fn save_target_for(ctx: &ToolContext, args: &SaveArgs, kind: DocKind) -> Result<SaveTarget, ToolError> {
+    let named = match &args.target {
+        SaveWhere::As { path } | SaveWhere::Pdf { path } => Some(path.as_str()),
+        SaveWhere::InPlace => None,
+    };
+    let has_folder = named.is_some_and(|p| PathBuf::from(p.trim()).parent().is_some_and(|d| !d.as_os_str().is_empty()));
+    if ctx.mode == WorkMode::Foreground && has_folder {
+        if let Some(raw) = named {
+            let full = crate::file_ops::resolve(ctx, raw)?;
+            let folder = full.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| output_base(ctx));
+            std::fs::create_dir_all(&folder)
+                .map_err(|e| ToolError::Fatal(format!("could not create {}: {e}", folder.display())))?;
+            let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let local = match &args.target {
+                SaveWhere::As { .. } => SaveArgs { target: SaveWhere::As { path: name }, keep_original: args.keep_original },
+                _ => SaveArgs { target: SaveWhere::Pdf { path: name }, keep_original: args.keep_original },
+            };
+            return Ok(save_target_in(&local, kind, &folder));
+        }
+    }
+    // Background (or a bare name): the file name only, in the default folder.
+    let local = match &args.target {
+        SaveWhere::As { path } => SaveArgs { target: SaveWhere::As { path: file_name_of(path) }, keep_original: args.keep_original },
+        SaveWhere::Pdf { path } => SaveArgs { target: SaveWhere::Pdf { path: file_name_of(path) }, keep_original: args.keep_original },
+        SaveWhere::InPlace => args.clone(),
+    };
+    Ok(save_target_in(&local, kind, &output_base(ctx)))
+}
+
+/// Last path component of a model-supplied path (its folder is not honoured here).
+fn file_name_of(path: &str) -> String {
+    PathBuf::from(path.trim()).file_name().map_or_else(|| path.trim().to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Where a never-saved document goes on its first plain "save": `None` when it already has a
 /// file. Named after its first non-empty line (its title), else the document's own name.
 async fn first_save_path(ctx: &ToolContext, doc: &AttachedDoc, info: &DocInfo) -> Option<String> {
@@ -346,6 +383,11 @@ pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(DocumentCreate));
     reg.register(Arc::new(DocumentLocate));
     reg.register(Arc::new(crate::file::FileWrite));
+    reg.register(Arc::new(DocumentRename));
+    reg.register(Arc::new(crate::file_ops::FileCopy));
+    reg.register(Arc::new(crate::file_ops::FileMove));
+    reg.register(Arc::new(crate::file_ops::FileDelete));
+    reg.register(Arc::new(crate::file_ops::FileList));
 }
 
 /// The document every document tool works on.
@@ -635,7 +677,7 @@ impl Tool for DocumentSave {
         Box::pin(async move {
             let args = parse_args::<SaveArgs>(args)?;
             let doc = current(ctx)?;
-            let mut target = save_target_in(&args, doc.kind, &output_base(ctx));
+            let mut target = save_target_for(ctx, &args, doc.kind)?;
             // One Info request serves both the backup and the "never saved yet" check.
             let info = if args.keep_original || target == SaveTarget::Save {
                 match submit(ctx, OfficeRequest::Info { session: doc.session }).await? {
@@ -816,6 +858,117 @@ impl Tool for DocumentCreate {
                 })
                 .to_string(),
                 summary: format!("已新建 {name}"),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+/// Arguments of `document.rename`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RenameArgs {
+    /// New file name, e.g. "年度报告.docx" (same folder), or a full path to move it as well. A
+    /// different extension converts the format (docx → pdf is not a rename: use document.save pdf).
+    pub name: String,
+}
+
+/// `document.rename` — save the open document under a new name, then move the old file to the
+/// Recycle Bin (the open window keeps working on the renamed file).
+pub struct DocumentRename;
+
+impl Tool for DocumentRename {
+    fn name(&self) -> &'static str {
+        "document.rename"
+    }
+
+    fn description(&self) -> &'static str {
+        "Rename the open document (or move it with a full path): it is saved under the new name and          the old file goes to the Recycle Bin. A new extension converts the format (e.g. .docx -> .doc          or .rtf, .xlsx -> .xls or .csv, .pptx -> .ppt). Example: {\"name\":\"annual-report.docx\"}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        serde_json::to_value(schemars::schema_for!(RenameArgs)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::FileSystem
+    }
+
+    fn title(&self, args: &serde_json::Value) -> String {
+        match decode::<RenameArgs>(args.clone()) {
+            Ok(a) => format!("重命名为 {}", a.name),
+            Err(_) => "重命名文档".into(),
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<RenameArgs>(args)?;
+            let doc = current(ctx)?;
+            let info = match submit(ctx, OfficeRequest::Info { session: doc.session }).await? {
+                OfficeResponse::Info(info) => info,
+                _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
+            };
+            let old = info
+                .path
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .map(|dir| PathBuf::from(dir).join(&info.name));
+            // A bare new name stays in the document's own folder.
+            let raw = args.name.trim();
+            let has_folder = PathBuf::from(raw).parent().is_some_and(|d| !d.as_os_str().is_empty());
+            let wanted = if has_folder {
+                crate::file_ops::resolve(ctx, raw)?
+            } else {
+                let dir = old.as_ref().and_then(|o| o.parent().map(std::path::Path::to_path_buf)).unwrap_or_else(|| output_base(ctx));
+                crate::file_ops::resolve(ctx, &dir.join(raw).display().to_string())?
+            };
+            let wanted = if wanted.extension().is_none() {
+                let ext = old.as_ref().and_then(|o| o.extension()).map_or_else(|| extension_of(doc.kind).to_owned(), |e| e.to_string_lossy().into_owned());
+                wanted.with_extension(ext)
+            } else {
+                wanted
+            };
+            if old.as_ref().is_some_and(|o| o.to_string_lossy().eq_ignore_ascii_case(&wanted.to_string_lossy())) {
+                return Err(ToolError::InvalidArgs("the document already has that name".into()));
+            }
+            if wanted.exists() {
+                return Err(ToolError::InvalidArgs(format!("“{}” already exists; choose another name", wanted.display())));
+            }
+            if let Some(dir) = wanted.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| ToolError::Fatal(format!("could not create {}: {e}", dir.display())))?;
+            }
+            let target = SaveTarget::SaveAs { path: wanted.display().to_string() };
+            submit(ctx, OfficeRequest::Save { session: doc.session, target }).await?;
+            // The window now shows the new file; the old one is recycled (restorable).
+            let recycled = match &old {
+                Some(o) if o.exists() => match ctx.services.recycle(o) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "renamed, but the old file could not be recycled");
+                        false
+                    }
+                },
+                _ => false,
+            };
+            let name = wanted.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ctx.doc.set(Some(AttachedDoc { label: format!("{} · {}", kind_name(doc.kind), name), ..doc.clone() }));
+            Ok(ToolOutput {
+                content: serde_json::json!({
+                    "renamed": true,
+                    "path": wanted.display().to_string(),
+                    "old_file_recycled": recycled,
+                })
+                .to_string(),
+                summary: format!("已重命名为 {name}"),
                 undo: None,
                 snapshot: None,
             })

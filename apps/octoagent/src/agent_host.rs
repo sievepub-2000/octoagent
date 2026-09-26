@@ -48,6 +48,8 @@ pub struct HostOptions {
     pub concurrency: usize,
     /// Runs when the host shuts down, off the UI thread (quits hidden Office instances).
     pub on_shutdown: Option<Box<dyn FnOnce() + Send>>,
+    /// Folders file tools may use besides the default one (`security.allowed_dirs`, expanded).
+    pub allowed_dirs: Vec<PathBuf>,
 }
 
 struct Running {
@@ -75,6 +77,10 @@ impl HostServices for UiServices {
     fn dock_to(&self, window: &WindowRef) -> Result<(), String> {
         self.tx.send(UiMsg::DockTo(window.clone())).map_err(|e| e.to_string())
     }
+    #[cfg(windows)]
+    fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
+        oa_platform_windows::windows_sys::recycle(path)
+    }
 }
 
 /// The agent side of one panel.
@@ -95,6 +101,7 @@ pub struct AgentHost {
     tx: std::sync::mpsc::Sender<UiMsg>,
     rx: std::sync::mpsc::Receiver<UiMsg>,
     running: RefCell<Option<Running>>,
+    allowed_dirs: Arc<Vec<PathBuf>>,
     /// A window the panel was docked to while a task ran: attached when the task ends, so the
     /// running task keeps writing into the document it started with.
     pending_attach: RefCell<Option<WindowRef>>,
@@ -182,6 +189,7 @@ impl AgentHost {
             tx,
             rx,
             running: RefCell::new(None),
+            allowed_dirs: Arc::new(opts.allowed_dirs),
             pending_attach: RefCell::new(None),
             on_shutdown: opts.on_shutdown,
         })
@@ -317,7 +325,7 @@ impl AgentHost {
                 write_mode: WriteMode::Instant,
                 control: control.clone(),
                 progress: Arc::new(|_| {}),
-                allowed_dirs: Arc::new(Vec::new()),
+                allowed_dirs: Arc::clone(&self.allowed_dirs),
                 services: Arc::clone(&self.services) as Arc<dyn HostServices>,
             },
         };

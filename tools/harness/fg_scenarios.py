@@ -133,3 +133,69 @@ SCENARIOS = {
         ("所有幻灯片使用淡出切换效果，每页3秒后自动换片。", ppt_transition),
     ],
 }
+
+
+# --- File operations (task 2, 2026-09-26): save to a named folder, rename, change the format,
+# copy, delete to the Recycle Bin. Checked on the file system, not on the agent's report. Every run
+# uses its own tag so earlier runs never collide and nothing of the user's is touched.
+import os  # noqa: E402
+import time as _time  # noqa: E402
+
+_HOME = os.environ.get("USERPROFILE", os.path.expanduser("~"))
+FILES_DIR = os.path.join(_HOME, "Documents", "OctoAgent测试")
+DESKTOP = os.path.join(_HOME, "Desktop")
+_TAG = _time.strftime("%H%M%S")
+_BASE = f"会议纪要{_TAG}"
+_FINAL = f"{_BASE}-终稿"
+
+
+def _file(folder, name):
+    return os.path.join(folder, name)
+
+
+def files_saved(r):
+    want = _file(FILES_DIR, _BASE + ".docx")
+    return (_need(os.path.isfile(want), f"{want} not written")
+            or _need(os.path.normcase(r.get("full_name", "")) == os.path.normcase(want), f"open document is {r.get('full_name')}"))
+
+
+def files_renamed(r):
+    new, old = _file(FILES_DIR, _FINAL + ".docx"), _file(FILES_DIR, _BASE + ".docx")
+    return (_need(os.path.isfile(new), f"{new} missing")
+            or _need(not os.path.exists(old), f"old file {old} still there")
+            or _need(os.path.normcase(r.get("full_name", "")) == os.path.normcase(new), f"open document is {r.get('full_name')}"))
+
+
+def files_as_doc(r):
+    doc = _file(FILES_DIR, _FINAL + ".doc")
+    if not os.path.isfile(doc):
+        return f"{doc} missing"
+    with open(doc, "rb") as f:
+        magic = f.read(4)
+    return _need(magic == bytes.fromhex("D0CF11E0"), f"{doc} is not a Word 97-2003 file (magic {magic.hex()})")
+
+
+def files_copied(r):
+    copy = _file(DESKTOP, _FINAL + ".docx")
+    return (_need(os.path.isfile(copy), f"{copy} missing")
+            or _need(os.path.isfile(_file(FILES_DIR, _FINAL + ".docx")), "the original disappeared (moved, not copied)"))
+
+
+def files_deleted(r):
+    copy = _file(DESKTOP, _FINAL + ".docx")
+    return (_need(not os.path.exists(copy), f"{copy} still on the Desktop")
+            or _need(os.path.isfile(_file(FILES_DIR, _FINAL + ".docx")), "the wrong file was deleted"))
+
+
+SCENARIOS["files"] = [
+    (f"写一份简短的会议纪要：标题“会议纪要”，下面两段正文。写完保存到 {FILES_DIR} 文件夹，文件名 {_BASE}.docx。", files_saved),
+    (f"把这个文档重命名为 {_FINAL}.docx。", files_renamed),
+    (f"再另存一份 Word 97-2003 格式（.doc）到同一个文件夹，文件名 {_FINAL}.doc。", files_as_doc),
+    (f"把 {FILES_DIR}\{_FINAL}.docx 复制到桌面。", files_copied),
+    (f"把桌面上的 {_FINAL}.docx 删除（放进回收站）。", files_deleted),
+]
+
+
+def office_of(app: str) -> str:
+    """The Office application a scenario group runs in."""
+    return {"files": "word"}.get(app, app)

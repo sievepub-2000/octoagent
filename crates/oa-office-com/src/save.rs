@@ -179,11 +179,51 @@ pub(crate) fn word(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> 
     }
 }
 
+/// `XlFileFormat` for an extension (learn.microsoft.com/office/vba/api/excel.xlfileformat).
+pub(crate) fn excel_format_for(path: &str) -> i32 {
+    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "xlsm" => 52, // xlOpenXMLWorkbookMacroEnabled
+        "xlsb" => 50, // xlExcel12
+        "xls" => 56,  // xlExcel8
+        "csv" => 62,  // xlCSVUTF8 (keeps Chinese text)
+        "txt" => 42,  // xlUnicodeText
+        "xltx" => 54, // xlOpenXMLTemplate
+        _ => 51,      // xlOpenXMLWorkbook (.xlsx)
+    }
+}
+
+/// `PpSaveAsFileType` for an extension (learn.microsoft.com/office/vba/api/powerpoint.ppsaveasfiletype).
+pub(crate) fn ppt_format_for(path: &str) -> i32 {
+    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "ppt" => 1,   // ppSaveAsPresentation
+        "pptm" => 25, // ppSaveAsOpenXMLPresentationMacroEnabled
+        "ppsx" => 28, // ppSaveAsOpenXMLShow
+        "potx" => 26, // ppSaveAsOpenXMLTemplate
+        "pdf" => PP_SAVE_AS_PDF,
+        _ => 24,      // ppSaveAsOpenXMLPresentation (.pptx)
+    }
+}
+
 /// Save an Excel workbook.
 pub(crate) fn excel(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
     match target {
         SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
-        SaveTarget::SaveAs { path } => s.document.call("SaveAs", &[Arg::Str(path)]).map(|_| ()),
+        SaveTarget::SaveAs { path } => {
+            // The format always follows the extension (without it Excel writes .xlsx content under
+            // a .xls/.csv name and warns about the mismatch). Its "keep this format?" prompts are
+            // answered by the format we pass, so alerts are off for the call.
+            let format = excel_format_for(path);
+            let previous = s.application.boolean("DisplayAlerts").unwrap_or(true);
+            let _ = s.application.put("DisplayAlerts", Arg::Bool(false));
+            let result = s
+                .document
+                .call("SaveAs", &[Arg::Str(path), Arg::I32(format)])
+                .or_else(|e| if format == 62 { s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(6)]) } else { Err(e) });
+            let _ = s.application.put("DisplayAlerts", Arg::Bool(previous));
+            result.map(|_| ())
+        }
         SaveTarget::ExportPdf { path } => s
             .document
             .call("ExportAsFixedFormat", &[Arg::I32(0), Arg::Str(path)])
@@ -195,7 +235,7 @@ pub(crate) fn excel(s: &Session, target: &SaveTarget) -> Result<(), OfficeError>
 pub(crate) fn powerpoint(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
     match target {
         SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
-        SaveTarget::SaveAs { path } => s.document.call("SaveAs", &[Arg::Str(path)]).map(|_| ()),
+        SaveTarget::SaveAs { path } => s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(ppt_format_for(path))]).map(|_| ()),
         SaveTarget::ExportPdf { path } => s
             .document
             .call("SaveAs", &[Arg::Str(path), Arg::I32(PP_SAVE_AS_PDF)])
@@ -256,6 +296,17 @@ mod tests {
         assert_eq!(word_format_for("a.doc"), 0);
         assert_eq!(word_format_for("a.pdf"), WD_FORMAT_PDF);
         assert_eq!(word_format_for("no-extension"), 16);
+    }
+
+    #[test]
+    fn excel_and_powerpoint_formats_follow_the_extension() {
+        assert_eq!(excel_format_for("a.xlsx"), 51);
+        assert_eq!(excel_format_for("a.XLS"), 56);
+        assert_eq!(excel_format_for("a.csv"), 62);
+        assert_eq!(excel_format_for("a.xlsm"), 52);
+        assert_eq!(ppt_format_for("a.pptx"), 24);
+        assert_eq!(ppt_format_for("a.ppt"), 1);
+        assert_eq!(ppt_format_for("a.pdf"), PP_SAVE_AS_PDF);
     }
 
     #[test]

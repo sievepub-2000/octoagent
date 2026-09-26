@@ -469,6 +469,30 @@ pub fn set_dwm_round_corners(id: WindowId, rounded: bool) {
 }
 
 /// Screen point → window under it (used by "click the target window" docking).
+/// Move a file to the Recycle Bin (`SHFileOperationW` with `FOF_ALLOWUNDO`): restorable, never a
+/// permanent delete, and silent (no confirmation, progress or error UI).
+pub fn recycle(path: &std::path::Path) -> Result<(), String> {
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    // pFrom is a list of NUL-terminated paths ending with an extra NUL.
+    let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
+    from.push(0);
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: windows::core::PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: `op` points at `from`, which lives until the call returns.
+    let rc = unsafe { SHFileOperationW(&raw mut op) };
+    if rc != 0 || op.fAnyOperationsAborted.as_bool() {
+        return Err(format!("could not move {} to the Recycle Bin (code {rc})", path.display()));
+    }
+    Ok(())
+}
+
 /// Visible dialog boxes (`#32770`) owned by process `pid`, as (handle, title). Office shows its
 /// message boxes and prompts this way; while one is open, every automation call waits for it.
 pub fn dialogs_of(pid: u32) -> Vec<(isize, String)> {

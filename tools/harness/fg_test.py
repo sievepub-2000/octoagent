@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from fg_scenarios import SCENARIOS  # noqa: E402
+from fg_scenarios import SCENARIOS, office_of  # noqa: E402
 from oahx import Hx  # noqa: E402
 
 TILE = {"word": "Word：新建或打开文档", "excel": "Excel：新建或打开文档", "ppt": "PPT：新建或打开文档"}
@@ -135,7 +135,7 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
                 approvals.append(time.time() - t0)
                 hx.frame(f"{app}-{n}-approved")
                 break
-        for h, title in office_dialogs(app):
+        for h, title in office_dialogs(office_of(app)):
             # A person would read it and press OK; record that it happened.
             dialogs.append(title)
             hx.frame(f"{app}-{n}-dialog")
@@ -151,7 +151,7 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
             break
     secs = round(time.time() - t0)
     hx.frame(f"{app}-{n}-done")
-    state = om_read(app)
+    state = om_read(office_of(app))
     problem = check(state) if state.get("ok") else f"read-back failed: {state.get('error')}"
     return {"step": n, "prompt": prompt, "ok": not problem, "problem": problem, "secs": secs,
             "approvals": len(approvals), "saw_running": seen_busy, "dialogs": dialogs, "state": state}
@@ -169,10 +169,10 @@ def main() -> int:
             panel = Panel(hx)
             hx.frame(f"{app}-0-start")
             if lo == 1:
-                if not panel.click(TILE[app]):
+                if not panel.click(TILE[office_of(app)]):
                     raise SystemExit(f"tile for {app} not found")
                 deadline = time.time() + 90
-                while time.time() < deadline and not om_read(app).get("ok"):
+                while time.time() < deadline and not om_read(office_of(app)).get("ok"):
                     time.sleep(3)
                 time.sleep(5)  # let the panel dock and attach
                 hx.frame(f"{app}-0-docked")

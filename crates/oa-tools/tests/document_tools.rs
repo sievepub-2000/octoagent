@@ -731,7 +731,12 @@ fn register_all_offers_the_document_tools_plus_file_write() {
             "document.edit",
             "document.locate",
             "document.read",
+            "document.rename",
             "document.save",
+            "file.copy",
+            "file.delete",
+            "file.list",
+            "file.move",
             "file.write"
         ]
     );

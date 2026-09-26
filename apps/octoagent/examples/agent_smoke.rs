@@ -39,6 +39,7 @@ fn main() -> anyhow::Result<()> {
         output_dir,
         concurrency: 2,
         on_shutdown: None,
+        allowed_dirs: Vec::new(),
     })?;
 
     for prompt in prompts {
