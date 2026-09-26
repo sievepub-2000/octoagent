@@ -1,0 +1,180 @@
+//! Skills, plugins and MCP servers as the app sees them (Manage → Skills / MCP / Plugins;
+//! 2026-09-26): where they live, which are switched on, and the slash commands plugins bring.
+//!
+//! * user skills: `%LOCALAPPDATA%\OctoAgent\skills\<name>\SKILL.md`
+//! * plugins: `%LOCALAPPDATA%\OctoAgent\data\plugins\<name>\…`
+//! * MCP servers: Settings (`mcp.client_servers`) + enabled plugins' `.mcp.json`
+//!
+//! Everything installed is on unless its name is listed in `extensions.disabled_*`.
+
+use std::path::{Path, PathBuf};
+
+use oa_core::settings::Settings;
+use oa_tools::mcp::ServerSpec;
+use oa_tools::skills::{CommandInfo, PluginInfo, SkillInfo};
+
+pub struct Extensions {
+    pub skills_root: PathBuf,
+    pub plugins_root: PathBuf,
+}
+
+/// One MCP server for the Manage list.
+pub struct ServerRow {
+    /// "s:<index in settings>" or "p:<plugin>:<name>".
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    /// "" (Settings) or the plugin's name.
+    pub origin: String,
+    pub enabled: bool,
+    pub spec: Option<ServerSpec>,
+}
+
+fn listed(list: &[String], name: &str) -> bool {
+    list.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+impl Extensions {
+    pub fn new(skills_root: PathBuf, plugins_root: PathBuf) -> Extensions {
+        let _ = std::fs::create_dir_all(&skills_root);
+        let _ = std::fs::create_dir_all(&plugins_root);
+        Extensions { skills_root, plugins_root }
+    }
+
+    pub fn user_skills(&self) -> Vec<SkillInfo> {
+        oa_tools::skills::skills_in(&self.skills_root, "user")
+    }
+
+    pub fn plugins(&self) -> Vec<PluginInfo> {
+        oa_tools::skills::plugins_in(&self.plugins_root)
+    }
+
+    /// Every skill, user and plugin, for the Manage list.
+    pub fn all_skills(&self) -> Vec<SkillInfo> {
+        let mut all = self.user_skills();
+        for p in self.plugins() {
+            all.extend(p.skills);
+        }
+        all
+    }
+
+    /// Skills offered to the agent.
+    pub fn enabled_skills(&self, s: &Settings) -> Vec<SkillInfo> {
+        let ext = &s.extensions;
+        let mut out: Vec<SkillInfo> = self.user_skills().into_iter().filter(|k| !listed(&ext.disabled_skills, &k.name)).collect();
+        for p in self.plugins().into_iter().filter(|p| !listed(&ext.disabled_plugins, &p.name)) {
+            out.extend(p.skills.into_iter().filter(|k| !listed(&ext.disabled_skills, &k.name)));
+        }
+        out
+    }
+
+    /// Every MCP server, for the Manage list.
+    pub fn servers(&self, s: &Settings) -> Vec<ServerRow> {
+        let mut out: Vec<ServerRow> = s
+            .mcp
+            .client_servers
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let command = e.command.clone().unwrap_or_default();
+                ServerRow {
+                    id: format!("s:{i}"),
+                    name: e.name.clone(),
+                    spec: ServerSpec::from_command_line(&e.name, &command),
+                    command: if command.is_empty() { e.url.clone().unwrap_or_default() } else { command },
+                    origin: String::new(),
+                    enabled: e.enabled,
+                }
+            })
+            .collect();
+        for p in self.plugins() {
+            let on = !listed(&s.extensions.disabled_plugins, &p.name);
+            for srv in p.servers {
+                out.push(ServerRow {
+                    id: format!("p:{}:{}", p.name, srv.name),
+                    name: srv.name.clone(),
+                    command: std::iter::once(srv.command.clone()).chain(srv.args.iter().cloned()).collect::<Vec<_>>().join(" "),
+                    origin: p.name.clone(),
+                    enabled: on,
+                    spec: Some(ServerSpec { name: srv.name, program: srv.command, args: srv.args, env: srv.env }),
+                });
+            }
+        }
+        out
+    }
+
+    /// MCP servers the agent may start (stdio ones with a command).
+    pub fn enabled_servers(&self, s: &Settings) -> Vec<ServerSpec> {
+        self.servers(s).into_iter().filter(|r| r.enabled).filter_map(|r| r.spec).collect()
+    }
+
+    /// The slash command `/name` from an enabled plugin.
+    pub fn command(&self, s: &Settings, name: &str) -> Option<CommandInfo> {
+        self.plugins()
+            .into_iter()
+            .filter(|p| !listed(&s.extensions.disabled_plugins, &p.name))
+            .flat_map(|p| p.commands)
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// What the user picked for an import: the folder to copy (from a SKILL.md, a plugin.json —
+/// also inside `.claude-plugin/` — or a folder), or the .zip itself.
+pub fn import_source(picked: &Path) -> PathBuf {
+    let name = picked.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match name.as_str() {
+        "skill.md" => picked.parent().map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
+        "plugin.json" => {
+            let dir = picked.parent().unwrap_or(picked);
+            let is_manifest_dir = dir.file_name().is_some_and(|d| {
+                let d = d.to_string_lossy().to_lowercase();
+                d == ".claude-plugin" || d == ".codex-plugin"
+            });
+            if is_manifest_dir { dir.parent().unwrap_or(dir).to_path_buf() } else { dir.to_path_buf() }
+        }
+        _ => picked.to_path_buf(),
+    }
+}
+
+/// `/name rest of the line` → the command's text with `$ARGUMENTS` filled in (appended when the
+/// command has no placeholder). `None` when the message is not a known command.
+pub fn expand_command(text: &str, find: impl Fn(&str) -> Option<CommandInfo>) -> Option<String> {
+    let rest = text.strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let cmd = find(name.trim())?;
+    let args = args.trim();
+    Some(if cmd.body.contains("$ARGUMENTS") {
+        cmd.body.replace("$ARGUMENTS", args)
+    } else if args.is_empty() {
+        cmd.body
+    } else {
+        format!("{}\n\n{args}", cmd.body)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slash_commands_expand_with_their_arguments() {
+        let find = |n: &str| {
+            (n == "battlecard").then(|| CommandInfo {
+                name: "battlecard".into(),
+                description: String::new(),
+                body: "Build a battlecard for $ARGUMENTS.".into(),
+                plugin: "sales".into(),
+            })
+        };
+        assert_eq!(expand_command("/battlecard 华为", find).as_deref(), Some("Build a battlecard for 华为."));
+        assert!(expand_command("/unknown x", find).is_none());
+        assert!(expand_command("not a command", find).is_none());
+    }
+
+    #[test]
+    fn import_sources_resolve_to_the_folder() {
+        assert_eq!(import_source(Path::new(r"C:\x\writer\SKILL.md")), PathBuf::from(r"C:\x\writer"));
+        assert_eq!(import_source(Path::new(r"C:\x\sales\.claude-plugin\plugin.json")), PathBuf::from(r"C:\x\sales"));
+        assert_eq!(import_source(Path::new(r"C:\x\pack.zip")), PathBuf::from(r"C:\x\pack.zip"));
+    }
+}

@@ -40,6 +40,8 @@ fn main() -> anyhow::Result<()> {
         concurrency: 2,
         on_shutdown: None,
         allowed_dirs: Vec::new(),
+        skills: std::sync::Arc::new(Vec::new()),
+        mcp: Vec::new(),
     })?;
 
     for prompt in prompts {

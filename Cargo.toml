@@ -48,7 +48,7 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 tracing-appender = "0.2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process"] }
 tokio-util = "0.7"
 futures-util = "0.3"
 # native-tls = SChannel (Windows) / Security.framework (macOS): OS certificate store, no aws-lc (CMake/NASM) build deps.

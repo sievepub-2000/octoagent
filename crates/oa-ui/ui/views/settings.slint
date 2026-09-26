@@ -6,6 +6,7 @@ import { I18n } from "../i18n.slint";
 import { SettingItem, SettingGroup } from "../types.slint";
 import { Nav, SettingsVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
+import { TabGrid, TabCell } from "../components/tabs.slint";
 import {
     Button, Card, Chip, Divider, IconButton, OaSlider, PageHeader, SectionHeader,
     Select, TextField, Toggle,
@@ -310,23 +311,29 @@ export component SettingsView inherits VerticalLayout {
         edited(t) => { SettingsVM.search(t); }
     }
 
-    // Group chips: tapping one shows just that group (a 400 px panel has no room for a sidebar).
-    Flickable {
-        height: 28px;
-        viewport-width: chips.preferred-width;
-        chips := HorizontalLayout {
-            spacing: 4px;
-            Chip {
-                text: I18n.tr("All", I18n.rev);
-                selected: root.group-filter == "";
-                clicked => { root.group-filter = ""; }
-            }
-            for g in SettingsVM.groups: Chip {
-                text: g.title;
-                icon: g.icon;
-                selected: root.group-filter == g.id;
-                clicked => { root.group-filter = g.id; }
-            }
+    // Group tabs: one row while there is room, wrapping onto more rows as the panel narrows, so
+    // every group stays visible (2026-09-26: they used to scroll sideways out of sight).
+    group-tabs := Rectangle {
+        height: TabGrid.height-for(SettingsVM.groups.length + 1, self.width);
+        TabCell {
+            x: TabGrid.x-of(0, parent.width);
+            y: TabGrid.y-of(0, parent.width);
+            width: TabGrid.cell-w(parent.width);
+            height: TabGrid.cell-h;
+            title: I18n.tr("All", I18n.rev);
+            icon: "grid";
+            selected: root.group-filter == "";
+            clicked => { root.group-filter = ""; }
+        }
+        for g[i] in SettingsVM.groups: TabCell {
+            x: TabGrid.x-of(i + 1, parent.width);
+            y: TabGrid.y-of(i + 1, parent.width);
+            width: TabGrid.cell-w(parent.width);
+            height: TabGrid.cell-h;
+            title: g.title;
+            icon: g.icon;
+            selected: root.group-filter == g.id;
+            clicked => { root.group-filter = g.id; }
         }
     }
     property <string> group-filter: "";

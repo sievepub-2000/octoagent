@@ -1,0 +1,90 @@
+// Wrapping tab grid (2026-09-26): sub-menus sit in one row while there is room and wrap onto a
+// second, third… row as the window narrows — every entry always visible, no sideways scrolling.
+// Cells share one width per row (the row is filled evenly), which keeps the grid tidy.
+
+import { Theme } from "../theme.slint";
+import { Icon } from "../icons.slint";
+
+export struct TabItem { id: string, title: string, icon: string }
+
+export global TabGrid {
+    out property <length> cell-min: 92px;
+    out property <length> cell-h: 30px;
+    out property <length> gap: 6px;
+    // Columns that fit `width`.
+    public pure function cols(width: length) -> int {
+        return max(1, floor((width + self.gap) / (self.cell-min + self.gap)));
+    }
+    // Height of `count` cells laid out in `width`.
+    public pure function height-for(count: int, width: length) -> length {
+        let rows = ceil(count / self.cols(width));
+        return rows * self.cell-h + max(0, rows - 1) * self.gap;
+    }
+    public pure function cell-w(width: length) -> length {
+        let c = self.cols(width);
+        return (width - (c - 1) * self.gap) / c;
+    }
+    public pure function x-of(index: int, width: length) -> length {
+        return mod(index, self.cols(width)) * (self.cell-w(width) + self.gap);
+    }
+    public pure function y-of(index: int, width: length) -> length {
+        return floor(index / self.cols(width)) * (self.cell-h + self.gap);
+    }
+}
+
+export component TabCell inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <bool> selected;
+    callback clicked();
+
+    border-radius: Theme.radius-control;
+    background: root.selected ? Theme.rail-active-bg : (ta.has-hover ? Theme.surface-card-hover : Theme.surface-card);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border-subtle;
+    accessible-role: tab;
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 5px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { name: root.icon; color: root.selected ? Theme.accent : Theme.text-secondary; size: 15px; }
+        }
+        Text {
+            text: root.title;
+            font-size: Theme.size-small;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.text-primary : Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component WrapTabs inherits Rectangle {
+    in property <[TabItem]> items;
+    in property <string> selected;
+    callback picked(id: string);
+
+    height: TabGrid.height-for(root.items.length, root.width);
+    for it[i] in root.items: TabCell {
+        x: TabGrid.x-of(i, root.width);
+        y: TabGrid.y-of(i, root.width);
+        width: TabGrid.cell-w(root.width);
+        height: TabGrid.cell-h;
+        title: it.title;
+        icon: it.icon;
+        selected: it.id == root.selected;
+        clicked => { root.picked(it.id); }
+    }
+}

@@ -152,7 +152,11 @@ type OfficeParts = (Option<Arc<dyn oa_office::OfficeDriver>>, Option<Box<dyn FnO
 ///
 /// The mode (`agent.work_mode`) is fixed for the host's lifetime (§11.0): the foreground agent
 /// drives the user's visible windows, the background agent only its own hidden instances.
-fn new_agent_host(settings: &Settings, extra_dirs: &[std::path::PathBuf]) -> Option<crate::agent_host::AgentHost> {
+fn new_agent_host(
+    settings: &Settings,
+    extra_dirs: &[std::path::PathBuf],
+    ext: &crate::extensions::Extensions,
+) -> Option<crate::agent_host::AgentHost> {
     use oa_core::settings::WorkModeSetting;
     let mode = match settings.agent.work_mode {
         WorkModeSetting::Foreground => oa_agent::WorkMode::Foreground,
@@ -191,6 +195,8 @@ fn new_agent_host(settings: &Settings, extra_dirs: &[std::path::PathBuf]) -> Opt
             // The template library: `document.create` may build documents from its files.
             .chain(extra_dirs.iter().cloned())
             .collect(),
+        skills: Arc::new(ext.enabled_skills(settings)),
+        mcp: ext.enabled_servers(settings),
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -331,12 +337,19 @@ pub struct Controller {
     /// Results of file work done off the UI thread (attachments read, templates extracted).
     bg_tx: std::sync::mpsc::Sender<Bg>,
     bg_rx: std::sync::mpsc::Receiver<Bg>,
+    /// Skills, plugins, MCP servers (Manage).
+    ext: crate::extensions::Extensions,
+    /// Result of the last "Test" per MCP server id.
+    mcp_status: RefCell<std::collections::HashMap<String, String>>,
+    /// Extensions changed while a task ran: restart the agent when it ends.
+    reload_pending: std::cell::Cell<bool>,
 }
 
 /// File work finished on a worker thread.
 enum Bg {
     Attached(Result<crate::attachments::Attachment, String>),
     Template(Result<String, String>),
+    McpTested(String, Result<usize, String>),
 }
 
 impl Controller {
@@ -346,7 +359,8 @@ impl Controller {
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
         let templates_dir = paths.data_dir.join("templates");
-        let agent = new_agent_host(&settings, std::slice::from_ref(&templates_dir));
+        let ext = crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.data_dir.join("plugins"));
+        let agent = new_agent_host(&settings, std::slice::from_ref(&templates_dir), &ext);
         Rc::new(Controller {
             window,
             store,
@@ -377,6 +391,9 @@ impl Controller {
             active_template: RefCell::new(None),
             bg_tx,
             bg_rx,
+            ext,
+            mcp_status: RefCell::new(std::collections::HashMap::new()),
+            reload_pending: std::cell::Cell::new(false),
         })
     }
 
@@ -1157,6 +1174,12 @@ impl Controller {
             if let (true, Some(id)) = (ok, token.strip_prefix("delete-template:")) {
                 this.delete_template(id);
             }
+            if let (true, Some(id)) = (ok, token.strip_prefix("delete-skill:")) {
+                this.delete_extension_dir(id, true);
+            }
+            if let (true, Some(id)) = (ok, token.strip_prefix("delete-plugin:")) {
+                this.delete_extension_dir(id, false);
+            }
         });
         // Conversations (left rail).
         let this = Rc::clone(self);
@@ -1199,8 +1222,13 @@ impl Controller {
         if text.is_empty() {
             return;
         }
+        // A plugin's slash command ("/battlecard ACME") becomes its full instructions.
+        let expanded = {
+            let settings = self.settings();
+            crate::extensions::expand_command(&text, |n| self.ext.command(&settings, n))
+        };
         // Attachments not yet sent, and the template in use, go with this message.
-        let (task_text, images, names) = self.outgoing(&text);
+        let (task_text, images, names) = self.outgoing(expanded.as_deref().unwrap_or(&text));
         {
             let mut chat = self.chat.borrow_mut();
             let id = format!("user-{}", chat.len());
@@ -1253,7 +1281,7 @@ impl Controller {
                 (oa_llm::client(config), crate::agent_host::agent_config(&st.settings.agent, &self.i18n.locale()))
             })
         };
-        let Some((model, cfg)) = built else {
+        let Some((model, mut cfg)) = built else {
             let note = self.i18n.tr("No model is configured. Add one in Settings → Models.");
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
@@ -1265,6 +1293,7 @@ impl Controller {
                 return;
             }
         };
+        cfg.skills = agent.skill_index();
         let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
         let doc = agent.document();
         // The read on attach already has the text; its first part lets the model answer simple
@@ -1356,6 +1385,7 @@ impl Controller {
                 }
                 UiMsg::Ended { result, .. } => {
                     tracing::info!(ok = result.ok, reason = ?result.reason, steps = result.steps, "task finished");
+                    history_changed = true;
                     if let Some(app) = self.window.upgrade() {
                         app.global::<ChatVM>().set_running(false);
                     }
@@ -1377,6 +1407,9 @@ impl Controller {
         if history_changed {
             // The finished conversation moves to the top of the list.
             self.refresh_history();
+            if self.reload_pending.get() {
+                self.reload_agent();
+            }
         }
     }
 
@@ -1550,6 +1583,40 @@ impl Controller {
         });
         let this = Rc::clone(self);
         vm.on_delete_template(move |id| this.ask_delete_template(&id));
+        // Skills / MCP / plugins.
+        let this = Rc::clone(self);
+        vm.on_import_skill(move || this.import_extension(true));
+        let this = Rc::clone(self);
+        vm.on_import_plugin(move || this.import_extension(false));
+        let this = Rc::clone(self);
+        vm.on_toggle_skill(move |id, on| this.set_disabled(&id, !on, true));
+        let this = Rc::clone(self);
+        vm.on_toggle_plugin(move |id, on| this.set_disabled(&id, !on, false));
+        let this = Rc::clone(self);
+        vm.on_open_skill(move |id| {
+            if let Some(s) = this.ext.all_skills().into_iter().find(|s| s.name == id.as_str()) {
+                open_path(&s.dir);
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_open_plugin(move |id| {
+            if let Some(p) = this.ext.plugins().into_iter().find(|p| p.name == id.as_str()) {
+                open_path(&p.dir);
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_delete_skill(move |id| this.ask_delete_extension(&id, true));
+        let this = Rc::clone(self);
+        vm.on_delete_plugin(move |id| this.ask_delete_extension(&id, false));
+        let this = Rc::clone(self);
+        vm.on_add_mcp(move || this.add_mcp());
+        let this = Rc::clone(self);
+        vm.on_toggle_mcp(move |id, on| this.toggle_mcp(&id, on));
+        let this = Rc::clone(self);
+        vm.on_test_mcp(move |id| this.test_mcp(&id));
+        let this = Rc::clone(self);
+        vm.on_delete_mcp(move |id| this.delete_mcp(&id));
+        self.refresh_extensions();
         let composer = app.global::<ComposerVM>();
         let this = Rc::clone(self);
         composer.on_attach_menu(move |_, _| this.pick_attachments());
@@ -1657,6 +1724,14 @@ impl Controller {
                     }
                     self.chat.borrow_mut().push_system(&e, "", "");
                     self.chat.borrow_mut().flush();
+                }
+                Bg::McpTested(id, result) => {
+                    let status = match result {
+                        Ok(n) => format!("{} {n}", self.i18n.tr("tools:")),
+                        Err(e) => format!("{} {e}", self.i18n.tr("failed:")),
+                    };
+                    self.mcp_status.borrow_mut().insert(id, status);
+                    self.refresh_extensions();
                 }
                 Bg::Template(Ok(name)) => {
                     if let Some(app) = self.window.upgrade() {
@@ -1852,6 +1927,256 @@ impl Controller {
         self.refresh_attachments();
     }
 
+    // ── skills / MCP / plugins ─────────────────────────────────────────────────────────────
+
+    fn refresh_extensions(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let settings = self.settings();
+        let ext = &settings.extensions;
+        let off = |list: &[String], n: &str| list.iter().any(|x| x.eq_ignore_ascii_case(n));
+        let plugins = self.ext.plugins();
+        let skills: Vec<oa_ui::SkillItem> = self
+            .ext
+            .all_skills()
+            .into_iter()
+            .map(|s| {
+                let plugin_off = s.source.strip_prefix("plugin:").is_some_and(|p| off(&ext.disabled_plugins, p));
+                oa_ui::SkillItem {
+                    id: s.name.clone().into(),
+                    enabled: !off(&ext.disabled_skills, &s.name) && !plugin_off,
+                    name: s.name.into(),
+                    description: s.description.into(),
+                    source: if s.source == "user" { "user".into() } else { s.source.replace("plugin:", "").into() },
+                    license: s.license.unwrap_or_default().into(),
+                }
+            })
+            .collect();
+        let status = self.mcp_status.borrow();
+        let servers: Vec<oa_ui::McpItem> = self
+            .ext
+            .servers(&settings)
+            .into_iter()
+            .map(|r| oa_ui::McpItem {
+                status: status.get(&r.id).cloned().unwrap_or_default().into(),
+                id: r.id.into(),
+                name: r.name.into(),
+                command: r.command.into(),
+                origin: r.origin.into(),
+                enabled: r.enabled,
+            })
+            .collect();
+        let plugin_rows: Vec<oa_ui::PluginItem> = plugins
+            .into_iter()
+            .map(|p| oa_ui::PluginItem {
+                enabled: !off(&ext.disabled_plugins, &p.name),
+                detail: format!(
+                    "{}{} · {} {} · {} {} · {} {}",
+                    if p.version.is_empty() { String::new() } else { format!("v{} · ", p.version) },
+                    self.i18n.tr("plugin"),
+                    p.skills.len(),
+                    self.i18n.tr("skills"),
+                    p.commands.len(),
+                    self.i18n.tr("commands"),
+                    p.servers.len(),
+                    "MCP"
+                )
+                .into(),
+                id: p.name.clone().into(),
+                name: p.name.into(),
+                description: p.description.into(),
+            })
+            .collect();
+        let vm = app.global::<ManageVM>();
+        vm.set_skills(ModelRc::from(Rc::new(VecModel::from(skills))));
+        vm.set_servers(ModelRc::from(Rc::new(VecModel::from(servers))));
+        vm.set_plugins(ModelRc::from(Rc::new(VecModel::from(plugin_rows))));
+    }
+
+    /// Restart the agent so it sees the current skills and servers (after the running task).
+    fn reload_agent(self: &Rc<Self>) {
+        let busy = self.agent.borrow().as_ref().is_some_and(crate::agent_host::AgentHost::busy);
+        if busy {
+            self.reload_pending.set(true);
+            return;
+        }
+        self.reload_pending.set(false);
+        if let Some(old) = self.agent.borrow_mut().take() {
+            old.shutdown();
+        }
+        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext);
+        *self.agent.borrow_mut() = new;
+        // The conversation on screen continues in the new agent.
+        let rows = self.log.borrow().current().and_then(|id| self.log.borrow_mut().load(id));
+        if let (Some(rows), Some(agent)) = (rows, self.agent.borrow().as_ref()) {
+            agent.load_conversation(crate::history::agent_messages(&rows));
+        }
+        if let Some(target) = self.docked_target() {
+            if let Some(agent) = self.agent.borrow().as_ref() {
+                agent.attach(&target);
+            }
+        }
+        tracing::info!("agent restarted for new skills / servers");
+    }
+
+    fn save_settings_now(&self) {
+        let st = self.state.borrow();
+        if let Err(e) = self.store.save(&st.settings) {
+            tracing::warn!("saving settings: {e}");
+        }
+    }
+
+    fn import_extension(self: &Rc<Self>, skill: bool) {
+        let (title, label) = if skill {
+            (self.i18n.tr("Import a skill: its SKILL.md or a .zip"), self.i18n.tr("Skill (SKILL.md, .zip)"))
+        } else {
+            (self.i18n.tr("Import a plugin: its plugin.json or a .zip"), self.i18n.tr("Plugin (plugin.json, .zip)"))
+        };
+        let patterns = if skill { "SKILL.md;skill.md;*.zip" } else { "plugin.json;*.zip;.mcp.json" };
+        let Some(picked) = self.pick(&title, &[(&label, patterns)], false).into_iter().next() else { return };
+        let src = crate::extensions::import_source(&picked);
+        let root = if skill { self.ext.skills_root.clone() } else { self.ext.plugins_root.clone() };
+        match oa_tools::skills::install(&src, &root) {
+            Ok(dir) => {
+                let ok = if skill { oa_tools::skills::read_skill(&dir, "user").is_some() } else { oa_tools::skills::read_plugin(&dir).is_some() };
+                if !ok {
+                    #[cfg(windows)]
+                    let _ = oa_platform_windows::windows_sys::recycle(&dir);
+                    let note = if skill { self.i18n.tr("No SKILL.md was found in it.") } else { self.i18n.tr("No plugin was found in it.") };
+                    self.chat.borrow_mut().push_system(&note, "", "");
+                    return;
+                }
+                tracing::info!(dir = %dir.display(), "extension imported");
+            }
+            Err(e) => {
+                self.chat.borrow_mut().push_system(&e, "", "");
+                return;
+            }
+        }
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    fn set_disabled(self: &Rc<Self>, name: &str, disabled: bool, skill: bool) {
+        {
+            let mut st = self.state.borrow_mut();
+            let list = if skill { &mut st.settings.extensions.disabled_skills } else { &mut st.settings.extensions.disabled_plugins };
+            list.retain(|n| !n.eq_ignore_ascii_case(name));
+            if disabled {
+                list.push(name.to_owned());
+            }
+            st.dirty = true;
+        }
+        self.save_settings_now();
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    fn ask_delete_extension(self: &Rc<Self>, name: &str, skill: bool) {
+        let Some(app) = self.window.upgrade() else { return };
+        let title = if skill { self.i18n.tr("Delete this skill?") } else { self.i18n.tr("Delete this plugin?") };
+        app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
+            visible: true,
+            title: title.into(),
+            body: format!("「{name}」\n\n{}", self.i18n.tr("Its folder goes to the Recycle Bin, where it can be restored.")).into(),
+            ok: self.i18n.tr("Delete").into(),
+            cancel: SharedString::new(),
+            danger: true,
+            token: format!("{}:{name}", if skill { "delete-skill" } else { "delete-plugin" }).into(),
+        });
+    }
+
+    fn delete_extension_dir(self: &Rc<Self>, name: &str, skill: bool) {
+        let dir = if skill {
+            self.ext.user_skills().into_iter().find(|s| s.name == name).map(|s| s.dir)
+        } else {
+            self.ext.plugins().into_iter().find(|p| p.name == name).map(|p| p.dir)
+        };
+        let Some(dir) = dir else { return };
+        #[cfg(windows)]
+        let gone = oa_platform_windows::windows_sys::recycle(&dir);
+        #[cfg(not(windows))]
+        let gone: Result<(), String> = std::fs::remove_dir_all(&dir).map_err(|e| e.to_string());
+        if let Err(e) = gone {
+            self.chat.borrow_mut().push_system(&e, "", "");
+        }
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    fn add_mcp(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<ManageVM>();
+        let (name, command) = (vm.get_mcp_name().trim().to_owned(), vm.get_mcp_command().trim().to_owned());
+        if name.is_empty() || command.is_empty() {
+            return;
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            st.settings.mcp.client_servers.push(oa_core::settings::McpServerEntry { name, command: Some(command), url: None, enabled: true });
+            st.dirty = true;
+        }
+        self.save_settings_now();
+        vm.set_mcp_name(SharedString::new());
+        vm.set_mcp_command(SharedString::new());
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    fn toggle_mcp(self: &Rc<Self>, id: &str, on: bool) {
+        if let Some(i) = id.strip_prefix("s:").and_then(|i| i.parse::<usize>().ok()) {
+            {
+                let mut st = self.state.borrow_mut();
+                if let Some(e) = st.settings.mcp.client_servers.get_mut(i) {
+                    e.enabled = on;
+                }
+                st.dirty = true;
+            }
+            self.save_settings_now();
+            self.refresh_extensions();
+            self.reload_agent();
+        } else if let Some(plugin) = id.strip_prefix("p:").and_then(|r| r.split(':').next()) {
+            // A plugin's servers follow the plugin.
+            self.set_disabled(plugin, !on, false);
+        }
+    }
+
+    fn delete_mcp(self: &Rc<Self>, id: &str) {
+        let Some(i) = id.strip_prefix("s:").and_then(|i| i.parse::<usize>().ok()) else { return };
+        {
+            let mut st = self.state.borrow_mut();
+            if i < st.settings.mcp.client_servers.len() {
+                st.settings.mcp.client_servers.remove(i);
+            }
+            st.dirty = true;
+        }
+        self.save_settings_now();
+        self.mcp_status.borrow_mut().clear();
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    /// Start the server once on a worker thread and report how many tools it has.
+    fn test_mcp(self: &Rc<Self>, id: &str) {
+        let spec = self.ext.servers(&self.settings()).into_iter().find(|r| r.id == id).and_then(|r| r.spec);
+        let Some(spec) = spec else {
+            self.mcp_status.borrow_mut().insert(id.to_owned(), self.i18n.tr("only stdio servers (a command) are supported"));
+            self.refresh_extensions();
+            return;
+        };
+        self.mcp_status.borrow_mut().insert(id.to_owned(), self.i18n.tr("testing…"));
+        self.refresh_extensions();
+        let tx = self.bg_tx.clone();
+        let id = id.to_owned();
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(oa_tools::mcp::McpHub::probe(&spec)).map(|t| t.len()));
+            let _ = tx.send(Bg::McpTested(id, result));
+        });
+    }
+
     /// After a rail grew or came back: widen the panel if its content no longer fits (docked, the
     /// engine places it; floating, the window grows). Rails that shrink leave the size alone.
     fn ensure_min_width(self: &Rc<Self>, app: &AppWindow) {
@@ -2006,7 +2331,7 @@ impl Controller {
         }
         self.undo_tokens.borrow_mut().clear();
         self.workflow_titles.borrow_mut().clear();
-        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()]);
+        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext);
         let started = new.is_some();
         *self.agent.borrow_mut() = new;
         if let Some(app) = self.window.upgrade() {

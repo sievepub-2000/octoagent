@@ -50,6 +50,10 @@ pub struct HostOptions {
     pub on_shutdown: Option<Box<dyn FnOnce() + Send>>,
     /// Folders file tools may use besides the default one (`security.allowed_dirs`, expanded).
     pub allowed_dirs: Vec<PathBuf>,
+    /// Enabled skills (offered in the prompt, loaded with `skill.load`).
+    pub skills: Arc<Vec<oa_tools::skills::SkillInfo>>,
+    /// Enabled MCP servers (reached with `mcp.list` / `mcp.call`).
+    pub mcp: Vec<oa_tools::mcp::ServerSpec>,
 }
 
 struct Running {
@@ -85,6 +89,8 @@ impl HostServices for UiServices {
 
 /// The agent side of one panel.
 pub struct AgentHost {
+    /// (name, one line) of the skills and MCP servers offered to the model.
+    skill_index: Vec<(String, String)>,
     rt: tokio::runtime::Runtime,
     mode: WorkMode,
     output_dir: Arc<PathBuf>,
@@ -167,6 +173,23 @@ impl AgentHost {
 
         let mut registry = ToolRegistry::new();
         oa_tools::register_all(&mut registry);
+        // Skills and MCP servers: the model sees their index in the system prompt (`skill_index`)
+        // and reaches them through these tools. The hub (and the servers it started) goes away
+        // with the registry when the agent is replaced.
+        let mut skill_index: Vec<(String, String)> =
+            opts.skills.iter().map(|s| (s.name.clone(), s.description.chars().take(160).collect())).collect();
+        if !opts.skills.is_empty() {
+            registry.register(Arc::new(oa_tools::skills::SkillLoad(Arc::clone(&opts.skills))));
+            registry.register(Arc::new(oa_tools::skills::SkillRead(Arc::clone(&opts.skills))));
+        }
+        if !opts.mcp.is_empty() {
+            for s in &opts.mcp {
+                skill_index.push((format!("mcp:{}", s.name), "MCP server - see its tools with mcp.list, run one with mcp.call".into()));
+            }
+            let hub = Arc::new(oa_tools::mcp::McpHub::new(opts.mcp.clone()));
+            registry.register(Arc::new(oa_tools::mcp::McpList(Arc::clone(&hub))));
+            registry.register(Arc::new(oa_tools::mcp::McpCall(hub)));
+        }
         // Batch generation is what background mode is for. In the foreground the agent works in
         // the window the user watches: offering the batch tool there made it split a paper into
         // twelve chapter "jobs" that never appeared in the visible document (2026-09-26).
@@ -174,6 +197,7 @@ impl AgentHost {
             oa_workflow::register(&mut registry, scheduler, opts.mode, opts.concurrency);
         }
         Ok(AgentHost {
+            skill_index,
             rt,
             mode: opts.mode,
             output_dir: Arc::new(opts.output_dir),
@@ -398,6 +422,11 @@ impl AgentHost {
             *conv = Conversation::new(AgentConfig::default());
             conv.restore(messages);
         });
+    }
+
+    /// Skills and MCP servers for the system prompt.
+    pub fn skill_index(&self) -> Vec<(String, String)> {
+        self.skill_index.clone()
     }
 
     /// Start over: a new conversation, grants forgotten.

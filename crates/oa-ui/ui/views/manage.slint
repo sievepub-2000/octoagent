@@ -1,46 +1,93 @@
-// Manage (bottom bar): attachments of this conversation and the template library (2026-09-26).
+// Manage (bottom bar): everything the agent works with besides the document (2026-09-26).
 //
-// * Attachments are for this conversation: images go to the model as pictures, documents as their
-//   text; they are sent with the next message.
-// * Templates are kept: a document's format (page, fonts, styles, layouts, sheets) and its writing
-//   style and structure, extracted once and saved as a template description; "Use" applies one to
-//   the following tasks (a new document is built from its file when it has one).
+// * Attachments — files for this conversation (pictures to the model, documents as text).
+// * Templates — kept format + content guides, extracted from documents.
+// * Skills — SKILL.md folders (agentskills.io): the model sees their index and loads them.
+// * MCP — external tool servers (stdio), from Settings or from plugins.
+// * Plugins — bundles of skills, slash commands and MCP servers.
+//
+// The tabs wrap onto more rows as the panel narrows; every list reflows to the width.
 
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { ManageVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Button, Chip, EmptyState, Spinner } from "../components/basics.slint";
+import { Button, EmptyState, Spinner, Toggle, TextField } from "../components/basics.slint";
+import { WrapTabs } from "../components/tabs.slint";
 
+// One entry: icon, title + detail (wrapping to two lines when narrow), actions on the right.
 component Row inherits Rectangle {
     in property <string> icon;
     in property <string> title;
     in property <string> detail;
+    in property <string> note;
     in property <bool> dim;
     in property <bool> highlight;
 
-    min-height: 52px;
+    min-height: 56px;
     border-radius: Theme.radius-card;
     background: root.highlight ? Theme.rail-active-bg : Theme.surface-card;
     border-width: 1px;
-    border-color: Theme.border-subtle;
-    opacity: root.dim ? 0.65 : 1.0;
+    border-color: root.highlight ? Theme.accent.with-alpha(0.5) : Theme.border-subtle;
+    opacity: root.dim ? 0.62 : 1.0;
 
     HorizontalLayout {
-        padding: 8px;
-        padding-left: 10px;
+        padding: 10px;
+        padding-left: 12px;
         spacing: 10px;
         VerticalLayout {
             alignment: center;
-            Icon { name: root.icon; color: Theme.text-secondary; size: 20px; }
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.surface-card-hover;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: root.icon;
+                    color: Theme.text-secondary;
+                    size: 18px;
+                }
+            }
         }
         VerticalLayout {
             alignment: center;
-            spacing: 2px;
+            spacing: 3px;
             horizontal-stretch: 1;
-            Text { text: root.title; color: Theme.text-primary; font-size: Theme.size-body; overflow: elide; }
-            Text { text: root.detail; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+            min-width: 60px;
+            Text { text: root.title; color: Theme.text-primary; font-size: Theme.size-body; font-weight: 600; overflow: elide; }
+            if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; max-height: 30px; overflow: elide; }
+            if root.note != "": Text { text: root.note; color: Theme.text-secondary; font-size: 11px; overflow: elide; }
         }
+        @children
+    }
+}
+
+// Title + explanation + primary action(s) at the top of a tab.
+component TabIntro inherits VerticalLayout {
+    in property <string> text;
+    spacing: Theme.space-s;
+    Text {
+        text: root.text;
+        color: Theme.text-muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        @children
+    }
+}
+
+component List inherits Flickable {
+    vertical-stretch: 1;
+    viewport-height: col.preferred-height;
+    col := VerticalLayout {
+        width: parent.width;
+        spacing: 6px;
+        alignment: start;
         @children
     }
 }
@@ -49,35 +96,24 @@ export component ManageView inherits Rectangle {
     VerticalLayout {
         spacing: Theme.space-m;
 
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            Chip {
-                icon: "paperclip";
-                text: I18n.tr("Attachments", I18n.rev);
-                selected: ManageVM.tab == "attachments";
-                clicked => { ManageVM.tab = "attachments"; }
-            }
-            Chip {
-                icon: "template";
-                text: I18n.tr("Templates", I18n.rev);
-                selected: ManageVM.tab == "templates";
-                clicked => { ManageVM.tab = "templates"; }
-            }
+        WrapTabs {
+            items: [
+                { id: "attachments", title: I18n.tr("Attachments", I18n.rev), icon: "paperclip" },
+                { id: "templates", title: I18n.tr("Templates", I18n.rev), icon: "template" },
+                { id: "skills", title: I18n.tr("Skills", I18n.rev), icon: "layers" },
+                { id: "mcp", title: "MCP", icon: "link" },
+                { id: "plugins", title: I18n.tr("Plugins", I18n.rev), icon: "grid" },
+            ];
+            selected: ManageVM.tab;
+            picked(id) => { ManageVM.tab = id; }
         }
 
         // ── attachments ────────────────────────────────────────────────
         if ManageVM.tab == "attachments": VerticalLayout {
             spacing: Theme.space-s;
             vertical-stretch: 1;
-            Text {
+            TabIntro {
                 text: I18n.tr("Files for this conversation: pictures are shown to the model, documents are read as text. They go with your next message.", I18n.rev);
-                color: Theme.text-muted;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                alignment: start;
                 Button {
                     icon: "plus";
                     text: I18n.tr("Add files…", I18n.rev);
@@ -90,33 +126,26 @@ export component ManageView inherits Rectangle {
                 title: I18n.tr("No attachments", I18n.rev);
                 body: I18n.tr("Add pictures, Word / Excel / PowerPoint files, PDFs or text files.", I18n.rev);
             }
-            Flickable {
-                vertical-stretch: 1;
-                viewport-height: att-list.preferred-height;
-                att-list := VerticalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    for a in ManageVM.attachments: Row {
-                        icon: a.kind == "image" ? "image" : "file";
-                        title: a.name;
-                        detail: a.sent ? I18n.tr("Sent", I18n.rev) + " · " + a.detail : a.detail;
-                        dim: a.sent;
-                        if a.kind == "doc": VerticalLayout {
-                            alignment: center;
-                            Button {
-                                icon: "template";
-                                text: I18n.tr("As template", I18n.rev);
-                                variant: "ghost";
-                                clicked => { ManageVM.attachment-to-template(a.id); }
-                            }
+            List {
+                for a in ManageVM.attachments: Row {
+                    icon: a.kind == "image" ? "image" : "file";
+                    title: a.name;
+                    detail: a.sent ? I18n.tr("Sent", I18n.rev) + " · " + a.detail : a.detail;
+                    dim: a.sent;
+                    if a.kind == "doc": VerticalLayout {
+                        alignment: center;
+                        Button {
+                            icon: "template";
+                            variant: "ghost";
+                            clicked => { ManageVM.attachment-to-template(a.id); }
                         }
-                        if !a.sent: VerticalLayout {
-                            alignment: center;
-                            Button {
-                                icon: "close";
-                                variant: "ghost";
-                                clicked => { ManageVM.remove-attachment(a.id); }
-                            }
+                    }
+                    if !a.sent: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            icon: "close";
+                            variant: "ghost";
+                            clicked => { ManageVM.remove-attachment(a.id); }
                         }
                     }
                 }
@@ -127,15 +156,8 @@ export component ManageView inherits Rectangle {
         if ManageVM.tab == "templates": VerticalLayout {
             spacing: Theme.space-s;
             vertical-stretch: 1;
-            Text {
+            TabIntro {
                 text: I18n.tr("Import a document and OctoAgent works out its template: format (page, fonts, styles, layouts) and content (structure, tone). Saved templates stay until you delete them.", I18n.rev);
-                color: Theme.text-muted;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                alignment: start;
-                spacing: 8px;
                 Button {
                     icon: "import";
                     text: I18n.tr("Extract from a document…", I18n.rev);
@@ -143,58 +165,196 @@ export component ManageView inherits Rectangle {
                     enabled: ManageVM.extracting == "";
                     clicked => { ManageVM.extract-template(); }
                 }
-                if ManageVM.extracting != "": HorizontalLayout {
-                    spacing: 6px;
-                    VerticalLayout { alignment: center; Spinner { } }
-                    Text {
-                        text: I18n.tr("Working out the template of", I18n.rev) + " " + ManageVM.extracting + "…";
-                        color: Theme.text-secondary;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
+            }
+            if ManageVM.extracting != "": HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout { alignment: center; Spinner { } }
+                Text {
+                    text: I18n.tr("Working out the template of", I18n.rev) + " " + ManageVM.extracting + "…";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
-            if ManageVM.templates.length == 0: EmptyState {
+            if ManageVM.templates.length == 0 && ManageVM.extracting == "": EmptyState {
                 icon: "template";
                 title: I18n.tr("No templates yet", I18n.rev);
                 body: I18n.tr("Word, Excel and PowerPoint files (templates or finished documents), Markdown, text or PDF.", I18n.rev);
             }
-            Flickable {
-                vertical-stretch: 1;
-                viewport-height: tpl-list.preferred-height;
-                tpl-list := VerticalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    for t in ManageVM.templates: Row {
-                        icon: "template";
-                        title: t.name;
-                        detail: t.detail;
-                        highlight: t.active;
-                        VerticalLayout {
-                            alignment: center;
-                            Button {
-                                text: t.active ? I18n.tr("In use", I18n.rev) : I18n.tr("Use", I18n.rev);
-                                variant: t.active ? "secondary" : "primary";
-                                clicked => { ManageVM.use-template(t.id); }
-                            }
+            List {
+                for t in ManageVM.templates: Row {
+                    icon: "template";
+                    title: t.name;
+                    detail: t.detail;
+                    highlight: t.active;
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: t.active ? I18n.tr("In use", I18n.rev) : I18n.tr("Use", I18n.rev);
+                            variant: t.active ? "secondary" : "primary";
+                            clicked => { ManageVM.use-template(t.id); }
                         }
-                        VerticalLayout {
-                            alignment: center;
-                            Button {
-                                icon: "file";
-                                variant: "ghost";
-                                clicked => { ManageVM.open-template(t.id); }
-                            }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "file"; variant: "ghost"; clicked => { ManageVM.open-template(t.id); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-template(t.id); } }
+                    }
+                }
+            }
+        }
+
+        // ── skills ─────────────────────────────────────────────────────
+        if ManageVM.tab == "skills": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            TabIntro {
+                text: I18n.tr("Skills are folders with a SKILL.md (the open Agent Skills format). The agent sees their names and loads one when a task needs it. Nothing in a skill is run.", I18n.rev);
+                Button {
+                    icon: "import";
+                    text: I18n.tr("Import skill…", I18n.rev);
+                    variant: "primary";
+                    clicked => { ManageVM.import-skill(); }
+                }
+            }
+            if ManageVM.skills.length == 0: EmptyState {
+                icon: "layers";
+                title: I18n.tr("No skills yet", I18n.rev);
+                body: I18n.tr("Import a skill folder, its SKILL.md, or a .zip. Skills inside plugins appear here too.", I18n.rev);
+            }
+            List {
+                for s in ManageVM.skills: Row {
+                    icon: "layers";
+                    title: s.name;
+                    detail: s.description;
+                    note: s.source + (s.license != "" ? " · " + s.license : "");
+                    dim: !s.enabled;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked: s.enabled; toggled(on) => { ManageVM.toggle-skill(s.id, on); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "folder"; variant: "ghost"; clicked => { ManageVM.open-skill(s.id); } }
+                    }
+                    if s.source == "user": VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-skill(s.id); } }
+                    }
+                }
+            }
+        }
+
+        // ── MCP ────────────────────────────────────────────────────────
+        if ManageVM.tab == "mcp": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Text {
+                text: I18n.tr("MCP servers are external programs that give the agent more tools (files, calendars, databases…). Each call asks for your approval.", I18n.rev);
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            // Add form: name + command line; stacks on narrow panels.
+            add-form := Rectangle {
+                border-radius: Theme.radius-card;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                height: form.preferred-height;
+                form := VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    TextField {
+                        icon: "bot";
+                        placeholder: I18n.tr("Name, e.g. filesystem", I18n.rev);
+                        text <=> ManageVM.mcp-name;
+                    }
+                    TextField {
+                        icon: "keyboard";
+                        placeholder: I18n.tr("Command, e.g. npx -y @modelcontextprotocol/server-filesystem D:\\Docs", I18n.rev);
+                        text <=> ManageVM.mcp-command;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            icon: "plus";
+                            text: I18n.tr("Add server", I18n.rev);
+                            variant: "primary";
+                            enabled: ManageVM.mcp-name != "" && ManageVM.mcp-command != "";
+                            clicked => { ManageVM.add-mcp(); }
                         }
-                        VerticalLayout {
-                            alignment: center;
-                            Button {
-                                icon: "trash";
-                                variant: "ghost";
-                                clicked => { ManageVM.delete-template(t.id); }
-                            }
-                        }
+                    }
+                }
+            }
+            if ManageVM.servers.length == 0: EmptyState {
+                icon: "link";
+                title: I18n.tr("No MCP servers", I18n.rev);
+                body: I18n.tr("Add one above, or install a plugin that brings its own.", I18n.rev);
+            }
+            List {
+                for m in ManageVM.servers: Row {
+                    icon: "link";
+                    title: m.name;
+                    detail: m.command;
+                    note: (m.origin == "" ? I18n.tr("Added by you", I18n.rev) : I18n.tr("From plugin", I18n.rev) + " " + m.origin) + (m.status != "" ? " · " + m.status : "");
+                    dim: !m.enabled;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked: m.enabled; toggled(on) => { ManageVM.toggle-mcp(m.id, on); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { text: I18n.tr("Test", I18n.rev); variant: "ghost"; clicked => { ManageVM.test-mcp(m.id); } }
+                    }
+                    if m.origin == "": VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-mcp(m.id); } }
+                    }
+                }
+            }
+        }
+
+        // ── plugins ────────────────────────────────────────────────────
+        if ManageVM.tab == "plugins": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            TabIntro {
+                text: I18n.tr("Plugins bundle skills, slash commands (type / in the composer) and MCP servers — e.g. the knowledge-work plugins. Import a plugin folder or .zip.", I18n.rev);
+                Button {
+                    icon: "import";
+                    text: I18n.tr("Import plugin…", I18n.rev);
+                    variant: "primary";
+                    clicked => { ManageVM.import-plugin(); }
+                }
+            }
+            if ManageVM.plugins.length == 0: EmptyState {
+                icon: "grid";
+                title: I18n.tr("No plugins yet", I18n.rev);
+                body: I18n.tr("A plugin folder has skills/, commands/ and/or .mcp.json.", I18n.rev);
+            }
+            List {
+                for p in ManageVM.plugins: Row {
+                    icon: "grid";
+                    title: p.name;
+                    detail: p.description;
+                    note: p.detail;
+                    dim: !p.enabled;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked: p.enabled; toggled(on) => { ManageVM.toggle-plugin(p.id, on); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "folder"; variant: "ghost"; clicked => { ManageVM.open-plugin(p.id); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-plugin(p.id); } }
                     }
                 }
             }

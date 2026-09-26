@@ -1034,6 +1034,17 @@ impl Default for KbSettings {
 // Root
 // ---------------------------------------------------------------------------
 
+/// `extensions.*`: skills and plugins switched off in Manage (by name; everything installed is on
+/// by default).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct ExtensionsSettings {
+    /// `extensions.disabled_skills` - skill names the agent is not offered.
+    pub disabled_skills: Vec<String>,
+    /// `extensions.disabled_plugins` - plugin names whose skills, commands and servers are off.
+    pub disabled_plugins: Vec<String>,
+}
+
 /// Root settings model; serialized as `settings.toml` (§6.11).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -1054,6 +1065,8 @@ pub struct Settings {
     pub agent: AgentSettings,
     /// `mcp.*` group.
     pub mcp: McpSettings,
+    /// `extensions.*` group.
+    pub extensions: ExtensionsSettings,
     /// `llm.*` group.
     pub llm: LlmSettings,
     /// `typing.*` group.
@@ -1088,6 +1101,7 @@ impl Default for Settings {
             launcher: LauncherSettings::default(),
             dock: DockSettings::default(),
             agent: AgentSettings::default(),
+            extensions: ExtensionsSettings::default(),
             mcp: McpSettings::default(),
             llm: LlmSettings::default(),
             typing: TypingSettings::default(),

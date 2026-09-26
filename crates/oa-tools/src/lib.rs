@@ -11,6 +11,8 @@
 pub mod document;
 pub mod file;
 pub mod file_ops;
+pub mod mcp;
+pub mod skills;
 pub mod verify;
 
 pub use document::register_all;

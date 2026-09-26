@@ -7,7 +7,7 @@
 import {
     ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView, MdBlock,
-    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow,
+    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
 } from "types.slint";
 
 // Page routing inside the main (glass) area.
@@ -282,6 +282,26 @@ export global ManageVM {
     callback use-template(id: string);
     callback open-template(id: string);
     callback delete-template(id: string);
+    // Skills (SKILL.md folders): import a folder or .zip, enable / disable, open, delete.
+    in property <[SkillItem]> skills;
+    callback import-skill();
+    callback toggle-skill(id: string, on: bool);
+    callback open-skill(id: string);
+    callback delete-skill(id: string);
+    // MCP servers (stdio): add by command line, enable / disable, test, delete.
+    in property <[McpItem]> servers;
+    in-out property <string> mcp-name;
+    in-out property <string> mcp-command;
+    callback add-mcp();
+    callback toggle-mcp(id: string, on: bool);
+    callback test-mcp(id: string);
+    callback delete-mcp(id: string);
+    // Plugins (skills + slash commands + .mcp.json bundles).
+    in property <[PluginItem]> plugins;
+    callback import-plugin();
+    callback toggle-plugin(id: string, on: bool);
+    callback open-plugin(id: string);
+    callback delete-plugin(id: string);
     in property <[ConnRow]> panels;
     in property <[TaskRow]> tasks;
     in property <[ConnRow]> office;
