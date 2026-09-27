@@ -99,3 +99,88 @@ fn word_batch_is_one_undo_step() {
     assert_eq!(before.trim(), "one two three");
     assert_eq!(after.trim(), "", "one Undo must roll back the whole batch");
 }
+
+/// A hidden Word of our own with one document holding `paragraphs`, as an editing session.
+fn hidden_word_session(paragraphs: &[&str]) -> crate::session::Session {
+    use crate::session::Adapter as _;
+    let app = crate::attach::new_instance("Word.Application").expect("word");
+    let (document, window) = crate::word::WORD.create(&app, None, false).expect("create");
+    let text = paragraphs.join("\r");
+    document.obj("Content").expect("Content").call("InsertAfter", &[Arg::Str(&text)]).expect("fill");
+    crate::session::Session {
+        id: oa_office::DocSession(1),
+        app: oa_core::AppKind::Word,
+        kind: oa_core::DocKind::Word,
+        application: app,
+        document,
+        window,
+    }
+}
+
+fn paragraph_texts(s: &crate::session::Session) -> Vec<String> {
+    let text = s.document.obj("Content").expect("Content").string("Text").expect("Text");
+    text.split('\r').map(str::to_owned).filter(|p| !p.is_empty()).collect()
+}
+
+fn close(s: &crate::session::Session) {
+    let _ = s.document.call("Close", &[Arg::Bool(false)]);
+    let _ = s.application.call("Quit", &[]);
+}
+
+fn apply_ops(s: &crate::session::Session, ops: serde_json::Value) -> Result<oa_office::EditReport, oa_office::OfficeError> {
+    let ops: Vec<oa_office::EditOp> = serde_json::from_value(ops).expect("ops");
+    let (mode, control) = (WriteMode::Instant, RunControl::new());
+    let progress: oa_office::ProgressSink = Arc::new(|_| {});
+    let ctx = crate::session::ApplyCtx { mode: &mode, control: &control, progress: &progress, label: "OA test" };
+    crate::word_edit::apply(s, &ops, &ctx)
+}
+
+#[test]
+#[ignore = "needs Microsoft Word"]
+fn word_paragraph_numbers_in_a_batch_name_the_document_before_it() {
+    let (after, removed) = on_sta(|| {
+        let s = hidden_word_session(&["P1", "P2", "P3", "P4", "P5", "P6"]);
+        // Delete 2 and 4, rewrite 5, write after 6 — all numbered as the document stood before.
+        apply_ops(&s, json!([
+            { "op": "delete", "target": { "target": "paragraphs", "from": 2, "to": 2 } },
+            { "op": "delete", "target": { "target": "paragraphs", "from": 4, "to": 4 } },
+            { "op": "write_text", "target": { "target": "paragraphs", "from": 5, "to": 5 }, "at": "replace", "text": "P5 new" },
+            { "op": "write_text", "target": { "target": "paragraphs", "from": 6, "to": 6 }, "at": "after", "text": "P7" },
+        ]))
+        .expect("batch");
+        let after = paragraph_texts(&s);
+        // Naming a paragraph the same batch already deleted is refused, and nothing changes.
+        let before_refusal = paragraph_texts(&s);
+        let err = apply_ops(&s, json!([
+            { "op": "delete", "target": { "target": "paragraphs", "from": 1, "to": 1 } },
+            { "op": "write_text", "target": { "target": "paragraphs", "from": 1, "to": 1 }, "at": "replace", "text": "X" },
+        ]))
+        .expect_err("second op names a deleted paragraph");
+        let removed = (before_refusal == paragraph_texts(&s), err.to_string());
+        close(&s);
+        (after, removed)
+    });
+    assert_eq!(after, ["P1", "P3", "P5 new", "P6", "P7"]);
+    assert!(removed.0, "a failed batch must leave the document unchanged");
+    assert!(removed.1.contains("undone"), "{}", removed.1);
+}
+
+#[test]
+#[ignore = "needs Microsoft Word"]
+fn word_failed_batch_is_rolled_back() {
+    let (unchanged, message) = on_sta(|| {
+        let s = hidden_word_session(&["标题", "正文一", "正文二"]);
+        let before = paragraph_texts(&s);
+        let err = apply_ops(&s, json!([
+            { "op": "write_text", "target": { "target": "paragraphs", "from": 2, "to": 2 }, "at": "after", "text": "新增段落" },
+            { "op": "write_text", "target": { "target": "find", "text": "不存在的文字", "occurrence": 1 }, "at": "replace", "text": "x" },
+        ]))
+        .expect_err("the find target does not exist");
+        let unchanged = before == paragraph_texts(&s);
+        close(&s);
+        (unchanged, err.to_string())
+    });
+    assert!(unchanged, "the first write must be undone with the failed batch");
+    assert!(message.contains("undone"), "{message}");
+}
+

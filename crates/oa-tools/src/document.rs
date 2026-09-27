@@ -80,7 +80,10 @@ pub struct ReadArgs {
 /// Arguments of `document.edit`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EditArgs {
-    /// Operations applied in order, as one undo step.
+    /// Operations applied in order, as one undo step. Paragraph numbers in every operation refer to
+    /// the document as it was before this call (as your last read showed it): deleting paragraph 4
+    /// does not renumber the paragraphs later operations name. If any operation fails, the whole
+    /// call is undone and the document is unchanged.
     pub ops: Vec<EditOp>,
     /// Shown in the application's undo list and on the step card, e.g. "插入目录".
     /// Write it in the user's language.

@@ -250,6 +250,33 @@ pub enum OfficeError {
     NotResponding,
 }
 
+impl OfficeError {
+    /// The application answered and refused this call (bad argument, a member it lacks, an
+    /// object-model error) — it is still responsive, so it can be asked to undo.
+    #[must_use]
+    pub fn is_rejection(&self) -> bool {
+        matches!(
+            self,
+            Self::Com(_) | Self::InvalidArgument(_) | Self::Unsupported(_) | Self::UnknownMember(_) | Self::Blocked(_)
+        )
+    }
+
+    /// The same error with `note` appended to its message (variants without a message are kept).
+    #[must_use]
+    pub fn with_note(self, note: &str) -> Self {
+        let add = |m: String| format!("{m} ({note})");
+        match self {
+            Self::Com(m) => Self::Com(add(m)),
+            Self::InvalidArgument(m) => Self::InvalidArgument(add(m)),
+            Self::Unsupported(m) => Self::Unsupported(add(m)),
+            Self::UnknownMember(m) => Self::UnknownMember(add(m)),
+            Self::Blocked(m) => Self::Blocked(add(m)),
+            Self::ReadOnly(m) => Self::ReadOnly(add(m)),
+            other => other,
+        }
+    }
+}
+
 impl oa_core::error::HasErrorCode for OfficeError {
     fn code(&self) -> oa_core::ErrorCode {
         use oa_core::error::ErrorDomain::Office;

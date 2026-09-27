@@ -45,17 +45,32 @@ const POINTS_PER_CM: f32 = 28.346_46;
 
 /// Apply a batch of operations inside one undo record.
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
+    // Paragraph numbers name the document the model last read. Resolved one operation at a time,
+    // "delete 4, delete 8" deleted 4 and then the old 9 (2026-09-26: 43 steps of deleting the wrong
+    // paragraphs and writing them back). Word ranges move with the edits around them, so resolving
+    // every target up front keeps each one on the text it named.
+    let _pins = Pins::resolve(s, ops)?;
     let record = UndoRecord::start(&s.application, ctx.label);
     let mut chars = 0u64;
     let mut affected = Vec::new();
     let mut cancelled = false;
 
-    for op in ops {
+    for (i, op) in ops.iter().enumerate() {
         if ctx.control.is_cancelled() {
             cancelled = true;
             break;
         }
-        let outcome = one(s, op, ctx)?;
+        let outcome = match one(s, op, ctx) {
+            Ok(outcome) => outcome,
+            // A half-applied batch invites the model to retry the whole of it, writing the first
+            // half twice. Undo what this batch did so the document is as the model last saw it.
+            Err(e) if i > 0 && record.is_active() && e.is_rejection() => {
+                record.end();
+                s.document.call("Undo", &[Arg::I32(1)])?;
+                return Err(e.with_note("the whole edit was undone; the document is unchanged"));
+            }
+            Err(e) => return Err(e),
+        };
         // Keep what the agent just edited in the middle of the window the user is watching.
         if outcome.affected.is_some() {
             if let Some(range) = op_target(op).and_then(|t| range_of(s, t).ok()) {
@@ -121,6 +136,11 @@ impl UndoRecord {
 
     pub(crate) fn end(mut self) {
         self.close();
+    }
+
+    /// Whether the batch is grouped, i.e. one `Document.Undo` takes all of it back.
+    pub(crate) fn is_active(&self) -> bool {
+        self.record.is_some()
     }
 
     fn close(&mut self) {
@@ -236,8 +256,72 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
 // Ranges
 // ---------------------------------------------------------------------------
 
+thread_local! {
+    /// Paragraph targets of the batch being applied, resolved before its first operation (see
+    /// [`apply`]). Keyed by the target's address in the batch; each STA worker applies one batch
+    /// at a time, so a thread-local is the batch's own state.
+    static PINNED: std::cell::RefCell<Vec<Pin>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Pin {
+    target: *const Target,
+    range: Dispatch,
+    /// The paragraphs had text when pinned: an empty range later means an earlier operation of
+    /// the batch deleted them.
+    had_text: bool,
+}
+
+/// Holds the batch's pinned ranges; dropping it unpins them.
+struct Pins;
+
+impl Pins {
+    fn resolve(s: &Session, ops: &[EditOp]) -> Result<Pins, OfficeError> {
+        let mut pins = Vec::new();
+        let targets = ops.iter().filter_map(|op| match op {
+            EditOp::Delete { target } => Some(target),
+            other => op_target(other),
+        });
+        for target in targets {
+            if matches!(target, Target::Paragraphs { .. }) {
+                let range = range_of(s, target)?;
+                let had_text = range.int("End")? > range.int("Start")?;
+                pins.push(Pin { target: std::ptr::from_ref(target), range, had_text });
+            }
+        }
+        PINNED.with(|p| *p.borrow_mut() = pins);
+        Ok(Pins)
+    }
+}
+
+impl Drop for Pins {
+    fn drop(&mut self) {
+        PINNED.with(|p| p.borrow_mut().clear());
+    }
+}
+
+/// The pinned range of `target`, as a fresh copy (callers collapse and move what they get).
+fn pinned(target: &Target) -> Option<Result<Dispatch, OfficeError>> {
+    PINNED.with(|p| {
+        let pins = p.borrow();
+        let pin = pins.iter().find(|pin| std::ptr::eq(pin.target, target))?;
+        Some((|| {
+            let range = pin.range.obj("Duplicate")?;
+            if pin.had_text && range.int("End")? <= range.int("Start")? {
+                return Err(OfficeError::InvalidArgument(format!(
+                    "{} no longer exists: an earlier operation in this edit deleted it",
+                    describe(target)
+                )));
+            }
+            Ok(range)
+        })())
+    })
+}
+
 /// The `Range` a target denotes.
 fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
+    if let Some(range) = pinned(target) {
+        return range;
+    }
     match target {
         // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
         Target::Selection => s.window.obj("Selection")?.obj("Range"),
@@ -331,7 +415,19 @@ fn write_text(
     ctx: &ApplyCtx<'_>,
 ) -> Result<Outcome, OfficeError> {
     let range = range_of(s, target)?;
+    let mut text = text.to_owned();
     if at == InsertAt::Replace {
+        // Replacing paragraphs replaces their text, not the mark that ends the last one: deleting
+        // it joined the new text to the next paragraph ("P5 newP6", measured 2026-09-27).
+        if matches!(target, Target::Paragraphs { .. }) {
+            let end = range.int("End")?;
+            if end > range.int("Start")? && char_at(s, end - 1).is_some_and(|c| c == "\r") {
+                range.put("End", Arg::I32(i32::try_from(end - 1).unwrap_or(0)))?;
+                while text.ends_with('\n') || text.ends_with('\r') {
+                    text.pop();
+                }
+            }
+        }
         range.call("Delete", &[])?;
     } else {
         let collapse = matches!(at, InsertAt::Before | InsertAt::Start);
