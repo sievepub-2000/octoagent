@@ -25,6 +25,8 @@ mod hang;
 mod hresult;
 #[cfg(windows)]
 mod macro_ops;
+// Used by the Windows-only dispatch and policy modules; kept on every platform for its tests.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod path;
 #[cfg(windows)]
 mod policy;
