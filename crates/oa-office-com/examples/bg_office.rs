@@ -4,6 +4,19 @@
 //!     cargo run -p oa-office-com --example bg_office -- <output dir>
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("bg_office drives Microsoft Office through COM and runs on Windows only");
+}
+
+#[cfg(windows)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    imp::main()
+}
+
+#[cfg(windows)]
+mod imp {
+
 use oa_office::{EditOp, InsertAt, OfficeDriver, OfficeRequest, OfficeResponse, SaveTarget, Target, WriteMode};
 
 #[allow(unsafe_code)]
@@ -33,7 +46,7 @@ fn office_pids() -> Vec<u32> {
     pids
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".tmp/bg-out".into()));
     std::fs::create_dir_all(&out)?;
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -121,4 +134,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fg1 = foreground();
     println!("foreground after: {fg1} (unchanged: {}) · {:.1}s", fg0 == fg1, t.elapsed().as_secs_f32());
     Ok(())
+}
 }
