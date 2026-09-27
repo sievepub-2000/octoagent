@@ -342,14 +342,61 @@ fn normalized_title(t: &str) -> String {
         .collect()
 }
 
+/// Words of a venue that mark a preprint server or a conference: where a paper first appears.
+const FIRST_VENUE_WORDS: &[&str] = &[
+    "arxiv",
+    "biorxiv",
+    "medrxiv",
+    "ssrn",
+    "preprint",
+    "proceedings",
+    "conference",
+    "symposium",
+    "workshop",
+    "neurips",
+    "nips",
+    "icml",
+    "iclr",
+    "acl",
+    "emnlp",
+    "naacl",
+    "cvpr",
+    "iccv",
+    "eccv",
+    "aaai",
+    "ijcai",
+    "kdd",
+    "sigir",
+    "www",
+];
+
+fn is_reregistration(w: &Work) -> bool {
+    w.doi
+        .as_deref()
+        .is_some_and(|d| REREGISTRATION_PREFIXES.iter().any(|p| d.starts_with(p)))
+}
+
+/// A preprint or conference record: the paper's first appearance, whose year is the real one.
+fn is_first_appearance(w: &Work) -> bool {
+    let arxiv_doi = w.doi.as_deref().is_some_and(|d| d.starts_with("10.48550/arxiv"));
+    let arxiv_url = [&w.url, &w.oa_url]
+        .iter()
+        .any(|u| u.as_deref().is_some_and(|u| u.contains("arxiv.org")));
+    let venue = w
+        .venue
+        .as_deref()
+        .map(words)
+        .is_some_and(|v| v.iter().any(|t| FIRST_VENUE_WORDS.contains(&t.as_str())))
+        || w.venue
+            .as_deref()
+            .is_some_and(|v| v.contains("Neural Information Processing"));
+    arxiv_doi || arxiv_url || venue
+}
+
 /// Which of two records of the same paper to keep: not a re-registration, then the earliest,
 /// then the most cited.
 fn better_record(a: &Work, b: &Work) -> bool {
-    let rereg = |w: &Work| {
-        w.doi
-            .as_deref()
-            .is_some_and(|d| REREGISTRATION_PREFIXES.iter().any(|p| d.starts_with(p)))
-    };
+    let rereg = is_reregistration;
     let key = |w: &Work| {
         (
             rereg(w),
@@ -358,6 +405,55 @@ fn better_record(a: &Work, b: &Work) -> bool {
         )
     };
     key(a) < key(b)
+}
+
+/// One record out of several of the same title (F3). The base is the [`better_record`]; then
+/// * the year is the earliest of the preprint / conference records, when there are any
+///   (catalogues re-date papers to a later reprint or book chapter);
+/// * the DOI (with its landing page) is the most cited record's, re-registrations aside: that is
+///   the one people cite;
+/// * links, abstract and the highest citation count are taken from whichever record has them.
+fn merge_records(group: Vec<Work>) -> Work {
+    let mut best = group[0].clone();
+    for w in &group[1..] {
+        if better_record(w, &best) {
+            best = w.clone();
+        }
+    }
+    if group.len() == 1 {
+        return best;
+    }
+    if let Some(year) = group
+        .iter()
+        .filter(|w| is_first_appearance(w))
+        .filter_map(|w| w.year)
+        .min()
+    {
+        best.year = Some(year);
+    }
+    if let Some(cited) = group
+        .iter()
+        .filter(|w| w.doi.is_some() && !is_reregistration(w))
+        .max_by_key(|w| w.cited_by.unwrap_or(0))
+    {
+        best.doi.clone_from(&cited.doi);
+        if cited.url.is_some() {
+            best.url.clone_from(&cited.url);
+        }
+    }
+    for other in &group {
+        if best.oa_url.is_none() {
+            best.oa_url.clone_from(&other.oa_url);
+        }
+        if best.abstract_text.is_none() {
+            best.abstract_text.clone_from(&other.abstract_text);
+        }
+        if best.venue.is_none() {
+            best.venue.clone_from(&other.venue);
+        }
+        best.cited_by = best.cited_by.max(other.cited_by);
+    }
+    best
 }
 
 /// Relevance ranking of the merged candidates.
@@ -376,27 +472,18 @@ fn rank(query: &str, works: Vec<Work>) -> Vec<Work> {
         return works;
     }
     // Collapse duplicates first, keeping the first position of each title.
-    let mut merged: Vec<Work> = Vec::new();
+    let mut groups: Vec<Vec<Work>> = Vec::new();
     for w in works {
         let key = normalized_title(&w.title);
-        match merged
+        match groups
             .iter_mut()
-            .find(|m| !key.is_empty() && normalized_title(&m.title) == key)
+            .find(|g| !key.is_empty() && normalized_title(&g[0].title) == key)
         {
-            Some(m) => {
-                let (mut keep, other) = if better_record(&w, m) {
-                    (w, m.clone())
-                } else {
-                    (m.clone(), w)
-                };
-                keep.oa_url = keep.oa_url.or(other.oa_url);
-                keep.abstract_text = keep.abstract_text.or(other.abstract_text);
-                keep.cited_by = keep.cited_by.max(other.cited_by);
-                *m = keep;
-            }
-            None => merged.push(w),
+            Some(g) => g.push(w),
+            None => groups.push(vec![w]),
         }
     }
+    let merged: Vec<Work> = groups.into_iter().map(merge_records).collect();
     let max_cited = merged.iter().filter_map(|w| w.cited_by).max().unwrap_or(0);
     let mut scored: Vec<(f64, Work)> = merged
         .into_iter()
@@ -540,6 +627,60 @@ mod tests {
             Some("https://example.org/copy.pdf"),
             "links are kept"
         );
+    }
+
+    #[test]
+    fn same_title_takes_the_preprint_year_and_the_most_cited_doi() {
+        // The catalogue's picture of "Attention Is All You Need": a 2025 book chapter with a DOI,
+        // the NeurIPS paper re-dated to 2023 without one, and the 2017 arXiv preprint.
+        let mut chapter = work("Attention Is All You Need", Some(40));
+        chapter.year = Some(2025);
+        chapter.doi = Some("10.1007/978-3-031-00000-0_5".into());
+        chapter.venue = Some("Transformers in Practice".into());
+        let mut neurips = work("Attention is All you Need", Some(150_000));
+        neurips.year = Some(2023);
+        neurips.venue = Some("Advances in Neural Information Processing Systems 30".into());
+        let mut arxiv = work("Attention is all you need.", Some(90_000));
+        arxiv.year = Some(2017);
+        arxiv.doi = Some("10.48550/arxiv.1706.03762".into());
+        arxiv.url = Some("https://doi.org/10.48550/arxiv.1706.03762".into());
+        arxiv.venue = Some("arXiv (Cornell University)".into());
+        let ranked = rank(
+            "attention is all you need transformer",
+            vec![chapter, neurips, arxiv],
+        );
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].year, Some(2017));
+        assert_eq!(ranked[0].cited_by, Some(150_000));
+        assert_eq!(ranked[0].doi.as_deref(), Some("10.48550/arxiv.1706.03762"));
+
+        // Without a preprint or conference record the base record's year stands.
+        let mut a = work("Deep learning", Some(77_000));
+        a.year = Some(2015);
+        a.doi = Some("10.1038/nature14539".into());
+        a.venue = Some("Nature".into());
+        let mut b = work("Deep Learning", Some(10));
+        b.year = Some(2016);
+        b.doi = Some("10.1000/reprint".into());
+        let ranked = rank("deep learning", vec![b, a]);
+        assert_eq!(ranked[0].year, Some(2015));
+        assert_eq!(ranked[0].doi.as_deref(), Some("10.1038/nature14539"));
+    }
+
+    #[test]
+    fn first_appearance_is_recognised() {
+        let with_venue = |v: &str| {
+            let mut w = work("x", None);
+            w.venue = Some(v.into());
+            is_first_appearance(&w)
+        };
+        assert!(with_venue(
+            "Proceedings of the AAAI Conference on Artificial Intelligence"
+        ));
+        assert!(with_venue("arXiv (Cornell University)"));
+        assert!(with_venue("Advances in Neural Information Processing Systems"));
+        assert!(!with_venue("Nature"));
+        assert!(!with_venue("Oracle Magazine"), "acl only as a whole word");
     }
 
     #[test]
