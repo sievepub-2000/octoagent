@@ -39,6 +39,7 @@ oa-research = { path = "crates/oa-research" }
 oa-kernel = { path = "crates/oa-kernel" }
 oa-hooks = { path = "crates/oa-hooks" }
 oa-diagram = { path = "crates/oa-diagram" }
+oa-image = { path = "crates/oa-image" }
 
 # third party
 anyhow = "1"
