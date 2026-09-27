@@ -100,7 +100,13 @@ fn main() -> anyhow::Result<()> {
         images: None,
         hooks: None,
         model: startup_model,
-        memory: None,
+        // OA_SMOKE_MEMORY=<folder> keeps long-term memory (memory.db) there across runs.
+        memory: std::env::var_os("OA_SMOKE_MEMORY").and_then(|dir| {
+            let dir = std::path::PathBuf::from(dir);
+            octoagent::memory::memory_config(&settings).map(|config| {
+                oa_memory::MemoryPlugin::new(dir.join("memory.db"), config, None, None)
+            })
+        }),
     })?;
 
     for prompt in prompts {
