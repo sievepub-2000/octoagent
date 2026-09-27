@@ -11,7 +11,7 @@ use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapDecoder, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::{OcrEngine, OcrResult};
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::HSTRING;
 
 use oa_core::PhysRect;
@@ -25,20 +25,42 @@ const PREFERRED: &[&str] = &["zh-Hans-CN", "zh-CN", "zh-Hans"];
 const NO_LANGUAGE: &str = "Windows has no OCR language installed; add Chinese (Simplified) or English in \
                            Settings → Time & language → Language (with its optical character recognition feature)";
 
-/// Runs `f` on a new MTA thread and waits for it.
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Runs `f` on the OCR thread and waits for it.
+///
+/// One thread, in the MTA for the life of the process. `windows` caches WinRT activation
+/// factories process-wide, so tearing the MTA down after a call (a thread per call with
+/// `CoUninitialize`) left the cache pointing into a dead apartment, and the second OCR call
+/// crashed the whole program (STATUS_ACCESS_VIOLATION, measured 2026-09-27: `languages()` then
+/// `ocr_png()`).
 fn on_mta<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    std::thread::spawn(move || {
-        // SAFETY: initialises COM for this new thread only; balanced by CoUninitialize below.
-        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let result = f();
-        if init.is_ok() {
-            // SAFETY: pairs the successful CoInitializeEx above on the same thread.
-            unsafe { CoUninitialize() };
+    static WORKER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> =
+        std::sync::OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let spawned = std::thread::Builder::new().name("oa-ocr".into()).spawn(move || {
+            // SAFETY: joins the MTA for this thread; it is never left (see above).
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            for job in rx {
+                job();
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "cannot start the OCR thread");
         }
-        result
-    })
-    .join()
-    .map_err(|_| "the OCR thread failed".to_owned())?
+        std::sync::Mutex::new(tx)
+    });
+    let (reply, result) = std::sync::mpsc::channel();
+    let job: Job = Box::new(move || {
+        let _ = reply.send(f());
+    });
+    worker
+        .lock()
+        .map_err(|_| "the OCR thread failed".to_owned())?
+        .send(job)
+        .map_err(|_| "the OCR thread is not running".to_owned())?;
+    result.recv().map_err(|_| "the OCR thread failed".to_owned())?
 }
 
 fn err(e: windows::core::Error) -> String {
