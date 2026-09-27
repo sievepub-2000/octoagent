@@ -82,6 +82,8 @@ pub struct HostOptions {
     pub model: Option<oa_llm::ModelConfig>,
     /// Long-term memory (`memory.enabled`); it loads once the model is there.
     pub memory: Option<oa_memory::MemoryPlugin>,
+    /// The agent's own browser (`browser.enabled`); it starts on the first `browser.*` call.
+    pub browser: Option<oa_browser::BrowserPlugin>,
 }
 
 struct Running {
@@ -360,6 +362,9 @@ impl AgentHost {
         if let Some(memory) = opts.memory {
             ctx.plugin(memory)?;
         }
+        if let Some(browser) = opts.browser {
+            ctx.plugin(browser)?;
+        }
         if let Some(model) = opts.model {
             // A model the client cannot be built from leaves the plugin failed: no batches then,
             // and chat tasks report the same problem when they start.
@@ -564,7 +569,12 @@ impl AgentHost {
 
     /// The saved conversation the next tasks belong to (`None` for an unsaved chat).
     pub fn set_conversation(&self, id: Option<String>) {
+        let changed = *self.conversation_id.borrow() != id;
         *self.conversation_id.borrow_mut() = id;
+        // Another conversation: the pages of the last one are not its business.
+        if changed && let Some(browser) = self.kernel.context().get::<oa_browser::Browser>() {
+            self.rt.spawn(async move { browser.close().await });
+        }
     }
 
     /// The Office driver of the current mode, if any.

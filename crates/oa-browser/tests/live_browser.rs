@@ -104,6 +104,8 @@ async fn the_agent_reads_types_submits_clicks_and_looks() {
         // Containers run tests as root, where Chromium's sandbox refuses to start.
         cfg.extra_args = vec!["--no-sandbox".into()];
     }
+    let mut fenced = cfg.clone();
+    fenced.allowed_hosts = vec!["example.org".into()];
     let browser = Browser::new(cfg);
 
     let page = browser.open(&base).await.unwrap();
@@ -148,4 +150,8 @@ async fn the_agent_reads_types_submits_clicks_and_looks() {
     // A closed browser starts again on the next call.
     assert_eq!(browser.open(&base).await.unwrap().title, "测试页");
     browser.close().await;
+    // Off the allow-list: refused before the browser even starts.
+    let fenced = Browser::new(fenced);
+    assert!(fenced.open(&base).await.is_err());
+    assert!(!fenced.is_running().await);
 }

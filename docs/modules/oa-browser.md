@@ -34,8 +34,15 @@
 - `tests/live_browser.rs`：用真浏览器（`OA_BROWSER_PATH`，否则自动找 Chromium / Edge；找不到就跳过）打开本地测试页，覆盖读取编号、隐藏元素不列、密码值不读、输入 + 点击改页面、表单回车提交、点链接跳页、未知编号被拒、截图是 PNG、`file://` 被拒、关闭后自动重启。云端容器里用 Playwright 自带的 Chromium 跑通（约 2 秒）。
 - 单元测试：页面渲染、输入文字的 JS 转义、只开网页地址、插件贡献六个工具。
 
+## 接进 app（E1）
+
+- 设置（Agent 组）：`browser.enabled` 默认开；`browser.executable` 浏览器程序（空 = 先找 Edge、再找 Chrome）；`browser.show_window` 显示窗口（排查用，默认关）。改这几项或 `security.network_allowlist` 会重启 agent。
+- 配置目录：`<数据目录>\browser`。模型第一次调用 `browser.*` 时才启动浏览器。
+- 关闭时机：空闲 5 分钟（插件每 30 秒检查一次）；切换到别的会话时（`AgentHost::set_conversation`）；agent 重启或退出时（插件卸载）。同一会话的多个任务之间保持打开，模型可以接着上一页继续。
+- 网络白名单：`security.network_allowlist` 非空时，只允许打开名单里的主机及其子域；条目可写主机名、`*.edu` 或完整网址。点击 / 回车后跳到名单外的页面会立即离开并报错。名单为空时不限制。
+- 截图兜底用当前聊天模型（`ModelProfile`，可选依赖：模型切换时插件随之重载）。
+
 ## 未做 / 待定
 
-- **未接进 app**：接入方式照 C3 的开关写法，设置项 `browser.enabled`（默认值请本机定）+ 配置目录 `<data>/browser`，在 agent 内核里装 `BrowserPlugin`。
 - 只用一个标签页；弹出的新窗口不跟随。
-- 需要登录的网站：可以在这个独立配置里登录一次（带窗口启动：`headless:false`），之后 Cookie 保留在该配置中。
+- 需要登录的网站：可以打开"显示浏览器窗口"，在这个独立配置里登录一次，之后 Cookie 保留在该配置中。

@@ -65,6 +65,11 @@ pub struct BrowserConfig {
     pub timeout: Duration,
     /// Characters of page text per read.
     pub max_text: usize,
+    /// Hosts pages may come from (`example.org` also allows its subdomains; entries may be full
+    /// addresses). Empty = any.
+    pub allowed_hosts: Vec<String>,
+    /// Close the browser after this long without a call (the plugin checks every 30 s).
+    pub idle_close: Option<Duration>,
 }
 
 impl BrowserConfig {
@@ -77,6 +82,8 @@ impl BrowserConfig {
             extra_args: Vec::new(),
             timeout: Duration::from_secs(30),
             max_text: 12_000,
+            allowed_hosts: Vec::new(),
+            idle_close: Some(Duration::from_secs(300)),
         }
     }
 }
@@ -91,6 +98,7 @@ struct Running {
 pub struct Browser {
     cfg: BrowserConfig,
     state: tokio::sync::Mutex<Option<Running>>,
+    last_used: parking_lot::Mutex<Instant>,
 }
 
 /// Addresses the agent may open.
@@ -99,13 +107,90 @@ fn allowed(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank"
 }
 
+/// The host of an http(s) address, lower-case, without port or credentials.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = if host.starts_with('[') {
+        host.split(']').next().map(|h| format!("{h}]"))?
+    } else {
+        host.split(':').next()?.to_owned()
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Whether `url` may be loaded under `list` (see [`BrowserConfig::allowed_hosts`]).
+fn host_allowed(url: &str, list: &[String]) -> bool {
+    if list.is_empty() || url.trim().eq_ignore_ascii_case("about:blank") {
+        return true;
+    }
+    let Some(host) = host_of(url) else { return false };
+    list.iter().any(|entry| {
+        let entry = entry.trim().to_ascii_lowercase();
+        let entry = host_of(&entry).unwrap_or(entry);
+        let entry = entry.trim_start_matches("*.").trim_start_matches('.');
+        !entry.is_empty() && (host == entry || host.ends_with(&format!(".{entry}")))
+    })
+}
+
 impl Browser {
     #[must_use]
     pub fn new(cfg: BrowserConfig) -> Self {
         Self {
             cfg,
             state: tokio::sync::Mutex::new(None),
+            last_used: parking_lot::Mutex::new(Instant::now()),
         }
+    }
+
+    /// The settings it runs with.
+    #[must_use]
+    pub fn config(&self) -> &BrowserConfig {
+        &self.cfg
+    }
+
+    fn check_host(&self, url: &str) -> Result<(), BrowserError> {
+        if host_allowed(url, &self.cfg.allowed_hosts) {
+            Ok(())
+        } else {
+            Err(BrowserError::Page(format!(
+                "{url} is not on the network allow-list (Settings → Security); ask the user to add it"
+            )))
+        }
+    }
+
+    /// After a click or Enter: a page from a host off the allow-list is left at once.
+    async fn guard_page(&self, cdp: &Cdp, session: &str, page: PageView) -> Result<PageView, BrowserError> {
+        if host_allowed(&page.url, &self.cfg.allowed_hosts) {
+            return Ok(page);
+        }
+        let _ = cdp
+            .call(
+                "Page.navigate",
+                json!({ "url": "about:blank" }),
+                Some(session),
+                self.cfg.timeout,
+            )
+            .await;
+        Err(BrowserError::Page(format!(
+            "that led to {}, which is not on the network allow-list (Settings → Security); the page was closed",
+            page.url
+        )))
+    }
+
+    /// Closes the browser when it has not been used for [`BrowserConfig::idle_close`].
+    pub async fn close_if_idle(&self) {
+        let Some(limit) = self.cfg.idle_close else { return };
+        if self.last_used.lock().elapsed() >= limit && self.is_running().await {
+            tracing::info!("agent browser idle; closing it");
+            self.close().await;
+        }
+    }
+
+    /// Whether the browser process is up.
+    pub async fn is_running(&self) -> bool {
+        self.state.lock().await.is_some()
     }
 
     async fn start(&self) -> Result<Running, BrowserError> {
@@ -166,6 +251,7 @@ impl Browser {
         &self,
         f: impl AsyncFnOnce(&Cdp, &str) -> Result<T, BrowserError>,
     ) -> Result<T, BrowserError> {
+        *self.last_used.lock() = Instant::now();
         let mut state = self.state.lock().await;
         if state.is_none() {
             *state = Some(self.start().await?);
@@ -227,6 +313,7 @@ impl Browser {
                 "only http and https addresses can be opened, not {url}"
             )));
         }
+        self.check_host(url)?;
         self.with_page(async |cdp, session| {
             let nav = cdp
                 .call(
@@ -265,7 +352,8 @@ impl Browser {
                 )));
             }
             self.settle(cdp, session).await;
-            self.snapshot(cdp, session).await
+            let page = self.snapshot(cdp, session).await?;
+            self.guard_page(cdp, session, page).await
         })
         .await
     }
@@ -295,7 +383,8 @@ impl Browser {
                 }
                 self.settle(cdp, session).await;
             }
-            self.snapshot(cdp, session).await
+            let page = self.snapshot(cdp, session).await?;
+            self.guard_page(cdp, session, page).await
         })
         .await
     }
@@ -341,6 +430,27 @@ pub type SharedBrowser = Arc<Browser>;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_allow_list_matches_hosts_and_their_subdomains() {
+        let list = vec![
+            "gov.cn".to_owned(),
+            "https://www.example.org/path".to_owned(),
+            "*.edu".to_owned(),
+        ];
+        assert!(super::host_allowed("https://www.gov.cn/zhengce/", &list));
+        assert!(super::host_allowed("http://gov.cn", &list));
+        assert!(super::host_allowed("https://www.example.org:8443/x", &list));
+        assert!(super::host_allowed("https://mit.edu/", &list));
+        assert!(
+            !super::host_allowed("https://notgov.cn/", &list),
+            "suffix must be a whole label"
+        );
+        assert!(!super::host_allowed("https://gov.cn.evil.com/", &list));
+        assert!(!super::host_allowed("https://user@evil.com/@gov.cn", &list));
+        assert!(super::host_allowed("https://anything.io", &[]), "empty = any");
+        assert!(super::host_allowed("about:blank", &list));
+    }
+
     #[test]
     fn only_web_addresses_are_opened() {
         assert!(super::allowed("https://example.org"));

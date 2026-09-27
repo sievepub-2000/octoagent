@@ -1041,6 +1041,28 @@ pub const SPECS: &[Spec] = &[
         "Optional; without a key OpenAlex allows about a hundred searches a day",
         Kind::OptText
     ),
+    // ── the agent's own browser (E1) ──
+    row!(
+        "browser.enabled",
+        "agent",
+        "Web browsing",
+        "Let the agent open web pages in a browser of its own, separate from yours",
+        Kind::Toggle
+    ),
+    row!(
+        "browser.executable",
+        "agent",
+        "Browser program",
+        "Empty finds Microsoft Edge, then Google Chrome",
+        Kind::OptText
+    ),
+    row!(
+        "browser.show_window",
+        "agent",
+        "Show the agent's browser window",
+        "For troubleshooting; normally it works without a window",
+        Kind::Toggle
+    ),
     // ── long-term memory (W1) ──
     row!(
         "memory.enabled",

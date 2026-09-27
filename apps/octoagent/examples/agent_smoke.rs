@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
             octoagent::memory::memory_config(&settings)
                 .map(|config| oa_memory::MemoryPlugin::new(dir.join("memory.db"), config, None, None))
         }),
+        browser: None,
     })?;
 
     for prompt in prompts {

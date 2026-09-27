@@ -4650,6 +4650,7 @@ dependencies = [
  "anyhow",
  "image",
  "oa-agent",
+ "oa-browser",
  "oa-config",
  "oa-core",
  "oa-diagram",

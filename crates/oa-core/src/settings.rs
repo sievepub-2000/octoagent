@@ -1082,6 +1082,29 @@ pub struct ResearchSettings {
     pub openalex_api_key: Option<String>,
 }
 
+/// `browser.*`: the agent's own web browser (`oa-browser`, E1; user decision #6 of 2026-09-25).
+/// On by default; it starts only when the agent first opens a page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct BrowserSettings {
+    /// `browser.enabled` - offer the `browser.*` tools (default on).
+    pub enabled: bool,
+    /// `browser.executable` - browser program; empty finds Edge, then Chrome.
+    pub executable: Option<String>,
+    /// `browser.show_window` - show the agent's browser window (troubleshooting; default off).
+    pub show_window: bool,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            executable: None,
+            show_window: false,
+        }
+    }
+}
+
 /// What may be written to long-term memory without the user asking (`memory.write_mode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1231,6 +1254,8 @@ pub struct Settings {
     pub hooks: HooksSettings,
     /// `memory.*` group.
     pub memory: MemorySettings,
+    /// `browser.*` group.
+    pub browser: BrowserSettings,
     /// `advanced.*` group.
     pub advanced: AdvancedSettings,
 }
@@ -1262,6 +1287,7 @@ impl Default for Settings {
             image: ImageSettings::default(),
             hooks: HooksSettings::default(),
             memory: MemorySettings::default(),
+            browser: BrowserSettings::default(),
             advanced: AdvancedSettings::default(),
         }
     }

@@ -318,6 +318,20 @@ impl Plugin for BrowserPlugin {
         if ctx.get::<ToolHub>().is_some() {
             contribute(ctx, browser_tools(&browser, ctx.get::<ModelProfile>()))?;
         }
+        // Close an idle browser (the idle time is checked every 30 s).
+        if let (Some(_), Ok(runtime)) = (self.config.idle_close, tokio::runtime::Handle::try_current()) {
+            let cancel = CancellationToken::new();
+            let (idle, stop) = (Arc::clone(&browser), cancel.clone());
+            runtime.spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        () = tokio::time::sleep(std::time::Duration::from_secs(30)) => idle.close_if_idle().await,
+                    }
+                }
+            });
+            ctx.on_dispose(move || cancel.cancel())?;
+        }
         ctx.on_dispose(move || browser.kill())?;
         Ok(())
     }

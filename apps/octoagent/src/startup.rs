@@ -225,6 +225,19 @@ fn new_agent_host(
     if let (Some(kb), Some(search)) = (&kb, &kb_search) {
         crate::knowledge::sync_in_background(Arc::clone(kb), Arc::clone(search));
     }
+    let browser = settings.browser.enabled.then(|| {
+        let mut cfg = oa_browser::BrowserConfig::new(data_dir.join("browser"));
+        cfg.executable = settings
+            .browser
+            .executable
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from);
+        cfg.headless = !settings.browser.show_window;
+        cfg.allowed_hosts = settings.security.network_allowlist.clone();
+        oa_browser::BrowserPlugin::new(cfg)
+    });
     let memory = crate::memory::memory_config(settings).map(|config| {
         let transcript = crate::memory::StoreTranscript::open(&data_dir.join("octoagent.db"))
             .map_err(|e| tracing::warn!("memory cannot read conversations, distillation is off: {e}"))
@@ -262,6 +275,7 @@ fn new_agent_host(
         hooks,
         model,
         memory,
+        browser,
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -4319,7 +4333,9 @@ impl Controller {
                 || st.settings.image != next.image
                 || st.settings.hooks != next.hooks
                 || st.settings.memory != next.memory
-                || st.settings.kb.embedding_profile != next.kb.embedding_profile;
+                || st.settings.kb.embedding_profile != next.kb.embedding_profile
+                || st.settings.browser != next.browser
+                || st.settings.security.network_allowlist != next.security.network_allowlist;
             st.settings = next;
             st.dirty = true;
         }

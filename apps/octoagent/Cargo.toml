@@ -40,6 +40,7 @@ oa-hooks.workspace = true
 oa-diagram.workspace = true
 oa-image.workspace = true
 oa-memory.workspace = true
+oa-browser.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
