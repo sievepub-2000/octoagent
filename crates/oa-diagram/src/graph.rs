@@ -1,11 +1,13 @@
 //! Layered layout for box-and-arrow diagrams (a compact Sugiyama variant): break cycles, assign
 //! layers by longest path, route long edges through virtual points, order each layer by
 //! barycentre keeping groups together, then place nodes as close to their neighbours as the
-//! minimum spacing allows (isotonic regression).
+//! minimum spacing allows (isotonic regression). Edges are then routed orthogonally around
+//! nodes and foreign groups (see `route`), and labels placed where they collide least.
 
 use std::collections::HashMap;
 
 use crate::{
+    route::{Obstacle, Owner, Pt, Rect, Router, Side, Terminal, place_labels, simplify},
     spec::{Direction, GraphSpec, LineStyle, Shape},
     svg::{
         Anchor, Font, GROUP_PAINT, INK, LINE, MARGIN, MUTED, NODE_FILL, NODE_PAINT, NODE_STROKE, SMALL_SIZE,
@@ -16,12 +18,26 @@ use crate::{
 const TEXT_MAX: f64 = 150.0;
 const PAD_X: f64 = 14.0;
 const PAD_Y: f64 = 9.0;
-const LAYER_GAP: f64 = 64.0;
+const LAYER_GAP: f64 = 80.0;
 const NODE_GAP: f64 = 36.0;
 const VIRTUAL_GAP: f64 = 14.0;
 const GROUP_PAD: f64 = 14.0;
 const GROUP_LABEL: f64 = 22.0;
+/// Lane between a group's title and its members, so edges entering from above pass the title.
+const TITLE_GAP: f64 = 10.0;
 const SWEEPS: usize = 6;
+/// Clearance kept between a route and a node it passes.
+const CLEAR: f64 = 10.0;
+/// Straight run of an edge out of / into a node; longer than `CLEAR` and than an arrowhead.
+const STUB: f64 = 14.0;
+const FRAME_CLEAR: f64 = 4.0;
+/// Spacing of the ports sharing one side of a node.
+const PORT_GAP: f64 = 18.0;
+
+/// Sides an end may use, each with a preference cost.
+type SideChoices = Vec<(Side, f64)>;
+/// Ends on one side of a node: (where the other end is, edge, is the `from` end).
+type SideUsers = Vec<(f64, usize, bool)>;
 
 /// A real node or a virtual point on a long edge.
 struct Item {
@@ -36,7 +52,7 @@ struct Item {
     at_cross: f64,
 }
 
-struct NodeBox {
+pub(crate) struct NodeBox {
     lines: Vec<String>,
     w: f64,
     h: f64,
@@ -380,7 +396,10 @@ fn span(items: &[Item], run: &[usize]) -> f64 {
 /// Coordinates: layers along the main axis; across it, every segment gets a fixed interval and
 /// each layer's run inside it is pulled toward its neighbours (isotonic regression), then
 /// clamped into the interval.
-fn position(layout: &mut Layout, up: &[Vec<usize>], down: &[Vec<usize>]) {
+///
+/// `label_across`: group titles sit on the cross axis (left-to-right diagrams), so a group's band
+/// gets the title's height in front of its members.
+fn position(layout: &mut Layout, up: &[Vec<usize>], down: &[Vec<usize>], label_across: bool) {
     let mut at_main = 0.0;
     for layer in &layout.order {
         let size = layer.iter().map(|&i| layout.items[i].main).fold(0.0, f64::max);
@@ -401,14 +420,23 @@ fn position(layout: &mut Layout, up: &[Vec<usize>], down: &[Vec<usize>]) {
             runs
         })
         .collect();
-    let pad = |s: usize| if s % 2 == 1 { GROUP_PAD } else { 0.0 };
+    let lead = |s: usize| match (s % 2 == 1, label_across) {
+        (false, _) => 0.0,
+        (true, false) => GROUP_PAD,
+        (true, true) => GROUP_PAD + GROUP_LABEL + TITLE_GAP,
+    };
+    let trail = |s: usize| if s % 2 == 1 { GROUP_PAD } else { 0.0 };
     let width: Vec<f64> = (0..segs)
         .map(|s| {
             let inner = runs
                 .iter()
                 .map(|r| span(&layout.items, &r[s]))
                 .fold(0.0, f64::max);
-            if inner > 0.0 { inner + 2.0 * pad(s) } else { 0.0 }
+            if inner > 0.0 {
+                inner + lead(s) + trail(s)
+            } else {
+                0.0
+            }
         })
         .collect();
     let mut start = vec![0.0; segs];
@@ -423,7 +451,8 @@ fn position(layout: &mut Layout, up: &[Vec<usize>], down: &[Vec<usize>]) {
     }
     for layer_runs in &runs {
         for (s, run) in layer_runs.iter().enumerate() {
-            let mut at = start[s] + (width[s] - span(&layout.items, run)) / 2.0;
+            let inner = width[s] - lead(s) - trail(s);
+            let mut at = start[s] + lead(s) + (inner - span(&layout.items, run)) / 2.0;
             for (k, &i) in run.iter().enumerate() {
                 at += if k == 0 {
                     layout.items[i].cross / 2.0
@@ -461,8 +490,8 @@ fn position(layout: &mut Layout, up: &[Vec<usize>], down: &[Vec<usize>]) {
                     })
                     .collect();
                 let mut placed = place(&desired, &gaps);
-                let lo = start[s] + pad(s) + items[first].cross / 2.0;
-                let hi = start[s] + width[s] - pad(s) - items[last].cross / 2.0;
+                let lo = start[s] + lead(s) + items[first].cross / 2.0;
+                let hi = start[s] + width[s] - trail(s) - items[last].cross / 2.0;
                 let (p0, p1) = (placed[0], placed[placed.len() - 1]);
                 let shift = if p0 < lo {
                     lo - p0
@@ -480,19 +509,341 @@ fn position(layout: &mut Layout, up: &[Vec<usize>], down: &[Vec<usize>]) {
     }
 }
 
-/// Where the line from the centre toward `to` leaves the shape.
-fn clip(cx: f64, cy: f64, w: f64, h: f64, shape: Shape, to: (f64, f64)) -> (f64, f64) {
-    let (dx, dy) = (to.0 - cx, to.1 - cy);
-    if dx.abs() < f64::EPSILON && dy.abs() < f64::EPSILON {
-        return (cx, cy);
-    }
-    let (rx, ry) = (w / 2.0, h / 2.0);
-    let t = match shape {
-        Shape::Ellipse => 1.0 / ((dx / rx).powi(2) + (dy / ry).powi(2)).sqrt(),
-        Shape::Diamond => 1.0 / (dx.abs() / rx + dy.abs() / ry),
-        _ => 1.0 / (dx.abs() / rx).max(dy.abs() / ry),
+/// Distance from the centre to the outline, along `side`'s normal, `d` off the side's middle.
+fn depth(shape: Shape, w: f64, h: f64, side: Side, d: f64) -> f64 {
+    let (lateral, deep) = if side.horizontal() {
+        (w / 2.0, h / 2.0)
+    } else {
+        (h / 2.0, w / 2.0)
     };
-    (cx + dx * t, cy + dy * t)
+    let t = (d.abs() / lateral).min(1.0);
+    match shape {
+        Shape::Box => deep,
+        Shape::Diamond => deep * (1.0 - t),
+        Shape::Ellipse => deep * (1.0 - t * t).max(0.0).sqrt(),
+        Shape::Round => {
+            let r = h / 2.0;
+            if side.horizontal() {
+                let off = d.abs() - (w / 2.0 - r);
+                if off <= 0.0 {
+                    deep
+                } else {
+                    (r * r - off * off).max(0.0).sqrt()
+                }
+            } else {
+                (w / 2.0 - r) + (r * r - d * d).max(0.0).sqrt()
+            }
+        }
+        Shape::Cylinder if side.horizontal() => deep - 7.0 + 7.0 * (1.0 - t * t).max(0.0).sqrt(),
+        Shape::Cylinder => deep,
+    }
+}
+
+/// Where an edge meets a node on `side`, `d` off the side's middle, and its stub point.
+fn port(centre: Pt, b: &NodeBox, shape: Shape, side: Side, d: f64) -> (Pt, Pt) {
+    let (nx, ny) = side.normal();
+    let base = if side.horizontal() {
+        (centre.0 + d, centre.1)
+    } else {
+        (centre.0, centre.1 + d)
+    };
+    let deep = depth(shape, b.w, b.h, side, d);
+    let half = if side.horizontal() { b.h / 2.0 } else { b.w / 2.0 };
+    (
+        (base.0 + nx * deep, base.1 + ny * deep),
+        (base.0 + nx * (half + STUB), base.1 + ny * (half + STUB)),
+    )
+}
+
+/// A side named for a top-down diagram, turned for a left-to-right one.
+fn oriented(side: Side, right: bool) -> Side {
+    match (right, side) {
+        (false, s) => s,
+        (true, Side::Bottom) => Side::Right,
+        (true, Side::Top) => Side::Left,
+        (true, Side::Left) => Side::Top,
+        (true, Side::Right) => Side::Bottom,
+    }
+}
+
+/// Everything placed, in layout coordinates (before centring on the canvas).
+pub(crate) struct Geometry {
+    pub(crate) nodes: Vec<Rect>,
+    /// Group index and frame.
+    pub(crate) frames: Vec<(usize, Rect)>,
+    /// Title plate of each frame, same order as `frames`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) titles: Vec<Rect>,
+    /// Orthogonal polyline of each spec edge, from its `from` to its `to`.
+    pub(crate) routes: Vec<Vec<Pt>>,
+    /// Edge index and label plate.
+    pub(crate) labels: Vec<(usize, Rect)>,
+}
+
+fn title_plate(frame: &Rect, label: &str) -> Rect {
+    Rect {
+        x0: frame.x0 + 6.0,
+        y0: frame.y0 + 2.0,
+        x1: frame.x0 + 14.0 + text_width(label, SMALL_SIZE) * 1.08,
+        y1: frame.y0 + GROUP_LABEL + 2.0,
+    }
+}
+
+pub(crate) fn label_size(label: &str) -> (f64, f64) {
+    (
+        text_width(label, SMALL_SIZE) + 8.0,
+        SMALL_SIZE * crate::svg::LINE_HEIGHT,
+    )
+}
+
+pub(crate) fn geometry(g: &GraphSpec) -> (Geometry, Vec<NodeBox>) {
+    let boxes: Vec<NodeBox> = g.nodes.iter().map(|n| node_box(&n.label, n.shape)).collect();
+    let right = g.direction == Direction::Right;
+    let mut layout = build(g, &boxes);
+    let (up, down) = neighbours(&layout);
+    order_layers(&mut layout, &up, &down);
+    assign_segments(&mut layout);
+    position(&mut layout, &up, &down, right);
+
+    let xy = |item: &Item| {
+        if right {
+            (item.at_main, item.at_cross)
+        } else {
+            (item.at_cross, item.at_main)
+        }
+    };
+    let mut centre = vec![(0.0, 0.0); g.nodes.len()];
+    for item in &layout.items {
+        if let Some(n) = item.node {
+            centre[n] = xy(item);
+        }
+    }
+    let nodes: Vec<Rect> = (0..g.nodes.len())
+        .map(|n| Rect::centred(centre[n], boxes[n].w, boxes[n].h))
+        .collect();
+    let group_of = |n: usize| layout.items[n].group;
+    let frames: Vec<(usize, Rect)> = (0..g.groups.len())
+        .filter_map(|gi| {
+            let members: Vec<&Rect> = (0..g.nodes.len())
+                .filter(|&n| group_of(n) == Some(gi))
+                .map(|n| &nodes[n])
+                .collect();
+            let first = members.first()?;
+            let hull = members.iter().fold(**first, |a, r| Rect {
+                x0: a.x0.min(r.x0),
+                y0: a.y0.min(r.y0),
+                x1: a.x1.max(r.x1),
+                y1: a.y1.max(r.y1),
+            });
+            Some((
+                gi,
+                Rect {
+                    x0: hull.x0 - GROUP_PAD,
+                    y0: hull.y0 - GROUP_PAD - GROUP_LABEL - TITLE_GAP,
+                    x1: hull.x1 + GROUP_PAD,
+                    y1: hull.y1 + GROUP_PAD,
+                },
+            ))
+        })
+        .collect();
+    let titles: Vec<Rect> = frames
+        .iter()
+        .map(|(gi, f)| title_plate(f, &g.groups[*gi].label))
+        .collect();
+
+    let mut obstacles: Vec<Obstacle> = nodes
+        .iter()
+        .enumerate()
+        .map(|(n, r)| Obstacle {
+            rect: r.inflate(CLEAR),
+            owner: Owner::Node(n),
+        })
+        .collect();
+    obstacles.extend(frames.iter().map(|(gi, f)| Obstacle {
+        rect: f.inflate(FRAME_CLEAR),
+        owner: Owner::Group(*gi),
+    }));
+    obstacles.extend(titles.iter().map(|t| Obstacle {
+        rect: t.inflate(2.0),
+        owner: Owner::Title,
+    }));
+    let mut router = Router::new(obstacles);
+    for (_, f) in &frames {
+        router.avoid_outline(f);
+    }
+
+    // Spec edges with both ends known; forward edges are routed before the ones going back.
+    let index: HashMap<&str, usize> = g
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let ends: Vec<Option<(usize, usize)>> = g
+        .edges
+        .iter()
+        .map(|e| Some((*index.get(e.from.as_str())?, *index.get(e.to.as_str())?)))
+        .collect();
+    let forward = |(a, b): (usize, usize)| layout.items[a].layer < layout.items[b].layer;
+    let mut order: Vec<usize> = (0..ends.len()).filter(|&e| ends[e].is_some()).collect();
+    order.sort_by_key(|&e| (ends[e].is_some_and(|x| !forward(x)), e));
+    let sides_for = |(a, b): (usize, usize)| -> (SideChoices, SideChoices) {
+        let turn = |v: &[(Side, f64)]| v.iter().map(|&(s, c)| (oriented(s, right), c)).collect();
+        if forward((a, b)) {
+            (turn(&[(Side::Bottom, 0.0)]), turn(&[(Side::Top, 0.0)]))
+        } else {
+            (
+                turn(&[(Side::Top, 0.0), (Side::Left, 20.0), (Side::Right, 20.0)]),
+                turn(&[(Side::Bottom, 0.0), (Side::Left, 20.0), (Side::Right, 20.0)]),
+            )
+        }
+    };
+    let passable = |(a, b): (usize, usize)| {
+        move |o: Owner| match o {
+            Owner::Node(n) => n == a || n == b,
+            Owner::Group(gi) => group_of(a) == Some(gi) || group_of(b) == Some(gi),
+            Owner::Title => false,
+        }
+    };
+    let terminal = |n: usize, side: Side, d: f64, cost: f64| Terminal {
+        stub: port(centre[n], &boxes[n], g.nodes[n].shape, side, d).1,
+        side,
+        cost,
+    };
+
+    // Pass 1: which side each end leaves by.
+    let mut chosen: Vec<Option<(Side, Side)>> = vec![None; ends.len()];
+    for &e in &order {
+        let Some((a, b)) = ends[e] else { continue };
+        let (from_sides, to_sides) = sides_for((a, b));
+        let starts: Vec<Terminal> = from_sides.iter().map(|&(s, c)| terminal(a, s, 0.0, c)).collect();
+        let goals: Vec<Terminal> = to_sides.iter().map(|&(s, c)| terminal(b, s, 0.0, c)).collect();
+        if let Some(found) = router.route(&starts, &goals, &passable((a, b))) {
+            chosen[e] = Some((starts[found.start].side, goals[found.goal].side));
+            router.commit(&found.points);
+        } else {
+            chosen[e] = Some((from_sides[0].0, to_sides[0].0));
+        }
+    }
+
+    // Spread the ends sharing a side, ordered by where the other end is.
+    let mut on_side: HashMap<(usize, Side), SideUsers> = HashMap::new();
+    for (e, pair) in chosen.iter().enumerate() {
+        let (Some((fs, ts)), Some((a, b))) = (pair, ends[e]) else {
+            continue;
+        };
+        let along = |side: Side, other: usize| {
+            if side.horizontal() {
+                centre[other].0
+            } else {
+                centre[other].1
+            }
+        };
+        on_side
+            .entry((a, *fs))
+            .or_default()
+            .push((along(*fs, b), e, true));
+        on_side
+            .entry((b, *ts))
+            .or_default()
+            .push((along(*ts, a), e, false));
+    }
+    let mut offset: HashMap<(usize, bool), f64> = HashMap::new();
+    let mut alone: HashMap<(usize, bool), bool> = HashMap::new();
+    for ((n, side), mut list) in on_side {
+        list.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(y.2.cmp(&x.2)));
+        let span = if side.horizontal() { boxes[n].w } else { boxes[n].h } * 0.6;
+        let k = list.len();
+        let step = if k > 1 {
+            PORT_GAP.min(span / (k - 1) as f64)
+        } else {
+            0.0
+        };
+        for (i, &(_, e, is_from)) in list.iter().enumerate() {
+            offset.insert((e, is_from), (i as f64 - (k - 1) as f64 / 2.0) * step);
+            alone.insert((e, is_from), k == 1);
+        }
+    }
+    // Where along its side an end may sit: its spread slot, or — alone on its side — anywhere
+    // in the middle 60% that lines up with the other end (saving the jog next to the node).
+    let lateral = |n: usize, side: Side, p: Pt| {
+        if side.horizontal() {
+            p.0 - centre[n].0
+        } else {
+            p.1 - centre[n].1
+        }
+    };
+    let slots = |n: usize, side: Side, fixed: f64, free: bool, other: Pt| -> Vec<(f64, f64)> {
+        let mut v = vec![(fixed, 0.0)];
+        let limit = if side.horizontal() { boxes[n].w } else { boxes[n].h } * 0.3;
+        let d = lateral(n, side, other);
+        if free && d.abs() <= limit && (d - fixed).abs() > 0.5 {
+            v.push((d, 2.0 + d.abs() * 0.05));
+        }
+        v
+    };
+
+    // Pass 2: the final routes through the spread ports.
+    router.clear_used();
+    let mut routes: Vec<Vec<Pt>> = vec![Vec::new(); ends.len()];
+    for &e in &order {
+        let (Some((a, b)), Some((fs, ts))) = (ends[e], chosen[e]) else {
+            continue;
+        };
+        let (da, db) = (offset[&(e, true)], offset[&(e, false)]);
+        let (fa, fb) = (alone[&(e, true)], alone[&(e, false)]);
+        // Each end may line up with the other's fixed slot, or with its centre when both float.
+        let target_b = port(centre[b], &boxes[b], g.nodes[b].shape, ts, db).1;
+        let target_a = port(centre[a], &boxes[a], g.nodes[a].shape, fs, da).1;
+        let from_slots = slots(a, fs, da, fa, if fb { centre[b] } else { target_b });
+        let to_slots = slots(b, ts, db, fb, if fa { centre[a] } else { target_a });
+        let starts: Vec<Terminal> = from_slots.iter().map(|&(d, c)| terminal(a, fs, d, c)).collect();
+        let goals: Vec<Terminal> = to_slots.iter().map(|&(d, c)| terminal(b, ts, d, c)).collect();
+        let (middle, sa_d, sb_d) = match router.route(&starts, &goals, &passable((a, b))) {
+            Some(f) => (f.points, from_slots[f.start].0, to_slots[f.goal].0),
+            None => {
+                let (sa, sb) = (target_a, target_b);
+                (vec![sa, (sb.0, sa.1), sb], da, db)
+            }
+        };
+        router.commit(&middle);
+        let pa = port(centre[a], &boxes[a], g.nodes[a].shape, fs, sa_d).0;
+        let pb = port(centre[b], &boxes[b], g.nodes[b].shape, ts, sb_d).0;
+        let mut points = vec![pa];
+        points.extend(middle);
+        points.push(pb);
+        routes[e] = simplify(points);
+    }
+
+    let wanted: Vec<(usize, f64, f64)> = g
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(e, _)| !routes[*e].is_empty())
+        .filter_map(|(e, edge)| {
+            let label = edge.label.as_deref().filter(|l| !l.trim().is_empty())?;
+            let (w, h) = label_size(label);
+            Some((e, w, h))
+        })
+        .collect();
+    let hard: Vec<Rect> = nodes
+        .iter()
+        .map(|r| r.inflate(2.0))
+        .chain(titles.iter().copied())
+        .collect();
+    let frame_rects: Vec<Rect> = frames.iter().map(|(_, f)| *f).collect();
+    let placed = place_labels(&wanted, &routes, &hard, &frame_rects);
+    let labels = wanted.iter().map(|w| w.0).zip(placed).collect();
+    (
+        Geometry {
+            nodes,
+            frames,
+            titles,
+            routes,
+            labels,
+        },
+        boxes,
+    )
 }
 
 fn draw_node(svg: &mut Svg, shape: Shape, (cx, cy): (f64, f64), b: &NodeBox) {
@@ -554,129 +905,49 @@ fn draw_node(svg: &mut Svg, shape: Shape, (cx, cy): (f64, f64), b: &NodeBox) {
     );
 }
 
-/// Point halfway along a polyline, for its label.
-fn midpoint(points: &[(f64, f64)]) -> (f64, f64) {
-    let lengths: Vec<f64> = points
-        .windows(2)
-        .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1))
-        .collect();
-    let mut left = lengths.iter().sum::<f64>() / 2.0;
-    for (p, len) in points.windows(2).zip(&lengths) {
-        if left <= *len && *len > 0.0 {
-            let t = left / len;
-            return (p[0].0 + (p[1].0 - p[0].0) * t, p[0].1 + (p[1].1 - p[0].1) * t);
-        }
-        left -= len;
-    }
-    points.first().copied().unwrap_or_default()
-}
-
 pub(crate) fn render(g: &GraphSpec) -> String {
-    let boxes: Vec<NodeBox> = g.nodes.iter().map(|n| node_box(&n.label, n.shape)).collect();
-    let mut layout = build(g, &boxes);
-    let (up, down) = neighbours(&layout);
-    order_layers(&mut layout, &up, &down);
-    assign_segments(&mut layout);
-    position(&mut layout, &up, &down);
-
-    let right = g.direction == Direction::Right;
-    let xy = |item: &Item| {
-        if right {
-            (item.at_main, item.at_cross)
-        } else {
-            (item.at_cross, item.at_main)
-        }
+    let (geo, boxes) = geometry(g);
+    let mut bounds = Rect {
+        x0: f64::INFINITY,
+        y0: f64::INFINITY,
+        x1: f64::NEG_INFINITY,
+        y1: f64::NEG_INFINITY,
     };
-    let node_at: Vec<(f64, f64)> = {
-        let mut at = vec![(0.0, 0.0); g.nodes.len()];
-        for item in &layout.items {
-            if let Some(n) = item.node {
-                at[n] = xy(item);
-            }
-        }
-        at
+    let mut grow = |r: &Rect| {
+        bounds = Rect {
+            x0: bounds.x0.min(r.x0),
+            y0: bounds.y0.min(r.y0),
+            x1: bounds.x1.max(r.x1),
+            y1: bounds.y1.max(r.y1),
+        };
     };
-
-    // Group frames around their member nodes.
-    let frames: Vec<(usize, [f64; 4])> = (0..g.groups.len())
-        .filter_map(|gi| {
-            let members: Vec<usize> = (0..g.nodes.len())
-                .filter(|&n| layout.items[n].group == Some(gi))
-                .collect();
-            let x0 = members
-                .iter()
-                .map(|&n| node_at[n].0 - boxes[n].w / 2.0)
-                .fold(f64::INFINITY, f64::min);
-            let y0 = members
-                .iter()
-                .map(|&n| node_at[n].1 - boxes[n].h / 2.0)
-                .fold(f64::INFINITY, f64::min);
-            let x1 = members
-                .iter()
-                .map(|&n| node_at[n].0 + boxes[n].w / 2.0)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let y1 = members
-                .iter()
-                .map(|&n| node_at[n].1 + boxes[n].h / 2.0)
-                .fold(f64::NEG_INFINITY, f64::max);
-            (!members.is_empty()).then_some((
-                gi,
-                [
-                    x0 - GROUP_PAD,
-                    y0 - GROUP_PAD - GROUP_LABEL,
-                    x1 + GROUP_PAD,
-                    y1 + GROUP_PAD,
-                ],
-            ))
-        })
-        .collect();
-
-    // Bounding box of everything, then shift into the canvas.
-    let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-    let mut grow = |x0: f64, y0: f64, x1: f64, y1: f64| {
-        bounds = [
-            bounds[0].min(x0),
-            bounds[1].min(y0),
-            bounds[2].max(x1),
-            bounds[3].max(y1),
-        ];
-    };
-    for (n, &(x, y)) in node_at.iter().enumerate() {
-        grow(
-            x - boxes[n].w / 2.0,
-            y - boxes[n].h / 2.0,
-            x + boxes[n].w / 2.0,
-            y + boxes[n].h / 2.0,
-        );
-    }
-    for item in layout.items.iter().filter(|i| i.node.is_none()) {
-        let (x, y) = xy(item);
-        grow(x, y, x, y);
-    }
-    for (_, f) in &frames {
-        grow(f[0], f[1], f[2], f[3]);
+    geo.nodes.iter().for_each(&mut grow);
+    geo.frames.iter().for_each(|(_, f)| grow(f));
+    geo.labels.iter().for_each(|(_, l)| grow(l));
+    for p in geo.routes.iter().flatten() {
+        grow(&Rect::centred(*p, 4.0, 4.0));
     }
     let title_w = g
         .title
         .as_deref()
         .map_or(0.0, |t| text_width(t, crate::svg::TITLE_SIZE));
-    let content_w = bounds[2] - bounds[0];
+    let content_w = bounds.x1 - bounds.x0;
     let width = content_w.max(title_w) + 2.0 * MARGIN;
     let mut svg = Svg::default();
     let title_h = title(&mut svg, g.title.as_deref(), width / 2.0);
     let (dx, dy) = (
-        MARGIN + (width - 2.0 * MARGIN - content_w) / 2.0 - bounds[0],
-        MARGIN + title_h - bounds[1],
+        MARGIN + (width - 2.0 * MARGIN - content_w) / 2.0 - bounds.x0,
+        MARGIN + title_h - bounds.y0,
     );
-    let height = bounds[3] - bounds[1] + 2.0 * MARGIN + title_h;
+    let height = bounds.y1 - bounds.y0 + 2.0 * MARGIN + title_h;
 
-    for (gi, f) in &frames {
-        svg.rect(f[0] + dx, f[1] + dy, f[2] - f[0], f[3] - f[1], 10.0, GROUP_PAINT);
+    for (gi, f) in &geo.frames {
+        svg.rect(f.x0 + dx, f.y0 + dy, f.x1 - f.x0, f.y1 - f.y0, 10.0, GROUP_PAINT);
         let label = vec![g.groups[*gi].label.clone()];
         svg.text(
             &label,
-            f[0] + dx + 10.0,
-            f[1] + dy + GROUP_LABEL / 2.0 + 2.0,
+            f.x0 + dx + 10.0,
+            f.y0 + dy + GROUP_LABEL / 2.0 + 2.0,
             Font {
                 size: SMALL_SIZE,
                 anchor: Anchor::Start,
@@ -685,55 +956,37 @@ pub(crate) fn render(g: &GraphSpec) -> String {
             },
         );
     }
-    let mut labels = Vec::new();
-    for (e, chain) in g.edges.iter().zip(&layout.chains) {
-        let mut points: Vec<(f64, f64)> = chain
-            .iter()
-            .map(|&i| xy(&layout.items[i]))
-            .map(|(x, y)| (x + dx, y + dy))
-            .collect();
-        let (first, last) = (chain[0], chain[chain.len() - 1]);
-        if let (Some(a), Some(b)) = (layout.items[first].node, layout.items[last].node) {
-            let n = points.len();
-            points[0] = clip(
-                points[0].0,
-                points[0].1,
-                boxes[a].w,
-                boxes[a].h,
-                g.nodes[a].shape,
-                points[1],
-            );
-            points[n - 1] = clip(
-                points[n - 1].0,
-                points[n - 1].1,
-                boxes[b].w,
-                boxes[b].h,
-                g.nodes[b].shape,
-                points[n - 2],
-            );
+    for (e, route) in g.edges.iter().zip(&geo.routes) {
+        if route.len() < 2 {
+            continue;
         }
-        let dashed = e.style == LineStyle::Dashed;
+        let points: Vec<Pt> = route.iter().map(|&(x, y)| (x + dx, y + dy)).collect();
         svg.polyline(
             &points,
             LINE,
-            dashed,
+            e.style == LineStyle::Dashed,
             e.both_ways.then_some("arrow"),
             Some("arrow"),
         );
-        if let Some(label) = e.label.as_deref().filter(|l| !l.trim().is_empty()) {
-            labels.push((label.to_owned(), midpoint(&points)));
-        }
     }
     for (n, node) in g.nodes.iter().enumerate() {
+        let r = &geo.nodes[n];
         draw_node(
             &mut svg,
             node.shape,
-            (node_at[n].0 + dx, node_at[n].1 + dy),
+            ((r.x0 + r.x1) / 2.0 + dx, (r.y0 + r.y1) / 2.0 + dy),
             &boxes[n],
         );
     }
-    for (label, (x, y)) in labels {
-        svg.label(&label, x, y, SMALL_SIZE);
+    for (e, r) in &geo.labels {
+        if let Some(label) = g.edges[*e].label.as_deref() {
+            svg.label(
+                label,
+                (r.x0 + r.x1) / 2.0 + dx,
+                (r.y0 + r.y1) / 2.0 + dy,
+                SMALL_SIZE,
+            );
+        }
     }
     svg.finish(width, height)
 }
@@ -766,10 +1019,140 @@ mod tests {
     }
 
     #[test]
-    fn clipping_lands_on_the_outline() {
-        let (x, y) = clip(0.0, 0.0, 100.0, 40.0, Shape::Box, (200.0, 0.0));
-        assert!((x - 50.0).abs() < 1e-9 && y.abs() < 1e-9);
-        let (x, y) = clip(0.0, 0.0, 100.0, 40.0, Shape::Diamond, (100.0, 40.0));
-        assert!((x.abs() / 50.0 + y.abs() / 20.0 - 1.0).abs() < 1e-9);
+    fn ports_land_on_the_outline() {
+        let b = NodeBox {
+            lines: Vec::new(),
+            w: 100.0,
+            h: 40.0,
+        };
+        let (end, stub) = port((0.0, 0.0), &b, Shape::Box, Side::Right, 0.0);
+        assert_eq!((end, stub), ((50.0, 0.0), (50.0 + STUB, 0.0)));
+        let (end, _) = port((0.0, 0.0), &b, Shape::Diamond, Side::Bottom, 25.0);
+        assert!(
+            (end.0.abs() / 50.0 + end.1.abs() / 20.0 - 1.0).abs() < 1e-9,
+            "{end:?}"
+        );
+        let (end, _) = port((0.0, 0.0), &b, Shape::Ellipse, Side::Top, 30.0);
+        assert!(
+            ((end.0 / 50.0).powi(2) + (end.1 / 20.0).powi(2) - 1.0).abs() < 1e-9,
+            "{end:?}"
+        );
+    }
+
+    fn spec(v: serde_json::Value) -> GraphSpec {
+        match serde_json::from_value(v).unwrap() {
+            crate::Diagram::Graph(g) => g,
+            _ => panic!("not a graph"),
+        }
+    }
+
+    /// The layout local reviewed on Windows (L7): groups, a loop back and edges both ways.
+    fn loops(direction: &str) -> GraphSpec {
+        spec(serde_json::json!({
+            "kind": "graph", "direction": direction,
+            "nodes": [
+                { "id": "user", "label": "用户", "shape": "ellipse" },
+                { "id": "ui", "label": "侧边面板（Slint）", "group": "app" },
+                { "id": "agent", "label": "Agent 引擎", "group": "app" },
+                { "id": "kernel", "label": "插件内核 oa-kernel", "group": "app" },
+                { "id": "llm", "label": "模型服务", "shape": "round" },
+                { "id": "office", "label": "Word / Excel / PowerPoint", "group": "office" },
+                { "id": "kb", "label": "知识库", "shape": "cylinder" },
+                { "id": "ok", "label": "校验通过？", "shape": "diamond" }
+            ],
+            "groups": [ { "id": "app", "label": "OctoAgent 进程" }, { "id": "office", "label": "Office（COM）" } ],
+            "edges": [
+                { "from": "user", "to": "ui", "label": "提问" },
+                { "from": "ui", "to": "agent" },
+                { "from": "agent", "to": "llm", "label": "HTTPS", "both_ways": true },
+                { "from": "agent", "to": "kernel", "style": "dashed" },
+                { "from": "agent", "to": "office", "label": "写入" },
+                { "from": "office", "to": "agent", "label": "结果" },
+                { "from": "office", "to": "ok" },
+                { "from": "ok", "to": "agent", "label": "否，重试" },
+                { "from": "llm", "to": "agent", "label": "流式回复" },
+                { "from": "user", "to": "kb", "label": "导入资料" },
+                { "from": "kb", "to": "agent" }
+            ]
+        }))
+    }
+
+    fn check(g: &GraphSpec) {
+        let (geo, _) = geometry(g);
+        let index: HashMap<&str, usize> = g
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let group = |n: usize| g.nodes[n].group.as_deref();
+        for (e, route) in geo.routes.iter().enumerate() {
+            let (a, b) = (index[g.edges[e].from.as_str()], index[g.edges[e].to.as_str()]);
+            assert!(route.len() >= 2, "edge {e} not routed");
+            for s in route.windows(2) {
+                let orthogonal = (s[0].0 - s[1].0).abs() < 1e-6 || (s[0].1 - s[1].1).abs() < 1e-6;
+                assert!(orthogonal, "edge {e} has a diagonal segment {s:?}");
+                for (n, r) in geo.nodes.iter().enumerate() {
+                    if n != a && n != b {
+                        assert!(!r.cuts(s[0], s[1]), "edge {e} crosses node {n}");
+                    }
+                }
+                for (gi, f) in &geo.frames {
+                    let own = g.groups[*gi].id.as_str();
+                    if group(a) != Some(own) && group(b) != Some(own) {
+                        assert!(!f.cuts(s[0], s[1]), "edge {e} crosses group {own}");
+                    }
+                }
+                for t in &geo.titles {
+                    assert!(!t.cuts(s[0], s[1]), "edge {e} crosses a group title");
+                }
+            }
+        }
+        // Edges between the same two nodes never share a line.
+        for (i, ri) in geo.routes.iter().enumerate() {
+            for (j, rj) in geo.routes.iter().enumerate().skip(i + 1) {
+                let same = |x: usize, y: usize| {
+                    let (p, q) = (&g.edges[x], &g.edges[y]);
+                    (p.from == q.from && p.to == q.to) || (p.from == q.to && p.to == q.from)
+                };
+                if !same(i, j) {
+                    continue;
+                }
+                for s in ri.windows(2) {
+                    for t in rj.windows(2) {
+                        let shared = collinear_overlap(s, t);
+                        assert!(shared < 1e-6, "edges {i} and {j} overlap by {shared}");
+                    }
+                }
+            }
+        }
+        for (k, (e, r)) in geo.labels.iter().enumerate() {
+            for n in &geo.nodes {
+                assert!(!r.overlaps(n), "label of edge {e} covers a node");
+            }
+            for t in &geo.titles {
+                assert!(!r.overlaps(t), "label of edge {e} covers a group title");
+            }
+            for (f, o) in geo.labels.iter().skip(k + 1) {
+                assert!(!r.overlaps(o), "labels of edges {e} and {f} overlap");
+            }
+        }
+    }
+
+    fn collinear_overlap(s: &[Pt], t: &[Pt]) -> f64 {
+        let h = |p: &[Pt]| (p[0].1 - p[1].1).abs() < 1e-6;
+        if h(s) && h(t) && (s[0].1 - t[0].1).abs() < 1e-6 {
+            (s[0].0.max(s[1].0).min(t[0].0.max(t[1].0)) - s[0].0.min(s[1].0).max(t[0].0.min(t[1].0))).max(0.0)
+        } else if !h(s) && !h(t) && (s[0].0 - t[0].0).abs() < 1e-6 {
+            (s[0].1.max(s[1].1).min(t[0].1.max(t[1].1)) - s[0].1.min(s[1].1).max(t[0].1.min(t[1].1))).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    #[test]
+    fn routes_avoid_nodes_foreign_groups_and_titles_and_labels_do_not_collide() {
+        check(&loops("down"));
+        check(&loops("right"));
     }
 }

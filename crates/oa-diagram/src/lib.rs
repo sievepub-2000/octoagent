@@ -26,6 +26,7 @@ mod chart;
 mod error;
 mod graph;
 mod raster;
+mod route;
 mod sequence;
 mod spec;
 mod svg;

@@ -49,9 +49,30 @@ fn samples() -> Vec<(&'static str, Diagram)> {
         g.direction = oa_diagram::Direction::Right;
         g.title = Some("Left to right".into());
     }
+    let loops = spec(json!({
+        "kind": "graph", "title": "分组 + 回边 + 往返边",
+        "nodes": [
+            { "id": "ui", "label": "面板", "group": "app" },
+            { "id": "agent", "label": "Agent", "group": "app" },
+            { "id": "llm", "label": "模型", "shape": "round" },
+            { "id": "word", "label": "Word", "group": "office" },
+            { "id": "ok", "label": "通过？", "shape": "diamond" }
+        ],
+        "groups": [ { "id": "app", "label": "进程" }, { "id": "office", "label": "Office（COM）" } ],
+        "edges": [
+            { "from": "ui", "to": "agent", "label": "任务" },
+            { "from": "agent", "to": "llm", "label": "请求" },
+            { "from": "llm", "to": "agent", "label": "回复" },
+            { "from": "agent", "to": "word", "label": "写入" },
+            { "from": "word", "to": "agent", "label": "结果" },
+            { "from": "word", "to": "ok" },
+            { "from": "ok", "to": "ui", "label": "否，重试" }
+        ]
+    }));
     vec![
         ("graph-down", architecture()),
         ("graph-right", right),
+        ("graph-loops", loops),
         (
             "sequence",
             spec(json!({
