@@ -11,12 +11,11 @@ use oa_agent::engine::{AgentConfig, AgentRunResult, Conversation, TaskDeps, Task
 use oa_agent::policy::{ApprovalBroker, SessionGrants};
 use oa_agent::registry::ToolRegistry;
 use oa_agent::{
-    AgentEvent, AppMask, FinishReason, HostServices, Risk, Tool, ToolContext, ToolError,
-    ToolOutput,
+    AgentEvent, AppMask, FinishReason, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput,
 };
 use oa_llm::{
-    ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream, LlmError,
-    ModelConfig, StopReason, Usage,
+    ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream, LlmError, ModelConfig,
+    StopReason, Usage,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -79,24 +78,46 @@ impl ChatModel for ScriptedModel {
         self.requests.lock().unwrap().push(req);
         let deltas: Vec<Result<ChatDelta, LlmError>> = match turn {
             Some(Turn::Text(parts)) => {
-                let mut v: Vec<Result<ChatDelta, LlmError>> = parts
-                    .into_iter()
-                    .map(|t| Ok(ChatDelta::Text(t)))
-                    .collect();
-                v.push(Ok(ChatDelta::Usage(Usage { prompt_tokens: 10, completion_tokens: 5 })));
+                let mut v: Vec<Result<ChatDelta, LlmError>> =
+                    parts.into_iter().map(|t| Ok(ChatDelta::Text(t))).collect();
+                v.push(Ok(ChatDelta::Usage(Usage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                })));
                 v.push(Ok(ChatDelta::Done(StopReason::EndTurn)));
                 v
             }
             Some(Turn::Tool { name, args }) => vec![
-                Ok(ChatDelta::ToolCallStart { index: 0, id: format!("call-{name}"), name }),
-                Ok(ChatDelta::ToolCallArgs { index: 0, fragment: args }),
+                Ok(ChatDelta::ToolCallStart {
+                    index: 0,
+                    id: format!("call-{name}"),
+                    name,
+                }),
+                Ok(ChatDelta::ToolCallArgs {
+                    index: 0,
+                    fragment: args,
+                }),
                 Ok(ChatDelta::Done(StopReason::ToolCalls)),
             ],
             Some(Turn::Tools2 { name, args }) => vec![
-                Ok(ChatDelta::ToolCallStart { index: 0, id: "call-a".into(), name: name.clone() }),
-                Ok(ChatDelta::ToolCallArgs { index: 0, fragment: args.clone() }),
-                Ok(ChatDelta::ToolCallStart { index: 1, id: "call-b".into(), name }),
-                Ok(ChatDelta::ToolCallArgs { index: 1, fragment: args }),
+                Ok(ChatDelta::ToolCallStart {
+                    index: 0,
+                    id: "call-a".into(),
+                    name: name.clone(),
+                }),
+                Ok(ChatDelta::ToolCallArgs {
+                    index: 0,
+                    fragment: args.clone(),
+                }),
+                Ok(ChatDelta::ToolCallStart {
+                    index: 1,
+                    id: "call-b".into(),
+                    name,
+                }),
+                Ok(ChatDelta::ToolCallArgs {
+                    index: 1,
+                    fragment: args,
+                }),
                 Ok(ChatDelta::Done(StopReason::ToolCalls)),
             ],
             Some(Turn::Fail) | None => vec![Err(LlmError::Protocol("script exhausted".into()))],
@@ -168,9 +189,7 @@ impl Tool for FakeTool {
         &'a self,
         _ctx: &'a ToolContext,
         args: serde_json::Value,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         self.calls.lock().unwrap().push(args);
         let fail = self.fail;
         Box::pin(async move {
@@ -294,7 +313,12 @@ impl Harness {
     }
 
     fn last_request(&self) -> ChatRequest {
-        self.requests.lock().unwrap().last().cloned().expect("a request was made")
+        self.requests
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("a request was made")
     }
 
     fn request_count(&self) -> usize {
@@ -326,11 +350,19 @@ async fn plain_text_answer() {
     assert!(evs.contains(&AgentEvent::Text("lo!".into())));
     assert!(matches!(
         evs.iter().find(|e| matches!(e, AgentEvent::Usage { .. })),
-        Some(AgentEvent::Usage { prompt_tokens: 10, completion_tokens: 5, .. })
+        Some(AgentEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            ..
+        })
     ));
     assert!(matches!(
         evs.last(),
-        Some(AgentEvent::Finished { ok: true, reason: FinishReason::Answered, .. })
+        Some(AgentEvent::Finished {
+            ok: true,
+            reason: FinishReason::Answered,
+            ..
+        })
     ));
     // The system prompt of the request carries the date.
     let req = h.last_request();
@@ -344,9 +376,18 @@ async fn plain_text_answer() {
 
 #[tokio::test]
 async fn one_tool_call_then_answer() {
-    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec!["text"], false);
+    let tool = FakeTool::new(
+        "word.write_text",
+        AppMask::WORD,
+        Risk::EditDoc,
+        vec!["text"],
+        false,
+    );
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"hi\"}".into() },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"hi\"}".into(),
+        },
         Turn::Text(vec!["written".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -356,11 +397,19 @@ async fn one_tool_call_then_answer() {
     assert_eq!(tool.call_count(), 1);
     assert_eq!(tool.calls.lock().unwrap()[0]["text"], "hi");
     let evs = h.drain();
-    assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolStarted { tool, .. } if tool == "word.write_text")));
-    assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolFinished { ok: true, .. })));
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, AgentEvent::ToolStarted { tool, .. } if tool == "word.write_text"))
+    );
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, AgentEvent::ToolFinished { ok: true, .. }))
+    );
     // History: user, assistant(tool_calls), tool, assistant.
     assert_eq!(h.conv.history().len(), 4);
-    assert!(matches!(&h.conv.history()[1], ChatMessage::Assistant { tool_calls, .. } if tool_calls.len() == 1));
+    assert!(
+        matches!(&h.conv.history()[1], ChatMessage::Assistant { tool_calls, .. } if tool_calls.len() == 1)
+    );
     assert!(matches!(&h.conv.history()[2], ChatMessage::Tool { content, .. } if content == "done"));
 }
 
@@ -385,7 +434,10 @@ async fn fenced_json_args_are_repaired() {
 async fn single_quoted_keys_are_repaired() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "word.write_text".into(), args: "{'text': 'hi'}".into() },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{'text': 'hi'}".into(),
+        },
         Turn::Text(vec!["ok".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -398,8 +450,14 @@ async fn single_quoted_keys_are_repaired() {
 async fn unknown_tool_hint_then_model_recovers() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "word.typo".into(), args: "{}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{}".into() },
+        Turn::Tool {
+            name: "word.typo".into(),
+            args: "{}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{}".into(),
+        },
         Turn::Text(vec!["fixed".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -414,9 +472,18 @@ async fn unknown_tool_hint_then_model_recovers() {
 
 #[tokio::test]
 async fn missing_required_field_error() {
-    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec!["text"], false);
+    let tool = FakeTool::new(
+        "word.write_text",
+        AppMask::WORD,
+        Risk::EditDoc,
+        vec!["text"],
+        false,
+    );
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "word.write_text".into(), args: "{}".into() },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{}".into(),
+        },
         Turn::Text(vec!["sorry".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -430,7 +497,10 @@ async fn missing_required_field_error() {
 async fn approval_allow_then_executes() {
     let tool = FakeTool::new("file.copy", AppMask::ALWAYS, Risk::FileSystem, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "file.copy".into(), args: "{\"text\":\"x\"}".into() },
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
         Turn::Text(vec!["copied".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -457,14 +527,23 @@ async fn approval_allow_then_executes() {
     assert_eq!(result.reason, FinishReason::Answered);
     assert_eq!(tool.call_count(), 1);
     let evs = h.drain();
-    assert!(evs.iter().any(|e| matches!(e, AgentEvent::ApprovalNeeded { risk: Risk::FileSystem, .. })));
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        AgentEvent::ApprovalNeeded {
+            risk: Risk::FileSystem,
+            ..
+        }
+    )));
 }
 
 #[tokio::test]
 async fn approval_deny_reaches_model() {
     let tool = FakeTool::new("file.copy", AppMask::ALWAYS, Risk::FileSystem, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "file.copy".into(), args: "{}".into() },
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{}".into(),
+        },
         Turn::Text(vec!["understood".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -497,8 +576,14 @@ async fn approval_deny_reaches_model() {
 async fn allow_for_session_skips_second_approval() {
     let tool = FakeTool::new("file.copy", AppMask::ALWAYS, Risk::FileSystem, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "file.copy".into(), args: "{\"text\":\"a\"}".into() },
-        Turn::Tool { name: "file.copy".into(), args: "{\"text\":\"b\"}".into() },
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{\"text\":\"a\"}".into(),
+        },
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{\"text\":\"b\"}".into(),
+        },
         Turn::Text(vec!["both done".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -527,7 +612,10 @@ async fn allow_for_session_skips_second_approval() {
     // Drain manually: the resolver task consumed the channel copy, but the
     // events also landed in the shared unbounded buffer.
     let evs = h.drain();
-    let approvals = evs.iter().filter(|e| matches!(e, AgentEvent::ApprovalNeeded { .. })).count();
+    let approvals = evs
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
+        .count();
     assert_eq!(approvals, 1, "second call must reuse the session grant");
 }
 
@@ -535,9 +623,18 @@ async fn allow_for_session_skips_second_approval() {
 async fn identical_turns_trip_guard() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"x\"}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"x\"}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"x\"}".into() },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
         Turn::Text(vec!["should not get here".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -547,18 +644,34 @@ async fn identical_turns_trip_guard() {
     let evs = h.drain();
     assert!(matches!(
         evs.last(),
-        Some(AgentEvent::Finished { ok: false, reason: FinishReason::GuardTripped, .. })
+        Some(AgentEvent::Finished {
+            ok: false,
+            reason: FinishReason::GuardTripped,
+            ..
+        })
     ));
 }
 
 #[tokio::test]
 async fn step_limit_enters_wrap_up_without_tools() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
-    let cfg = AgentConfig { max_steps: 2, ..AgentConfig::default() };
+    let cfg = AgentConfig {
+        max_steps: 2,
+        ..AgentConfig::default()
+    };
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"1\"}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"2\"}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"3\"}".into() },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"1\"}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"2\"}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"3\"}".into(),
+        },
         Turn::Text(vec!["wrapped up".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], cfg);
@@ -596,7 +709,11 @@ async fn cancel_stops_the_loop() {
 async fn over_budget_falls_back_to_mechanical_digest() {
     // Tiny budget; the summary request fails (script exhausted) so the
     // mechanical digest must take over.
-    let cfg = AgentConfig { context_budget_bytes: 64, keep_recent_bytes: 20, ..AgentConfig::default() };
+    let cfg = AgentConfig {
+        context_budget_bytes: 64,
+        keep_recent_bytes: 20,
+        ..AgentConfig::default()
+    };
     let model = ScriptedModel::new(vec![
         Turn::Fail, // summary request fails
         Turn::Text(vec!["final".into()]),
@@ -604,7 +721,10 @@ async fn over_budget_falls_back_to_mechanical_digest() {
     let mut h = Harness::new(model, vec![], cfg);
     h.conv.restore(vec![
         ChatMessage::User(vec![ContentPart::Text("x".repeat(150))]),
-        ChatMessage::Assistant { text: "y".repeat(100), tool_calls: vec![] },
+        ChatMessage::Assistant {
+            text: "y".repeat(100),
+            tool_calls: vec![],
+        },
     ]);
     let result = h.run().await;
     assert_eq!(result.reason, FinishReason::Answered);
@@ -622,7 +742,11 @@ async fn over_budget_falls_back_to_mechanical_digest() {
 #[tokio::test]
 async fn compaction_never_drops_the_current_request() {
     // The only history is the current task itself: nothing may be summarized away even far over budget.
-    let cfg = AgentConfig { context_budget_bytes: 8, keep_recent_bytes: 4, ..AgentConfig::default() };
+    let cfg = AgentConfig {
+        context_budget_bytes: 8,
+        keep_recent_bytes: 4,
+        ..AgentConfig::default()
+    };
     let model = ScriptedModel::new(vec![Turn::Text(vec!["ok".into()])]);
     let mut h = Harness::new(model, vec![], cfg);
     let result = h.run().await;
@@ -637,13 +761,17 @@ async fn restore_drops_trailing_unanswered_user() {
     let mut h = Harness::new(model, vec![], AgentConfig::default());
     h.conv.restore(vec![
         ChatMessage::User(vec![ContentPart::Text("q1".into())]),
-        ChatMessage::Assistant { text: "a1".into(), tool_calls: vec![] },
+        ChatMessage::Assistant {
+            text: "a1".into(),
+            tool_calls: vec![],
+        },
         ChatMessage::User(vec![ContentPart::Text("dangling".into())]),
     ]);
     assert_eq!(h.conv.history().len(), 2);
     assert!(matches!(&h.conv.history()[1], ChatMessage::Assistant { text, .. } if text == "a1"));
     // restore on a non-empty history is a no-op.
-    h.conv.restore(vec![ChatMessage::User(vec![ContentPart::Text("q2".into())])]);
+    h.conv
+        .restore(vec![ChatMessage::User(vec![ContentPart::Text("q2".into())])]);
     assert_eq!(h.conv.history().len(), 2);
 }
 
@@ -651,7 +779,13 @@ async fn restore_drops_trailing_unanswered_user() {
 async fn model_error_rolls_back_history() {
     let model = ScriptedModel::new(vec![Turn::Fail]);
     let mut h = Harness::new(model, vec![], AgentConfig::default());
-    h.conv.restore(vec![ChatMessage::User(vec![ContentPart::Text("old".into())]), ChatMessage::Assistant { text: "prev".into(), tool_calls: vec![] }]);
+    h.conv.restore(vec![
+        ChatMessage::User(vec![ContentPart::Text("old".into())]),
+        ChatMessage::Assistant {
+            text: "prev".into(),
+            tool_calls: vec![],
+        },
+    ]);
     let result = h.run().await;
     assert!(!result.ok);
     assert_eq!(result.reason, FinishReason::Error);
@@ -661,7 +795,11 @@ async fn model_error_rolls_back_history() {
     let evs = h.drain();
     assert!(matches!(
         evs.last(),
-        Some(AgentEvent::Finished { ok: false, reason: FinishReason::Error, .. })
+        Some(AgentEvent::Finished {
+            ok: false,
+            reason: FinishReason::Error,
+            ..
+        })
     ));
 }
 
@@ -723,7 +861,10 @@ fn clamp_output_cuts_at_char_boundary() {
 async fn tool_failure_reports_error_and_hint() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], true);
     let model = ScriptedModel::new(vec![
-        Turn::Tools2 { name: "word.write_text".into(), args: "{\"text\":\"x\"}".into() },
+        Turn::Tools2 {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
         Turn::Text(vec!["gave up".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -737,7 +878,10 @@ async fn tool_failure_reports_error_and_hint() {
     assert!(r1.starts_with("ERROR: boom"));
     assert!(r1.contains("Try a different approach"));
     let evs = h.drain();
-    assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolFinished { ok: false, .. })));
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, AgentEvent::ToolFinished { ok: false, .. }))
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -749,22 +893,44 @@ async fn identical_turns_do_not_run_the_third_time() {
     // Two identical turns execute; the third identical turn trips *before* its call runs.
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"x\"}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"x\"}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"x\"}".into() },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"x\"}".into(),
+        },
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
     let result = h.run().await;
     assert_eq!(result.reason, FinishReason::GuardTripped);
-    assert_eq!(tool.call_count(), 2, "the repeated edit must not be applied a third time");
+    assert_eq!(
+        tool.call_count(),
+        2,
+        "the repeated edit must not be applied a third time"
+    );
 }
 
 #[tokio::test]
 async fn consecutive_unknown_tools_stop_the_task() {
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "nope.a".into(), args: "{}".into() },
-        Turn::Tool { name: "nope.b".into(), args: "{}".into() },
-        Turn::Tool { name: "nope.c".into(), args: "{}".into() },
+        Turn::Tool {
+            name: "nope.a".into(),
+            args: "{}".into(),
+        },
+        Turn::Tool {
+            name: "nope.b".into(),
+            args: "{}".into(),
+        },
+        Turn::Tool {
+            name: "nope.c".into(),
+            args: "{}".into(),
+        },
         Turn::Text(vec!["should not get here".into()]),
     ]);
     let mut h = Harness::new(model, vec![], AgentConfig::default());
@@ -777,10 +943,22 @@ async fn consecutive_unknown_tools_stop_the_task() {
 async fn a_known_tool_resets_the_unknown_tool_streak() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "nope.a".into(), args: "{}".into() },
-        Turn::Tool { name: "nope.b".into(), args: "{}".into() },
-        Turn::Tool { name: "word.write_text".into(), args: "{\"text\":\"1\"}".into() },
-        Turn::Tool { name: "nope.c".into(), args: "{}".into() },
+        Turn::Tool {
+            name: "nope.a".into(),
+            args: "{}".into(),
+        },
+        Turn::Tool {
+            name: "nope.b".into(),
+            args: "{}".into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{\"text\":\"1\"}".into(),
+        },
+        Turn::Tool {
+            name: "nope.c".into(),
+            args: "{}".into(),
+        },
         Turn::Text(vec!["fine".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool], AgentConfig::default());
@@ -792,31 +970,46 @@ async fn a_known_tool_resets_the_unknown_tool_streak() {
 async fn stop_while_waiting_for_approval_cancels_instead_of_hanging() {
     let tool = FakeTool::new("file.copy", AppMask::ALWAYS, Risk::FileSystem, vec![], false);
     let model = ScriptedModel::new(vec![
-        Turn::Tool { name: "file.copy".into(), args: "{}".into() },
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{}".into(),
+        },
         Turn::Text(vec!["never".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
     let (log, cancel) = (h.rx.clone(), h.cancel.clone());
     tokio::spawn(async move {
         loop {
-            if log.lock().unwrap().iter().any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. })) {
+            if log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
+            {
                 cancel.cancel();
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
     });
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), h.run()).await.expect("must not hang");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), h.run())
+        .await
+        .expect("must not hang");
     assert_eq!(result.reason, FinishReason::Cancelled);
     assert_eq!(tool.call_count(), 0);
     // The unanswered call got a result, so the history stays a valid transcript.
-    assert!(matches!(h.conv.history().last(), Some(ChatMessage::Tool { content, .. }) if content.contains("stopped")));
+    assert!(
+        matches!(h.conv.history().last(), Some(ChatMessage::Tool { content, .. }) if content.contains("stopped"))
+    );
 }
 
 #[tokio::test]
 async fn calls_cut_off_by_a_guard_still_get_results() {
     // Three unparseable calls in one turn: the third trips; every call id still has a result.
-    let model = ScriptedModel::new(vec![Turn::Tools2 { name: "word.write_text".into(), args: "{bad".into() }]);
+    let model = ScriptedModel::new(vec![Turn::Tools2 {
+        name: "word.write_text".into(),
+        args: "{bad".into(),
+    }]);
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
     let cfg = AgentConfig::default();
     let mut h = Harness::new(model, vec![tool], cfg);
@@ -825,14 +1018,17 @@ async fn calls_cut_off_by_a_guard_still_get_results() {
     let asked: Vec<String> = hist
         .iter()
         .filter_map(|m| match m {
-            ChatMessage::Assistant { tool_calls, .. } => Some(tool_calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>()),
+            ChatMessage::Assistant { tool_calls, .. } => {
+                Some(tool_calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>())
+            }
             _ => None,
         })
         .flatten()
         .collect();
     for id in asked {
         assert!(
-            hist.iter().any(|m| matches!(m, ChatMessage::Tool { call_id, .. } if *call_id == id)),
+            hist.iter()
+                .any(|m| matches!(m, ChatMessage::Tool { call_id, .. } if *call_id == id)),
             "call {id} has no result"
         );
     }

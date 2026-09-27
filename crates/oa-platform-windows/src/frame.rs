@@ -19,13 +19,13 @@
 use oa_core::WindowId;
 use oa_platform::{PResult, PlatformError};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    IsWindow, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    MINMAXINFO, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
+    GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, IsWindow, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_ENTERSIZEMOVE,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
 };
 
 use crate::windows_sys::hwnd_of;
@@ -79,7 +79,9 @@ pub fn set_locked_edges(window: WindowId, lock_left: bool, lock_right: bool) {
 /// be dragged down to ~250 px, pushing the right-hand icon column out of the window (2026-09-25).
 /// `WM_GETMINMAXINFO` now reports this minimum, scaled to the window's DPI.
 pub fn set_min_size(window: WindowId, width_dip: i32, height_dip: i32) {
-    edit_chrome(window, |c| c.min_dip = Some((width_dip.max(1), height_dip.max(1))));
+    edit_chrome(window, |c| {
+        c.min_dip = Some((width_dip.max(1), height_dip.max(1)))
+    });
 }
 
 /// Declare which part of the client area acts as the window's caption (title bar).
@@ -94,7 +96,12 @@ pub fn set_min_size(window: WindowId, width_dip: i32, height_dip: i32) {
 /// and stop being clickable.
 pub fn set_caption_band(window: WindowId, rect: Option<(i32, i32, i32, i32)>) {
     edit_chrome(window, |c| {
-        c.band = rect.map(|(left, top, right, bottom)| RECT { left, top, right, bottom });
+        c.band = rect.map(|(left, top, right, bottom)| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        });
     });
 }
 
@@ -121,7 +128,15 @@ pub fn install_frameless(window: WindowId) -> PResult<()> {
             return Err(PlatformError::Os("SetWindowSubclass failed".into()));
         }
         // Ask Windows to recompute the frame with the new WM_NCCALCSIZE answer.
-        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
     Ok(())
 }
@@ -151,7 +166,11 @@ fn sizing_border(hwnd: HWND) -> i32 {
         )
     };
     let base = (frame + padded).clamp(4, 16);
-    let dpi = if dpi == 0 { 96 } else { i32::try_from(dpi).unwrap_or(96) };
+    let dpi = if dpi == 0 {
+        96
+    } else {
+        i32::try_from(dpi).unwrap_or(96)
+    };
     (base * dpi) / 96
 }
 
@@ -185,7 +204,10 @@ unsafe extern "system" fn subclass_proc(
                 return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
             }
             #[allow(clippy::cast_possible_truncation)] // screen coordinates fit in i32
-            let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+            let (x, y) = (
+                (lparam.0 & 0xFFFF) as i16 as i32,
+                ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            );
             let border = sizing_border(hwnd);
             let chrome = with_chrome(hwnd, |c| *c);
             let left = x < r.left + border && !chrome.lock_left;
@@ -221,7 +243,10 @@ unsafe extern "system" fn subclass_proc(
                 // SAFETY: for WM_GETMINMAXINFO `lparam` points at a MINMAXINFO owned by the caller.
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
                 // SAFETY: pure metric query on a live window; 0 means unknown -> 96.
-                let dpi = i32::try_from(unsafe { GetDpiForWindow(hwnd) }).ok().filter(|d| *d > 0).unwrap_or(96);
+                let dpi = i32::try_from(unsafe { GetDpiForWindow(hwnd) })
+                    .ok()
+                    .filter(|d| *d > 0)
+                    .unwrap_or(96);
                 info.ptMinTrackSize.x = info.ptMinTrackSize.x.max(w * dpi / 96);
                 info.ptMinTrackSize.y = info.ptMinTrackSize.y.max(h * dpi / 96);
             }
@@ -255,6 +280,9 @@ mod tests {
 
     #[test]
     fn installing_on_a_dead_window_reports_it() {
-        assert!(matches!(install_frameless(WindowId(0)), Err(PlatformError::WindowGone(_))));
+        assert!(matches!(
+            install_frameless(WindowId(0)),
+            Err(PlatformError::WindowGone(_))
+        ));
     }
 }

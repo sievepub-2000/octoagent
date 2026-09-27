@@ -12,7 +12,9 @@ pub struct WinOcr;
 
 impl Ocr for WinOcr {
     fn recognize(&self, _width: u32, _height: u32, _rgba: &[u8], _langs: &[String]) -> PResult<Vec<OcrLine>> {
-        Err(PlatformError::Unsupported("OCR arrives with the document-tools milestone"))
+        Err(PlatformError::Unsupported(
+            "OCR arrives with the document-tools milestone",
+        ))
     }
 
     fn languages(&self) -> Vec<String> {
@@ -26,10 +28,14 @@ pub struct WinCapture;
 
 impl ScreenCapture for WinCapture {
     fn capture(&self, _rect: PhysRect) -> PResult<(u32, u32, Vec<u8>)> {
-        Err(PlatformError::Unsupported("screen capture arrives with the OCR milestone"))
+        Err(PlatformError::Unsupported(
+            "screen capture arrives with the OCR milestone",
+        ))
     }
 
     fn capture_window(&self, _id: WindowId) -> PResult<(u32, u32, Vec<u8>)> {
-        Err(PlatformError::Unsupported("screen capture arrives with the OCR milestone"))
+        Err(PlatformError::Unsupported(
+            "screen capture arrives with the OCR milestone",
+        ))
     }
 }

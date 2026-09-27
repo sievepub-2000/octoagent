@@ -95,12 +95,20 @@ fn safe_file_name(name: &str) -> Result<String, ToolError> {
         .ok_or_else(|| ToolError::InvalidArgs(format!("`{name}` is not a plain file name")))?;
     let cleaned: String = file
         .chars()
-        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let cleaned = cleaned.trim_end_matches(['.', ' ']).to_owned();
     if cleaned.is_empty() {
-        return Err(ToolError::InvalidArgs(format!("`{name}` has no usable file name")));
+        return Err(ToolError::InvalidArgs(format!(
+            "`{name}` has no usable file name"
+        )));
     }
     let stem: String = cleaned.chars().take(120).collect();
     let path = Path::new(&stem);
@@ -159,9 +167,17 @@ fn unique_path(path: &Path) -> PathBuf {
     if !path.exists() {
         return path.to_path_buf();
     }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let parent = path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let parent = path
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     for n in 2..1000u32 {
         let candidate = if ext.is_empty() {
             parent.join(format!("{stem} ({n})"))
@@ -185,7 +201,9 @@ fn validate(format: Format, content: &str) -> Result<(), ToolError> {
         }
         Format::Csv => {
             if let Err(e) = crate::verify::csv_column_error(content) {
-                return Err(ToolError::InvalidArgs(format!("the .csv content is inconsistent: {e}")));
+                return Err(ToolError::InvalidArgs(format!(
+                    "the .csv content is inconsistent: {e}"
+                )));
             }
             Ok(())
         }
@@ -222,7 +240,11 @@ impl Tool for FileWrite {
     }
 
     fn title(&self, args: &serde_json::Value) -> String {
-        match args.get("name").and_then(|n| n.as_str()).filter(|n| !n.trim().is_empty()) {
+        match args
+            .get("name")
+            .and_then(|n| n.as_str())
+            .filter(|n| !n.trim().is_empty())
+        {
             Some(n) => format!("写入 {n}"),
             None => "写入文件".into(),
         }
@@ -255,9 +277,9 @@ impl Tool for FileWrite {
             bytes.extend_from_slice(format.bom());
             bytes.extend_from_slice(args.content.as_bytes());
             // Written progressively at no more than 1000 characters per second (`oa_office::pace`).
-            write_paced(&path, format.bom(), &args.content, ctx).await.map_err(|e| {
-                ToolError::Fatal(format!("could not write {}: {e}", path.display()))
-            })?;
+            write_paced(&path, format.bom(), &args.content, ctx)
+                .await
+                .map_err(|e| ToolError::Fatal(format!("could not write {}: {e}", path.display())))?;
             if ctx.control.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }

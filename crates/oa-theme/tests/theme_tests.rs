@@ -3,11 +3,11 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use oa_core::error::HasErrorCode;
 use oa_theme::contrast::{composite, contrast_ratio, relative_luminance, validate};
 use oa_theme::{BUILTIN_IDS, ResolvedTheme, Rgba, ThemeError, ThemeRegistry, system_theme_id};
-use oa_core::error::HasErrorCode;
-use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 fn build_theme_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -51,9 +51,33 @@ fn registry_in(tmp: &Path) -> ThemeRegistry {
 
 #[test]
 fn rgba_parse_three_formats() {
-    assert_eq!(Rgba::parse("#ABC").expect("short"), Rgba { r: 0xAA, g: 0xBB, b: 0xCC, a: 255 });
-    assert_eq!(Rgba::parse("#f5a623").expect("rgb"), Rgba { r: 0xF5, g: 0xA6, b: 0x23, a: 255 });
-    assert_eq!(Rgba::parse("#0F1522B3").expect("rgba"), Rgba { r: 0x0F, g: 0x15, b: 0x22, a: 0xB3 });
+    assert_eq!(
+        Rgba::parse("#ABC").expect("short"),
+        Rgba {
+            r: 0xAA,
+            g: 0xBB,
+            b: 0xCC,
+            a: 255
+        }
+    );
+    assert_eq!(
+        Rgba::parse("#f5a623").expect("rgb"),
+        Rgba {
+            r: 0xF5,
+            g: 0xA6,
+            b: 0x23,
+            a: 255
+        }
+    );
+    assert_eq!(
+        Rgba::parse("#0F1522B3").expect("rgba"),
+        Rgba {
+            r: 0x0F,
+            g: 0x15,
+            b: 0x22,
+            a: 0xB3
+        }
+    );
 }
 
 #[test]
@@ -65,9 +89,22 @@ fn rgba_parse_errors() {
 
 #[test]
 fn rgba_to_hex_and_with_alpha() {
-    let c = Rgba { r: 0x0F, g: 0x15, b: 0x22, a: 0xB3 };
+    let c = Rgba {
+        r: 0x0F,
+        g: 0x15,
+        b: 0x22,
+        a: 0xB3,
+    };
     assert_eq!(c.to_hex(), "#0f1522b3");
-    assert_eq!(c.with_alpha(0xFF), Rgba { r: 0x0F, g: 0x15, b: 0x22, a: 0xFF });
+    assert_eq!(
+        c.with_alpha(0xFF),
+        Rgba {
+            r: 0x0F,
+            g: 0x15,
+            b: 0x22,
+            a: 0xFF
+        }
+    );
 }
 
 // ── Builtins / resolve ──────────────────────────────────────────────────
@@ -320,15 +357,30 @@ fn contrast_math_matches_wcag() {
 
 #[test]
 fn composite_blends_by_alpha() {
-    let half = Rgba { r: 255, g: 0, b: 0, a: 128 };
+    let half = Rgba {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 128,
+    };
     let bottom = Rgba::parse("#000000").expect("black");
     let c = composite(half, bottom);
     assert_eq!(c.a, 255, "opaque bottom keeps full alpha");
     assert!((i32::from(c.r) - 128).abs() <= 1, "r = {}", c.r);
-    let transparent = Rgba { r: 0, g: 0, b: 0, a: 0 };
+    let transparent = Rgba {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
     let c2 = composite(half, transparent);
     assert_eq!(c2.a, 128, "empty bottom keeps source alpha");
-    let opaque = Rgba { r: 10, g: 20, b: 30, a: 255 };
+    let opaque = Rgba {
+        r: 10,
+        g: 20,
+        b: 30,
+        a: 255,
+    };
     assert_eq!(composite(opaque, bottom), opaque);
 }
 

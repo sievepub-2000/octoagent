@@ -3,7 +3,7 @@
 //! Version 1 creates the whole schema. Later releases append `M::up` entries —
 //! never edit an existing one.
 
-use rusqlite_migration::{Migrations, M};
+use rusqlite_migration::{M, Migrations};
 
 /// The full schema, matching design doc §14.2.
 ///

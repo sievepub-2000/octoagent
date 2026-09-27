@@ -9,7 +9,9 @@
 //! integers — `msoTrue` is **-1**, not 1 — so they are read as integers and compared to zero.
 
 use oa_core::DocKind;
-use oa_office::{DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveTarget, Target, UndoToken};
+use oa_office::{
+    DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveTarget, Target, UndoToken,
+};
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::session::{Adapter, ApplyCtx, Session};
@@ -54,7 +56,12 @@ impl Adapter for PptAdapter {
     /// window there is no `DocumentWindow` to return, so the presentation itself stands in as
     /// the session's window placeholder — `crate::ppt::window_hwnd` reports `None` for it and
     /// `select` refuses, since there is nothing to reveal.
-    fn create(&self, application: &Dispatch, template: Option<&str>, visible: bool) -> Result<(Dispatch, Dispatch), OfficeError> {
+    fn create(
+        &self,
+        application: &Dispatch,
+        template: Option<&str>,
+        visible: bool,
+    ) -> Result<(Dispatch, Dispatch), OfficeError> {
         let presentations = application.obj("Presentations")?;
         let mut args: Vec<Arg<'_>> = Vec::new();
         if let Some(without) = crate::background::ppt_with_window_arg(visible) {
@@ -67,12 +74,17 @@ impl Adapter for PptAdapter {
         }
         // A new presentation has no slides, and a deck with no slides is awkward to write into.
         // `ppLayoutText` (2) is the title-and-content layout every template defines.
-        let _ = presentation.obj("Slides").and_then(|s| s.call("Add", &[Arg::I32(1), Arg::I32(2)]).map(|_| ()));
+        let _ = presentation
+            .obj("Slides")
+            .and_then(|s| s.call("Add", &[Arg::I32(1), Arg::I32(2)]).map(|_| ()));
         if !visible {
             // Windowless: the presentation is its own placeholder window (see the doc comment).
             return Ok((presentation.clone(), presentation));
         }
-        let window = presentation.obj("Windows")?.call("Item", &[Arg::I32(1)])?.object("Item")?;
+        let window = presentation
+            .obj("Windows")?
+            .call("Item", &[Arg::I32(1)])?
+            .object("Item")?;
         Ok((presentation, window))
     }
 
@@ -98,7 +110,11 @@ impl Adapter for PptAdapter {
             ReadQuery::Summary => summary(s),
             ReadQuery::Slide { index } => slide(s, *index),
             ReadQuery::Selection => selection(s),
-            ReadQuery::Find { text, match_case, max_hits } => find(s, text, *match_case, *max_hits),
+            ReadQuery::Find {
+                text,
+                match_case,
+                max_hits,
+            } => find(s, text, *match_case, *max_hits),
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -113,7 +129,9 @@ impl Adapter for PptAdapter {
         // A background deck was created with `WithWindow := msoFalse`, so its session "window" is
         // the presentation itself and there is nothing to reveal on screen.
         if s.window.obj("View").is_err() {
-            return Err(OfficeError::Unsupported("this presentation has no window to reveal".into()));
+            return Err(OfficeError::Unsupported(
+                "this presentation has no window to reveal".into(),
+            ));
         }
         crate::ppt_edit::select(s, target)
     }
@@ -135,7 +153,11 @@ fn shape_count(show: &Dispatch) -> Option<i64> {
     let count = slides.int("Count").ok()?;
     let mut total = 0;
     for i in 1..=count {
-        let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).ok()?.object("Item") else {
+        let Ok(slide) = slides
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .ok()?
+            .object("Item")
+        else {
             continue;
         };
         total += slide.obj("Shapes").and_then(|s| s.int("Count")).unwrap_or(0);
@@ -168,7 +190,10 @@ fn summary(s: &Session) -> Result<ReadResult, OfficeError> {
     let mut text = String::new();
     let truncated = count > SUMMARY_SLIDES;
     for i in 1..=count.min(SUMMARY_SLIDES) {
-        let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(slide) = slides
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
         let texts = slide_texts(&slide);
@@ -191,11 +216,18 @@ fn summary(s: &Session) -> Result<ReadResult, OfficeError> {
 
 /// Shape texts of one slide.
 fn slide_texts(slide: &Dispatch) -> Vec<String> {
-    let Ok(shapes) = slide.obj("Shapes") else { return Vec::new() };
-    let Ok(count) = shapes.int("Count") else { return Vec::new() };
+    let Ok(shapes) = slide.obj("Shapes") else {
+        return Vec::new();
+    };
+    let Ok(count) = shapes.int("Count") else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for i in 1..=count {
-        let Ok(Ok(shape)) = shapes.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).map(|o| o.object("Item")) else {
+        let Ok(Ok(shape)) = shapes
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .map(|o| o.object("Item"))
+        else {
             continue;
         };
         if let Some(text) = shape_text(&shape) {
@@ -214,16 +246,26 @@ fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
     let window = &s.window;
     if window.obj("View").is_err() {
         tracing::debug!("ppt: no document window (a background presentation has no window)");
-        return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });
+        return Ok(ReadResult {
+            data: serde_json::json!({ "kind": "none" }),
+            truncated: false,
+        });
     }
     let Ok(sel) = window.obj("Selection") else {
         tracing::debug!("ppt: no Selection on the active window");
-        return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });
+        return Ok(ReadResult {
+            data: serde_json::json!({ "kind": "none" }),
+            truncated: false,
+        });
     };
     let kind = selection_kind(sel.int("Type").unwrap_or(0));
     let mut data = serde_json::json!({ "kind": kind });
     // `View.Slide.SlideIndex` is the slide currently shown; omitted when the view refuses.
-    if let Ok(index) = window.obj("View").and_then(|v| v.obj("Slide")).and_then(|sl| sl.int("SlideIndex")) {
+    if let Ok(index) = window
+        .obj("View")
+        .and_then(|v| v.obj("Slide"))
+        .and_then(|sl| sl.int("SlideIndex"))
+    {
         data["slide"] = serde_json::json!(index);
     }
     match kind {
@@ -240,7 +282,10 @@ fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
         }
         _ => {}
     }
-    Ok(ReadResult { data, truncated: false })
+    Ok(ReadResult {
+        data,
+        truncated: false,
+    })
 }
 
 /// Map `PpSelectionType` to the agent's vocabulary: 0 none, 1 slides, 2 shapes, 3 text.
@@ -257,11 +302,18 @@ fn selection_kind(pp_type: i64) -> &'static str {
 
 /// Names of every shape inside `Selection.ShapeRange`.
 fn selected_shape_names(sel: &Dispatch) -> Vec<String> {
-    let Ok(range) = sel.obj("ShapeRange") else { return Vec::new() };
-    let Ok(count) = range.int("Count") else { return Vec::new() };
+    let Ok(range) = sel.obj("ShapeRange") else {
+        return Vec::new();
+    };
+    let Ok(count) = range.int("Count") else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for i in 1..=count {
-        let Ok(Ok(shape)) = range.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).map(|o| o.object("Item")) else {
+        let Ok(Ok(shape)) = range
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .map(|o| o.object("Item"))
+        else {
             continue;
         };
         out.push(shape.string("Name").unwrap_or_default());
@@ -271,7 +323,11 @@ fn selected_shape_names(sel: &Dispatch) -> Vec<String> {
 
 /// Normalise `max_hits`: 0 → the default, clamped at the ceiling.
 fn find_cap(max_hits: u32) -> usize {
-    let want = if max_hits == 0 { FIND_HITS_DEFAULT } else { max_hits };
+    let want = if max_hits == 0 {
+        FIND_HITS_DEFAULT
+    } else {
+        max_hits
+    };
     usize::try_from(want).unwrap_or(usize::MAX).min(FIND_HITS_MAX)
 }
 
@@ -304,10 +360,16 @@ fn excerpt(text: &str, at_char: usize, radius: usize) -> String {
 /// case folding and the character-based excerpts identical for slides and notes alike.
 fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<ReadResult, OfficeError> {
     if text.is_empty() {
-        return Err(OfficeError::InvalidArgument("find: text must not be empty".into()));
+        return Err(OfficeError::InvalidArgument(
+            "find: text must not be empty".into(),
+        ));
     }
     let cap = find_cap(max_hits);
-    let needle = if match_case { text.to_owned() } else { text.to_lowercase() };
+    let needle = if match_case {
+        text.to_owned()
+    } else {
+        text.to_lowercase()
+    };
     let slides = s.document.obj("Slides")?;
     let count = slides.int("Count")?;
     let mut hits: Vec<serde_json::Value> = Vec::new();
@@ -317,7 +379,10 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             truncated = true;
             break;
         }
-        let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(slide) = slides
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
         let Ok(shapes) = slide.obj("Shapes") else { continue };
@@ -327,14 +392,21 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
                 truncated = true;
                 break;
             }
-            let Ok(Ok(shape)) = shapes.call("Item", &[Arg::I32(i32::try_from(j).unwrap_or(1))]).map(|o| o.object("Item")) else {
+            let Ok(Ok(shape)) = shapes
+                .call("Item", &[Arg::I32(i32::try_from(j).unwrap_or(1))])
+                .map(|o| o.object("Item"))
+            else {
                 continue;
             };
             let Some(body) = shape_text(&shape) else { continue };
             let name = shape.string("Name").unwrap_or_default();
             // Belt and braces: the haystack is folded, but a needle that survives folding twice
             // (e.g. Turkish dotted I) is still reported only when it truly matches.
-            let haystack = if match_case { body.clone() } else { body.to_lowercase() };
+            let haystack = if match_case {
+                body.clone()
+            } else {
+                body.to_lowercase()
+            };
             for at in char_matches(&haystack, &needle) {
                 hits.push(serde_json::json!({
                     "slide": i,
@@ -358,7 +430,11 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             continue;
         };
         let Some(body) = shape_text(&notes) else { continue };
-        let haystack = if match_case { body.clone() } else { body.to_lowercase() };
+        let haystack = if match_case {
+            body.clone()
+        } else {
+            body.to_lowercase()
+        };
         for at in char_matches(&haystack, &needle) {
             hits.push(serde_json::json!({
                 "slide": i,
@@ -371,13 +447,18 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             }
         }
     }
-    Ok(ReadResult { data: serde_json::json!({ "text": text, "hits": hits }), truncated })
+    Ok(ReadResult {
+        data: serde_json::json!({ "text": text, "hits": hits }),
+        truncated,
+    })
 }
 
 /// One slide by its 1-based index.
 fn slide(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
     let slides = s.document.obj("Slides")?;
-    let slide = slides.call("Item", &[Arg::I32(i32::try_from(index.max(1)).unwrap_or(1))])?.object("Item")?;
+    let slide = slides
+        .call("Item", &[Arg::I32(i32::try_from(index.max(1)).unwrap_or(1))])?
+        .object("Item")?;
     let texts = slide_texts(&slide);
     let animations = slide_animations(&slide);
     let notes = slide
@@ -399,16 +480,24 @@ fn slide_animations(slide: &Dispatch) -> Vec<serde_json::Value> {
     let Ok(sequence) = slide.obj("TimeLine").and_then(|t| t.obj("MainSequence")) else {
         return Vec::new();
     };
-    let Ok(count) = sequence.int("Count") else { return Vec::new() };
+    let Ok(count) = sequence.int("Count") else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for i in 1..=count {
-        let Ok(effect) = sequence.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+        let Ok(effect) = sequence
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+        else {
             continue;
         };
         // `Effect.Type` is the MsoAnimEffect id; effect_name maps it back to the agent's vocabulary.
         let effect_id = effect.int("Type").unwrap_or(-1);
         let trigger = effect.int("TriggerType").unwrap_or(1);
-        let shape = effect.obj("Shape").and_then(|sh| sh.string("Name")).unwrap_or_default();
+        let shape = effect
+            .obj("Shape")
+            .and_then(|sh| sh.string("Name"))
+            .unwrap_or_default();
         out.push(serde_json::json!({
             "shape": shape,
             "effect": crate::ppt_edit::effect_name(effect_id),
@@ -433,7 +522,11 @@ mod tests {
 
     #[test]
     fn selection_kind_reports_unknown_types_as_other() {
-        assert_eq!(selection_kind(4), "other", "a future enum member must not masquerade");
+        assert_eq!(
+            selection_kind(4),
+            "other",
+            "a future enum member must not masquerade"
+        );
         assert_eq!(selection_kind(-1), "other");
         assert_eq!(selection_kind(i64::MAX), "other");
     }
@@ -445,25 +538,56 @@ mod tests {
         let got = excerpt(text, 10, 4);
         let chars: Vec<char> = text.chars().collect();
         assert_eq!(got.chars().count(), 8, "4 before + 4 after the hit position");
-        assert_eq!(got.chars().next(), Some(chars[6]), "starts radius chars before the hit");
+        assert_eq!(
+            got.chars().next(),
+            Some(chars[6]),
+            "starts radius chars before the hit"
+        );
         assert!(text.contains(&got), "an excerpt is always a contiguous slice");
     }
 
     #[test]
     fn excerpt_clamps_at_the_edges() {
         let text = "abcdefg";
-        assert_eq!(excerpt(text, 0, 2), "ab", "a hit at the start yields only what follows");
-        assert_eq!(excerpt(text, 6, 2), "efg", "a hit at the end yields only what precedes");
-        assert_eq!(excerpt(text, 3, 100), text, "a radius longer than the text returns it whole");
+        assert_eq!(
+            excerpt(text, 0, 2),
+            "ab",
+            "a hit at the start yields only what follows"
+        );
+        assert_eq!(
+            excerpt(text, 6, 2),
+            "efg",
+            "a hit at the end yields only what precedes"
+        );
+        assert_eq!(
+            excerpt(text, 3, 100),
+            text,
+            "a radius longer than the text returns it whole"
+        );
     }
 
     #[test]
     fn case_insensitive_matching_finds_cjk_and_latin() {
-        assert_eq!(char_matches("Hello World hello", "hello"), vec![12], "the folded haystack holds the lowercase needle once");
-        assert_eq!(char_matches("Hello World Hello", "hello"), Vec::<usize>::new(), "a case-mixed haystack holds no lowercase needle");
+        assert_eq!(
+            char_matches("Hello World hello", "hello"),
+            vec![12],
+            "the folded haystack holds the lowercase needle once"
+        );
+        assert_eq!(
+            char_matches("Hello World Hello", "hello"),
+            Vec::<usize>::new(),
+            "a case-mixed haystack holds no lowercase needle"
+        );
         assert_eq!(char_matches("修订记录修订", "修订").len(), 2);
-        assert!(char_matches("nothing", "").is_empty(), "an empty needle matches nothing");
-        assert_eq!(char_matches("一二三", "二三"), vec![1], "positions count characters, not bytes");
+        assert!(
+            char_matches("nothing", "").is_empty(),
+            "an empty needle matches nothing"
+        );
+        assert_eq!(
+            char_matches("一二三", "二三"),
+            vec![1],
+            "positions count characters, not bytes"
+        );
     }
 
     #[test]

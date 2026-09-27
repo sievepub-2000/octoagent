@@ -109,7 +109,7 @@ fn is_cjk(c: char) -> bool {
         | 0x4E00..=0x9FFF      // CJK unified
         | 0xAC00..=0xD7AF      // hangul syllables
         | 0xF900..=0xFAFF      // compatibility ideographs
-        | 0x20000..=0x2FA1F)   // CJK ext B..F
+        | 0x20000..=0x2FA1F) // CJK ext B..F
 }
 
 /// True for pictographs and symbols that read as one "word" of their own (emoji, dingbats,
@@ -118,7 +118,7 @@ fn is_emoji(c: char) -> bool {
     matches!(u32::from(c),
         0x1F000..=0x1FAFF      // emoji blocks, including the regional indicators used for flags
         | 0x2600..=0x27BF      // misc symbols and dingbats
-        | 0x2B00..=0x2BFF)     // arrows and geometric symbols used as emoji
+        | 0x2B00..=0x2BFF) // arrows and geometric symbols used as emoji
 }
 
 /// True for combining marks (U+0300–U+036F) that must stay glued to the previous character.
@@ -276,7 +276,14 @@ fn split_sentences(text: &str) -> Vec<String> {
         if after_break {
             // Absorb the trailing whitespace / quotes that belong to the finished sentence,
             // but never a newline (it is a hard break of its own).
-            if (c.is_whitespace() && c != '\n') || c == '\u{201D}' || c == '\u{2019}' || c == '"' || c == '」' || c == '』' || c == '”' {
+            if (c.is_whitespace() && c != '\n')
+                || c == '\u{201D}'
+                || c == '\u{2019}'
+                || c == '"'
+                || c == '」'
+                || c == '』'
+                || c == '”'
+            {
                 buf.push(c);
                 continue;
             }
@@ -338,14 +345,20 @@ fn punctuation_pause(chunk: &str, scale: f64) -> u32 {
 
 /// Log-normal jitter of `base` (§9.3): σ = 0.1 + 0.6·jitter, mean-preserving via the
 /// `exp(−σ²/2)` correction, so the configured speed holds on average.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 fn jitter_delay(base: u32, jitter: f64, state: &mut u64) -> u32 {
     if jitter <= 0.0 {
         return base.max(1);
     }
     let sigma = 0.1 + 0.6 * jitter;
     let factor = f64::exp(sigma * normal(state) - sigma * sigma / 2.0);
-    (f64::from(base) * factor).round().clamp(1.0, f64::from(MAX_DELAY_MS)) as u32
+    (f64::from(base) * factor)
+        .round()
+        .clamp(1.0, f64::from(MAX_DELAY_MS)) as u32
 }
 
 /// Normalise `jitter` to a 0..1 fraction, accepting a 0..100 percentage as well.
@@ -365,7 +378,10 @@ pub fn plan(text: &str, profile: &TypingProfile, seed: u64) -> Vec<Chunk> {
         return Vec::new();
     }
     if text.chars().count() > profile.instant_threshold {
-        return vec![Chunk { text: text.to_owned(), delay_ms: 0 }];
+        return vec![Chunk {
+            text: text.to_owned(),
+            delay_ms: 0,
+        }];
     }
     let cps = effective_cps(profile.cps);
     let per_char = 1000u32 / cps;
@@ -385,7 +401,10 @@ pub fn plan(text: &str, profile: &TypingProfile, seed: u64) -> Vec<Chunk> {
         let delay = jitter_delay(base, jitter, &mut state)
             .saturating_add(punctuation_pause(&unit, scale))
             .min(MAX_DELAY_MS);
-        chunks.push(Chunk { text: unit, delay_ms: delay });
+        chunks.push(Chunk {
+            text: unit,
+            delay_ms: delay,
+        });
     }
     align_frames(chunks)
 }
@@ -458,7 +477,14 @@ mod tests {
     use super::*;
 
     fn profile(chunk: TypingChunk, cps: u32, jitter: f32) -> TypingProfile {
-        TypingProfile { cps, jitter, chunk, instant_threshold: 100_000, pause_on_user_input: true, show_status: false }
+        TypingProfile {
+            cps,
+            jitter,
+            chunk,
+            instant_threshold: 100_000,
+            pause_on_user_input: true,
+            show_status: false,
+        }
     }
 
     fn texts(chunks: &[Chunk]) -> Vec<String> {
@@ -485,7 +511,10 @@ mod tests {
     #[test]
     fn english_words_keep_their_trailing_space() {
         let p = profile(TypingChunk::Word, 40, 0.0);
-        assert_eq!(texts(&plan("hello world now", &p, 1)), ["hello ", "world ", "now"]);
+        assert_eq!(
+            texts(&plan("hello world now", &p, 1)),
+            ["hello ", "world ", "now"]
+        );
     }
 
     #[test]
@@ -494,7 +523,10 @@ mod tests {
         // a pacing decision and says nothing about the granularity chosen here.
         let out = segment("let x = {a:1}; b", TypingChunk::Word);
         assert_eq!(out.concat(), "let x = {a:1}; b");
-        assert!(out.iter().all(|c| c.chars().count() == 1), "code is typed per character: {out:?}");
+        assert!(
+            out.iter().all(|c| c.chars().count() == 1),
+            "code is typed per character: {out:?}"
+        );
         // A line containing CJK is not treated as code even if it has symbols.
         let cjk = segment("总记录=1;", TypingChunk::Word);
         assert!(cjk.iter().any(|c| c.chars().count() > 1), "{cjk:?}");
@@ -508,9 +540,16 @@ mod tests {
             assert_eq!(out.concat(), format!("{FAMILY}ok"));
             // Whichever granularity is in use, the sequence is written in one go — typing half of
             // it would flash a different emoji in the document.
-            assert!(out.iter().any(|c| c.contains(FAMILY)), "{kind:?} split the family emoji: {out:?}");
+            assert!(
+                out.iter().any(|c| c.contains(FAMILY)),
+                "{kind:?} split the family emoji: {out:?}"
+            );
         }
-        assert_eq!(segment(FAMILY, TypingChunk::Char), [FAMILY], "on its own it is exactly one chunk");
+        assert_eq!(
+            segment(FAMILY, TypingChunk::Char),
+            [FAMILY],
+            "on its own it is exactly one chunk"
+        );
         // Variation selectors and combining marks glue on too.
         assert_eq!(segment("❤️é", TypingChunk::Char), ["❤️", "é"]);
     }
@@ -518,16 +557,28 @@ mod tests {
     #[test]
     fn sentences_split_on_terminators() {
         let p = profile(TypingChunk::Sentence, 40, 0.0);
-        assert_eq!(texts(&plan("第一句。第二句！尾巴", &p, 1)), ["第一句。", "第二句！", "尾巴"]);
+        assert_eq!(
+            texts(&plan("第一句。第二句！尾巴", &p, 1)),
+            ["第一句。", "第二句！", "尾巴"]
+        );
         // Trailing blanks and quotes join the finished sentence.
-        assert_eq!(segment("hi. \"done\"", TypingChunk::Sentence), ["hi. \"", "done\""]);
+        assert_eq!(
+            segment("hi. \"done\"", TypingChunk::Sentence),
+            ["hi. \"", "done\""]
+        );
     }
 
     #[test]
     fn full_stop_and_newline_pause_longer_than_comma() {
         let p = profile(TypingChunk::Char, 40, 0.0); // 25 ms/char = the reference speed
         let chunks = plan("a,b.c\n", &p, 7);
-        let of = |t: &str| chunks.iter().find(|c| c.text == t).unwrap_or_else(|| panic!("no chunk {t:?}")).delay_ms;
+        let of = |t: &str| {
+            chunks
+                .iter()
+                .find(|c| c.text == t)
+                .unwrap_or_else(|| panic!("no chunk {t:?}"))
+                .delay_ms
+        };
         assert_eq!(of(","), 25 + 80, "comma pause");
         assert_eq!(of("."), 25 + 200, "full stop pauses longer than a comma");
         assert_eq!(of("\n"), 25 + 350, "a paragraph break pauses longest");
@@ -551,7 +602,11 @@ mod tests {
         assert_eq!(a, plan(text, &p, 42), "same seed, same plan");
         let b = plan(text, &p, 43);
         assert_ne!(a, b, "a different seed changes the rhythm");
-        assert_eq!(texts(&a).concat(), texts(&b).concat(), "but the characters are identical");
+        assert_eq!(
+            texts(&a).concat(),
+            texts(&b).concat(),
+            "but the characters are identical"
+        );
         assert!(a.iter().all(|c| c.delay_ms >= 1), "no zero-length beat");
     }
 
@@ -563,8 +618,12 @@ mod tests {
         let base = 1000 / 25;
         assert!(plan0.iter().any(|c| c.delay_ms > base), "some beats slower");
         assert!(plan0.iter().any(|c| c.delay_ms < base), "some beats faster");
-        let mean = plan0.iter().map(|c| u64::from(c.delay_ms)).sum::<u64>() / u64::try_from(text.len()).unwrap();
-        assert!((35..=45).contains(&mean), "mean beat {mean} ms drifted from the 40 ms base");
+        let mean =
+            plan0.iter().map(|c| u64::from(c.delay_ms)).sum::<u64>() / u64::try_from(text.len()).unwrap();
+        assert!(
+            (35..=45).contains(&mean),
+            "mean beat {mean} ms drifted from the 40 ms base"
+        );
     }
 
     #[test]
@@ -572,13 +631,25 @@ mod tests {
         // 1000 cps → 1 ms per character, far below a frame.
         let p = profile(TypingChunk::Char, 1000, 0.0);
         let chunks = plan("abcdefghij", &p, 1);
-        assert_eq!(texts(&chunks).concat(), "abcdefghij", "merging must not lose characters");
+        assert_eq!(
+            texts(&chunks).concat(),
+            "abcdefghij",
+            "merging must not lose characters"
+        );
         for c in &chunks[..chunks.len() - 1] {
-            assert!(c.delay_ms >= FRAME_MS, "beat {} ms is below one frame", c.delay_ms);
+            assert!(
+                c.delay_ms >= FRAME_MS,
+                "beat {} ms is below one frame",
+                c.delay_ms
+            );
         }
         // A newline is never swallowed by a merge.
         let with_nl = plan("abcdef\n", &profile(TypingChunk::Char, 1000, 0.0), 1);
-        assert!(with_nl.iter().any(|c| c.text == "\n"), "the paragraph break survives: {:?}", texts(&with_nl));
+        assert!(
+            with_nl.iter().any(|c| c.text == "\n"),
+            "the paragraph break survives: {:?}",
+            texts(&with_nl)
+        );
     }
 
     #[test]
@@ -594,7 +665,10 @@ mod tests {
         let p = profile(TypingChunk::Char, 0, 0.0);
         let chunks = plan("ab", &p, 1);
         assert_eq!(texts(&chunks), ["a", "b"]);
-        assert!(chunks.iter().all(|c| c.delay_ms == 1000), "one character per second: {chunks:?}");
+        assert!(
+            chunks.iter().all(|c| c.delay_ms == 1000),
+            "one character per second: {chunks:?}"
+        );
     }
 
     #[test]
@@ -635,7 +709,11 @@ mod tests {
 
     #[test]
     fn settings_convert_to_a_profile() {
-        let s = TypingSettings { cps: 55, jitter: 40, ..TypingSettings::default() };
+        let s = TypingSettings {
+            cps: 55,
+            jitter: 40,
+            ..TypingSettings::default()
+        };
         let p = profile_of(&s);
         assert_eq!(p.cps, 55);
         assert!((p.jitter - 0.4).abs() < 1e-6, "{}", p.jitter);

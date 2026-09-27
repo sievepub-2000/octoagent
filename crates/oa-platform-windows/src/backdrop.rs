@@ -6,10 +6,11 @@
 
 use std::num::NonZeroIsize;
 
-use oa_platform::{Backdrop, BackdropEffect, PResult, PlatformError};
 use oa_core::WindowId;
+use oa_platform::{Backdrop, BackdropEffect, PResult, PlatformError};
 use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle,
+    WindowHandle,
 };
 
 use crate::windows_sys::hwnd_of;
@@ -54,7 +55,9 @@ thread_local! {
 /// window gets the plain blur accent with the same tint, which moves at normal speed and looks
 /// almost the same; `end_move_loop` puts the acrylic back.
 pub(crate) fn begin_move_loop(hwnd: isize) {
-    let Some(BackdropEffect::Acrylic { tint }) = APPLIED.with(|a| a.borrow().get(&hwnd).copied()) else { return };
+    let Some(BackdropEffect::Acrylic { tint }) = APPLIED.with(|a| a.borrow().get(&hwnd).copied()) else {
+        return;
+    };
     let _ = window_vibrancy::clear_acrylic(RawHwnd(hwnd));
     if window_vibrancy::apply_blur(RawHwnd(hwnd), Some((tint[0], tint[1], tint[2], tint[3]))).is_ok() {
         SWAPPED.with(|s| s.borrow_mut().insert(hwnd));
@@ -66,9 +69,12 @@ pub(crate) fn end_move_loop(hwnd: isize) {
     if !SWAPPED.with(|s| s.borrow_mut().remove(&hwnd)) {
         return;
     }
-    let Some(BackdropEffect::Acrylic { tint }) = APPLIED.with(|a| a.borrow().get(&hwnd).copied()) else { return };
+    let Some(BackdropEffect::Acrylic { tint }) = APPLIED.with(|a| a.borrow().get(&hwnd).copied()) else {
+        return;
+    };
     let _ = window_vibrancy::clear_blur(RawHwnd(hwnd));
-    if let Err(e) = window_vibrancy::apply_acrylic(RawHwnd(hwnd), Some((tint[0], tint[1], tint[2], tint[3]))) {
+    if let Err(e) = window_vibrancy::apply_acrylic(RawHwnd(hwnd), Some((tint[0], tint[1], tint[2], tint[3])))
+    {
         tracing::debug!("restore acrylic after move: {e}");
     }
 }
@@ -100,15 +106,21 @@ impl Backdrop for WinBackdrop {
             BackdropEffect::Blur { tint } => window_vibrancy::apply_blur(RawHwnd(hwnd), Some(tuple(tint)))
                 .map(|()| effect)
                 .map_err(|e| PlatformError::Os(format!("apply_blur: {e}"))),
-            BackdropEffect::Acrylic { tint } => window_vibrancy::apply_acrylic(RawHwnd(hwnd), Some(tuple(tint)))
-                .map(|()| effect)
-                .map_err(|e| PlatformError::Os(format!("apply_acrylic: {e}"))),
+            BackdropEffect::Acrylic { tint } => {
+                window_vibrancy::apply_acrylic(RawHwnd(hwnd), Some(tuple(tint)))
+                    .map(|()| effect)
+                    .map_err(|e| PlatformError::Os(format!("apply_acrylic: {e}")))
+            }
             BackdropEffect::Mica { dark } => match window_vibrancy::apply_mica(RawHwnd(hwnd), Some(dark)) {
                 Ok(()) => Ok(effect),
                 Err(e) => {
                     // Mica needs Windows 11; fall back to acrylic with a neutral tint.
                     tracing::info!("mica unavailable ({e}); using acrylic");
-                    let tint = if dark { [15, 21, 34, 140] } else { [246, 248, 252, 140] };
+                    let tint = if dark {
+                        [15, 21, 34, 140]
+                    } else {
+                        [246, 248, 252, 140]
+                    };
                     self.apply(window, BackdropEffect::Acrylic { tint })
                 }
             },
@@ -176,7 +188,10 @@ mod tests {
     fn vibrancy_is_rejected_on_windows() {
         let b = WinBackdrop;
         let err = b.apply(WindowId(0), BackdropEffect::Vibrancy);
-        assert!(matches!(err, Err(PlatformError::WindowGone(_))), "a null handle is reported first: {err:?}");
+        assert!(
+            matches!(err, Err(PlatformError::WindowGone(_))),
+            "a null handle is reported first: {err:?}"
+        );
     }
 
     /// Reads the live machine state; only checks that the calls do not panic.

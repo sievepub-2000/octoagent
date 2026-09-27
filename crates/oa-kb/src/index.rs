@@ -65,11 +65,7 @@ pub struct Chunk {
 ///
 /// The YAML header is dropped (never indexed). The title is the YAML `title`
 /// key, else the first `#` heading, else the file stem of `file_name`.
-pub(crate) fn split_page(
-    markdown: &str,
-    file_name: &str,
-    chunk_chars: usize,
-) -> (String, Vec<Chunk>) {
+pub(crate) fn split_page(markdown: &str, file_name: &str, chunk_chars: usize) -> (String, Vec<Chunk>) {
     let (yaml, body) = split_yaml(markdown);
     let yaml_title = yaml
         .iter()
@@ -151,7 +147,10 @@ fn split_yaml(markdown: &str) -> (Vec<(String, String)>, String) {
             let v = v.trim();
             let v = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
                 let inner = &v[1..v.len() - 1];
-                inner.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n")
+                inner
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+                    .replace("\\n", "\n")
             } else {
                 v.to_string()
             };
@@ -228,7 +227,11 @@ fn heading_path_of(stack: &[(usize, String)]) -> String {
     if stack.len() <= 1 && stack.first().is_some_and(|(level, _)| *level == 1) {
         return String::new();
     }
-    stack.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" > ")
+    stack
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .collect::<Vec<_>>()
+        .join(" > ")
 }
 
 fn stem_of(file_name: &str) -> String {
@@ -248,9 +251,8 @@ pub(crate) fn fts_expr(query: &str) -> Option<String> {
         // Strip the characters FTS5 reads as syntax, quotes included: the word is re-quoted
         // below, and a user-typed quote would otherwise end up doubled inside the phrase and
         // match a literal `"` instead of the word.
-        let w = word.trim_matches(|c: char| {
-            matches!(c, '*' | '(' | ')' | '[' | ']' | '^' | '+' | '-' | ':' | '"')
-        });
+        let w = word
+            .trim_matches(|c: char| matches!(c, '*' | '(' | ')' | '[' | ']' | '^' | '+' | '-' | ':' | '"'));
         if w.chars().count() < 3 {
             continue;
         }
@@ -268,10 +270,8 @@ fn short_words(query: &str) -> Vec<String> {
     query
         .split_whitespace()
         .map(|w| {
-            w.trim_matches(|c: char| {
-                matches!(c, '*' | '(' | ')' | '[' | ']' | '^' | '+' | '-' | ':')
-            })
-            .to_string()
+            w.trim_matches(|c: char| matches!(c, '*' | '(' | ')' | '[' | ']' | '^' | '+' | '-' | ':'))
+                .to_string()
         })
         .filter(|w| !w.is_empty() && w.chars().count() < 3)
         .collect()
@@ -300,10 +300,8 @@ fn make_snippet(body: &str, query: &str) -> String {
     let words: Vec<String> = query
         .split_whitespace()
         .map(|w| {
-            w.trim_matches(|c: char| {
-                matches!(c, '*' | '(' | ')' | '[' | ']' | '^' | '+' | '-' | ':')
-            })
-            .to_string()
+            w.trim_matches(|c: char| matches!(c, '*' | '(' | ')' | '[' | ']' | '^' | '+' | '-' | ':'))
+                .to_string()
         })
         .filter(|w| !w.is_empty())
         .collect();
@@ -327,11 +325,7 @@ fn make_snippet(body: &str, query: &str) -> String {
                 .iter()
                 .map(|w| {
                     let wl = w.to_lowercase();
-                    if lower[b..].starts_with(&wl) {
-                        wl.len()
-                    } else {
-                        0
-                    }
+                    if lower[b..].starts_with(&wl) { wl.len() } else { 0 }
                 })
                 .find(|n| *n > 0)
                 .unwrap_or(0);
@@ -360,8 +354,8 @@ impl Index {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(db_path)
-            .map_err(|e| KbError::Invalid(format!("cannot open index db: {e}")))?;
+        let conn =
+            Connection::open(db_path).map_err(|e| KbError::Invalid(format!("cannot open index db: {e}")))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .and_then(|_| conn.pragma_update(None, "foreign_keys", "ON"))
             .map_err(|e| KbError::Invalid(format!("index db pragma failed: {e}")))?;
@@ -402,11 +396,8 @@ impl Index {
                 )));
             }
             Some(v) => {
-                conn.execute(
-                    "UPDATE schema_version SET version = ?1",
-                    params![SCHEMA_VERSION],
-                )
-                .map_err(|e| KbError::Invalid(format!("index version upgrade failed: {e}")))?;
+                conn.execute("UPDATE schema_version SET version = ?1", params![SCHEMA_VERSION])
+                    .map_err(|e| KbError::Invalid(format!("index version upgrade failed: {e}")))?;
                 let _ = v;
             }
         }
@@ -417,12 +408,7 @@ impl Index {
 
     /// (Re-)index one page: split into chunks and replace the old rows.
     /// Returns the number of chunks written.
-    pub fn upsert_page(
-        &self,
-        rel: &str,
-        markdown: &str,
-        chunk_chars: usize,
-    ) -> Result<u32, KbError> {
+    pub fn upsert_page(&self, rel: &str, markdown: &str, chunk_chars: usize) -> Result<u32, KbError> {
         self.upsert_page_at(rel, markdown, None, chunk_chars)
     }
 
@@ -483,7 +469,9 @@ impl Index {
         let rel = rel.replace('\\', "/");
         let guard = self.conn.lock();
         guard
-            .query_row("SELECT sha256 FROM pages WHERE path = ?1", params![rel], |r| r.get::<_, String>(0))
+            .query_row("SELECT sha256 FROM pages WHERE path = ?1", params![rel], |r| {
+                r.get::<_, String>(0)
+            })
             .optional()
             .map_err(|e| KbError::Invalid(format!("index read failed: {e}")))
     }
@@ -535,9 +523,7 @@ impl Index {
                     // an indexed match is always the better answer. Relative order is kept.
                     score: FTS_SCORE_BASE + score as f32,
                 };
-                let keep = hits
-                    .get(&path)
-                    .is_none_or(|old| hit.score > old.score);
+                let keep = hits.get(&path).is_none_or(|old| hit.score > old.score);
                 if keep {
                     hits.insert(path, hit);
                 }
@@ -550,13 +536,19 @@ impl Index {
                 .prepare(sql)
                 .map_err(|e| KbError::Invalid(format!("index query failed: {e}")))?;
             let rows = stmt
-                .query_map(params![format!("%{}%", escape_like(&w)), (top_k.saturating_mul(8) + 16) as i64], |row| {
-                    let path: String = row.get(0)?;
-                    let title: String = row.get(1)?;
-                    let heading_path: String = row.get(2)?;
-                    let body: String = row.get(3)?;
-                    Ok((path, title, heading_path, body))
-                })
+                .query_map(
+                    params![
+                        format!("%{}%", escape_like(&w)),
+                        (top_k.saturating_mul(8) + 16) as i64
+                    ],
+                    |row| {
+                        let path: String = row.get(0)?;
+                        let title: String = row.get(1)?;
+                        let heading_path: String = row.get(2)?;
+                        let body: String = row.get(3)?;
+                        Ok((path, title, heading_path, body))
+                    },
+                )
                 .map_err(|e| KbError::Invalid(format!("index query failed: {e}")))?;
             for row in rows {
                 let (path, title, heading_path, body) =
@@ -573,9 +565,7 @@ impl Index {
                     snippet: make_snippet(&body, query),
                     score: 0.1,
                 };
-                let keep = hits
-                    .get(&path)
-                    .is_none_or(|old| hit.score > old.score);
+                let keep = hits.get(&path).is_none_or(|old| hit.score > old.score);
                 if keep {
                     hits.insert(path, hit);
                 }

@@ -93,15 +93,11 @@ impl ThinkSplitter {
                 }
                 // Not entering thinking: the leading whitespace (if any) is
                 // ordinary text too.
-                if trimmed_start.len() == self.pending.len()
-                    && starts_with_prefix_of(&self.pending, open)
-                {
+                if trimmed_start.len() == self.pending.len() && starts_with_prefix_of(&self.pending, open) {
                     // Could be a split open tag at the very start: wait.
                     break;
                 }
-                if starts_with_prefix_of(trimmed_start, open)
-                    && trimmed_start.len() < open.len()
-                {
+                if starts_with_prefix_of(trimmed_start, open) && trimmed_start.len() < open.len() {
                     // Ambiguous short prefix after whitespace: wait for more.
                     break;
                 }

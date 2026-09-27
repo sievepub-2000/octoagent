@@ -99,35 +99,129 @@ pub enum EditOp {
     /// Word, no `style` given: lines starting with "# ", "## ", "### " become Heading 1/2/3
     /// (markers removed) and the rest is body text — a whole structured document can be written
     /// in one call. With `style`, every written paragraph gets that style.
-    WriteText { target: Target, at: InsertAt, text: String, style: Option<String>, format: Option<TextFormat> },
+    WriteText {
+        target: Target,
+        at: InsertAt,
+        text: String,
+        style: Option<String>,
+        format: Option<TextFormat>,
+    },
     /// Delete the target range (a table of contents inside it is removed with it).
-    Delete { target: Target },
-    FormatText { target: Target, format: TextFormat },
-    FormatParagraph { target: Target, format: ParagraphFormat },
-    ApplyStyle { target: Target, style: String },
+    Delete {
+        target: Target,
+    },
+    FormatText {
+        target: Target,
+        format: TextFormat,
+    },
+    FormatParagraph {
+        target: Target,
+        format: ParagraphFormat,
+    },
+    ApplyStyle {
+        target: Target,
+        style: String,
+    },
     /// Bulleted or numbered list; `None` removes list formatting.
-    ListFormat { target: Target, numbered: Option<bool> },
-    FindReplace { find: String, replace: String, match_case: bool, whole_word: bool, all: bool },
-    InsertTable { target: Target, at: InsertAt, rows: Vec<Vec<String>>, header: bool, style: Option<String> },
-    InsertImage { target: Target, at: InsertAt, path: String, width_pt: Option<f32> },
-    InsertBreak { target: Target, kind: BreakKind },
-    HeaderFooter { header: Option<String>, footer: Option<String>, page_numbers: bool },
-    PageSetup { orientation: Option<String>, paper: Option<String>, margins_cm: Option<[f32; 4]> },
+    ListFormat {
+        target: Target,
+        numbered: Option<bool>,
+    },
+    FindReplace {
+        find: String,
+        replace: String,
+        match_case: bool,
+        whole_word: bool,
+        all: bool,
+    },
+    InsertTable {
+        target: Target,
+        at: InsertAt,
+        rows: Vec<Vec<String>>,
+        header: bool,
+        style: Option<String>,
+    },
+    InsertImage {
+        target: Target,
+        at: InsertAt,
+        path: String,
+        width_pt: Option<f32>,
+    },
+    InsertBreak {
+        target: Target,
+        kind: BreakKind,
+    },
+    HeaderFooter {
+        header: Option<String>,
+        footer: Option<String>,
+        page_numbers: bool,
+    },
+    PageSetup {
+        orientation: Option<String>,
+        paper: Option<String>,
+        margins_cm: Option<[f32; 4]>,
+    },
     /// Word: table of contents built from the heading styles, in its own paragraph *before*
     /// `target` — normally the first paragraph after the document title. If the document already
     /// has one it is updated instead, so asking twice never produces two.
-    InsertToc { target: Target, levels: u8 },
-    Comment { target: Target, text: String },
-    TrackChanges { on: bool },
+    InsertToc {
+        target: Target,
+        levels: u8,
+    },
+    Comment {
+        target: Target,
+        text: String,
+    },
+    TrackChanges {
+        on: bool,
+    },
     // ---- Excel ----
-    WriteRange { sheet: Option<String>, top_left: String, values: Vec<Vec<serde_json::Value>> },
-    SetFormula { sheet: Option<String>, address: String, formula: String, fill_to: Option<String> },
-    FormatCells { sheet: Option<String>, address: String, format: CellFormat },
-    Sort { sheet: Option<String>, address: String, key_column: u32, descending: bool, has_header: bool },
-    AutoFilter { sheet: Option<String>, address: String, on: bool },
-    ConditionalFormat { sheet: Option<String>, address: String, rule: String },
-    CreateTable { sheet: Option<String>, address: String, name: Option<String>, style: Option<String> },
-    CreateChart { sheet: Option<String>, source: String, chart_type: String, title: Option<String>, anchor: Option<String> },
+    WriteRange {
+        sheet: Option<String>,
+        top_left: String,
+        values: Vec<Vec<serde_json::Value>>,
+    },
+    SetFormula {
+        sheet: Option<String>,
+        address: String,
+        formula: String,
+        fill_to: Option<String>,
+    },
+    FormatCells {
+        sheet: Option<String>,
+        address: String,
+        format: CellFormat,
+    },
+    Sort {
+        sheet: Option<String>,
+        address: String,
+        key_column: u32,
+        descending: bool,
+        has_header: bool,
+    },
+    AutoFilter {
+        sheet: Option<String>,
+        address: String,
+        on: bool,
+    },
+    ConditionalFormat {
+        sheet: Option<String>,
+        address: String,
+        rule: String,
+    },
+    CreateTable {
+        sheet: Option<String>,
+        address: String,
+        name: Option<String>,
+        style: Option<String>,
+    },
+    CreateChart {
+        sheet: Option<String>,
+        source: String,
+        chart_type: String,
+        title: Option<String>,
+        anchor: Option<String>,
+    },
     /// Excel: format an existing chart (by 1-based index on the sheet, or by shape name).
     ///
     /// Only the fields that are `Some` change; everything else on the chart is left as it is.
@@ -144,38 +238,112 @@ pub enum EditOp {
         data_labels: Option<bool>,
         style: Option<i32>,
     },
-    CreatePivot { source_sheet: Option<String>, source: String, dest_sheet: String, rows: Vec<String>, columns: Vec<String>, values: Vec<String>, aggregate: String },
-    AddSheet { name: String },
-    RenameSheet { from: String, to: String },
-    DeleteSheet { name: String },
-    FreezePanes { sheet: Option<String>, cell: String },
+    CreatePivot {
+        source_sheet: Option<String>,
+        source: String,
+        dest_sheet: String,
+        rows: Vec<String>,
+        columns: Vec<String>,
+        values: Vec<String>,
+        aggregate: String,
+    },
+    AddSheet {
+        name: String,
+    },
+    RenameSheet {
+        from: String,
+        to: String,
+    },
+    DeleteSheet {
+        name: String,
+    },
+    FreezePanes {
+        sheet: Option<String>,
+        cell: String,
+    },
     // ---- PowerPoint ----
-    AddSlide { after: Option<u32>, layout: String, title: Option<String>, body: Vec<String>, notes: Option<String> },
-    AddTextBox { slide: u32, text: String, left_pt: f32, top_pt: f32, width_pt: f32, height_pt: f32, format: Option<TextFormat> },
-    AddShape { slide: u32, shape: String, left_pt: f32, top_pt: f32, width_pt: f32, height_pt: f32, fill: Option<String> },
-    SetNotes { slide: u32, notes: String },
-    DeleteSlide { index: u32 },
-    MoveSlide { from: u32, to: u32 },
-    DuplicateSlide { index: u32 },
-    ApplyDesign { theme_path: Option<String>, font: Option<String> },
+    AddSlide {
+        after: Option<u32>,
+        layout: String,
+        title: Option<String>,
+        body: Vec<String>,
+        notes: Option<String>,
+    },
+    AddTextBox {
+        slide: u32,
+        text: String,
+        left_pt: f32,
+        top_pt: f32,
+        width_pt: f32,
+        height_pt: f32,
+        format: Option<TextFormat>,
+    },
+    AddShape {
+        slide: u32,
+        shape: String,
+        left_pt: f32,
+        top_pt: f32,
+        width_pt: f32,
+        height_pt: f32,
+        fill: Option<String>,
+    },
+    SetNotes {
+        slide: u32,
+        notes: String,
+    },
+    DeleteSlide {
+        index: u32,
+    },
+    MoveSlide {
+        from: u32,
+        to: u32,
+    },
+    DuplicateSlide {
+        index: u32,
+    },
+    ApplyDesign {
+        theme_path: Option<String>,
+        font: Option<String>,
+    },
     /// PowerPoint: animate a shape. `effect`: "appear"|"fade"|"fly_in"|"wipe"|"zoom"|"float_in"|"split"|"wheel"|"grow_turn"|"bounce";
     /// `trigger`: "on_click"|"with_previous"|"after_previous"; `delay_s` / `duration_s` optional.
-    AddAnimation { slide: u32, shape: ShapeRef, effect: String, trigger: Option<String>, delay_s: Option<f32>, duration_s: Option<f32> },
+    AddAnimation {
+        slide: u32,
+        shape: ShapeRef,
+        effect: String,
+        trigger: Option<String>,
+        delay_s: Option<f32>,
+        duration_s: Option<f32>,
+    },
     /// PowerPoint: remove every animation of a slide (or of one shape).
-    ClearAnimations { slide: u32, shape: Option<ShapeRef> },
+    ClearAnimations {
+        slide: u32,
+        shape: Option<ShapeRef>,
+    },
     /// PowerPoint: slide transition. `effect`: "none"|"cut"|"fade"|"fade_smoothly"|"push"|"wipe"|"split"|"reveal"|"cover"; `duration_s` optional; `advance_after_s` = auto-advance.
-    SetTransition { slide: u32, effect: String, duration_s: Option<f32>, advance_after_s: Option<f32> },
+    SetTransition {
+        slide: u32,
+        effect: String,
+        duration_s: Option<f32>,
+        advance_after_s: Option<f32>,
+    },
     // ---- macros (Word / Excel / PowerPoint) ----
     /// Run a macro that already exists in the document or its template (VBA `Application.Run`).
     /// `name` is the macro name, optionally qualified ("Module1.FormatReport"); up to 10 arguments.
     /// Only when the user asked for this macro by name.
-    RunMacro { name: String, args: Vec<serde_json::Value> },
+    RunMacro {
+        name: String,
+        args: Vec<serde_json::Value>,
+    },
     /// Add a VBA module with `code` (full VBA source; no MsgBox / InputBox). To report a result,
     /// write a Function: `Public Function Name() As String` … `Name = "…"` … `End Function`
     /// (a Sub cannot return a value). Needs "Trust access to the VBA project object
     /// model" enabled by the user in the Trust Center; the document must be saved as a macro-enabled
     /// file: .docm / .xlsm / .pptm).
-    AddMacroModule { module: String, code: String },
+    AddMacroModule {
+        module: String,
+        code: String,
+    },
 }
 
 /// Word break kinds.
@@ -190,7 +358,13 @@ pub enum BreakKind {
 impl EditOp {
     /// Destructive ops require approval regardless of policy (§10.5).
     pub fn is_destructive(&self) -> bool {
-        matches!(self, Self::DeleteSheet { .. } | Self::DeleteSlide { .. } | Self::RunMacro { .. } | Self::AddMacroModule { .. })
+        matches!(
+            self,
+            Self::DeleteSheet { .. }
+                | Self::DeleteSlide { .. }
+                | Self::RunMacro { .. }
+                | Self::AddMacroModule { .. }
+        )
     }
 }
 
@@ -200,26 +374,46 @@ mod tests {
 
     #[test]
     fn macros_always_need_approval() {
-        assert!(EditOp::RunMacro { name: "Module1.Report".into(), args: vec![serde_json::json!(1)] }.is_destructive());
-        assert!(EditOp::AddMacroModule { module: "Mod".into(), code: "Sub X(): End Sub".into() }.is_destructive());
-        assert!(!EditOp::WriteText {
-            target: Target::Document,
-            at: InsertAt::End,
-            text: "hi".into(),
-            style: None,
-            format: None,
-        }
-        .is_destructive());
+        assert!(
+            EditOp::RunMacro {
+                name: "Module1.Report".into(),
+                args: vec![serde_json::json!(1)]
+            }
+            .is_destructive()
+        );
+        assert!(
+            EditOp::AddMacroModule {
+                module: "Mod".into(),
+                code: "Sub X(): End Sub".into()
+            }
+            .is_destructive()
+        );
+        assert!(
+            !EditOp::WriteText {
+                target: Target::Document,
+                at: InsertAt::End,
+                text: "hi".into(),
+                style: None,
+                format: None,
+            }
+            .is_destructive()
+        );
     }
 
     #[test]
     fn macro_ops_round_trip_through_serde() {
-        let run = EditOp::RunMacro { name: "'Book1.xlsm'!Foo".into(), args: vec![serde_json::json!(3), serde_json::json!("x")] };
+        let run = EditOp::RunMacro {
+            name: "'Book1.xlsm'!Foo".into(),
+            args: vec![serde_json::json!(3), serde_json::json!("x")],
+        };
         let json = serde_json::to_string(&run).unwrap();
         assert!(json.contains("\"op\":\"run_macro\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), run);
 
-        let add = EditOp::AddMacroModule { module: "ModUtil".into(), code: "Sub Hi()\nEnd Sub".into() };
+        let add = EditOp::AddMacroModule {
+            module: "ModUtil".into(),
+            code: "Sub Hi()\nEnd Sub".into(),
+        };
         let json = serde_json::to_string(&add).unwrap();
         assert!(json.contains("\"op\":\"add_macro_module\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), add);

@@ -98,7 +98,8 @@ impl KnowledgeBase {
             .build()
             .map_err(|e| KbError::Http(e.to_string()))?;
         let conv = Converters::builtin();
-        self.ingest(&conv, src, &FetchPolicy::default(), &http, &|_| {}).await
+        self.ingest(&conv, src, &FetchPolicy::default(), &http, &|_| {})
+            .await
     }
 
     /// Full-text search over all indexed pages.

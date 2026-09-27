@@ -45,7 +45,10 @@ fn normalise(p: &Path) -> Result<PathBuf, ToolError> {
     for c in p.components() {
         match c {
             Component::ParentDir => {
-                return Err(ToolError::InvalidArgs(format!("“{}”: `..` is not allowed in paths", p.display())));
+                return Err(ToolError::InvalidArgs(format!(
+                    "“{}”: `..` is not allowed in paths",
+                    p.display()
+                )));
             }
             Component::CurDir => {}
             other => out.push(other.as_os_str()),
@@ -56,7 +59,10 @@ fn normalise(p: &Path) -> Result<PathBuf, ToolError> {
 
 /// Case-insensitive "is `path` inside `root`" (Windows paths).
 fn inside(path: &Path, root: &Path) -> bool {
-    let (p, r) = (path.to_string_lossy().to_lowercase().replace('/', "\\"), root.to_string_lossy().to_lowercase().replace('/', "\\"));
+    let (p, r) = (
+        path.to_string_lossy().to_lowercase().replace('/', "\\"),
+        root.to_string_lossy().to_lowercase().replace('/', "\\"),
+    );
     let r = r.trim_end_matches('\\');
     p == r || p.starts_with(&format!("{r}\\"))
 }
@@ -69,12 +75,20 @@ pub(crate) fn resolve(ctx: &ToolContext, raw: &str) -> Result<PathBuf, ToolError
     }
     let expanded = expand_env(raw);
     let p = normalise(Path::new(&expanded))?;
-    let absolute = if p.is_absolute() { p } else { default_dir(ctx).join(p) };
+    let absolute = if p.is_absolute() {
+        p
+    } else {
+        default_dir(ctx).join(p)
+    };
     let roots = allowed_roots(ctx);
     if roots.iter().any(|r| inside(&absolute, r)) {
         return Ok(absolute);
     }
-    let list = roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join("; ");
+    let list = roots
+        .iter()
+        .map(|r| r.display().to_string())
+        .collect::<Vec<_>>()
+        .join("; ");
     Err(ToolError::InvalidArgs(format!(
         "“{}” is outside the folders the agent may use ({list}). The user can add folders under Settings → Privacy → allowed folders",
         absolute.display()
@@ -116,7 +130,12 @@ fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
 }
 
 fn out(content: serde_json::Value, summary: String) -> ToolOutput {
-    ToolOutput { content: content.to_string(), summary, undo: None, snapshot: None }
+    ToolOutput {
+        content: content.to_string(),
+        summary,
+        undo: None,
+        snapshot: None,
+    }
 }
 
 // ---- file.copy / file.move --------------------------------------------------------------------
@@ -138,7 +157,9 @@ pub struct CopyMoveArgs {
 fn destination(ctx: &ToolContext, from: &Path, to: &str) -> Result<PathBuf, ToolError> {
     let dest = resolve(ctx, to)?;
     if dest.is_dir() {
-        let name = from.file_name().ok_or_else(|| ToolError::InvalidArgs("the source has no file name".into()))?;
+        let name = from
+            .file_name()
+            .ok_or_else(|| ToolError::InvalidArgs("the source has no file name".into()))?;
         return resolve(ctx, &dest.join(name).display().to_string());
     }
     Ok(dest)
@@ -147,7 +168,10 @@ fn destination(ctx: &ToolContext, from: &Path, to: &str) -> Result<PathBuf, Tool
 fn existing_file(ctx: &ToolContext, raw: &str) -> Result<PathBuf, ToolError> {
     let p = resolve(ctx, raw)?;
     if !p.is_file() {
-        return Err(ToolError::InvalidArgs(format!("“{}” does not exist (or is a folder)", p.display())));
+        return Err(ToolError::InvalidArgs(format!(
+            "“{}” does not exist (or is a folder)",
+            p.display()
+        )));
     }
     Ok(p)
 }
@@ -156,7 +180,9 @@ fn copy_move(ctx: &ToolContext, args: &CopyMoveArgs, moving: bool) -> Result<Too
     let from = existing_file(ctx, &args.from)?;
     let to = destination(ctx, &from, &args.to)?;
     if to == from {
-        return Err(ToolError::InvalidArgs("source and destination are the same file".into()));
+        return Err(ToolError::InvalidArgs(
+            "source and destination are the same file".into(),
+        ));
     }
     if to.exists() && !args.overwrite {
         return Err(ToolError::InvalidArgs(format!(
@@ -165,24 +191,36 @@ fn copy_move(ctx: &ToolContext, args: &CopyMoveArgs, moving: bool) -> Result<Too
         )));
     }
     if let Some(dir) = to.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| ToolError::Fatal(format!("could not create {}: {e}", dir.display())))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| ToolError::Fatal(format!("could not create {}: {e}", dir.display())))?;
     }
     if moving {
         // `rename` fails across volumes; copy + remove is the same move there.
         if std::fs::rename(&from, &to).is_err() {
-            std::fs::copy(&from, &to).map_err(|e| ToolError::Fatal(format!("could not move {}: {e}", from.display())))?;
-            std::fs::remove_file(&from).map_err(|e| ToolError::Fatal(format!("copied, but could not remove {}: {e}", from.display())))?;
+            std::fs::copy(&from, &to)
+                .map_err(|e| ToolError::Fatal(format!("could not move {}: {e}", from.display())))?;
+            std::fs::remove_file(&from).map_err(|e| {
+                ToolError::Fatal(format!("copied, but could not remove {}: {e}", from.display()))
+            })?;
         }
     } else {
-        std::fs::copy(&from, &to).map_err(|e| ToolError::Fatal(format!("could not copy {}: {e}", from.display())))?;
+        std::fs::copy(&from, &to)
+            .map_err(|e| ToolError::Fatal(format!("could not copy {}: {e}", from.display())))?;
     }
     if !to.is_file() {
-        return Err(ToolError::Fatal(format!("{} is not there after the operation", to.display())));
+        return Err(ToolError::Fatal(format!(
+            "{} is not there after the operation",
+            to.display()
+        )));
     }
     let verb = if moving { "moved" } else { "copied" };
     Ok(out(
         serde_json::json!({ verb: true, "from": from.display().to_string(), "to": to.display().to_string() }),
-        format!("{} {}", if moving { "已移动到" } else { "已复制到" }, to.display()),
+        format!(
+            "{} {}",
+            if moving { "已移动到" } else { "已复制到" },
+            to.display()
+        ),
     ))
 }
 
@@ -218,7 +256,11 @@ impl Tool for FileCopy {
             Err(_) => "复制文件".into(),
         }
     }
-    fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<CopyMoveArgs>(args)?;
             copy_move(ctx, &args, false)
@@ -253,7 +295,11 @@ impl Tool for FileMove {
             Err(_) => "移动文件".into(),
         }
     }
-    fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<CopyMoveArgs>(args)?;
             copy_move(ctx, &args, true)
@@ -296,13 +342,20 @@ impl Tool for FileDelete {
             Err(_) => "删除文件".into(),
         }
     }
-    fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<DeleteArgs>(args)?;
             let path = existing_file(ctx, &args.path)?;
             ctx.services.recycle(&path).map_err(ToolError::Fatal)?;
             if path.exists() {
-                return Err(ToolError::Fatal(format!("{} is still there after moving it to the Recycle Bin", path.display())));
+                return Err(ToolError::Fatal(format!(
+                    "{} is still there after moving it to the Recycle Bin",
+                    path.display()
+                )));
             }
             Ok(out(
                 serde_json::json!({ "recycled": true, "path": path.display().to_string() }),
@@ -348,11 +401,20 @@ impl Tool for FileList {
             _ => "查看文件夹".into(),
         }
     }
-    fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<ListArgs>(args)?;
-            let dir = if args.folder.trim().is_empty() { default_dir(ctx) } else { resolve(ctx, &args.folder)? };
-            let entries = std::fs::read_dir(&dir).map_err(|e| ToolError::InvalidArgs(format!("cannot list {}: {e}", dir.display())))?;
+            let dir = if args.folder.trim().is_empty() {
+                default_dir(ctx)
+            } else {
+                resolve(ctx, &args.folder)?
+            };
+            let entries = std::fs::read_dir(&dir)
+                .map_err(|e| ToolError::InvalidArgs(format!("cannot list {}: {e}", dir.display())))?;
             let mut files = Vec::new();
             let mut folders = Vec::new();
             for e in entries.flatten().take(500) {
@@ -379,17 +441,33 @@ mod tests {
     #[test]
     fn climbing_out_is_refused_and_env_vars_expand() {
         assert!(normalise(Path::new(r"C:\a\..\b")).is_err());
-        assert_eq!(normalise(Path::new(r"C:\a\.\b")).ok(), Some(PathBuf::from(r"C:\a\b")));
+        assert_eq!(
+            normalise(Path::new(r"C:\a\.\b")).ok(),
+            Some(PathBuf::from(r"C:\a\b"))
+        );
         // SAFETY-free: reading, not setting, the environment.
         if let Ok(home) = std::env::var("USERPROFILE") {
-            assert_eq!(expand_env(r"%USERPROFILE%\Documents"), format!(r"{home}\Documents"));
+            assert_eq!(
+                expand_env(r"%USERPROFILE%\Documents"),
+                format!(r"{home}\Documents")
+            );
         }
-        assert_eq!(expand_env("%NO_SUCH_VAR_OA%\\x"), "%NO_SUCH_VAR_OA%\\x", "unknown variables stay");
+        assert_eq!(
+            expand_env("%NO_SUCH_VAR_OA%\\x"),
+            "%NO_SUCH_VAR_OA%\\x",
+            "unknown variables stay"
+        );
     }
 
     #[test]
     fn inside_is_case_insensitive_and_segment_aware() {
-        assert!(inside(Path::new(r"C:\Users\A\Desktop\x.docx"), Path::new(r"c:\users\a\desktop")));
-        assert!(!inside(Path::new(r"C:\Users\A\DesktopOld\x.docx"), Path::new(r"C:\Users\A\Desktop")));
+        assert!(inside(
+            Path::new(r"C:\Users\A\Desktop\x.docx"),
+            Path::new(r"c:\users\a\desktop")
+        ));
+        assert!(!inside(
+            Path::new(r"C:\Users\A\DesktopOld\x.docx"),
+            Path::new(r"C:\Users\A\Desktop")
+        ));
     }
 }

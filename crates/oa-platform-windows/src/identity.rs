@@ -75,7 +75,10 @@ pub fn program_display_name(app: AppKind) -> &'static str {
 
 /// True for WPS Office processes (§11.7).
 pub fn is_wps_process(process: &str) -> bool {
-    matches!(process.to_ascii_lowercase().as_str(), "wps.exe" | "et.exe" | "wpp.exe" | "wpsoffice.exe")
+    matches!(
+        process.to_ascii_lowercase().as_str(),
+        "wps.exe" | "et.exe" | "wpp.exe" | "wpsoffice.exe"
+    )
 }
 
 /// Chinese name of a Click-to-run update channel from the CDN base-url GUID.
@@ -108,7 +111,11 @@ pub fn channel_guid_from_cdn(cdn_base_url: &str) -> Option<String> {
         return None;
     }
     let guid = after.split(['/', '?', '#']).next().unwrap_or(after);
-    if guid.is_empty() { None } else { Some(guid.to_ascii_lowercase()) }
+    if guid.is_empty() {
+        None
+    } else {
+        Some(guid.to_ascii_lowercase())
+    }
 }
 
 /// Map one Click-to-run `ProductReleaseId` to (Chinese product name, license kind).
@@ -139,7 +146,11 @@ pub fn map_product_release_id(id: &str) -> (String, String) {
     // Perpetual suites: <Suite><Year><License>.
     if let Some((suite, year)) = split_year(id) {
         let year_name = |cn: &str| format!("{cn} {year}");
-        let lic = if id.ends_with("Volume") { "批量" } else { "零售" };
+        let lic = if id.ends_with("Volume") {
+            "批量"
+        } else {
+            "零售"
+        };
         let name = match suite {
             "ProPlus" => Some(year_name("Office LTSC 专业增强版")),
             // Legacy naming without "LTSC" (e.g. the 2021 retail ProPlus seen in the field).
@@ -224,7 +235,11 @@ pub fn msi_product_name(last_product: &str) -> String {
 /// WPS product label: version-resource product name plus the major version, e.g.
 /// "WPS Office 2023"; falls back to "WPS Office" when the resource has no name.
 pub fn wps_product(resource_product: &str, build: &str) -> String {
-    let base = if resource_product.trim().is_empty() { "WPS Office" } else { resource_product.trim() };
+    let base = if resource_product.trim().is_empty() {
+        "WPS Office"
+    } else {
+        resource_product.trim()
+    };
     let major = build.split('.').next().unwrap_or("");
     // WPS numbers its marketing editions after the major version line (11.x → 2023 era);
     // without a reliable mapping we keep the numeric major, which is honest, and never
@@ -276,7 +291,11 @@ impl WinIdentity {
         // Office install facts describe Office programs only: a browser or chat app next to an
         // Office install is not "Office 专业版 2021" (seen 2026-09-25 for claude.exe).
         if !is_office_app(app) {
-            id.program = if res.product_name.is_empty() { process.to_string() } else { res.product_name.clone() };
+            id.program = if res.product_name.is_empty() {
+                process.to_string()
+            } else {
+                res.product_name.clone()
+            };
             return Ok(id);
         }
 
@@ -343,16 +362,17 @@ pub struct C2rConfig {
 mod win {
     use super::{C2rConfig, PResult, PlatformError, VersionResource};
     use oa_platform::PlatformError as PE;
-    use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-    use windows::Win32::System::Threading::{
-        IsWow64Process2, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    };
-    use windows::Win32::System::SystemInformation::IMAGE_FILE_MACHINE;
     use windows::Win32::Storage::FileSystem::{
-        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
     };
+    use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::Win32::System::SystemInformation::IMAGE_FILE_MACHINE;
+    use windows::Win32::System::Threading::{
+        IsWow64Process2, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows::core::{HSTRING, PCWSTR};
 
     /// A NUL-terminated UTF-16 string that converts to `PCWSTR` (windows 0.62 `HSTRING`).
     fn wstr(s: &str) -> HSTRING {
@@ -364,7 +384,17 @@ mod win {
         let val_h = HSTRING::from(value);
         let mut size = 0u32;
         // SAFETY: a null buffer with RRF_RT_REG_SZ only reports the required size in bytes.
-        let status = unsafe { RegGetValueW(hive, &sub_h, &val_h, RRF_RT_REG_SZ, None, None, Some(&raw mut size)) };
+        let status = unsafe {
+            RegGetValueW(
+                hive,
+                &sub_h,
+                &val_h,
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&raw mut size),
+            )
+        };
         if status.is_err() || size < 2 {
             return None;
         }
@@ -372,7 +402,15 @@ mod win {
         // SAFETY: RegGetValueW writes at most `size` bytes (the size we just asked for)
         // into our freshly allocated buffer.
         let status = unsafe {
-            RegGetValueW(hive, &sub_h, &val_h, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&raw mut size))
+            RegGetValueW(
+                hive,
+                &sub_h,
+                &val_h,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&raw mut size),
+            )
         };
         if status.is_err() {
             return None;
@@ -389,7 +427,12 @@ mod win {
                 .map_err(|e| PE::Os(format!("OpenProcess({pid}): {e}")))?;
             let mut buf = [0u16; 32768];
             let mut len = buf.len() as u32;
-            let r = QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(buf.as_mut_ptr()), &raw mut len);
+            let r = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_FORMAT(0),
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &raw mut len,
+            );
             let _ = CloseHandle(handle);
             match r {
                 Ok(()) => Ok(String::from_utf16_lossy(&buf[..len as usize])),
@@ -409,7 +452,10 @@ mod win {
             let ok = IsWow64Process2(handle, &raw mut process_machine, Some(&raw mut native_machine)).is_ok();
             let _ = CloseHandle(handle);
             if !ok {
-                return Err(PE::Os(format!("IsWow64Process2({pid}): {}", std::io::Error::last_os_error())));
+                return Err(PE::Os(format!(
+                    "IsWow64Process2({pid}): {}",
+                    std::io::Error::last_os_error()
+                )));
             }
             Ok(super::bitness_from_machines(process_machine.0, native_machine.0))
         }
@@ -421,7 +467,10 @@ mod win {
         // SAFETY: reads size of a version resource by path; the pointer argument is unused.
         let size = unsafe { GetFileVersionInfoSizeW(&path, None) };
         if size == 0 {
-            return Err(PlatformError::Os(format!("GetFileVersionInfoSizeW({exe}): {}", std::io::Error::last_os_error())));
+            return Err(PlatformError::Os(format!(
+                "GetFileVersionInfoSizeW({exe}): {}",
+                std::io::Error::last_os_error()
+            )));
         }
         let mut data = vec![0u8; size as usize];
         // SAFETY: GetFileVersionInfoW writes exactly `size` bytes into our buffer.
@@ -431,7 +480,8 @@ mod win {
         // Fixed file info: the four-part file version, queried from the loaded blob.
         // SAFETY: VerQueryValueW hands back a pointer *inside* `data` (alive in this frame)
         // plus the byte length of the block we asked for.
-        if let Some(block) = query_block(&data, "\\") {            if block.len() >= size_of::<VS_FIXEDFILEINFO>() {
+        if let Some(block) = query_block(&data, "\\") {
+            if block.len() >= size_of::<VS_FIXEDFILEINFO>() {
                 // SAFETY: length checked above; alignment comes from the OS-written blob.
                 let info = unsafe { &*(block.as_ptr() as *const VS_FIXEDFILEINFO) };
                 out.file_version = super::format_file_version(info.dwFileVersionMS, info.dwFileVersionLS);
@@ -454,7 +504,10 @@ mod win {
     }
 
     fn raw_chunks_u16(bytes: &[u8]) -> Vec<u16> {
-        bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
+        bytes
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect()
     }
 
     /// VerQueryValueW against an in-memory version blob.
@@ -464,7 +517,15 @@ mod win {
         let sub_h = wstr(sub);
         // SAFETY: `data` outlives the call; VerQueryValueW validates the blob and hands
         // back a pointer *inside* it plus its byte length.
-        let ok = unsafe { VerQueryValueW(data.as_ptr().cast(), PCWSTR(sub_h.as_ptr()), &raw mut ptr, &raw mut len) }.as_bool();
+        let ok = unsafe {
+            VerQueryValueW(
+                data.as_ptr().cast(),
+                PCWSTR(sub_h.as_ptr()),
+                &raw mut ptr,
+                &raw mut len,
+            )
+        }
+        .as_bool();
         if !ok || ptr.is_null() || len == 0 {
             return None;
         }
@@ -487,7 +548,11 @@ mod win {
     /// MSI fallback: `HKLM\SOFTWARE\Microsoft\Office\16.0\Common\ProductVersion\LastProduct`.
     pub fn read_msi_last_product() -> Option<String> {
         // SAFETY: HKLM predefined key, read-only.
-        reg_sz(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Office\16.0\Common\ProductVersion", "LastProduct")
+        reg_sz(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Office\16.0\Common\ProductVersion",
+            "LastProduct",
+        )
     }
 }
 
@@ -529,15 +594,27 @@ mod tests {
 
     #[test]
     fn wow64_is_always_32() {
-        assert_eq!(bitness_from_machines(IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_AMD64), 32);
+        assert_eq!(
+            bitness_from_machines(IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_AMD64),
+            32
+        );
         assert_eq!(bitness_from_machines(0x01c4, IMAGE_FILE_MACHINE_ARM64), 32);
     }
 
     #[test]
     fn native_machines_decide_when_not_wow64() {
-        assert_eq!(bitness_from_machines(IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_AMD64), 64);
-        assert_eq!(bitness_from_machines(IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_ARM64), 64);
-        assert_eq!(bitness_from_machines(IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_I386), 32);
+        assert_eq!(
+            bitness_from_machines(IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_AMD64),
+            64
+        );
+        assert_eq!(
+            bitness_from_machines(IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_ARM64),
+            64
+        );
+        assert_eq!(
+            bitness_from_machines(IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_I386),
+            32
+        );
     }
 
     // ---- version formatting ----
@@ -552,8 +629,14 @@ mod tests {
     #[test]
     fn translation_first_pair() {
         // 0x0804 0x04b0 → "080404b0" (zh-CN, GBK) — network byte order on disk.
-        assert_eq!(first_translation(&[0x08, 0x04, 0x04, 0xb0]).as_deref(), Some("080404b0"));
-        assert_eq!(first_translation(&[0x04, 0x09, 0x04, 0xe4]).as_deref(), Some("040904e4"));
+        assert_eq!(
+            first_translation(&[0x08, 0x04, 0x04, 0xb0]).as_deref(),
+            Some("080404b0")
+        );
+        assert_eq!(
+            first_translation(&[0x04, 0x09, 0x04, 0xe4]).as_deref(),
+            Some("040904e4")
+        );
         assert_eq!(first_translation(&[0x04, 0x09]), None);
         assert_eq!(first_translation(&[]), None);
     }
@@ -563,14 +646,35 @@ mod tests {
     #[test]
     fn known_channel_guids() {
         assert_eq!(channel_name("492350f6-3a01-4f97-b9c0-c7c6ddf67d60"), "当前通道");
-        assert_eq!(channel_name("55336b82-a18d-4dd6-b5f6-9e5095c314a6"), "月度企业通道");
-        assert_eq!(channel_name("7ffbc6bf-bc32-4f92-8982-f9dd17fd3114"), "半年企业通道");
-        assert_eq!(channel_name("b8f9b850-328d-4355-9145-c59439a0c4cf"), "半年企业通道（预览）");
-        assert_eq!(channel_name("64256afe-f5d9-4f86-8936-8840a6a4f5be"), "当前通道（预览）");
+        assert_eq!(
+            channel_name("55336b82-a18d-4dd6-b5f6-9e5095c314a6"),
+            "月度企业通道"
+        );
+        assert_eq!(
+            channel_name("7ffbc6bf-bc32-4f92-8982-f9dd17fd3114"),
+            "半年企业通道"
+        );
+        assert_eq!(
+            channel_name("b8f9b850-328d-4355-9145-c59439a0c4cf"),
+            "半年企业通道（预览）"
+        );
+        assert_eq!(
+            channel_name("64256afe-f5d9-4f86-8936-8840a6a4f5be"),
+            "当前通道（预览）"
+        );
         assert_eq!(channel_name("5440fd1f-7ecb-4221-8110-145efaa6372f"), "Beta 通道");
-        assert_eq!(channel_name("f2e724c1-748f-4b47-8fb8-8e0d210e9208"), "长期服务通道（2019）");
-        assert_eq!(channel_name("5030841d-c919-4594-8d2d-84ae4f96e58e"), "长期服务通道（2021）");
-        assert_eq!(channel_name("7983bac0-e531-40cf-be00-fd24fe66619c"), "长期服务通道（2024）");
+        assert_eq!(
+            channel_name("f2e724c1-748f-4b47-8fb8-8e0d210e9208"),
+            "长期服务通道（2019）"
+        );
+        assert_eq!(
+            channel_name("5030841d-c919-4594-8d2d-84ae4f96e58e"),
+            "长期服务通道（2021）"
+        );
+        assert_eq!(
+            channel_name("7983bac0-e531-40cf-be00-fd24fe66619c"),
+            "长期服务通道（2024）"
+        );
     }
 
     #[test]
@@ -582,8 +686,12 @@ mod tests {
 
     #[test]
     fn channel_guid_extracted_from_cdn_url() {
-        let url = "http://officecdn.microsoft.com/pr/492350f6-3a01-4f97-b9c0-c7c6ddf67d60/Office/Data/V16Test.cab";
-        assert_eq!(channel_guid_from_cdn(url).as_deref(), Some("492350f6-3a01-4f97-b9c0-c7c6ddf67d60"));
+        let url =
+            "http://officecdn.microsoft.com/pr/492350f6-3a01-4f97-b9c0-c7c6ddf67d60/Office/Data/V16Test.cab";
+        assert_eq!(
+            channel_guid_from_cdn(url).as_deref(),
+            Some("492350f6-3a01-4f97-b9c0-c7c6ddf67d60")
+        );
         assert_eq!(channel_guid_from_cdn("http://officecdn.microsoft.com/pr/"), None);
         assert_eq!(channel_guid_from_cdn("http://example.com/nothing"), None);
         // Case-insensitive lookup still maps.
@@ -594,58 +702,133 @@ mod tests {
 
     #[test]
     fn m365_subscriptions() {
-        assert_eq!(map_product_release_id("O365ProPlusRetail"), ("Microsoft 365 企业应用版".into(), "订阅".into()));
-        assert_eq!(map_product_release_id("O365BusinessRetail"), ("Microsoft 365 商业应用版".into(), "订阅".into()));
-        assert_eq!(map_product_release_id("O365HomePremRetail"), ("Microsoft 365 家庭版".into(), "订阅".into()));
-        assert_eq!(map_product_release_id("O365AppsBasicRetail"), ("Microsoft 365 基础版".into(), "订阅".into()));
+        assert_eq!(
+            map_product_release_id("O365ProPlusRetail"),
+            ("Microsoft 365 企业应用版".into(), "订阅".into())
+        );
+        assert_eq!(
+            map_product_release_id("O365BusinessRetail"),
+            ("Microsoft 365 商业应用版".into(), "订阅".into())
+        );
+        assert_eq!(
+            map_product_release_id("O365HomePremRetail"),
+            ("Microsoft 365 家庭版".into(), "订阅".into())
+        );
+        assert_eq!(
+            map_product_release_id("O365AppsBasicRetail"),
+            ("Microsoft 365 基础版".into(), "订阅".into())
+        );
     }
 
     #[test]
     fn office_2024_editions() {
-        assert_eq!(map_product_release_id("ProPlus2024Volume"), ("Office LTSC 专业增强版 2024".into(), "批量".into()));
-        assert_eq!(map_product_release_id("ProPlus2024Retail"), ("Office LTSC 专业增强版 2024".into(), "零售".into()));
-        assert_eq!(map_product_release_id("Standard2024Volume"), ("Office LTSC 标准版 2024".into(), "批量".into()));
-        assert_eq!(map_product_release_id("Home2024Retail"), ("Office 家庭版 2024".into(), "零售".into()));
+        assert_eq!(
+            map_product_release_id("ProPlus2024Volume"),
+            ("Office LTSC 专业增强版 2024".into(), "批量".into())
+        );
+        assert_eq!(
+            map_product_release_id("ProPlus2024Retail"),
+            ("Office LTSC 专业增强版 2024".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("Standard2024Volume"),
+            ("Office LTSC 标准版 2024".into(), "批量".into())
+        );
+        assert_eq!(
+            map_product_release_id("Home2024Retail"),
+            ("Office 家庭版 2024".into(), "零售".into())
+        );
     }
 
     #[test]
     fn office_2021_editions() {
-        assert_eq!(map_product_release_id("ProPlus2021Volume"), ("Office LTSC 专业增强版 2021".into(), "批量".into()));
-        assert_eq!(map_product_release_id("ProPlus2021Retail"), ("Office LTSC 专业增强版 2021".into(), "零售".into()));
-        assert_eq!(map_product_release_id("Professional2021Retail"), ("Office 专业版 2021".into(), "零售".into()));
-        assert_eq!(map_product_release_id("HomeBusiness2021Retail"), ("Office 小型企业版 2021".into(), "零售".into()));
-        assert_eq!(map_product_release_id("HomeStudent2021Retail"), ("Office 家庭学生版 2021".into(), "零售".into()));
-        assert_eq!(map_product_release_id("Standard2021Volume"), ("Office LTSC 标准版 2021".into(), "批量".into()));
+        assert_eq!(
+            map_product_release_id("ProPlus2021Volume"),
+            ("Office LTSC 专业增强版 2021".into(), "批量".into())
+        );
+        assert_eq!(
+            map_product_release_id("ProPlus2021Retail"),
+            ("Office LTSC 专业增强版 2021".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("Professional2021Retail"),
+            ("Office 专业版 2021".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("HomeBusiness2021Retail"),
+            ("Office 小型企业版 2021".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("HomeStudent2021Retail"),
+            ("Office 家庭学生版 2021".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("Standard2021Volume"),
+            ("Office LTSC 标准版 2021".into(), "批量".into())
+        );
     }
 
     #[test]
     fn office_2019_editions() {
-        assert_eq!(map_product_release_id("ProPlus2019Volume"), ("Office LTSC 专业增强版 2019".into(), "批量".into()));
-        assert_eq!(map_product_release_id("Professional2019Retail"), ("Office 专业版 2019".into(), "零售".into()));
-        assert_eq!(map_product_release_id("HomeBusiness2019Retail"), ("Office 小型企业版 2019".into(), "零售".into()));
-        assert_eq!(map_product_release_id("HomeStudent2019Retail"), ("Office 家庭学生版 2019".into(), "零售".into()));
+        assert_eq!(
+            map_product_release_id("ProPlus2019Volume"),
+            ("Office LTSC 专业增强版 2019".into(), "批量".into())
+        );
+        assert_eq!(
+            map_product_release_id("Professional2019Retail"),
+            ("Office 专业版 2019".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("HomeBusiness2019Retail"),
+            ("Office 小型企业版 2019".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("HomeStudent2019Retail"),
+            ("Office 家庭学生版 2019".into(), "零售".into())
+        );
     }
 
     #[test]
     fn visio_and_project_standalone_editions() {
-        assert_eq!(map_product_release_id("VisioPro2021Retail"), ("Visio 专业版 2021".into(), "零售".into()));
-        assert_eq!(map_product_release_id("VisioStandard2024Volume"), ("Visio 标准版 2024".into(), "批量".into()));
-        assert_eq!(map_product_release_id("ProjectPro2019Volume"), ("Project 专业版 2019".into(), "批量".into()));
-        assert_eq!(map_product_release_id("ProjectStandard2021Retail"), ("Project 标准版 2021".into(), "零售".into()));
+        assert_eq!(
+            map_product_release_id("VisioPro2021Retail"),
+            ("Visio 专业版 2021".into(), "零售".into())
+        );
+        assert_eq!(
+            map_product_release_id("VisioStandard2024Volume"),
+            ("Visio 标准版 2024".into(), "批量".into())
+        );
+        assert_eq!(
+            map_product_release_id("ProjectPro2019Volume"),
+            ("Project 专业版 2019".into(), "批量".into())
+        );
+        assert_eq!(
+            map_product_release_id("ProjectStandard2021Retail"),
+            ("Project 标准版 2021".into(), "零售".into())
+        );
     }
 
     #[test]
     fn unknown_release_id_passes_through() {
-        assert_eq!(map_product_release_id("SomethingWeird123"), ("SomethingWeird123".into(), String::new()));
+        assert_eq!(
+            map_product_release_id("SomethingWeird123"),
+            ("SomethingWeird123".into(), String::new())
+        );
         assert_eq!(map_product_release_id(""), (String::new(), String::new()));
-        assert_eq!(map_product_release_id("  ProPlus2021Volume  "), ("Office LTSC 专业增强版 2021".into(), "批量".into()));
+        assert_eq!(
+            map_product_release_id("  ProPlus2021Volume  "),
+            ("Office LTSC 专业增强版 2021".into(), "批量".into())
+        );
     }
 
     // ---- multi-id selection ----
 
     #[test]
     fn parse_release_ids_splits_and_trims() {
-        assert_eq!(parse_release_ids("ProPlus2021Volume, VisioPro2021Retail "), vec!["ProPlus2021Volume", "VisioPro2021Retail"]);
+        assert_eq!(
+            parse_release_ids("ProPlus2021Volume, VisioPro2021Retail "),
+            vec!["ProPlus2021Volume", "VisioPro2021Retail"]
+        );
         assert_eq!(parse_release_ids(""), Vec::<&str>::new());
         assert_eq!(parse_release_ids(" , ,, "), Vec::<&str>::new());
     }
@@ -659,7 +842,14 @@ mod tests {
     #[test]
     fn suite_apps_pick_the_suite_id() {
         let ids = parse_release_ids("VisioPro2021Retail,ProPlus2021Volume");
-        for app in [AppKind::Word, AppKind::Excel, AppKind::PowerPoint, AppKind::OneNote, AppKind::Publisher, AppKind::Outlook] {
+        for app in [
+            AppKind::Word,
+            AppKind::Excel,
+            AppKind::PowerPoint,
+            AppKind::OneNote,
+            AppKind::Publisher,
+            AppKind::Outlook,
+        ] {
             assert_eq!(pick_release_id(&ids, app), Some("ProPlus2021Volume"), "{app:?}");
         }
     }
@@ -668,8 +858,15 @@ mod tests {
     fn pick_release_id_edge_cases() {
         assert_eq!(pick_release_id(&[], AppKind::Word), None);
         let only_visio = parse_release_ids("VisioPro2021Retail");
-        assert_eq!(pick_release_id(&only_visio, AppKind::Word), Some("VisioPro2021Retail"), "falls back to the only id");
-        assert_eq!(pick_release_id(&only_visio, AppKind::Visio), Some("VisioPro2021Retail"));
+        assert_eq!(
+            pick_release_id(&only_visio, AppKind::Word),
+            Some("VisioPro2021Retail"),
+            "falls back to the only id"
+        );
+        assert_eq!(
+            pick_release_id(&only_visio, AppKind::Visio),
+            Some("VisioPro2021Retail")
+        );
     }
 
     // ---- MSI / WPS ----
@@ -705,7 +902,10 @@ mod tests {
         assert_eq!(program_display_name(AppKind::Visio), "Microsoft Visio");
         assert_eq!(program_display_name(AppKind::OneNote), "Microsoft OneNote");
         assert_eq!(program_display_name(AppKind::Publisher), "Microsoft Publisher");
-        assert_eq!(program_display_name(AppKind::SharePointDesigner), "SharePoint Designer");
+        assert_eq!(
+            program_display_name(AppKind::SharePointDesigner),
+            "SharePoint Designer"
+        );
         assert_eq!(program_display_name(AppKind::WpsWriter), "WPS 文字");
         assert_eq!(program_display_name(AppKind::WpsSheets), "WPS 表格");
         assert_eq!(program_display_name(AppKind::WpsPresentation), "WPS 演示");
@@ -729,7 +929,10 @@ mod tests {
     #[test]
     fn short_label_full() {
         let id = ident(AppKind::Word, "Office 专业版 2021", "16.0.20326.20158", 64);
-        assert_eq!(id.short_label(), "Word · Office 专业版 2021 · 16.0.20326.20158 · 64 位");
+        assert_eq!(
+            id.short_label(),
+            "Word · Office 专业版 2021 · 16.0.20326.20158 · 64 位"
+        );
     }
 
     #[test]
@@ -748,7 +951,10 @@ mod tests {
         let pid = std::process::id();
         let exe = image_path(pid).expect("own image path");
         let res = version_resource(&exe).expect("own version resource");
-        assert!(!res.file_version.is_empty(), "cargo test binary has a file version");
+        assert!(
+            !res.file_version.is_empty(),
+            "cargo test binary has a file version"
+        );
         let bits = process_bitness(pid).expect("bitness");
         assert!(bits == 32 || bits == 64);
     }

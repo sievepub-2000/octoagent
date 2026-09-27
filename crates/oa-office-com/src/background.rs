@@ -122,16 +122,28 @@ mod tests {
     fn word_close_encodes_save_changes() {
         assert_eq!(word_close_save_changes(false), 0, "wdDoNotSaveChanges");
         assert_eq!(word_close_save_changes(true), -1, "wdSaveChanges");
-        assert_eq!(WORD_QUIT_SAVE_CHANGES, 0, "quitting a hidden instance never saves");
+        assert_eq!(
+            WORD_QUIT_SAVE_CHANGES, 0,
+            "quitting a hidden instance never saves"
+        );
     }
 
     #[test]
     fn powerpoint_quits_only_when_it_holds_nothing() {
         assert!(may_quit_background_app(DocKind::Word, 9), "Word is ours");
         assert!(may_quit_background_app(DocKind::Excel, 9), "Excel is ours");
-        assert!(may_quit_background_app(DocKind::PowerPoint, 0), "empty deck: safe to quit");
-        assert!(!may_quit_background_app(DocKind::PowerPoint, 1), "a live deck may be the user's");
-        assert!(!may_quit_background_app(DocKind::PowerPoint, -1), "an unreadable count is not zero");
+        assert!(
+            may_quit_background_app(DocKind::PowerPoint, 0),
+            "empty deck: safe to quit"
+        );
+        assert!(
+            !may_quit_background_app(DocKind::PowerPoint, 1),
+            "a live deck may be the user's"
+        );
+        assert!(
+            !may_quit_background_app(DocKind::PowerPoint, -1),
+            "an unreadable count is not zero"
+        );
     }
 
     #[test]
@@ -143,7 +155,11 @@ mod tests {
     #[test]
     fn powerpoint_creates_windowless_decks_in_background_only() {
         assert_eq!(ppt_with_window_arg(false), Some(0), "msoFalse: no DocumentWindow");
-        assert_eq!(ppt_with_window_arg(true), None, "foreground keeps PowerPoint's default");
+        assert_eq!(
+            ppt_with_window_arg(true),
+            None,
+            "foreground keeps PowerPoint's default"
+        );
     }
 
     #[test]
@@ -159,6 +175,9 @@ mod tests {
 
         let ppt = background_app_properties(DocKind::PowerPoint);
         assert!(ppt.contains(&("DisplayAlerts", ArgSpec::Int(1))));
-        assert!(!ppt.iter().any(|(name, _)| *name == "ScreenUpdating"), "PowerPoint has no ScreenUpdating");
+        assert!(
+            !ppt.iter().any(|(name, _)| *name == "ScreenUpdating"),
+            "PowerPoint has no ScreenUpdating"
+        );
     }
 }

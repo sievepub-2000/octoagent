@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use oa_core::{PhysRect, WindowId};
-use oa_platform::{OwnMoveEvent, PlatformError, PResult, WatchHandle, WindowEvent, WindowSystem, WindowTracker};
+use oa_platform::{
+    OwnMoveEvent, PResult, PlatformError, WatchHandle, WindowEvent, WindowSystem, WindowTracker,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging as wm;
@@ -224,7 +226,11 @@ impl WindowTracker for WinTracker {
         TARGET_SINKS.with(|map| {
             map.borrow_mut().insert(hwnd.0 as isize, Rc::clone(&sink));
         });
-        Ok(WatchHandle(Box::new(TargetWatch { hwnd, hooks, _sink: sink })))
+        Ok(WatchHandle(Box::new(TargetWatch {
+            hwnd,
+            hooks,
+            _sink: sink,
+        })))
     }
 
     fn watch_own_moves(&self, panel: WindowId, sink: Box<dyn Fn(OwnMoveEvent)>) -> PResult<WatchHandle> {
@@ -232,8 +238,18 @@ impl WindowTracker for WinTracker {
         let hwnd = HWND(panel.0 as *mut core::ffi::c_void);
         let sink: OwnSink = Rc::from(sink);
         // The panel lives in *our* process, so do not skip it.
-        let move_size = install_hook(hwnd, pid, &[(wm::EVENT_SYSTEM_MOVESIZESTART, wm::EVENT_SYSTEM_MOVESIZEEND)], false)?;
-        let location = match install_hook(hwnd, pid, &[(wm::EVENT_OBJECT_LOCATIONCHANGE, wm::EVENT_OBJECT_LOCATIONCHANGE)], false) {
+        let move_size = install_hook(
+            hwnd,
+            pid,
+            &[(wm::EVENT_SYSTEM_MOVESIZESTART, wm::EVENT_SYSTEM_MOVESIZEEND)],
+            false,
+        )?;
+        let location = match install_hook(
+            hwnd,
+            pid,
+            &[(wm::EVENT_OBJECT_LOCATIONCHANGE, wm::EVENT_OBJECT_LOCATIONCHANGE)],
+            false,
+        ) {
             Ok(h) => h,
             Err(e) => {
                 // SAFETY: unhook the one we already installed before giving up.
@@ -246,6 +262,10 @@ impl WindowTracker for WinTracker {
         OWN_SINKS.with(|map| {
             map.borrow_mut().insert(hwnd.0 as isize, Rc::clone(&sink));
         });
-        Ok(WatchHandle(Box::new(OwnWatch { hwnd, hooks: [move_size, location], _sink: sink })))
+        Ok(WatchHandle(Box::new(OwnWatch {
+            hwnd,
+            hooks: [move_size, location],
+            _sink: sink,
+        })))
     }
 }

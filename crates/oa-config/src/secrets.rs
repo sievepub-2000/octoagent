@@ -27,7 +27,9 @@ impl Secrets {
     /// Create or replace the secret stored under `account`.
     pub fn set(account: &str, secret: &str) -> Result<(), ConfigError> {
         let entry = Self::entry(account)?;
-        entry.set_password(secret).map_err(|e| ConfigError::Keyring(e.to_string()))
+        entry
+            .set_password(secret)
+            .map_err(|e| ConfigError::Keyring(e.to_string()))
     }
 
     /// Delete the entry; deleting a missing entry is not an error.
@@ -74,10 +76,16 @@ mod tests {
         assert!(Secrets::get(&account).expect("get should succeed").is_none());
 
         Secrets::set(&account, "sk-test-123").expect("set should succeed");
-        assert_eq!(Secrets::get(&account).expect("get should succeed").as_deref(), Some("sk-test-123"));
+        assert_eq!(
+            Secrets::get(&account).expect("get should succeed").as_deref(),
+            Some("sk-test-123")
+        );
 
         Secrets::set(&account, "sk-test-456").expect("overwrite should succeed");
-        assert_eq!(Secrets::get(&account).expect("get should succeed").as_deref(), Some("sk-test-456"));
+        assert_eq!(
+            Secrets::get(&account).expect("get should succeed").as_deref(),
+            Some("sk-test-456")
+        );
 
         Secrets::delete(&account).expect("delete should succeed");
         assert!(Secrets::get(&account).expect("get should succeed").is_none());

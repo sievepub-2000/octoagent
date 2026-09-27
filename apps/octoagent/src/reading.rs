@@ -83,7 +83,9 @@ fn read_office(
 
     let driver = oa_office_com::ComDriver::new(access.timeout_ms, access.prefer_wps);
     let attached = driver
-        .submit(OfficeRequest::Attach { window: target.clone() })
+        .submit(OfficeRequest::Attach {
+            window: target.clone(),
+        })
         .blocking_recv()
         .map_err(|_| "the Office driver stopped answering".to_string())?
         .map_err(|e| e.to_string())?;
@@ -93,7 +95,10 @@ fn read_office(
     emit(ReadEvent::Progress(0.6));
 
     let read = driver
-        .submit(OfficeRequest::Read { session, query: ReadQuery::Summary })
+        .submit(OfficeRequest::Read {
+            session,
+            query: ReadQuery::Summary,
+        })
         .blocking_recv()
         .map_err(|_| "the Office driver stopped answering".to_string())?
         .map_err(|e| e.to_string())?;
@@ -152,7 +157,9 @@ pub fn start(
 ) -> (Reading, std::sync::mpsc::Receiver<ReadEvent>) {
     let app = target.app;
     let cancel = Arc::new(AtomicBool::new(false));
-    let handle = Reading { cancel: Arc::clone(&cancel) };
+    let handle = Reading {
+        cancel: Arc::clone(&cancel),
+    };
     let (tx, rx) = std::sync::mpsc::channel();
 
     std::thread::Builder::new()
@@ -177,12 +184,18 @@ pub fn start(
                     match reader.document_text(target.id, READ_LIMIT_CHARS) {
                         Ok(Some(snapshot)) => {
                             emit(ReadEvent::Progress(1.0));
-                            emit(ReadEvent::Done { text: snapshot.text, truncated: snapshot.truncated });
+                            emit(ReadEvent::Done {
+                                text: snapshot.text,
+                                truncated: snapshot.truncated,
+                            });
                         }
                         // An editor with nothing in it is a successful read of an empty document.
                         Ok(None) => {
                             emit(ReadEvent::Progress(1.0));
-                            emit(ReadEvent::Done { text: String::new(), truncated: false });
+                            emit(ReadEvent::Done {
+                                text: String::new(),
+                                truncated: false,
+                            });
                         }
                         Err(e) => emit(ReadEvent::Failed(e.to_string())),
                     }
@@ -223,7 +236,9 @@ mod tests {
 
     #[test]
     fn a_cancelled_read_stops_reporting() {
-        let reading = Reading { cancel: Arc::new(AtomicBool::new(false)) };
+        let reading = Reading {
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
         assert!(!reading.cancel.load(Ordering::Relaxed));
         reading.cancel();
         assert!(reading.cancel.load(Ordering::Relaxed));

@@ -8,14 +8,16 @@ use oa_core::{PhysRect, WindowId, WindowRef};
 use oa_platform::{PResult, PlatformError, WindowFilter, WindowState, WindowSystem};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, GetMonitorInfoW};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, ASFW_ANY, EnumWindows, GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow,
+    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
     HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, RealGetWindowClassW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
@@ -40,7 +42,11 @@ pub(crate) fn id_of(hwnd: HWND) -> WindowId {
 
 fn alive(hwnd: HWND, id: WindowId) -> PResult<()> {
     // SAFETY: IsWindow only reads the handle table; any value is a valid argument.
-    if unsafe { IsWindow(Some(hwnd)) }.as_bool() { Ok(()) } else { Err(PlatformError::WindowGone(id)) }
+    if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        Ok(())
+    } else {
+        Err(PlatformError::WindowGone(id))
+    }
 }
 
 fn last_error(what: &str) -> PlatformError {
@@ -89,7 +95,13 @@ fn process_name(pid: u32) -> String {
         };
         let mut buf = [0u16; MAX_PATH as usize];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(buf.as_mut_ptr()), &raw mut len).is_ok();
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &raw mut len,
+        )
+        .is_ok();
         let _ = CloseHandle(handle);
         if !ok {
             return String::new();
@@ -104,13 +116,23 @@ fn cloaked(hwnd: HWND) -> bool {
     let mut value = 0u32;
     // SAFETY: DwmGetWindowAttribute writes `size_of::<u32>()` bytes into `value`.
     let ok = unsafe {
-        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut value).cast(), u32::try_from(size_of::<u32>()).unwrap_or(4))
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut value).cast(),
+            u32::try_from(size_of::<u32>()).unwrap_or(4),
+        )
     };
     ok.is_ok() && value != 0
 }
 
 fn rect_to_phys(r: RECT) -> PhysRect {
-    PhysRect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
+    PhysRect {
+        x: r.left,
+        y: r.top,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    }
 }
 
 /// Visible frame of a window: DWM extended bounds, falling back to `GetWindowRect`.
@@ -130,7 +152,11 @@ fn visible_frame(hwnd: HWND) -> Option<PhysRect> {
     }
     let mut g = RECT::default();
     // SAFETY: same contract as above.
-    if unsafe { GetWindowRect(hwnd, &raw mut g) }.is_ok() { Some(rect_to_phys(g)) } else { None }
+    if unsafe { GetWindowRect(hwnd, &raw mut g) }.is_ok() {
+        Some(rect_to_phys(g))
+    } else {
+        None
+    }
 }
 
 fn monitor_work_area(hwnd: HWND) -> Option<PhysRect> {
@@ -138,8 +164,15 @@ fn monitor_work_area(hwnd: HWND) -> Option<PhysRect> {
     // GetMonitorInfoW fills the struct whose cbSize we set.
     unsafe {
         let monitor: HMONITOR = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO { cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(40), ..Default::default() };
-        if GetMonitorInfoW(monitor, &raw mut info).as_bool() { Some(rect_to_phys(info.rcWork)) } else { None }
+        let mut info = MONITORINFO {
+            cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(40),
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &raw mut info).as_bool() {
+            Some(rect_to_phys(info.rcWork))
+        } else {
+            None
+        }
     }
 }
 
@@ -159,7 +192,15 @@ fn describe_hwnd(hwnd: HWND) -> WindowRef {
 
 /// Shell windows that must never be offered as docking targets.
 fn is_shell_class(class: &str) -> bool {
-    matches!(class, "Shell_TrayWnd" | "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow" | "ApplicationFrameWindow" | "Shell_SecondaryTrayWnd")
+    matches!(
+        class,
+        "Shell_TrayWnd"
+            | "Progman"
+            | "WorkerW"
+            | "Windows.UI.Core.CoreWindow"
+            | "ApplicationFrameWindow"
+            | "Shell_SecondaryTrayWnd"
+    )
 }
 
 struct EnumCtx {
@@ -189,7 +230,9 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> windows::core
     if title.trim().is_empty() {
         return TRUE;
     }
-    let Some(frame) = visible_frame(hwnd) else { return TRUE };
+    let Some(frame) = visible_frame(hwnd) else {
+        return TRUE;
+    };
     if frame.w < ctx.filter.min_size || frame.h < ctx.filter.min_size {
         return TRUE;
     }
@@ -206,7 +249,10 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> windows::core
 
 impl WindowSystem for WinWindows {
     fn enumerate(&self, filter: &WindowFilter) -> PResult<Vec<WindowRef>> {
-        let mut ctx = EnumCtx { filter: filter.clone(), out: Vec::new() };
+        let mut ctx = EnumCtx {
+            filter: filter.clone(),
+            out: Vec::new(),
+        };
         // SAFETY: `enum_proc` only touches the context pointer we pass, and the context lives
         // until EnumWindows returns.
         unsafe { EnumWindows(Some(enum_proc), LPARAM((&raw mut ctx) as isize)) }
@@ -237,20 +283,34 @@ impl WindowSystem for WinWindows {
         alive(hwnd, id)?;
         // SAFETY: reads the DPI of a live window; returns 0 on failure, handled below.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
-        if dpi == 0 { Ok(1.0) } else { Ok(f64::from(dpi) / 96.0) }
+        if dpi == 0 {
+            Ok(1.0)
+        } else {
+            Ok(f64::from(dpi) / 96.0)
+        }
     }
 
     fn foreground(&self) -> PResult<Option<WindowRef>> {
         // SAFETY: no arguments; returns null when there is no foreground window.
         let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd.0.is_null() { Ok(None) } else { Ok(Some(describe_hwnd(hwnd))) }
+        if hwnd.0.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(describe_hwnd(hwnd)))
+        }
     }
 
     fn state(&self, id: WindowId) -> PResult<WindowState> {
         let hwnd = hwnd_of(id);
         alive(hwnd, id)?;
         // SAFETY: state queries on a live window handle.
-        let (visible, iconic, zoomed) = unsafe { (IsWindowVisible(hwnd).as_bool(), IsIconic(hwnd).as_bool(), IsZoomed(hwnd).as_bool()) };
+        let (visible, iconic, zoomed) = unsafe {
+            (
+                IsWindowVisible(hwnd).as_bool(),
+                IsIconic(hwnd).as_bool(),
+                IsZoomed(hwnd).as_bool(),
+            )
+        };
         if iconic {
             return Ok(WindowState::Minimized);
         }
@@ -262,7 +322,11 @@ impl WindowSystem for WinWindows {
         }
         // Full screen = the window covers its whole monitor (work area plus the taskbar strip).
         if let (Some(frame), Some(work)) = (visible_frame(hwnd), monitor_work_area(hwnd)) {
-            if frame.x <= work.x && frame.y <= work.y && frame.right() >= work.right() && frame.bottom() > work.bottom() {
+            if frame.x <= work.x
+                && frame.y <= work.y
+                && frame.right() >= work.right()
+                && frame.bottom() > work.bottom()
+            {
                 return Ok(WindowState::FullScreen);
             }
         }
@@ -284,8 +348,16 @@ impl WindowSystem for WinWindows {
         let (dx, dy, dw, dh) = frame_to_window_delta(hwnd);
         // SAFETY: moves a live window; all arguments are plain integers.
         unsafe {
-            SetWindowPos(hwnd, None, rect.x + dx, rect.y + dy, rect.w + dw, rect.h + dh, swp)
-                .map_err(|e| PlatformError::Os(format!("SetWindowPos: {e}")))
+            SetWindowPos(
+                hwnd,
+                None,
+                rect.x + dx,
+                rect.y + dy,
+                rect.w + dw,
+                rect.h + dh,
+                swp,
+            )
+            .map_err(|e| PlatformError::Os(format!("SetWindowPos: {e}")))
         }
     }
 
@@ -360,21 +432,31 @@ fn frame_to_window_delta(hwnd: HWND) -> (i32, i32, i32, i32) {
     if unsafe { GetWindowRect(hwnd, &raw mut g) }.is_err() {
         return (0, 0, 0, 0);
     }
-    let Some(frame) = visible_frame(hwnd) else { return (0, 0, 0, 0) };
+    let Some(frame) = visible_frame(hwnd) else {
+        return (0, 0, 0, 0);
+    };
     let window = rect_to_phys(g);
-    (window.x - frame.x, window.y - frame.y, window.w - frame.w, window.h - frame.h)
+    (
+        window.x - frame.x,
+        window.y - frame.y,
+        window.w - frame.w,
+        window.h - frame.h,
+    )
 }
 
 /// Clip a window to a rounded rectangle so the system backdrop (which fills the whole window
 /// rectangle on Windows 10, M0 finding) follows the panel's corners. `radius` is in physical
 /// pixels; `square_left` / `square_right` keep the side glued to a docked target sharp.
 pub fn set_rounded_region(id: WindowId, radius: i32, square_left: bool, square_right: bool) -> PResult<()> {
-    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn,
+    };
     let hwnd = hwnd_of(id);
     alive(hwnd, id)?;
     let mut r = RECT::default();
     // SAFETY: writes a RECT into our local.
-    unsafe { GetWindowRect(hwnd, &raw mut r) }.map_err(|e| PlatformError::Os(format!("GetWindowRect: {e}")))?;
+    unsafe { GetWindowRect(hwnd, &raw mut r) }
+        .map_err(|e| PlatformError::Os(format!("GetWindowRect: {e}")))?;
     if radius <= 0 {
         // Square window: no clipping at all (the backdrop already matches the window rectangle).
         // SAFETY: passing a null region removes any region previously set on our own window.
@@ -393,7 +475,10 @@ pub fn set_rounded_region(id: WindowId, radius: i32, square_left: bool, square_r
     unsafe {
         let rgn = CreateRoundRectRgn(0, 0, w, h, d, d);
         // Squaring a side means filling its rounded corners back in with a plain strip.
-        for (square, x0, x1) in [(square_left, 0, radius.min(w)), (square_right, (w - radius).max(0), w)] {
+        for (square, x0, x1) in [
+            (square_left, 0, radius.min(w)),
+            (square_right, (w - radius).max(0), w),
+        ] {
             if square && x1 > x0 {
                 let patch = CreateRectRgn(x0, 0, x1, h);
                 let _ = CombineRgn(Some(rgn), Some(rgn), Some(patch), RGN_OR);
@@ -430,7 +515,15 @@ pub fn strip_caption(id: WindowId) -> bool {
             return false;
         }
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !caption);
-        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
         true
     }
 }
@@ -447,7 +540,12 @@ pub fn disable_nc_rendering(id: WindowId) {
     let policy: i32 = DWMNCRP_DISABLED.0;
     // SAFETY: DwmSetWindowAttribute reads `size_of::<i32>()` bytes from our local.
     let _ = unsafe {
-        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, (&raw const policy).cast(), u32::try_from(size_of::<i32>()).unwrap_or(4))
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&raw const policy).cast(),
+            u32::try_from(size_of::<i32>()).unwrap_or(4),
+        )
     };
 }
 
@@ -456,7 +554,11 @@ pub fn disable_nc_rendering(id: WindowId) {
 pub fn set_dwm_round_corners(id: WindowId, rounded: bool) {
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND};
     let hwnd = hwnd_of(id);
-    let pref: i32 = if rounded { DWMWCP_ROUND.0 } else { DWMWCP_DONOTROUND.0 };
+    let pref: i32 = if rounded {
+        DWMWCP_ROUND.0
+    } else {
+        DWMWCP_DONOTROUND.0
+    };
     // SAFETY: DwmSetWindowAttribute reads `size_of::<i32>()` bytes from our local.
     let _ = unsafe {
         windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
@@ -473,7 +575,8 @@ pub fn set_dwm_round_corners(id: WindowId, rounded: bool) {
 /// permanent delete, and silent (no confirmation, progress or error UI).
 pub fn recycle(path: &std::path::Path) -> Result<(), String> {
     use windows::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
     };
     // pFrom is a list of NUL-terminated paths ending with an extra NUL.
     let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
@@ -488,7 +591,10 @@ pub fn recycle(path: &std::path::Path) -> Result<(), String> {
     // SAFETY: `op` points at `from`, which lives until the call returns.
     let rc = unsafe { SHFileOperationW(&raw mut op) };
     if rc != 0 || op.fAnyOperationsAborted.as_bool() {
-        return Err(format!("could not move {} to the Recycle Bin (code {rc})", path.display()));
+        return Err(format!(
+            "could not move {} to the Recycle Bin (code {rc})",
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -514,7 +620,8 @@ pub fn dialogs_of(pid: u32) -> Vec<(isize, String)> {
                     let mut title = [0u16; 256];
                     let t = GetWindowTextW(hwnd, &mut title);
                     let t = usize::try_from(t).unwrap_or(0);
-                    ctx.out.push((hwnd.0 as isize, String::from_utf16_lossy(&title[..t])));
+                    ctx.out
+                        .push((hwnd.0 as isize, String::from_utf16_lossy(&title[..t])));
                 }
             }
         }
@@ -530,7 +637,10 @@ pub fn window_at(point: (i32, i32)) -> Option<WindowRef> {
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
     // SAFETY: both calls take plain values and return a handle or null.
     unsafe {
-        let hwnd = WindowFromPoint(POINT { x: point.0, y: point.1 });
+        let hwnd = WindowFromPoint(POINT {
+            x: point.0,
+            y: point.1,
+        });
         if hwnd.0.is_null() {
             return None;
         }
@@ -559,7 +669,12 @@ mod tests {
 
     #[test]
     fn rect_conversion() {
-        let r = rect_to_phys(RECT { left: 10, top: 20, right: 110, bottom: 220 });
+        let r = rect_to_phys(RECT {
+            left: 10,
+            top: 20,
+            right: 110,
+            bottom: 220,
+        });
         assert_eq!((r.x, r.y, r.w, r.h), (10, 20, 100, 200));
         assert_eq!((r.right(), r.bottom()), (110, 220));
     }
@@ -570,7 +685,13 @@ mod tests {
     #[ignore = "needs an interactive desktop"]
     fn enumerate_and_describe_live_windows() {
         let w = WinWindows;
-        let list = w.enumerate(&WindowFilter { exclude_pid: None, min_size: 100, office_only: false }).expect("enumerate");
+        let list = w
+            .enumerate(&WindowFilter {
+                exclude_pid: None,
+                min_size: 100,
+                office_only: false,
+            })
+            .expect("enumerate");
         assert!(!list.is_empty(), "no top-level windows found");
         let first = &list[0];
         assert!(!first.title.is_empty());

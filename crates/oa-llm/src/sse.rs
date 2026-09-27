@@ -73,7 +73,10 @@ impl SseParser {
     /// sometimes close the stream without a trailing blank line.
     pub fn finish(&mut self) {
         if !self.done_seen && !self.data.is_empty() {
-            let ev = SseEvent { event: std::mem::take(&mut self.event), data: self.data.join("\n") };
+            let ev = SseEvent {
+                event: std::mem::take(&mut self.event),
+                data: self.data.join("\n"),
+            };
             self.data.clear();
             if ev.is_done() {
                 self.done_seen = true;
@@ -102,7 +105,10 @@ impl SseParser {
         if line.is_empty() {
             // Dispatch boundary.
             if !self.data.is_empty() {
-                let ev = SseEvent { event: std::mem::take(&mut self.event), data: self.data.join("\n") };
+                let ev = SseEvent {
+                    event: std::mem::take(&mut self.event),
+                    data: self.data.join("\n"),
+                };
                 self.data.clear();
                 if ev.is_done() {
                     self.done_seen = true;
@@ -177,7 +183,10 @@ mod tests {
     #[test]
     fn comment_lines_ignored() {
         let evs = parse_all(": keep-alive\ndata: x\n\n: ping\n\ndata: y\n\n");
-        assert_eq!(evs.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(), vec!["x", "y"]);
+        assert_eq!(
+            evs.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(),
+            vec!["x", "y"]
+        );
     }
 
     #[test]

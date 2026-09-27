@@ -36,7 +36,12 @@ impl ServerSpec {
     pub fn from_command_line(name: &str, line: &str) -> Option<ServerSpec> {
         let words = split_command_line(line);
         let (program, args) = words.split_first()?;
-        Some(ServerSpec { name: name.to_owned(), program: program.clone(), args: args.to_vec(), env: Vec::new() })
+        Some(ServerSpec {
+            name: name.to_owned(),
+            program: program.clone(),
+            args: args.to_vec(),
+            env: Vec::new(),
+        })
     }
 }
 
@@ -90,11 +95,22 @@ struct Conn {
 impl Conn {
     async fn start(spec: &ServerSpec) -> Result<Conn, String> {
         let mut cmd = command_for(spec);
-        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", spec.program))?;
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", spec.program))?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
-        let mut conn = Conn { _child: child, stdin, reader: BufReader::new(stdout), next_id: 1, tools: Vec::new() };
+        let mut conn = Conn {
+            _child: child,
+            stdin,
+            reader: BufReader::new(stdout),
+            next_id: 1,
+            tools: Vec::new(),
+        };
         let init = serde_json::json!({
             "protocolVersion": PROTOCOL,
             "capabilities": {},
@@ -102,38 +118,61 @@ impl Conn {
         });
         tokio::time::timeout(START_TIMEOUT, conn.request("initialize", init))
             .await
-            .map_err(|_| format!("{} did not answer `initialize` within {}s", spec.name, START_TIMEOUT.as_secs()))??;
-        conn.notify("notifications/initialized", serde_json::json!({})).await?;
+            .map_err(|_| {
+                format!(
+                    "{} did not answer `initialize` within {}s",
+                    spec.name,
+                    START_TIMEOUT.as_secs()
+                )
+            })??;
+        conn.notify("notifications/initialized", serde_json::json!({}))
+            .await?;
         let listed = tokio::time::timeout(START_TIMEOUT, conn.request("tools/list", serde_json::json!({})))
             .await
             .map_err(|_| format!("{} did not list its tools in time", spec.name))??;
-        conn.tools = serde_json::from_value(listed.get("tools").cloned().unwrap_or_default()).unwrap_or_default();
+        conn.tools =
+            serde_json::from_value(listed.get("tools").cloned().unwrap_or_default()).unwrap_or_default();
         Ok(conn)
     }
 
     async fn send(&mut self, msg: &serde_json::Value) -> Result<(), String> {
         let mut line = msg.to_string();
         line.push('\n');
-        self.stdin.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         self.stdin.flush().await.map_err(|e| e.to_string())
     }
 
     async fn notify(&mut self, method: &str, params: serde_json::Value) -> Result<(), String> {
-        self.send(&serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params })).await
+        self.send(&serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+            .await
     }
 
-    async fn request(&mut self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    async fn request(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
+        self.send(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await?;
         let mut line = String::new();
         loop {
             line.clear();
-            let n = self.reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+            let n = self
+                .reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| e.to_string())?;
             if n == 0 {
                 return Err("the server closed its output".into());
             }
-            let Ok(msg) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue }; // log lines on stdout
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                continue;
+            }; // log lines on stdout
             // A request from the server (e.g. ping): answer it, keep waiting for ours.
             if msg.get("method").is_some() {
                 if let Some(req_id) = msg.get("id").cloned() {
@@ -146,7 +185,11 @@ impl Conn {
                 continue;
             }
             if let Some(err) = msg.get("error") {
-                return Err(err.get("message").and_then(|m| m.as_str()).unwrap_or("error").to_owned());
+                return Err(err
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("error")
+                    .to_owned());
             }
             return Ok(msg.get("result").cloned().unwrap_or_default());
         }
@@ -155,7 +198,8 @@ impl Conn {
 
 fn command_for(spec: &ServerSpec) -> Command {
     // `npx`, `uvx`, `node` scripts… are often .cmd shims, which only cmd.exe can start.
-    let bare = !spec.program.contains(['\\', '/']) && std::path::Path::new(&spec.program).extension().is_none();
+    let bare =
+        !spec.program.contains(['\\', '/']) && std::path::Path::new(&spec.program).extension().is_none();
     let mut cmd = if cfg!(windows) && bare {
         let mut c = Command::new("cmd.exe");
         c.arg("/D").arg("/C").arg(&spec.program).args(&spec.args);
@@ -181,7 +225,10 @@ pub struct McpHub {
 
 impl McpHub {
     pub fn new(specs: Vec<ServerSpec>) -> McpHub {
-        McpHub { specs, conns: tokio::sync::Mutex::new(HashMap::new()) }
+        McpHub {
+            specs,
+            conns: tokio::sync::Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -189,9 +236,15 @@ impl McpHub {
     }
 
     fn spec(&self, name: &str) -> Result<&ServerSpec, String> {
-        self.specs.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())).ok_or_else(|| {
-            format!("no MCP server named {name:?}; configured: {}", self.names().join(", "))
-        })
+        self.specs
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+            .ok_or_else(|| {
+                format!(
+                    "no MCP server named {name:?}; configured: {}",
+                    self.names().join(", ")
+                )
+            })
     }
 
     /// Tools of `server`, starting it if needed.
@@ -206,7 +259,12 @@ impl McpHub {
     }
 
     /// Run `tool` on `server`; the text of its result.
-    pub async fn call(&self, server: &str, tool: &str, arguments: serde_json::Value) -> Result<String, String> {
+    pub async fn call(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> Result<String, String> {
         let spec = self.spec(server)?.clone();
         let mut conns = self.conns.lock().await;
         if !conns.contains_key(&spec.name) {
@@ -220,7 +278,10 @@ impl McpHub {
             Err(_) => {
                 // A hung server is dropped (and killed) so the next call starts it fresh.
                 conns.remove(&spec.name);
-                return Err(format!("{tool} did not finish within {}s", CALL_TIMEOUT.as_secs()));
+                return Err(format!(
+                    "{tool} did not finish within {}s",
+                    CALL_TIMEOUT.as_secs()
+                ));
             }
         };
         let result = match result {
@@ -246,7 +307,12 @@ impl McpHub {
 /// The text parts of a `tools/call` result (other parts are named, not inlined).
 fn result_text(result: &serde_json::Value) -> String {
     let mut s = String::new();
-    for part in result.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
+    for part in result
+        .get("content")
+        .and_then(|c| c.as_array())
+        .into_iter()
+        .flatten()
+    {
         match part.get("type").and_then(|t| t.as_str()) {
             Some("text") => s.push_str(part.get("text").and_then(|t| t.as_str()).unwrap_or("")),
             Some(other) => s.push_str(&format!("[{other} content]")),
@@ -312,7 +378,11 @@ impl Tool for McpList {
             None => "查看 MCP 服务".into(),
         }
     }
-    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<ListArgs>(args)?;
             let content = match args.server.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -326,7 +396,12 @@ impl Tool for McpList {
                     serde_json::json!({ "server": server, "tools": list })
                 }
             };
-            Ok(ToolOutput { content: content.to_string(), summary: "已列出".into(), undo: None, snapshot: None })
+            Ok(ToolOutput {
+                content: content.to_string(),
+                summary: "已列出".into(),
+                undo: None,
+                snapshot: None,
+            })
         })
     }
 }
@@ -355,13 +430,30 @@ impl Tool for McpCall {
             args.get("tool").and_then(|s| s.as_str()).unwrap_or("")
         )
     }
-    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<CallArgs>(args)?;
-            let arguments = if args.arguments.is_null() { serde_json::json!({}) } else { args.arguments };
-            let text = self.0.call(&args.server, &args.tool, arguments).await.map_err(ToolError::Retryable)?;
+            let arguments = if args.arguments.is_null() {
+                serde_json::json!({})
+            } else {
+                args.arguments
+            };
+            let text = self
+                .0
+                .call(&args.server, &args.tool, arguments)
+                .await
+                .map_err(ToolError::Retryable)?;
             let summary = format!("{} 返回 {} 字", args.tool, text.chars().count());
-            Ok(ToolOutput { content: text, summary, undo: None, snapshot: None })
+            Ok(ToolOutput {
+                content: text,
+                summary,
+                undo: None,
+                snapshot: None,
+            })
         })
     }
 }
@@ -372,8 +464,14 @@ mod tests {
 
     #[test]
     fn command_lines_split_with_quotes() {
-        assert_eq!(split_command_line(r#"npx -y "@scope/server" --dir "C:\My Files""#), vec!["npx", "-y", "@scope/server", "--dir", r"C:\My Files"]);
-        assert_eq!(split_command_line("  node  server.js "), vec!["node", "server.js"]);
+        assert_eq!(
+            split_command_line(r#"npx -y "@scope/server" --dir "C:\My Files""#),
+            vec!["npx", "-y", "@scope/server", "--dir", r"C:\My Files"]
+        );
+        assert_eq!(
+            split_command_line("  node  server.js "),
+            vec!["node", "server.js"]
+        );
         assert!(ServerSpec::from_command_line("x", "   ").is_none());
     }
 
@@ -406,15 +504,27 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         let spec = ServerSpec {
             name: "echo".into(),
             program: "powershell.exe".into(),
-            args: vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), path.display().to_string()],
+            args: vec![
+                "-NoProfile".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                path.display().to_string(),
+            ],
             env: Vec::new(),
         };
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
         rt.block_on(async {
             let hub = McpHub::new(vec![spec]);
             let tools = hub.tools("echo").await.expect("tools");
             assert_eq!(tools[0].name, "echo");
-            let out = hub.call("echo", "echo", serde_json::json!({ "text": "你好" })).await.expect("call");
+            let out = hub
+                .call("echo", "echo", serde_json::json!({ "text": "你好" }))
+                .await
+                .expect("call");
             assert_eq!(out.trim(), "echo: 你好");
         });
         let _ = std::fs::remove_file(&path);

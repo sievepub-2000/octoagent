@@ -45,8 +45,7 @@ pub trait Converter: Send + Sync {
 
 /// Converter injected by the application layer (Office via oa-office,
 /// images via platform OCR); this crate must not depend on those.
-pub type ExternalConvert =
-    Arc<dyn Fn(&Path) -> Result<ConvertedDoc, KbError> + Send + Sync>;
+pub type ExternalConvert = Arc<dyn Fn(&Path) -> Result<ConvertedDoc, KbError> + Send + Sync>;
 
 struct ExternalEntry {
     exts: Vec<String>,
@@ -77,7 +76,10 @@ impl Converters {
     /// (e.g. `["docx", "xlsx", "png"]`).
     pub fn with_external(mut self, exts: &[&str], f: ExternalConvert) -> Converters {
         self.external.push(ExternalEntry {
-            exts: exts.iter().map(|e| e.trim_start_matches('.').to_lowercase()).collect(),
+            exts: exts
+                .iter()
+                .map(|e| e.trim_start_matches('.').to_lowercase())
+                .collect(),
             f,
         });
         self
@@ -131,7 +133,11 @@ impl Converters {
         let ext = hint
             .file_name
             .as_deref()
-            .and_then(|n| Path::new(n).extension().map(|e| e.to_string_lossy().to_lowercase()))
+            .and_then(|n| {
+                Path::new(n)
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+            })
             .unwrap_or_default();
         let mime = hint
             .content_type
@@ -159,11 +165,7 @@ pub(crate) fn charset_from_content_type(content_type: &str) -> Option<String> {
         .or_else(|| param.strip_prefix("Charset="))
         .or_else(|| param.strip_prefix("CHARSET="))?;
     let v = value.trim().trim_matches('"').trim_matches('\'').trim();
-    if v.is_empty() {
-        None
-    } else {
-        Some(v.to_string())
-    }
+    if v.is_empty() { None } else { Some(v.to_string()) }
 }
 
 /// Decode bytes to a string honoring an explicit charset label.
@@ -200,7 +202,11 @@ pub(crate) fn meta_charset(text: &str) -> Option<String> {
         regex::Regex::new(r#"(?is)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9_\-:.]+)"#)
             .expect("valid charset regex")
     });
-    let head_end = text.char_indices().nth(4096).map(|(i, _)| i).unwrap_or(text.len());
+    let head_end = text
+        .char_indices()
+        .nth(4096)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len());
     re.captures(&text[..head_end])
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())

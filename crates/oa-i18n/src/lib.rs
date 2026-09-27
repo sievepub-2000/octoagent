@@ -68,7 +68,10 @@ impl Catalog {
 
     /// Singular translation.
     pub fn get(&self, ctx: Option<&str>, msgid: &str) -> Option<&str> {
-        self.map.get(&key(ctx, msgid)).and_then(|v| v.first()).map(String::as_str)
+        self.map
+            .get(&key(ctx, msgid))
+            .and_then(|v| v.first())
+            .map(String::as_str)
     }
 
     /// Plural translation for count `n` using the language's plural rule.
@@ -172,7 +175,9 @@ impl I18n {
             languages_dir,
         };
         scan_installed(&mut state);
-        I18n { state: RwLock::new(state) }
+        I18n {
+            state: RwLock::new(state),
+        }
     }
 
     /// Available languages: built-ins (zh-CN, en-US) first, then installed
@@ -264,7 +269,11 @@ impl I18n {
         // Identity fallback: en-US has no entry, so use the source text.
         match plural {
             Some((plural_form, n)) => {
-                if n == 1 { msgid.to_string() } else { plural_form.to_string() }
+                if n == 1 {
+                    msgid.to_string()
+                } else {
+                    plural_form.to_string()
+                }
             }
             None => msgid.to_string(),
         }
@@ -385,10 +394,7 @@ fn scan_installed(state: &mut State) {
     }
 }
 
-fn load_installed_pack(
-    manifest_path: &Path,
-    po_path: &Path,
-) -> Result<(PackManifest, PoFile), I18nError> {
+fn load_installed_pack(manifest_path: &Path, po_path: &Path) -> Result<(PackManifest, PoFile), I18nError> {
     let manifest_bytes = std::fs::read(manifest_path)?;
     let manifest = pack::validate_manifest(&manifest_bytes)?;
     let po_text = std::fs::read_to_string(po_path)?;
@@ -472,9 +478,7 @@ pub fn normalize_locale(s: &str) -> String {
         let is_hans = region.is_empty()
             || region == "CN"
             || region == "SG"
-            || parts
-                .get(1)
-                .is_some_and(|p| p.eq_ignore_ascii_case("hans"));
+            || parts.get(1).is_some_and(|p| p.eq_ignore_ascii_case("hans"));
         let script_hans = base.to_ascii_lowercase().contains("hans");
         if script_hans || is_hans {
             return "zh-CN".to_string();

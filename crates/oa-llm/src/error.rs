@@ -85,17 +85,51 @@ mod tests {
         assert_eq!(LlmError::Timeout.code().number, 1);
         assert_eq!(LlmError::Protocol("x".into()).code().number, 2);
         assert_eq!(LlmError::Unauthorized.code().number, 3);
-        assert_eq!(LlmError::Http { status: 401, body: String::new() }.code().number, 3);
-        assert_eq!(LlmError::Http { status: 500, body: String::new() }.code().number, 1);
+        assert_eq!(
+            LlmError::Http {
+                status: 401,
+                body: String::new()
+            }
+            .code()
+            .number,
+            3
+        );
+        assert_eq!(
+            LlmError::Http {
+                status: 500,
+                body: String::new()
+            }
+            .code()
+            .number,
+            1
+        );
     }
 
     #[test]
     fn retryable_rules() {
         assert!(LlmError::Network("x".into()).is_retryable());
         assert!(LlmError::Timeout.is_retryable());
-        assert!(LlmError::Http { status: 429, body: String::new() }.is_retryable());
-        assert!(LlmError::Http { status: 503, body: String::new() }.is_retryable());
-        assert!(!LlmError::Http { status: 400, body: String::new() }.is_retryable());
+        assert!(
+            LlmError::Http {
+                status: 429,
+                body: String::new()
+            }
+            .is_retryable()
+        );
+        assert!(
+            LlmError::Http {
+                status: 503,
+                body: String::new()
+            }
+            .is_retryable()
+        );
+        assert!(
+            !LlmError::Http {
+                status: 400,
+                body: String::new()
+            }
+            .is_retryable()
+        );
         assert!(!LlmError::Cancelled.is_retryable());
     }
 

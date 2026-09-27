@@ -25,11 +25,7 @@ pub const DEFAULT_PORTS: &[u16] = &[11434, 1234, 8000, 8080, 30000];
 /// Probe `http://{host}:{port}/v1/models` for every host×port concurrently
 /// (never through a proxy); return the ones that answered with a model list,
 /// in input order.
-pub async fn discover_local(
-    hosts: &[String],
-    ports: &[u16],
-    timeout: Duration,
-) -> Vec<LocalEndpoint> {
+pub async fn discover_local(hosts: &[String], ports: &[u16], timeout: Duration) -> Vec<LocalEndpoint> {
     let client = match reqwest::Client::builder().no_proxy().timeout(timeout).build() {
         Ok(c) => c,
         Err(e) => {
@@ -63,12 +59,11 @@ pub async fn discover_local(
 
 /// One probe: GET the url, parse `{"data":[{"id":...}]}`; `None` on any
 /// failure or when the answer carries no models.
-async fn probe_one(
-    client: &reqwest::Client,
-    url: &str,
-    timeout: Duration,
-) -> Option<LocalEndpoint> {
-    let resp = tokio::time::timeout(timeout, client.get(url).send()).await.ok()?.ok()?;
+async fn probe_one(client: &reqwest::Client, url: &str, timeout: Duration) -> Option<LocalEndpoint> {
+    let resp = tokio::time::timeout(timeout, client.get(url).send())
+        .await
+        .ok()?
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }

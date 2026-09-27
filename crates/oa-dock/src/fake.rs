@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use oa_core::{AppKind, PhysRect, WindowId, WindowRef};
-use oa_platform::{FrameFlags, PlatformError, PResult, WatchHandle, WindowFilter, WindowState, WindowSystem, WindowTracker};
+use oa_platform::{
+    FrameFlags, PResult, PlatformError, WatchHandle, WindowFilter, WindowState, WindowSystem, WindowTracker,
+};
 use oa_platform::{OwnMoveEvent, WindowEvent};
 
 /// A simulated window.
@@ -48,7 +50,9 @@ pub struct FakeWindows {
 impl FakeWindows {
     /// Poisoning cannot lose data here: the fake only holds plain values.
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -121,8 +125,7 @@ impl FakeWindows {
     }
 
     pub fn panel_frames(&self, panel: u64) -> Vec<PhysRect> {
-        self
-            .lock()
+        self.lock()
             .frames
             .iter()
             .filter(|f| f.id == WindowId(panel))
@@ -131,7 +134,11 @@ impl FakeWindows {
     }
 
     pub fn last_frame(&self, id: u64) -> Option<PhysRect> {
-        self.frames().into_iter().rev().find(|f| f.id == WindowId(id)).map(|f| f.rect)
+        self.frames()
+            .into_iter()
+            .rev()
+            .find(|f| f.id == WindowId(id))
+            .map(|f| f.rect)
     }
 
     pub fn owners(&self) -> Vec<(WindowId, Option<WindowId>)> {
@@ -167,8 +174,7 @@ impl WindowSystem for FakeWindows {
     }
 
     fn describe(&self, id: WindowId) -> PResult<WindowRef> {
-        self
-            .lock()
+        self.lock()
             .windows
             .get(&id)
             .map(|w| w.wref.clone())
@@ -176,8 +182,7 @@ impl WindowSystem for FakeWindows {
     }
 
     fn frame(&self, id: WindowId) -> PResult<PhysRect> {
-        self
-            .lock()
+        self.lock()
             .windows
             .get(&id)
             .map(|w| w.rect)
@@ -194,12 +199,14 @@ impl WindowSystem for FakeWindows {
 
     fn foreground(&self) -> PResult<Option<WindowRef>> {
         let inner = self.lock();
-        Ok(inner.foreground.and_then(|f| inner.windows.get(&f)).map(|w| w.wref.clone()))
+        Ok(inner
+            .foreground
+            .and_then(|f| inner.windows.get(&f))
+            .map(|w| w.wref.clone()))
     }
 
     fn state(&self, id: WindowId) -> PResult<WindowState> {
-        self
-            .lock()
+        self.lock()
             .windows
             .get(&id)
             .map(|w| w.state)
@@ -241,7 +248,9 @@ impl WindowSystem for FakeWindows {
 
     fn identify(&self, _window: &WindowRef) -> PResult<oa_core::AppIdentity> {
         // Fake windows belong to no installed program; docking must not depend on this.
-        Err(PlatformError::Unsupported("the fake window system has no program identity"))
+        Err(PlatformError::Unsupported(
+            "the fake window system has no program identity",
+        ))
     }
 }
 

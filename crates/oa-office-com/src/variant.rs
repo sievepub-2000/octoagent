@@ -8,11 +8,14 @@ use std::mem::ManuallyDrop;
 use serde_json::{Number, Value, json};
 use windows::Win32::Foundation::{DECIMAL, VARIANT_BOOL};
 use windows::Win32::System::Com::{IDispatch, SAFEARRAY, SAFEARRAYBOUND};
-use windows::Win32::System::Ole::{SafeArrayCreate, SafeArrayGetDim, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayPutElement};
+use windows::Win32::System::Ole::{
+    SafeArrayCreate, SafeArrayGetDim, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
+    SafeArrayPutElement,
+};
 use windows::Win32::System::Variant::{
-    VARENUM, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_BYREF, VT_CY, VT_DATE, VT_DECIMAL, VT_DISPATCH, VT_EMPTY, VT_ERROR,
-    VT_I1, VT_I2, VT_I4, VT_I8, VT_INT, VT_NULL, VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VT_UINT, VT_UNKNOWN,
-    VT_VARIANT, VariantClear,
+    VARENUM, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_BYREF, VT_CY, VT_DATE, VT_DECIMAL, VT_DISPATCH,
+    VT_EMPTY, VT_ERROR, VT_I1, VT_I2, VT_I4, VT_I8, VT_INT, VT_NULL, VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4,
+    VT_UI8, VT_UINT, VT_UNKNOWN, VT_VARIANT, VariantClear,
 };
 use windows_core::{BSTR, Interface};
 
@@ -91,7 +94,9 @@ impl OwnedVariant {
                 None => Self::from_f64(n.as_f64().ok_or("number out of range")?),
             },
             Value::String(s) => Self::from_str(s),
-            Value::Array(rows) if rows.iter().all(Value::is_array) && !rows.is_empty() => Self::from_2d(rows)?,
+            Value::Array(rows) if rows.iter().all(Value::is_array) && !rows.is_empty() => {
+                Self::from_2d(rows)?
+            }
             Value::Array(items) => Self::from_2d(&[Value::Array(items.clone())])?,
             Value::Object(_) => return Err("objects cannot be passed to Office".into()),
         })
@@ -99,13 +104,24 @@ impl OwnedVariant {
 
     fn from_2d(rows: &[Value]) -> Result<Self, String> {
         let nrows = rows.len();
-        let ncols = rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0);
+        let ncols = rows
+            .iter()
+            .filter_map(Value::as_array)
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
         if nrows == 0 || ncols == 0 {
             return Ok(Self::empty());
         }
         let bounds = [
-            SAFEARRAYBOUND { cElements: u32::try_from(nrows).map_err(|_| "too many rows")?, lLbound: 1 },
-            SAFEARRAYBOUND { cElements: u32::try_from(ncols).map_err(|_| "too many columns")?, lLbound: 1 },
+            SAFEARRAYBOUND {
+                cElements: u32::try_from(nrows).map_err(|_| "too many rows")?,
+                lLbound: 1,
+            },
+            SAFEARRAYBOUND {
+                cElements: u32::try_from(ncols).map_err(|_| "too many columns")?,
+                lLbound: 1,
+            },
         ];
         // SAFETY: bounds points to 2 valid SAFEARRAYBOUND entries for a 2-D array.
         let psa = unsafe { SafeArrayCreate(VT_VARIANT, 2, bounds.as_ptr()) };
@@ -118,7 +134,10 @@ impl OwnedVariant {
             let cells = row.as_array().map(Vec::as_slice).unwrap_or(&[]);
             for c in 0..ncols {
                 let cell = Self::from_json(cells.get(c).unwrap_or(&Value::Null))?;
-                let idx = [i32::try_from(r + 1).unwrap_or(i32::MAX), i32::try_from(c + 1).unwrap_or(i32::MAX)];
+                let idx = [
+                    i32::try_from(r + 1).unwrap_or(i32::MAX),
+                    i32::try_from(c + 1).unwrap_or(i32::MAX),
+                ];
                 // SAFETY: psa is a live 2-D VT_VARIANT array and idx is inside its bounds;
                 // SafeArrayPutElement copies (VariantCopy) the element, `cell` is cleared on drop.
                 unsafe { SafeArrayPutElement(psa, idx.as_ptr(), std::ptr::from_ref(&cell.0).cast()) }
@@ -140,7 +159,9 @@ impl OwnedVariant {
             let inner = &self.0.Anonymous.Anonymous;
             match inner.vt {
                 VT_DISPATCH => (*inner.Anonymous.pdispVal).clone(),
-                VT_UNKNOWN => (*inner.Anonymous.punkVal).as_ref().and_then(|u| u.cast::<IDispatch>().ok()),
+                VT_UNKNOWN => (*inner.Anonymous.punkVal)
+                    .as_ref()
+                    .and_then(|u| u.cast::<IDispatch>().ok()),
                 _ => None,
             }
         }
@@ -179,7 +200,14 @@ fn excel_error_text(scode: i32) -> Option<&'static str> {
 
 fn decimal_to_f64(d: &DECIMAL) -> f64 {
     // SAFETY: DECIMAL's anonymous unions are plain integers; reading them is always defined.
-    let (scale, sign, hi, lo) = unsafe { (d.Anonymous1.Anonymous.scale, d.Anonymous1.Anonymous.sign, d.Hi32, d.Anonymous2.Lo64) };
+    let (scale, sign, hi, lo) = unsafe {
+        (
+            d.Anonymous1.Anonymous.scale,
+            d.Anonymous1.Anonymous.sign,
+            d.Hi32,
+            d.Anonymous2.Lo64,
+        )
+    };
     let mantissa = (f64::from(hi) * 18_446_744_073_709_551_616.0) + lo as f64;
     let v = mantissa / 10f64.powi(i32::from(scale));
     if sign & 0x80 != 0 { -v } else { v }
@@ -222,7 +250,8 @@ pub(crate) fn variant_to_json(v: &VARIANT) -> Value {
             VT_R8 | VT_DATE => num(u.dblVal),
             VT_CY => num(u.cyVal.int64 as f64 / 10_000.0),
             VT_BSTR => Value::String(u.bstrVal.to_string()),
-            VT_ERROR => excel_error_text(u.scode).map_or_else(|| json!({"$error": u.scode}), |t| Value::String(t.to_owned())),
+            VT_ERROR => excel_error_text(u.scode)
+                .map_or_else(|| json!({"$error": u.scode}), |t| Value::String(t.to_owned())),
             VT_DECIMAL => num(decimal_to_f64(&v.Anonymous.decVal)),
             VT_DISPATCH | VT_UNKNOWN => json!({"$object": true}),
             other => json!({"$unsupported": other.0}),
@@ -239,7 +268,9 @@ fn safearray_to_json(psa: *mut SAFEARRAY) -> Value {
     // reported bounds, and every copied element is cleared by OwnedVariant's Drop.
     unsafe {
         let dims = SafeArrayGetDim(psa);
-        let bound = |d: u32| -> Option<(i32, i32)> { Some((SafeArrayGetLBound(psa, d).ok()?, SafeArrayGetUBound(psa, d).ok()?)) };
+        let bound = |d: u32| -> Option<(i32, i32)> {
+            Some((SafeArrayGetLBound(psa, d).ok()?, SafeArrayGetUBound(psa, d).ok()?))
+        };
         let get = |idx: &[i32]| -> Value {
             let mut cell = OwnedVariant::default();
             match SafeArrayGetElement(psa, idx.as_ptr(), std::ptr::from_mut(&mut cell.0).cast()) {
@@ -249,12 +280,20 @@ fn safearray_to_json(psa: *mut SAFEARRAY) -> Value {
         };
         match dims {
             1 => {
-                let Some((lo, hi)) = bound(1) else { return Value::Null };
+                let Some((lo, hi)) = bound(1) else {
+                    return Value::Null;
+                };
                 Value::Array((lo..=hi).map(|i| get(&[i])).collect())
             }
             2 => {
-                let (Some((rlo, rhi)), Some((clo, chi))) = (bound(1), bound(2)) else { return Value::Null };
-                Value::Array((rlo..=rhi).map(|r| Value::Array((clo..=chi).map(|c| get(&[r, c])).collect())).collect())
+                let (Some((rlo, rhi)), Some((clo, chi))) = (bound(1), bound(2)) else {
+                    return Value::Null;
+                };
+                Value::Array(
+                    (rlo..=rhi)
+                        .map(|r| Value::Array((clo..=chi).map(|c| get(&[r, c])).collect()))
+                        .collect(),
+                )
             }
             _ => json!({"$unsupported": "array dims"}),
         }

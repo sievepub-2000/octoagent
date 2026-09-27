@@ -7,8 +7,8 @@
 //! `oa-ui` writes into the Slint `Theme` global.
 
 pub mod contrast;
-pub mod pack;
 mod error;
+pub mod pack;
 mod spec;
 mod tomlfmt;
 
@@ -24,8 +24,13 @@ use tracing::warn;
 use crate::tomlfmt::ThemeFile;
 
 /// Built-in theme ids, in listing order (§6.12.1).
-pub const BUILTIN_IDS: [&str; 5] =
-    ["glass-dark", "glass-light", "solid-dark", "solid-light", "high-contrast"];
+pub const BUILTIN_IDS: [&str; 5] = [
+    "glass-dark",
+    "glass-light",
+    "solid-dark",
+    "solid-light",
+    "high-contrast",
+];
 
 const GLASS_DARK_TOML: &str = include_str!("../themes/glass-dark.toml");
 const GLASS_LIGHT_TOML: &str = include_str!("../themes/glass-light.toml");
@@ -65,7 +70,11 @@ impl ThemeRegistry {
     /// are logged with `warn` and skipped (never fatal).
     pub fn new(themes_dir: std::path::PathBuf) -> ThemeRegistry {
         let builtins = builtin_files();
-        let mut reg = ThemeRegistry { themes_dir, builtins, installed: Vec::new() };
+        let mut reg = ThemeRegistry {
+            themes_dir,
+            builtins,
+            installed: Vec::new(),
+        };
         reg.scan_installed();
         reg
     }
@@ -107,15 +116,17 @@ impl ThemeRegistry {
             .find_file(id)
             .ok_or_else(|| ThemeError::UnknownTheme(id.to_string()))?;
         let mut merged = file.clone();
-        if let Some(base_id) = merged.meta.as_ref().map(|m| m.base.clone()).filter(|b| !b.is_empty())
+        if let Some(base_id) = merged
+            .meta
+            .as_ref()
+            .map(|m| m.base.clone())
+            .filter(|b| !b.is_empty())
         {
             let base = self
                 .builtins
                 .iter()
                 .find(|b| b.meta.as_ref().is_some_and(|m| m.id == base_id))
-                .ok_or_else(|| {
-                    ThemeError::InvalidPack(format!("unknown base theme '{base_id}'"))
-                })?;
+                .ok_or_else(|| ThemeError::InvalidPack(format!("unknown base theme '{base_id}'")))?;
             merged.overlay_onto(base);
             // Keep the pack's own identity, not the base's.
             if let (Some(pack_meta), Some(base_meta)) = (file.meta.as_ref(), base.meta.as_ref()) {
@@ -158,9 +169,10 @@ impl ThemeRegistry {
     pub fn install(&mut self, pack: &std::path::Path) -> Result<ThemeMeta, ThemeError> {
         let file = pack::read_pack(pack)?;
         pack::validate_structure(&file)?;
-        let meta = file.meta.as_ref().ok_or_else(|| {
-            ThemeError::InvalidPack("missing [meta] section".to_string())
-        })?;
+        let meta = file
+            .meta
+            .as_ref()
+            .ok_or_else(|| ThemeError::InvalidPack("missing [meta] section".to_string()))?;
         let id = meta.id.clone();
 
         // Resolve against the base and run the contrast gate before touching disk.
@@ -170,9 +182,7 @@ impl ThemeRegistry {
                 .builtins
                 .iter()
                 .find(|b| b.meta.as_ref().is_some_and(|m| m.id == meta.base))
-                .ok_or_else(|| {
-                    ThemeError::InvalidPack(format!("unknown base theme '{}'", meta.base))
-                })?;
+                .ok_or_else(|| ThemeError::InvalidPack(format!("unknown base theme '{}'", meta.base)))?;
             merged.overlay_onto(base);
         }
         let resolved = merged.resolve()?;
@@ -184,14 +194,17 @@ impl ThemeRegistry {
             });
         }
 
-        if self.builtins.iter().any(|b| b.meta.as_ref().is_some_and(|m| m.id == id)) {
+        if self
+            .builtins
+            .iter()
+            .any(|b| b.meta.as_ref().is_some_and(|m| m.id == id))
+        {
             return Err(ThemeError::BuiltinLocked(id));
         }
         let dest = self.themes_dir.join(&id);
         if let Some(existing) = self.installed.iter().find(|i| i.file.meta_of().id == id) {
-            let old = semver::Version::parse(&existing.file.meta_of().version).unwrap_or_else(|_| {
-                semver::Version::new(0, 0, 0)
-            });
+            let old = semver::Version::parse(&existing.file.meta_of().version)
+                .unwrap_or_else(|_| semver::Version::new(0, 0, 0));
             let new = semver::Version::parse(&meta.version)
                 .map_err(|e| ThemeError::InvalidPack(format!("version is not SemVer: {e}")))?;
             if new <= old {
@@ -208,7 +221,11 @@ impl ThemeRegistry {
 
     /// Remove an installed theme. Built-in themes cannot be uninstalled.
     pub fn uninstall(&mut self, id: &str) -> Result<(), ThemeError> {
-        if self.builtins.iter().any(|b| b.meta.as_ref().is_some_and(|m| m.id == id)) {
+        if self
+            .builtins
+            .iter()
+            .any(|b| b.meta.as_ref().is_some_and(|m| m.id == id))
+        {
             return Err(ThemeError::BuiltinLocked(id.to_string()));
         }
         let pos = self
@@ -275,7 +292,11 @@ impl ThemeRegistry {
                         warn!(dir = %dir.display(), "ignoring theme pack without id");
                         continue;
                     }
-                    if self.builtins.iter().any(|b| b.meta.as_ref().is_some_and(|m| m.id == id)) {
+                    if self
+                        .builtins
+                        .iter()
+                        .any(|b| b.meta.as_ref().is_some_and(|m| m.id == id))
+                    {
                         warn!(theme = %id, "ignoring pack that shadows a builtin theme");
                         continue;
                     }
@@ -355,9 +376,33 @@ mod tests {
 
     #[test]
     fn rgba_parse_formats() {
-        assert_eq!(Rgba::parse("#F5A623").expect("6-digit"), Rgba { r: 0xF5, g: 0xA6, b: 0x23, a: 255 });
-        assert_eq!(Rgba::parse("#0F1522B3").expect("8-digit"), Rgba { r: 0x0F, g: 0x15, b: 0x22, a: 0xB3 });
-        assert_eq!(Rgba::parse("#abc").expect("3-digit"), Rgba { r: 0xAA, g: 0xBB, b: 0xCC, a: 255 });
+        assert_eq!(
+            Rgba::parse("#F5A623").expect("6-digit"),
+            Rgba {
+                r: 0xF5,
+                g: 0xA6,
+                b: 0x23,
+                a: 255
+            }
+        );
+        assert_eq!(
+            Rgba::parse("#0F1522B3").expect("8-digit"),
+            Rgba {
+                r: 0x0F,
+                g: 0x15,
+                b: 0x22,
+                a: 0xB3
+            }
+        );
+        assert_eq!(
+            Rgba::parse("#abc").expect("3-digit"),
+            Rgba {
+                r: 0xAA,
+                g: 0xBB,
+                b: 0xCC,
+                a: 255
+            }
+        );
         assert!(Rgba::parse("zzz").is_err());
         assert!(Rgba::parse("#abcd").is_err());
         assert!(Rgba::parse("").is_err());
@@ -365,7 +410,12 @@ mod tests {
 
     #[test]
     fn rgba_hex_and_alpha() {
-        let c = Rgba { r: 0x0F, g: 0x15, b: 0x22, a: 0xB3 };
+        let c = Rgba {
+            r: 0x0F,
+            g: 0x15,
+            b: 0x22,
+            a: 0xB3,
+        };
         assert_eq!(c.to_hex(), "#0f1522b3");
         assert_eq!(Rgba::parse(&c.to_hex()).expect("roundtrip"), c);
         assert_eq!(c.with_alpha(255).a, 255);

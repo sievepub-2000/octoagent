@@ -5,10 +5,13 @@ use std::path::PathBuf;
 
 use oa_core::WindowId;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
+    SIGDN_FILESYSPATH,
 };
 use windows_core::{HSTRING, PCWSTR};
 
@@ -19,7 +22,12 @@ pub struct Filter<'a> {
 }
 
 /// Ask the user for one or more existing files. Empty when cancelled or on any failure.
-pub fn pick_files(owner: Option<WindowId>, title: &str, filters: &[Filter<'_>], multiple: bool) -> Vec<PathBuf> {
+pub fn pick_files(
+    owner: Option<WindowId>,
+    title: &str,
+    filters: &[Filter<'_>],
+    multiple: bool,
+) -> Vec<PathBuf> {
     match pick(owner, title, filters, multiple) {
         Ok(paths) => paths,
         Err(e) => {
@@ -32,7 +40,12 @@ pub fn pick_files(owner: Option<WindowId>, title: &str, filters: &[Filter<'_>], 
     }
 }
 
-fn pick(owner: Option<WindowId>, title: &str, filters: &[Filter<'_>], multiple: bool) -> windows_core::Result<Vec<PathBuf>> {
+fn pick(
+    owner: Option<WindowId>,
+    title: &str,
+    filters: &[Filter<'_>],
+    multiple: bool,
+) -> windows_core::Result<Vec<PathBuf>> {
     // SAFETY: plain COM calls on the calling (UI, STA) thread; every string outlives the call that
     // uses it, and every PWSTR COM hands back is freed with CoTaskMemFree.
     unsafe {
@@ -46,10 +59,16 @@ fn pick(owner: Option<WindowId>, title: &str, filters: &[Filter<'_>], multiple: 
         dialog.SetOptions(options)?;
         let title_w = HSTRING::from(title);
         dialog.SetTitle(&title_w)?;
-        let owned: Vec<(HSTRING, HSTRING)> = filters.iter().map(|f| (HSTRING::from(f.label), HSTRING::from(f.patterns))).collect();
+        let owned: Vec<(HSTRING, HSTRING)> = filters
+            .iter()
+            .map(|f| (HSTRING::from(f.label), HSTRING::from(f.patterns)))
+            .collect();
         let specs: Vec<COMDLG_FILTERSPEC> = owned
             .iter()
-            .map(|(l, p)| COMDLG_FILTERSPEC { pszName: PCWSTR(l.as_ptr()), pszSpec: PCWSTR(p.as_ptr()) })
+            .map(|(l, p)| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(l.as_ptr()),
+                pszSpec: PCWSTR(p.as_ptr()),
+            })
             .collect();
         if !specs.is_empty() {
             dialog.SetFileTypes(&specs)?;

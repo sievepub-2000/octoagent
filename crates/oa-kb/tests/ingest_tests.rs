@@ -78,7 +78,10 @@ async fn ingest_url_stored_then_duplicate() {
     assert!(states.contains(&IngestStatus::Queued), "states {states:?}");
     assert!(states.contains(&IngestStatus::Fetching), "states {states:?}");
     assert!(states.contains(&IngestStatus::Converting), "states {states:?}");
-    assert!(states.contains(&final_state), "states {states:?} final {final_state:?}");
+    assert!(
+        states.contains(&final_state),
+        "states {states:?} final {final_state:?}"
+    );
 
     // second ingest of the same URL → Duplicate
     let (seen2, prog2) = collect_progress();
@@ -287,10 +290,7 @@ async fn ingest_downloads_images_into_attachments() {
         other => panic!("expected Stored, got {other:?}"),
     };
     let text = std::fs::read_to_string(vault.root().join(&rel)).unwrap();
-    assert!(
-        text.contains("](attachments/"),
-        "markdown not rewritten: {text}"
-    );
+    assert!(text.contains("](attachments/"), "markdown not rewritten: {text}");
     let att = std::fs::read_dir(vault.attachments_dir()).unwrap();
     assert!(att.flatten().next().is_some(), "attachments empty");
     server.abort();

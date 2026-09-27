@@ -39,14 +39,23 @@ pub(crate) fn run(
             pumped_sleep(40);
         }
         if control.is_cancelled() {
-            return Ok(Typed { chars: u64::from(done), cancelled: true });
+            return Ok(Typed {
+                chars: u64::from(done),
+                cancelled: true,
+            });
         }
         write(&chunk.text)?;
         done = done.saturating_add(u32::try_from(chunk.text.chars().count()).unwrap_or(0));
-        progress(Progress::Typing { done_chars: done, total_chars: total });
+        progress(Progress::Typing {
+            done_chars: done,
+            total_chars: total,
+        });
         pumped_sleep(u64::from(chunk.delay_ms));
     }
-    Ok(Typed { chars: u64::from(done), cancelled: false })
+    Ok(Typed {
+        chars: u64::from(done),
+        cancelled: false,
+    })
 }
 
 /// Instant output under the speed limit: slices of `max_cps / 10` characters every 100 ms. Text
@@ -69,13 +78,22 @@ fn capped(
                 pumped_sleep(40);
             }
             if control.is_cancelled() {
-                return Ok(Typed { chars: u64::from(done), cancelled: true });
+                return Ok(Typed {
+                    chars: u64::from(done),
+                    cancelled: true,
+                });
             }
         }
         let piece: String = slice.iter().collect();
         write(&piece)?;
         done = done.saturating_add(u32::try_from(slice.len()).unwrap_or(0));
-        progress(Progress::Typing { done_chars: done, total_chars: total });
+        progress(Progress::Typing {
+            done_chars: done,
+            total_chars: total,
+        });
     }
-    Ok(Typed { chars: u64::from(done), cancelled: false })
+    Ok(Typed {
+        chars: u64::from(done),
+        cancelled: false,
+    })
 }

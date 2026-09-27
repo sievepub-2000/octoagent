@@ -51,7 +51,11 @@ mod tests {
     fn an_excel_page_is_about_500_cells() {
         assert_eq!(excel_rows_per_sec(10), 50);
         assert_eq!(excel_rows_per_sec(4), 125);
-        assert_eq!(excel_rows_per_sec(2_000), 1, "a very wide sheet still moves a row at a time");
+        assert_eq!(
+            excel_rows_per_sec(2_000),
+            1,
+            "a very wide sheet still moves a row at a time"
+        );
     }
 
     #[test]

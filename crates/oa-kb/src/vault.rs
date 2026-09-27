@@ -20,12 +20,7 @@ pub fn now_rfc3339() -> String {
 /// Date part (YYYY-MM-DD) of the current UTC time.
 pub fn today_utc() -> String {
     let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}",
-        now.year(),
-        now.month() as u8,
-        now.day()
-    )
+    format!("{:04}-{:02}-{:02}", now.year(), now.month() as u8, now.day())
 }
 
 /// YAML-escape a scalar: wrap in double quotes, escape `\` and `"`.
@@ -116,8 +111,8 @@ pub fn slugify(title: &str) -> String {
 /// Normalize a URL for dedup: lowercase scheme/host, drop default port,
 /// drop fragment and a single trailing '/'. Non-http(s) → `Blocked`.
 pub fn normalize_url(url: &str) -> Result<String, KbError> {
-    let mut parsed = url::Url::parse(url.trim())
-        .map_err(|e| KbError::Invalid(format!("bad URL {url:?}: {e}")))?;
+    let mut parsed =
+        url::Url::parse(url.trim()).map_err(|e| KbError::Invalid(format!("bad URL {url:?}: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(KbError::Blocked(format!(
             "scheme {:?} is not http/https",
@@ -204,7 +199,11 @@ fn schema_text(p: &KbProfile) -> String {
 ## log.md 格式\n\n\
 只追加，每行一条：`- <RFC3339 时间> <事件描述>`。\n",
         p.name,
-        if p.description.is_empty() { "（未填写）" } else { &p.description }
+        if p.description.is_empty() {
+            "（未填写）"
+        } else {
+            &p.description
+        }
     )
 }
 
@@ -258,16 +257,13 @@ impl Vault {
     /// `<root>/OctoAgent/` and touch nothing else.
     pub fn open(root: &Path) -> Result<Vault, KbError> {
         if !root.is_dir() {
-            return Err(KbError::Invalid(format!(
-                "not a directory: {}",
-                root.display()
-            )));
+            return Err(KbError::Invalid(format!("not a directory: {}", root.display())));
         }
         let profile_path = root.join(".octoagent").join("kb.toml");
         if profile_path.is_file() {
             let text = std::fs::read_to_string(&profile_path)?;
-            let profile: KbProfile = toml::from_str(&text)
-                .map_err(|e| KbError::Invalid(format!("bad kb.toml: {e}")))?;
+            let profile: KbProfile =
+                toml::from_str(&text).map_err(|e| KbError::Invalid(format!("bad kb.toml: {e}")))?;
             Ok(Vault {
                 root: root.to_path_buf(),
                 managed_dir: root.to_path_buf(),
@@ -345,13 +341,9 @@ impl Vault {
     fn resolve(&self, rel: &str) -> Result<PathBuf, KbError> {
         let sub = sanitize_rel(rel)?;
         let full = self.root.join(&sub);
-        let norm = full
-            .components()
-            .collect::<std::path::PathBuf>();
+        let norm = full.components().collect::<std::path::PathBuf>();
         if !norm.starts_with(&self.root) {
-            return Err(KbError::Invalid(format!(
-                "path {rel:?} escapes the vault"
-            )));
+            return Err(KbError::Invalid(format!("path {rel:?} escapes the vault")));
         }
         Ok(norm)
     }
@@ -406,10 +398,7 @@ impl Vault {
                 std::fs::write(att.join(&safe), bytes)?;
             }
         }
-        let rel = self
-            .managed_dir
-            .join("raw")
-            .join(&file_name);
+        let rel = self.managed_dir.join("raw").join(&file_name);
         let rel = rel
             .strip_prefix(&self.root)
             .map_err(|_| KbError::Invalid("raw path outside root".into()))?;
@@ -455,7 +444,10 @@ impl Vault {
         let text = read_to_string_limited(&full, 64 * 1024 * 1024)?;
         if text.chars().count() > max_chars {
             let truncated: String = text.chars().take(max_chars).collect();
-            Ok(format!("{truncated}\n\n（内容已截断，共 {} 字）", text.chars().count()))
+            Ok(format!(
+                "{truncated}\n\n（内容已截断，共 {} 字）",
+                text.chars().count()
+            ))
         } else {
             Ok(text)
         }

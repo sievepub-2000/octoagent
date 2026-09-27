@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oa_llm::{
-    ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream,
-    ToolCall,
+    ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream, ToolCall,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -144,7 +143,12 @@ same language as the conversation."
     req_messages.push(ChatMessage::User(vec![ContentPart::Text(
         "Summarize the conversation above as instructed.".to_string(),
     )]));
-    let req = ChatRequest { messages: req_messages, tools: Vec::new(), temperature: Some(0.0), max_tokens: Some(1024) };
+    let req = ChatRequest {
+        messages: req_messages,
+        tools: Vec::new(),
+        temperature: Some(0.0),
+        max_tokens: Some(1024),
+    };
     let summary = match tokio::time::timeout(
         Duration::from_secs(30),
         collect_stream(model.stream(req, cancel.child_token()).await, cancel),
@@ -208,7 +212,12 @@ fn parse_args(raw: &str) -> Result<serde_json::Value, String> {
             if let Some(end) = s[i + 1..].find('\'') {
                 let tok = &s[i + 1..i + 1 + end];
                 let after = s[i + end + 2..].trim_start();
-                if after.starts_with(':') || after.starts_with(',') || after.starts_with('}') || after.starts_with(']') || after.is_empty() {
+                if after.starts_with(':')
+                    || after.starts_with(',')
+                    || after.starts_with('}')
+                    || after.starts_with(']')
+                    || after.is_empty()
+                {
                     fixed.push('"');
                     fixed.push_str(&tok.replace('"', "\\\""));
                     fixed.push('"');
@@ -220,14 +229,17 @@ fn parse_args(raw: &str) -> Result<serde_json::Value, String> {
         fixed.push(c);
         i += 1;
     }
-    serde_json::from_str::<serde_json::Value>(&fixed)
-        .map_err(|e| format!("{e}; resend the call"))
+    serde_json::from_str::<serde_json::Value>(&fixed).map_err(|e| format!("{e}; resend the call"))
 }
 
 /// Compact one-line JSON of the arguments for the approval card (≤ 400 chars).
 fn compact_args_json(v: &serde_json::Value) -> String {
     let s = serde_json::to_string(v).unwrap_or_else(|_| v.to_string());
-    if s.chars().count() <= 400 { s.to_string() } else { s.chars().take(400).collect() }
+    if s.chars().count() <= 400 {
+        s.to_string()
+    } else {
+        s.chars().take(400).collect()
+    }
 }
 
 /// Missing required fields of `schema` given the parsed `args`.
@@ -332,7 +344,10 @@ pub struct Conversation {
 impl Conversation {
     /// New conversation with the given config and empty history.
     pub fn new(cfg: AgentConfig) -> Self {
-        Self { history: History::new(), cfg }
+        Self {
+            history: History::new(),
+            cfg,
+        }
     }
 
     /// Restore a persisted transcript; only applies to an empty history and
@@ -367,7 +382,10 @@ impl Conversation {
         events: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
     ) -> AgentRunResult {
         let cfg = self.cfg.clone();
-        let mut guards = Guards::new(GuardConfig { max_steps: cfg.max_steps, ..Default::default() });
+        let mut guards = Guards::new(GuardConfig {
+            max_steps: cfg.max_steps,
+            ..Default::default()
+        });
         let mut wrap_up = false;
         let mut steps: u32 = 0;
 
@@ -410,17 +428,30 @@ and what remains."
                         .to_string(),
                 )]));
             }
-            let tools = if wrap_up { Vec::new() } else { deps.registry.specs(input.app) };
-            let req = ChatRequest { messages, tools, temperature: cfg.temperature, max_tokens: cfg.max_output_tokens };
+            let tools = if wrap_up {
+                Vec::new()
+            } else {
+                deps.registry.specs(input.app)
+            };
+            let req = ChatRequest {
+                messages,
+                tools,
+                temperature: cfg.temperature,
+                max_tokens: cfg.max_output_tokens,
+            };
 
             let stream = match deps.model.stream(req, cancel.child_token()).await {
                 Ok(s) => s,
-                Err(oa_llm::LlmError::Cancelled) => return self.finish_cancelled(deps, &events, task_start, steps),
+                Err(oa_llm::LlmError::Cancelled) => {
+                    return self.finish_cancelled(deps, &events, task_start, steps);
+                }
                 Err(e) => return self.fail_model(&events, &e, task_start, steps),
             };
             let resp = match collect_stream_with_events(stream, &cancel, &events).await {
                 Ok(r) => r,
-                Err(oa_llm::LlmError::Cancelled) => return self.finish_cancelled(deps, &events, task_start, steps),
+                Err(oa_llm::LlmError::Cancelled) => {
+                    return self.finish_cancelled(deps, &events, task_start, steps);
+                }
                 Err(e) => return self.fail_model(&events, &e, task_start, steps),
             };
             let _ = events.send(AgentEvent::Usage {
@@ -436,20 +467,36 @@ and what remains."
                 } else {
                     resp.text.clone()
                 };
-                self.history.messages.push(ChatMessage::Assistant { text: text.clone(), tool_calls: Vec::new() });
-                let _ = events.send(AgentEvent::Finished { ok: true, text: text.clone(), reason: FinishReason::Answered });
-                return AgentRunResult { ok: true, text, reason: FinishReason::Answered, steps };
+                self.history.messages.push(ChatMessage::Assistant {
+                    text: text.clone(),
+                    tool_calls: Vec::new(),
+                });
+                let _ = events.send(AgentEvent::Finished {
+                    ok: true,
+                    text: text.clone(),
+                    reason: FinishReason::Answered,
+                });
+                return AgentRunResult {
+                    ok: true,
+                    text,
+                    reason: FinishReason::Answered,
+                    steps,
+                };
             }
 
             // A turn identical to the previous ones stops *before* its calls run again.
-            let calls: Vec<(String, String)> =
-                resp.tool_calls.iter().map(|c| (c.name.clone(), c.arguments.clone())).collect();
+            let calls: Vec<(String, String)> = resp
+                .tool_calls
+                .iter()
+                .map(|c| (c.name.clone(), c.arguments.clone()))
+                .collect();
             if let Some(trip) = guards.on_turn_start(&turn_signature(&resp.text, &calls)) {
                 return self.finish_tripped(&events, &trip, steps);
             }
-            self.history
-                .messages
-                .push(ChatMessage::Assistant { text: resp.text.clone(), tool_calls: resp.tool_calls.clone() });
+            self.history.messages.push(ChatMessage::Assistant {
+                text: resp.text.clone(),
+                tool_calls: resp.tool_calls.clone(),
+            });
 
             let mut all_failed = true;
             let mut stop: Option<CallOutcome> = None;
@@ -457,7 +504,8 @@ and what remains."
                 let outcome = if cancel.is_cancelled() {
                     CallOutcome::Cancelled
                 } else {
-                    self.execute_tool(call, &input, deps, &cfg, &mut guards, &events, &cancel).await
+                    self.execute_tool(call, &input, deps, &cfg, &mut guards, &events, &cancel)
+                        .await
                 };
                 match outcome {
                     CallOutcome::Done { ok } => {
@@ -474,13 +522,17 @@ and what remains."
             // OpenAI-compatible servers; calls that never ran get a note saying why.
             let note = match &stop {
                 Some(CallOutcome::Cancelled) => "Not run: the user stopped the task.",
-                Some(CallOutcome::StepLimited) => "Not run: the tool-step limit for this request was reached.",
+                Some(CallOutcome::StepLimited) => {
+                    "Not run: the tool-step limit for this request was reached."
+                }
                 Some(CallOutcome::Tripped(_)) => "Not run: the task was stopped by a safety guard.",
                 _ => "",
             };
             self.answer_unanswered(&resp.tool_calls, note);
             match stop {
-                Some(CallOutcome::Cancelled) => return self.finish_cancelled(deps, &events, task_start, steps),
+                Some(CallOutcome::Cancelled) => {
+                    return self.finish_cancelled(deps, &events, task_start, steps);
+                }
                 Some(CallOutcome::Tripped(trip)) => return self.finish_tripped(&events, &trip, steps),
                 Some(CallOutcome::StepLimited) => wrap_up = true,
                 _ => {}
@@ -512,18 +564,28 @@ and what remains."
             }
             Err(e) => {
                 self.push_tool_result(&call.id, &format!("ERROR: arguments are not valid JSON: {e}"));
-                return guards.on_parse_failure().map_or(CallOutcome::Done { ok: false }, CallOutcome::Tripped);
+                return guards
+                    .on_parse_failure()
+                    .map_or(CallOutcome::Done { ok: false }, CallOutcome::Tripped);
             }
         };
         let Some(tool) = deps.registry.get(&call.name) else {
             let names = deps.registry.names(input.app).join(", ");
-            self.push_tool_result(&call.id, &format!("ERROR: unknown tool `{}`. Available tools: {names}", call.name));
-            return guards.on_unknown_tool().map_or(CallOutcome::Done { ok: false }, CallOutcome::Tripped);
+            self.push_tool_result(
+                &call.id,
+                &format!("ERROR: unknown tool `{}`. Available tools: {names}", call.name),
+            );
+            return guards
+                .on_unknown_tool()
+                .map_or(CallOutcome::Done { ok: false }, CallOutcome::Tripped);
         };
         guards.on_known_tool();
         let missing = missing_required(&tool.schema(), &args);
         if !missing.is_empty() {
-            self.push_tool_result(&call.id, &format!("ERROR: missing required field(s): {}", missing.join(", ")));
+            self.push_tool_result(
+                &call.id,
+                &format!("ERROR: missing required field(s): {}", missing.join(", ")),
+            );
             return CallOutcome::Done { ok: false };
         }
 
@@ -564,7 +626,12 @@ and what remains."
         // Logged before the call too: a call that never returns (a hung Office) is then still
         // attributable to its tool and arguments.
         tracing::info!(step = ?step, tool = tool.name(), args = %call.arguments.chars().take(300).collect::<String>(), "tool start");
-        let _ = events.send(AgentEvent::ToolStarted { step, tool: tool.name().to_string(), title: title.clone(), risk });
+        let _ = events.send(AgentEvent::ToolStarted {
+            step,
+            tool: tool.name().to_string(),
+            title: title.clone(),
+            risk,
+        });
         let mut ctx = deps.tool_ctx.clone();
         ctx.step = step;
         let result = tokio::select! {
@@ -577,12 +644,24 @@ and what remains."
             r = tool.run(&ctx, args) => r,
         };
         let (ok, mut content, summary, undo) = match result {
-            Ok(out) => (true, clamp_output(&out.content, cfg.tool_output_max), out.summary, out.undo),
+            Ok(out) => (
+                true,
+                clamp_output(&out.content, cfg.tool_output_max),
+                out.summary,
+                out.undo,
+            ),
             Err(ToolError::Cancelled) => {
-                let _ = events.send(AgentEvent::ToolFinished { step, ok: false, summary: String::new(), undo: None });
+                let _ = events.send(AgentEvent::ToolFinished {
+                    step,
+                    ok: false,
+                    summary: String::new(),
+                    undo: None,
+                });
                 return CallOutcome::Cancelled;
             }
-            Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => (false, format!("ERROR: {m}"), m, None),
+            Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => {
+                (false, format!("ERROR: {m}"), m, None)
+            }
             Err(ToolError::Fatal(m)) => (false, format!("FATAL: {m}"), m, None),
             Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
         };
@@ -600,12 +679,20 @@ and what remains."
             content.push_str(&hint);
         }
         self.push_tool_result(&call.id, &content);
-        let _ = events.send(AgentEvent::ToolFinished { step, ok, summary, undo });
+        let _ = events.send(AgentEvent::ToolFinished {
+            step,
+            ok,
+            summary,
+            undo,
+        });
         CallOutcome::Done { ok }
     }
 
     fn push_tool_result(&mut self, call_id: &str, content: &str) {
-        self.history.messages.push(ChatMessage::Tool { call_id: call_id.to_string(), content: content.to_string() });
+        self.history.messages.push(ChatMessage::Tool {
+            call_id: call_id.to_string(),
+            content: content.to_string(),
+        });
     }
 
     /// Give every call of the last assistant turn that has no result yet the `note` as its result.
@@ -636,8 +723,17 @@ and what remains."
             self.history.messages.truncate(task_start);
         }
         deps.tool_ctx.control.cancel();
-        let _ = events.send(AgentEvent::Finished { ok: false, text: String::new(), reason: FinishReason::Cancelled });
-        AgentRunResult { ok: false, text: String::new(), reason: FinishReason::Cancelled, steps }
+        let _ = events.send(AgentEvent::Finished {
+            ok: false,
+            text: String::new(),
+            reason: FinishReason::Cancelled,
+        });
+        AgentRunResult {
+            ok: false,
+            text: String::new(),
+            reason: FinishReason::Cancelled,
+            steps,
+        }
     }
 
     fn finish_tripped(
@@ -647,8 +743,17 @@ and what remains."
         steps: u32,
     ) -> AgentRunResult {
         let text = guard_message(trip);
-        let _ = events.send(AgentEvent::Finished { ok: false, text: text.clone(), reason: FinishReason::GuardTripped });
-        AgentRunResult { ok: false, text, reason: FinishReason::GuardTripped, steps }
+        let _ = events.send(AgentEvent::Finished {
+            ok: false,
+            text: text.clone(),
+            reason: FinishReason::GuardTripped,
+        });
+        AgentRunResult {
+            ok: false,
+            text,
+            reason: FinishReason::GuardTripped,
+            steps,
+        }
     }
 
     /// Model failure: roll the transcript back to before this task's user message (so a retry
@@ -663,8 +768,17 @@ and what remains."
         tracing::error!(error = %e, "model request failed");
         self.history.messages.truncate(task_start);
         let text = format!("Model error: {e}");
-        let _ = events.send(AgentEvent::Finished { ok: false, text: text.clone(), reason: FinishReason::Error });
-        AgentRunResult { ok: false, text, reason: FinishReason::Error, steps }
+        let _ = events.send(AgentEvent::Finished {
+            ok: false,
+            text: text.clone(),
+            reason: FinishReason::Error,
+        });
+        AgentRunResult {
+            ok: false,
+            text,
+            reason: FinishReason::Error,
+            steps,
+        }
     }
 }
 

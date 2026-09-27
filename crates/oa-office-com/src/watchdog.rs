@@ -22,10 +22,12 @@ use oa_core::DocKind;
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-    TerminateProcess,
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess,
 };
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+};
 use windows_core::{BOOL, PWSTR};
 
 use crate::dispatch::{Arg, Dispatch};
@@ -63,7 +65,11 @@ pub(crate) fn server_pid(kind: DocKind, app: &Dispatch) -> Option<u32> {
         // (hidden) main window among every Word window on the machine.
         DocKind::Word => {
             static NEXT: AtomicU64 = AtomicU64::new(1);
-            let token = format!("OctoAgent-bg-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let token = format!(
+                "OctoAgent-bg-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
             app.put("Caption", Arg::Str(&token)).ok()?;
             let mut found = None;
             for _ in 0..20 {
@@ -85,7 +91,11 @@ pub(crate) fn server_pid(kind: DocKind, app: &Dispatch) -> Option<u32> {
 /// End `pid` if it still runs `exe`. Returns true when it was terminated.
 pub(crate) fn terminate(pid: u32, exe: &str) -> bool {
     if !image_matches(pid, exe) {
-        tracing::warn!(pid, exe, "not ending the process: it no longer runs the expected program");
+        tracing::warn!(
+            pid,
+            exe,
+            "not ending the process: it no longer runs the expected program"
+        );
         return false;
     }
     // SAFETY: plain handle-based process calls; the handle is closed on every path below.
@@ -117,23 +127,39 @@ pub(crate) fn watch(pids: &PidTable, key: u32, kind: DocKind, limit: Duration) -
     let (tx, rx) = mpsc::channel::<()>();
     let fired = Arc::new(AtomicBool::new(false));
     let (pids, flag) = (Arc::clone(pids), Arc::clone(&fired));
-    let spawned = std::thread::Builder::new().name("oa-office-watchdog".into()).spawn(move || {
-        // A message is never sent: the sender is dropped when the call returns (Disconnected).
-        if !matches!(rx.recv_timeout(limit), Err(mpsc::RecvTimeoutError::Timeout)) {
-            return;
-        }
-        let Some(exe) = killable_exe(kind) else {
-            tracing::error!(?kind, secs = limit.as_secs(), "hidden Office instance stopped answering; it cannot be ended safely");
-            return;
-        };
-        let Some(pid) = pids.lock().remove(&key) else {
-            tracing::error!(?kind, secs = limit.as_secs(), "hidden Office instance stopped answering and its process is unknown");
-            return;
-        };
-        flag.store(true, Ordering::SeqCst);
-        let ended = terminate(pid, exe);
-        tracing::warn!(?kind, pid, ended, secs = limit.as_secs(), "hidden Office instance stopped answering (probably a dialog); ended it");
-    });
+    let spawned = std::thread::Builder::new()
+        .name("oa-office-watchdog".into())
+        .spawn(move || {
+            // A message is never sent: the sender is dropped when the call returns (Disconnected).
+            if !matches!(rx.recv_timeout(limit), Err(mpsc::RecvTimeoutError::Timeout)) {
+                return;
+            }
+            let Some(exe) = killable_exe(kind) else {
+                tracing::error!(
+                    ?kind,
+                    secs = limit.as_secs(),
+                    "hidden Office instance stopped answering; it cannot be ended safely"
+                );
+                return;
+            };
+            let Some(pid) = pids.lock().remove(&key) else {
+                tracing::error!(
+                    ?kind,
+                    secs = limit.as_secs(),
+                    "hidden Office instance stopped answering and its process is unknown"
+                );
+                return;
+            };
+            flag.store(true, Ordering::SeqCst);
+            let ended = terminate(pid, exe);
+            tracing::warn!(
+                ?kind,
+                pid,
+                ended,
+                secs = limit.as_secs(),
+                "hidden Office instance stopped answering (probably a dialog); ended it"
+            );
+        });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "watchdog thread not started");
     }
@@ -178,7 +204,11 @@ unsafe extern "system" fn find_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 }
 
 fn find_window_pid(class: &str, token: &str) -> Option<u32> {
-    let mut find = Find { class, token, pid: None };
+    let mut find = Find {
+        class,
+        token,
+        pid: None,
+    };
     // SAFETY: the callback only uses `find` for the duration of this call. EnumWindows reports
     // an "error" when the callback stops early, which is exactly the found case.
     let _ = unsafe { EnumWindows(Some(find_proc), LPARAM(&mut find as *mut Find<'_> as isize)) };
@@ -233,7 +263,11 @@ mod tests {
         let w = watch(&pids, 7, DocKind::Word, Duration::from_millis(200));
         drop(w);
         std::thread::sleep(Duration::from_millis(400));
-        assert_eq!(pids.lock().get(&7), Some(&std::process::id()), "untouched after an answered call");
+        assert_eq!(
+            pids.lock().get(&7),
+            Some(&std::process::id()),
+            "untouched after an answered call"
+        );
     }
 
     #[test]

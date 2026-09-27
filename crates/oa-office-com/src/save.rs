@@ -61,7 +61,13 @@ pub fn safe_stem(title: &str) -> String {
     let cleaned: String = title
         .trim()
         .chars()
-        .map(|c| if FORBIDDEN.contains(&c) || c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if FORBIDDEN.contains(&c) || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     // Windows also rejects a trailing dot or space.
@@ -95,9 +101,17 @@ pub fn unique(path: &Path) -> PathBuf {
     if !path.exists() {
         return path.to_path_buf();
     }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let parent = path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let parent = path
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     for n in 2..1000u32 {
         let candidate = if ext.is_empty() {
             parent.join(format!("{stem} ({n})"))
@@ -113,10 +127,22 @@ pub fn unique(path: &Path) -> PathBuf {
 
 /// Path of the backup for `original`: `<name> (备份 YYYYMMDD-HHMMSS).<ext>`, next to it.
 pub fn backup_path(original: &Path, stamp: &str) -> PathBuf {
-    let stem = original.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = original.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let parent = original.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let name = if ext.is_empty() { format!("{stem} (备份 {stamp})") } else { format!("{stem} (备份 {stamp}).{ext}") };
+    let stem = original
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = original
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let parent = original
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let name = if ext.is_empty() {
+        format!("{stem} (备份 {stamp})")
+    } else {
+        format!("{stem} (备份 {stamp}).{ext}")
+    };
     unique(&parent.join(name))
 }
 
@@ -126,11 +152,15 @@ pub fn backup_path(original: &Path, stamp: &str) -> PathBuf {
 /// kept — silently duplicating everyone's files would be its own kind of damage.
 pub fn make_backup(original: &Path, stamp: &str) -> Result<PathBuf, OfficeError> {
     if !original.is_file() {
-        return Err(OfficeError::InvalidArgument(format!("{} does not exist, so it cannot be backed up", original.display())));
+        return Err(OfficeError::InvalidArgument(format!(
+            "{} does not exist, so it cannot be backed up",
+            original.display()
+        )));
     }
     let target = backup_path(original, stamp);
-    std::fs::copy(original, &target)
-        .map_err(|e| OfficeError::InvalidArgument(format!("could not back up {}: {e}", original.display())))?;
+    std::fs::copy(original, &target).map_err(|e| {
+        OfficeError::InvalidArgument(format!("could not back up {}: {e}", original.display()))
+    })?;
     Ok(target)
 }
 
@@ -141,7 +171,10 @@ pub(crate) fn word_format_for(path: &str) -> i32 {
 
 /// `WdSaveFormat` of an extension we know exactly, `None` for anything else.
 fn word_known_format(path: &str) -> Option<i32> {
-    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     Some(match ext.as_str() {
         "docx" => 16,           // wdFormatDocumentDefault
         "doc" => 0,             // wdFormatDocument97
@@ -181,7 +214,10 @@ pub(crate) fn word(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> 
 
 /// `XlFileFormat` for an extension (learn.microsoft.com/office/vba/api/excel.xlfileformat).
 pub(crate) fn excel_format_for(path: &str) -> i32 {
-    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "xlsm" => 52, // xlOpenXMLWorkbookMacroEnabled
         "xlsb" => 50, // xlExcel12
@@ -195,14 +231,17 @@ pub(crate) fn excel_format_for(path: &str) -> i32 {
 
 /// `PpSaveAsFileType` for an extension (learn.microsoft.com/office/vba/api/powerpoint.ppsaveasfiletype).
 pub(crate) fn ppt_format_for(path: &str) -> i32 {
-    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "ppt" => 1,   // ppSaveAsPresentation
         "pptm" => 25, // ppSaveAsOpenXMLPresentationMacroEnabled
         "ppsx" => 28, // ppSaveAsOpenXMLShow
         "potx" => 26, // ppSaveAsOpenXMLTemplate
         "pdf" => PP_SAVE_AS_PDF,
-        _ => 24,      // ppSaveAsOpenXMLPresentation (.pptx)
+        _ => 24, // ppSaveAsOpenXMLPresentation (.pptx)
     }
 }
 
@@ -220,7 +259,13 @@ pub(crate) fn excel(s: &Session, target: &SaveTarget) -> Result<(), OfficeError>
             let result = s
                 .document
                 .call("SaveAs", &[Arg::Str(path), Arg::I32(format)])
-                .or_else(|e| if format == 62 { s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(6)]) } else { Err(e) });
+                .or_else(|e| {
+                    if format == 62 {
+                        s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(6)])
+                    } else {
+                        Err(e)
+                    }
+                });
             let _ = s.application.put("DisplayAlerts", Arg::Bool(previous));
             result.map(|_| ())
         }
@@ -235,7 +280,10 @@ pub(crate) fn excel(s: &Session, target: &SaveTarget) -> Result<(), OfficeError>
 pub(crate) fn powerpoint(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
     match target {
         SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
-        SaveTarget::SaveAs { path } => s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(ppt_format_for(path))]).map(|_| ()),
+        SaveTarget::SaveAs { path } => s
+            .document
+            .call("SaveAs", &[Arg::Str(path), Arg::I32(ppt_format_for(path))])
+            .map(|_| ()),
         SaveTarget::ExportPdf { path } => s
             .document
             .call("SaveAs", &[Arg::Str(path), Arg::I32(PP_SAVE_AS_PDF)])
@@ -313,8 +361,16 @@ mod tests {
     fn only_exactly_known_word_formats_are_resaved_with_saveas2() {
         assert_eq!(word_known_format(r"C:\x\报告.docx"), Some(16));
         assert_eq!(word_known_format("a.docm"), Some(13), "macros are kept");
-        assert_eq!(word_known_format("a.odt"), None, "an unknown format keeps Document.Save");
-        assert_eq!(word_known_format("文档1"), None, "an unsaved document has no extension");
+        assert_eq!(
+            word_known_format("a.odt"),
+            None,
+            "an unknown format keeps Document.Save"
+        );
+        assert_eq!(
+            word_known_format("文档1"),
+            None,
+            "an unsaved document has no extension"
+        );
     }
 
     use super::*;
@@ -322,11 +378,19 @@ mod tests {
     #[test]
     fn a_title_becomes_a_usable_file_name() {
         assert_eq!(safe_stem("历史漫谈"), "历史漫谈");
-        assert_eq!(safe_stem("  第一季度 / 报告  "), "第一季度 报告", "the slash is replaced, not dropped");
+        assert_eq!(
+            safe_stem("  第一季度 / 报告  "),
+            "第一季度 报告",
+            "the slash is replaced, not dropped"
+        );
         assert_eq!(safe_stem("a<b>c:d\"e|f?g*h"), "a b c d e f g h");
         assert_eq!(safe_stem("trailing dot."), "trailing dot");
         assert_eq!(safe_stem("   "), "新建文档");
-        assert_eq!(safe_stem("...").as_str(), "新建文档", "a name of only dots has no stem left");
+        assert_eq!(
+            safe_stem("...").as_str(),
+            "新建文档",
+            "a name of only dots has no stem left"
+        );
         assert!(safe_stem(&"字".repeat(500)).chars().count() <= 120);
     }
 
@@ -356,8 +420,15 @@ mod tests {
         let original = dir.path().join("合同.docx");
         std::fs::write(&original, b"original bytes").expect("write");
         let backup = make_backup(&original, "20260912-153000").expect("backup");
-        assert_eq!(backup.parent(), original.parent(), "the backup stays beside the original");
-        assert_eq!(backup.file_name().and_then(|s| s.to_str()), Some("合同 (备份 20260912-153000).docx"));
+        assert_eq!(
+            backup.parent(),
+            original.parent(),
+            "the backup stays beside the original"
+        );
+        assert_eq!(
+            backup.file_name().and_then(|s| s.to_str()),
+            Some("合同 (备份 20260912-153000).docx")
+        );
         assert_eq!(std::fs::read(&backup).expect("read"), b"original bytes");
         assert!(original.exists(), "the original is untouched");
     }
@@ -373,7 +444,10 @@ mod tests {
     fn a_new_document_is_named_after_the_users_title_and_lands_on_the_desktop() {
         // A title no real Desktop has, so the de-duplication suffix never kicks in.
         let path = new_document_path("oa-test 历史漫谈 7f3c", oa_core::DocKind::Word);
-        assert_eq!(path.file_name().and_then(|s| s.to_str()), Some("oa-test 历史漫谈 7f3c.docx"));
+        assert_eq!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some("oa-test 历史漫谈 7f3c.docx")
+        );
         assert_eq!(path.parent(), Some(desktop_dir().as_path()));
     }
 }

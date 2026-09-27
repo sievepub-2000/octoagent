@@ -5,19 +5,19 @@
 //! streaming tool-call fragments are keyed by `index` and normalized into
 //! [`ChatDelta::ToolCallStart`] / [`ChatDelta::ToolCallArgs`].
 
-use serde_json::{json, Value};
 use futures_util::StreamExt;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::sse::SseEvent;
+use crate::LlmError;
 use crate::chat_types::{
     ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream, ModelConfig, Usage,
 };
-use crate::compat::{apply_thinking, MaxTokensField};
+use crate::compat::{MaxTokensField, apply_thinking};
+use crate::http;
+use crate::sse::SseEvent;
 use crate::think::ThinkSplitter;
 use crate::{base64_encode, map_openai_finish};
-use crate::http;
-use crate::LlmError;
 
 /// Client for any OpenAI-compatible chat-completions endpoint.
 pub struct OpenAiModel {
@@ -37,9 +37,8 @@ impl OpenAiModel {
         self: &std::sync::Arc<Self>,
         req: ChatRequest,
         cancel: CancellationToken,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + 'static>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + 'static>>
+    {
         let body = build_request(&self.cfg, &req);
         let headers = auth_headers(&self.cfg);
         let cfg = self.cfg.clone();
@@ -66,7 +65,8 @@ impl OpenAiModel {
                                 return None;
                             }
                             flushed = true;
-                            let rest: Vec<Result<ChatDelta, LlmError>> = sp.finish().into_iter().map(Ok).collect();
+                            let rest: Vec<Result<ChatDelta, LlmError>> =
+                                sp.finish().into_iter().map(Ok).collect();
                             return Some((futures_util::stream::iter(rest), (stream, sp, flushed)));
                         };
                         let out: Vec<Result<ChatDelta, LlmError>> = match d {
@@ -218,8 +218,14 @@ pub(crate) fn handle_event(ev: &SseEvent) -> Result<Vec<ChatDelta>, LlmError> {
 
     if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
         let p = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let c = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-        out.push(ChatDelta::Usage(Usage { prompt_tokens: p, completion_tokens: c }));
+        let c = usage
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        out.push(ChatDelta::Usage(Usage {
+            prompt_tokens: p,
+            completion_tokens: c,
+        }));
     }
 
     let Some(choice) = v.get("choices").and_then(Value::as_array).and_then(|a| a.first()) else {
@@ -260,7 +266,10 @@ pub(crate) fn handle_event(ev: &SseEvent) -> Result<Vec<ChatDelta>, LlmError> {
                     .and_then(Value::as_str)
                 {
                     if !args.is_empty() {
-                        out.push(ChatDelta::ToolCallArgs { index, fragment: args.to_string() });
+                        out.push(ChatDelta::ToolCallArgs {
+                            index,
+                            fragment: args.to_string(),
+                        });
                     }
                 }
             }
@@ -296,7 +305,10 @@ mod tests {
     }
 
     fn ev(data: &str) -> SseEvent {
-        SseEvent { event: String::new(), data: data.to_string() }
+        SseEvent {
+            event: String::new(),
+            data: data.to_string(),
+        }
     }
 
     #[test]
@@ -316,7 +328,10 @@ mod tests {
                         arguments: "{\"n\":1}".into(),
                     }],
                 },
-                ChatMessage::Tool { call_id: "c1".into(), content: "ok".into() },
+                ChatMessage::Tool {
+                    call_id: "c1".into(),
+                    content: "ok".into(),
+                },
             ],
             tools: vec![ToolSpec {
                 name: "word.read".into(),
@@ -389,7 +404,10 @@ mod tests {
         .expect("ok");
         assert_eq!(
             d2,
-            vec![ChatDelta::ToolCallArgs { index: 0, fragment: "{\"sheet\":\"S1\"".into() }]
+            vec![ChatDelta::ToolCallArgs {
+                index: 0,
+                fragment: "{\"sheet\":\"S1\"".into()
+            }]
         );
         let d3 = handle_event(&ev(
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#,
@@ -398,7 +416,10 @@ mod tests {
         assert_eq!(
             d3,
             vec![
-                ChatDelta::ToolCallArgs { index: 0, fragment: "}".into() },
+                ChatDelta::ToolCallArgs {
+                    index: 0,
+                    fragment: "}".into()
+                },
                 ChatDelta::Done(StopReason::ToolCalls)
             ]
         );
@@ -413,7 +434,10 @@ mod tests {
         assert_eq!(
             d,
             vec![
-                ChatDelta::Usage(Usage { prompt_tokens: 10, completion_tokens: 5 }),
+                ChatDelta::Usage(Usage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5
+                }),
                 ChatDelta::Done(StopReason::MaxTokens)
             ]
         );
@@ -425,7 +449,13 @@ mod tests {
             r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}"#,
         ))
         .expect("ok");
-        assert_eq!(d, vec![ChatDelta::Usage(Usage { prompt_tokens: 1, completion_tokens: 2 })]);
+        assert_eq!(
+            d,
+            vec![ChatDelta::Usage(Usage {
+                prompt_tokens: 1,
+                completion_tokens: 2
+            })]
+        );
     }
 
     #[test]

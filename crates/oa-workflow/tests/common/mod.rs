@@ -11,17 +11,15 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use oa_agent::HostServices;
 use oa_agent::engine::AgentConfig;
 use oa_agent::policy::{ApprovalBroker, SessionGrants};
 use oa_agent::registry::ToolRegistry;
-use oa_agent::HostServices;
 use oa_core::{AppKind, DocKind, SessionId, WindowId, WindowRef};
-use oa_llm::{
-    ChatDelta, ChatRequest, DeltaStream, LlmError, ModelConfig, StopReason, ThinkingLevel, Usage,
-};
+use oa_llm::{ChatDelta, ChatRequest, DeltaStream, LlmError, ModelConfig, StopReason, ThinkingLevel, Usage};
 use oa_office::{
-    DocInfo, DocSession, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadResult, SaveTarget,
-    Reply,
+    DocInfo, DocSession, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadResult, Reply,
+    SaveTarget,
 };
 use oa_workflow::scheduler::{DynChatModel, Scheduler, SchedulerDeps};
 use tokio::sync::broadcast;
@@ -47,7 +45,10 @@ pub fn text(s: &str) -> Turn {
 }
 
 pub fn tool(name: &str, args: serde_json::Value) -> Turn {
-    Turn::Tool { name: name.to_string(), args }
+    Turn::Tool {
+        name: name.to_string(),
+        args,
+    }
 }
 
 /// A `file.write` turn whose content is `body`.
@@ -187,8 +188,7 @@ impl DynChatModel for ScriptedModel {
         &self,
         req: ChatRequest,
         cancel: CancellationToken,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + '_>>
-    {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + '_>> {
         let turn = self.next_turn();
         self.stats.requests.lock().expect("lock").push(req);
         self.stats.streams.fetch_add(1, Ordering::SeqCst);
@@ -223,7 +223,11 @@ impl DynChatModel for ScriptedModel {
                     v
                 }
                 Some(Turn::Tool { name, args }) => vec![
-                    Ok(ChatDelta::ToolCallStart { index: 0, id: format!("call-{name}"), name }),
+                    Ok(ChatDelta::ToolCallStart {
+                        index: 0,
+                        id: format!("call-{name}"),
+                        name,
+                    }),
                     Ok(ChatDelta::ToolCallArgs {
                         index: 0,
                         fragment: args.to_string(),
@@ -262,7 +266,11 @@ pub struct FakeDriver {
 impl FakeDriver {
     /// A Word document whose body reads back as `text`.
     pub fn word(text: &str) -> Arc<Self> {
-        Arc::new(Self { seen: Arc::new(Mutex::new(Vec::new())), saved: Mutex::new(None), text: text.to_owned() })
+        Arc::new(Self {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            saved: Mutex::new(None),
+            text: text.to_owned(),
+        })
     }
 
     /// Request kinds recorded so far, e.g. `["create", "info", "read", "close"]`.
@@ -273,28 +281,45 @@ impl FakeDriver {
     fn answer(&self, req: &OfficeRequest) -> Result<OfficeResponse, OfficeError> {
         let saved = self.saved.lock().expect("lock").clone();
         let info = |saved: &Option<(String, String)>| {
-            let (dir, name) = saved.clone().map_or((None, "文档1".to_owned()), |(d, n)| (Some(d), n));
+            let (dir, name) = saved
+                .clone()
+                .map_or((None, "文档1".to_owned()), |(d, n)| (Some(d), n));
             doc_info(AppKind::Word, &name, dir.as_deref())
         };
         match req {
-            OfficeRequest::Create { .. } => {
-                Ok(OfficeResponse::Created { session: DocSession(9), info: info(&None), window: None })
-            }
+            OfficeRequest::Create { .. } => Ok(OfficeResponse::Created {
+                session: DocSession(9),
+                info: info(&None),
+                window: None,
+            }),
             OfficeRequest::Info { .. } => Ok(OfficeResponse::Info(info(&saved))),
-            OfficeRequest::Read { .. } => {
-                Ok(OfficeResponse::Read(ReadResult { data: word_summary(&self.text), truncated: false }))
-            }
-            OfficeRequest::Save { target: SaveTarget::SaveAs { path }, .. } => {
+            OfficeRequest::Read { .. } => Ok(OfficeResponse::Read(ReadResult {
+                data: word_summary(&self.text),
+                truncated: false,
+            })),
+            OfficeRequest::Save {
+                target: SaveTarget::SaveAs { path },
+                ..
+            } => {
                 let p = std::path::Path::new(path);
                 let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 *self.saved.lock().expect("lock") = Some((dir, name));
                 Ok(OfficeResponse::Saved)
             }
-            OfficeRequest::Save { target: SaveTarget::Save, .. } if saved.is_some() => Ok(OfficeResponse::Saved),
-            OfficeRequest::Save { target: SaveTarget::Save, .. } => {
-                Err(OfficeError::InvalidArgument("this document has never been saved".into()))
-            }
+            OfficeRequest::Save {
+                target: SaveTarget::Save,
+                ..
+            } if saved.is_some() => Ok(OfficeResponse::Saved),
+            OfficeRequest::Save {
+                target: SaveTarget::Save,
+                ..
+            } => Err(OfficeError::InvalidArgument(
+                "this document has never been saved".into(),
+            )),
             OfficeRequest::Close { .. } => Ok(OfficeResponse::Closed),
             OfficeRequest::Apply { .. } => Err(OfficeError::Unsupported("the fake does not edit".into())),
             _ => Err(OfficeError::Unsupported("not faked".into())),
@@ -401,7 +426,10 @@ pub fn saved() -> Result<OfficeResponse, OfficeError> {
 }
 
 pub fn read_reply(data: serde_json::Value) -> Result<OfficeResponse, OfficeError> {
-    Ok(OfficeResponse::Read(ReadResult { data, truncated: false }))
+    Ok(OfficeResponse::Read(ReadResult {
+        data,
+        truncated: false,
+    }))
 }
 
 pub fn closed() -> Result<OfficeResponse, OfficeError> {
@@ -436,7 +464,10 @@ impl Harness {
     }
 
     fn build(office: Option<Arc<FakeDriver>>) -> Self {
-        Self::build_with(office, Arc::new(|| Err("no real model in offline tests".to_string())))
+        Self::build_with(
+            office,
+            Arc::new(|| Err("no real model in offline tests".to_string())),
+        )
     }
 
     /// Background scheduler whose *default* factory is scripted, for callers that cannot pass
@@ -444,7 +475,11 @@ impl Harness {
     pub fn background_scripted(office: Option<Arc<FakeDriver>>, turns: Vec<Turn>) -> Self {
         Self::build_with(
             office,
-            Arc::new(move || Ok(oa_workflow::scheduler::JobModel::Scripted(ScriptedModel::new(turns.clone()) as Arc<dyn DynChatModel>))),
+            Arc::new(move || {
+                Ok(oa_workflow::scheduler::JobModel::Scripted(
+                    ScriptedModel::new(turns.clone()) as Arc<dyn DynChatModel>,
+                ))
+            }),
         )
     }
 
@@ -453,8 +488,7 @@ impl Harness {
         let mut reg = ToolRegistry::new();
         oa_tools::register_all(&mut reg);
         let registry = Arc::new(reg);
-        let dyn_office: Option<Arc<dyn OfficeDriver>> =
-            office.map(|d| d as Arc<dyn OfficeDriver>);
+        let dyn_office: Option<Arc<dyn OfficeDriver>> = office.map(|d| d as Arc<dyn OfficeDriver>);
         let deps = SchedulerDeps {
             model,
             registry: Arc::clone(&registry),
@@ -470,7 +504,12 @@ impl Harness {
         };
         let scheduler = Scheduler::new(deps);
         let events = scheduler.subscribe();
-        Self { scheduler, events, registry, broker }
+        Self {
+            scheduler,
+            events,
+            registry,
+            broker,
+        }
     }
 
     /// Answer every approval a job asks for with "allow once", as the user clicking the card in
@@ -481,7 +520,8 @@ impl Harness {
         tokio::spawn(async move {
             while let Ok(ev) = rx.recv().await {
                 if let oa_workflow::WorkflowEvent::Agent {
-                    event: oa_agent::AgentEvent::ApprovalNeeded { request_id, .. }, ..
+                    event: oa_agent::AgentEvent::ApprovalNeeded { request_id, .. },
+                    ..
                 } = ev
                 {
                     broker.resolve(request_id, oa_core::bus::ApprovalDecision::AllowOnce);
@@ -508,16 +548,11 @@ pub fn scripted_factory(turns: Vec<Turn>) -> oa_workflow::scheduler::ScriptedFac
 }
 
 /// A factory whose `i`-th call returns `turns[i]` (one script per job, in job order).
-pub fn scripted_factory_per_job(
-    scripts: Vec<Vec<Turn>>,
-) -> oa_workflow::scheduler::ScriptedFactory {
+pub fn scripted_factory_per_job(scripts: Vec<Vec<Turn>>) -> oa_workflow::scheduler::ScriptedFactory {
     let next = Arc::new(AtomicUsize::new(0));
     Arc::new(move || -> Result<Arc<dyn DynChatModel>, String> {
         let i = next.fetch_add(1, Ordering::SeqCst);
-        let turns = scripts
-            .get(i)
-            .cloned()
-            .unwrap_or_else(|| vec![Turn::Fail]);
+        let turns = scripts.get(i).cloned().unwrap_or_else(|| vec![Turn::Fail]);
         Ok(ScriptedModel::new(turns) as Arc<dyn DynChatModel>)
     })
 }
@@ -544,13 +579,13 @@ pub fn scripted_factory_selecting(
 
 /// A factory handing every job the *same* shared model (so its counters see the whole batch).
 pub fn shared_model_factory(model: Arc<ScriptedModel>) -> oa_workflow::scheduler::ScriptedFactory {
-    Arc::new(move || -> Result<Arc<dyn DynChatModel>, String> {
-        Ok(model.clone() as Arc<dyn DynChatModel>)
-    })
+    Arc::new(move || -> Result<Arc<dyn DynChatModel>, String> { Ok(model.clone() as Arc<dyn DynChatModel>) })
 }
 
 /// A factory that hands every job the same shared model replaying one long script.
-pub fn shared_scripted_factory(turns: Vec<Turn>) -> (Arc<ScriptedModel>, oa_workflow::scheduler::ScriptedFactory) {
+pub fn shared_scripted_factory(
+    turns: Vec<Turn>,
+) -> (Arc<ScriptedModel>, oa_workflow::scheduler::ScriptedFactory) {
     let model = ScriptedModel::shared(turns);
     let factory = shared_model_factory(model.clone());
     (model, factory)

@@ -31,11 +31,18 @@ fn html_converter_extracts_title_paragraph_and_table() {
 <footer>版权所有</footer></body></html>"#;
     let conv = Converters::builtin();
     let doc = conv
-        .convert_bytes(html.as_bytes(), &html_hint(None, Some("text/html; charset=utf-8")))
+        .convert_bytes(
+            html.as_bytes(),
+            &html_hint(None, Some("text/html; charset=utf-8")),
+        )
         .unwrap();
     assert!(doc.title.contains("公文格式说明"), "title {}", doc.title);
     assert!(doc.markdown.contains("三号仿宋"), "md {}", doc.markdown);
-    assert!(doc.markdown.contains('|'), "expected pipe table in {}", doc.markdown);
+    assert!(
+        doc.markdown.contains('|'),
+        "expected pipe table in {}",
+        doc.markdown
+    );
     assert!(doc.markdown.contains("仿宋"));
     assert_eq!(doc.attachments, vec![]);
 }
@@ -79,7 +86,11 @@ fn text_converter_csv_and_json() {
     };
     let doc = conv.convert_bytes(csv.as_bytes(), &hint).unwrap();
     assert_eq!(doc.title, "清单");
-    assert!(doc.markdown.starts_with("| 名称 | 数量 | 备注 |"), "{}", doc.markdown);
+    assert!(
+        doc.markdown.starts_with("| 名称 | 数量 | 备注 |"),
+        "{}",
+        doc.markdown
+    );
     assert!(doc.markdown.contains("含\\|竖线"), "{}", doc.markdown);
     assert!(doc.markdown.contains("| --- | --- | --- |"));
 

@@ -81,9 +81,16 @@ impl Package {
     /// Relationship id → target (resolved against `base_dir`) of a `.rels` part.
     fn rels(&mut self, rels_part: &str, base_dir: &str) -> HashMap<String, String> {
         let mut out = HashMap::new();
-        let Some(xml) = self.part(rels_part) else { return out };
-        let Ok(doc) = Document::parse(&xml) else { return out };
-        for r in doc.descendants().filter(|n| n.has_tag_name((REL, "Relationship"))) {
+        let Some(xml) = self.part(rels_part) else {
+            return out;
+        };
+        let Ok(doc) = Document::parse(&xml) else {
+            return out;
+        };
+        for r in doc
+            .descendants()
+            .filter(|n| n.has_tag_name((REL, "Relationship")))
+        {
             if let (Some(id), Some(target)) = (r.attribute("Id"), r.attribute("Target")) {
                 out.insert(id.to_owned(), resolve(base_dir, target));
             }
@@ -147,7 +154,8 @@ impl Converter for OoxmlConverter {
             .and_then(|n| std::path::Path::new(n).extension())
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let family = Family::of_ext(&ext).ok_or_else(|| KbError::Unsupported(format!("not an Office file: .{ext}")))?;
+        let family = Family::of_ext(&ext)
+            .ok_or_else(|| KbError::Unsupported(format!("not an Office file: .{ext}")))?;
         let mut pkg = Package::open(bytes)?;
         let (title, markdown) = match family {
             Family::Word => word_markdown(&mut pkg)?,
@@ -159,18 +167,31 @@ impl Converter for OoxmlConverter {
         } else {
             title
         };
-        Ok(ConvertedDoc { title, markdown: cap(markdown), attachments: Vec::new() })
+        Ok(ConvertedDoc {
+            title,
+            markdown: cap(markdown),
+            attachments: Vec::new(),
+        })
     }
 }
 
 /// styleId → heading level (1..=9) from styles.xml ("heading 1", "Title" → 1, built-in ids).
 fn word_heading_levels(pkg: &mut Package) -> HashMap<String, u8> {
     let mut out = HashMap::new();
-    let Some(xml) = pkg.part("word/styles.xml") else { return out };
-    let Ok(doc) = Document::parse(&xml) else { return out };
+    let Some(xml) = pkg.part("word/styles.xml") else {
+        return out;
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return out;
+    };
     for st in doc.descendants().filter(|n| n.has_tag_name((W, "style"))) {
-        let Some(id) = attr(st, W, "styleId") else { continue };
-        let name = child(st, W, "name").and_then(|n| attr(n, W, "val")).unwrap_or("").to_lowercase();
+        let Some(id) = attr(st, W, "styleId") else {
+            continue;
+        };
+        let name = child(st, W, "name")
+            .and_then(|n| attr(n, W, "val"))
+            .unwrap_or("")
+            .to_lowercase();
         let outline = child(st, W, "pPr")
             .and_then(|p| child(p, W, "outlineLvl"))
             .and_then(|o| attr(o, W, "val"))
@@ -205,7 +226,9 @@ fn run_text(n: Node<'_, '_>) -> String {
 
 fn word_markdown(pkg: &mut Package) -> Result<(String, String), KbError> {
     let levels = word_heading_levels(pkg);
-    let xml = pkg.part("word/document.xml").ok_or_else(|| KbError::Convert("word/document.xml missing".into()))?;
+    let xml = pkg
+        .part("word/document.xml")
+        .ok_or_else(|| KbError::Convert("word/document.xml missing".into()))?;
     let doc = Document::parse(&xml).map_err(|e| KbError::Convert(e.to_string()))?;
     let body = doc
         .descendants()
@@ -219,9 +242,13 @@ fn word_markdown(pkg: &mut Package) -> Result<(String, String), KbError> {
             if text.is_empty() {
                 continue;
             }
-            let style = child(block, W, "pPr").and_then(|p| child(p, W, "pStyle")).and_then(|s| attr(s, W, "val"));
+            let style = child(block, W, "pPr")
+                .and_then(|p| child(p, W, "pStyle"))
+                .and_then(|s| attr(s, W, "val"));
             let level = style.and_then(|s| levels.get(s).copied());
-            let listed = child(block, W, "pPr").and_then(|p| child(p, W, "numPr")).is_some();
+            let listed = child(block, W, "pPr")
+                .and_then(|p| child(p, W, "numPr"))
+                .is_some();
             match level {
                 Some(l) => {
                     if title.is_empty() {
@@ -285,8 +312,12 @@ fn markdown_table(rows: &[Vec<String>]) -> String {
 /// Slide part names in presentation order.
 fn slide_parts(pkg: &mut Package) -> Vec<String> {
     let rels = pkg.rels("ppt/_rels/presentation.xml.rels", "ppt");
-    let Some(xml) = pkg.part("ppt/presentation.xml") else { return Vec::new() };
-    let Ok(doc) = Document::parse(&xml) else { return Vec::new() };
+    let Some(xml) = pkg.part("ppt/presentation.xml") else {
+        return Vec::new();
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return Vec::new();
+    };
     doc.descendants()
         .filter(|n| n.has_tag_name((P, "sldId")))
         .filter_map(|n| attr(n, R, "id").and_then(|id| rels.get(id).cloned()))
@@ -310,7 +341,12 @@ fn ppt_markdown(pkg: &mut Package) -> Result<(String, String), KbError> {
             let paras: Vec<String> = sp
                 .descendants()
                 .filter(|n| n.has_tag_name((A, "p")))
-                .map(|p| p.descendants().filter(|t| t.has_tag_name((A, "t"))).filter_map(|t| t.text()).collect::<String>())
+                .map(|p| {
+                    p.descendants()
+                        .filter(|t| t.has_tag_name((A, "t")))
+                        .filter_map(|t| t.text())
+                        .collect::<String>()
+                })
                 .map(|t| t.trim().to_owned())
                 .filter(|t| !t.is_empty())
                 .collect();
@@ -323,7 +359,15 @@ fn ppt_markdown(pkg: &mut Package) -> Result<(String, String), KbError> {
         if deck_title.is_empty() && !title.is_empty() {
             deck_title.clone_from(&title);
         }
-        md.push_str(&format!("## Slide {}{}\n\n", i + 1, if title.is_empty() { String::new() } else { format!(": {title}") }));
+        md.push_str(&format!(
+            "## Slide {}{}\n\n",
+            i + 1,
+            if title.is_empty() {
+                String::new()
+            } else {
+                format!(": {title}")
+            }
+        ));
         for b in body {
             md.push_str("- ");
             md.push_str(&b);
@@ -335,19 +379,32 @@ fn ppt_markdown(pkg: &mut Package) -> Result<(String, String), KbError> {
 }
 
 fn shared_strings(pkg: &mut Package) -> Vec<String> {
-    let Some(xml) = pkg.part("xl/sharedStrings.xml") else { return Vec::new() };
-    let Ok(doc) = Document::parse(&xml) else { return Vec::new() };
+    let Some(xml) = pkg.part("xl/sharedStrings.xml") else {
+        return Vec::new();
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return Vec::new();
+    };
     doc.descendants()
         .filter(|n| n.has_tag_name((S, "si")))
-        .map(|si| si.descendants().filter(|t| t.has_tag_name((S, "t"))).filter_map(|t| t.text()).collect())
+        .map(|si| {
+            si.descendants()
+                .filter(|t| t.has_tag_name((S, "t")))
+                .filter_map(|t| t.text())
+                .collect()
+        })
         .collect()
 }
 
 /// (sheet name, part name) in workbook order.
 fn sheet_parts(pkg: &mut Package) -> Vec<(String, String)> {
     let rels = pkg.rels("xl/_rels/workbook.xml.rels", "xl");
-    let Some(xml) = pkg.part("xl/workbook.xml") else { return Vec::new() };
-    let Ok(doc) = Document::parse(&xml) else { return Vec::new() };
+    let Some(xml) = pkg.part("xl/workbook.xml") else {
+        return Vec::new();
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return Vec::new();
+    };
     doc.descendants()
         .filter(|n| n.has_tag_name((S, "sheet")))
         .filter_map(|n| {
@@ -362,15 +419,25 @@ fn sheet_parts(pkg: &mut Package) -> Vec<(String, String)> {
 fn col_of(r: &str) -> usize {
     r.chars()
         .take_while(char::is_ascii_alphabetic)
-        .fold(0usize, |acc, c| acc * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1))
+        .fold(0usize, |acc, c| {
+            acc * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1)
+        })
         .saturating_sub(1)
 }
 
 fn sheet_rows(pkg: &mut Package, part: &str, strings: &[String]) -> Vec<Vec<String>> {
-    let Some(xml) = pkg.part(part) else { return Vec::new() };
-    let Ok(doc) = Document::parse(&xml) else { return Vec::new() };
+    let Some(xml) = pkg.part(part) else {
+        return Vec::new();
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return Vec::new();
+    };
     let mut rows = Vec::new();
-    for row in doc.descendants().filter(|n| n.has_tag_name((S, "row"))).take(MAX_ROWS + 1) {
+    for row in doc
+        .descendants()
+        .filter(|n| n.has_tag_name((S, "row")))
+        .take(MAX_ROWS + 1)
+    {
         let mut cells: Vec<String> = Vec::new();
         for c in row.children().filter(|c| c.has_tag_name((S, "c"))) {
             let col = c.attribute("r").map_or(cells.len(), col_of);
@@ -381,8 +448,16 @@ fn sheet_rows(pkg: &mut Package, part: &str, strings: &[String]) -> Vec<Vec<Stri
             let v = child(c, S, "v").and_then(|v| v.text()).unwrap_or("");
             let formula = child(c, S, "f").and_then(|f| f.text());
             let text = match t {
-                "s" => v.parse::<usize>().ok().and_then(|i| strings.get(i).cloned()).unwrap_or_default(),
-                "inlineStr" => c.descendants().filter(|n| n.has_tag_name((S, "t"))).filter_map(|n| n.text()).collect(),
+                "s" => v
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| strings.get(i).cloned())
+                    .unwrap_or_default(),
+                "inlineStr" => c
+                    .descendants()
+                    .filter(|n| n.has_tag_name((S, "t")))
+                    .filter_map(|n| n.text())
+                    .collect(),
                 _ => match formula {
                     Some(f) if v.is_empty() => format!("={f}"),
                     _ => v.to_owned(),
@@ -476,7 +551,10 @@ pub fn style_facts(bytes: &[u8], family: Family) -> Result<StyleFacts, KbError> 
         number_formats: Vec::new(),
         size: String::new(),
     };
-    let theme = pkg.names().into_iter().find(|n| n.contains("theme/theme") && n.ends_with(".xml"));
+    let theme = pkg
+        .names()
+        .into_iter()
+        .find(|n| n.contains("theme/theme") && n.ends_with(".xml"));
     if let Some(theme) = theme {
         theme_facts(&mut pkg, &theme, &mut f);
     }
@@ -493,18 +571,28 @@ fn theme_facts(pkg: &mut Package, part: &str, f: &mut StyleFacts) {
     let Ok(doc) = Document::parse(&xml) else { return };
     if let Some(scheme) = doc.descendants().find(|n| n.has_tag_name((A, "clrScheme"))) {
         for slot in scheme.children().filter(Node::is_element) {
-            let hex = slot
-                .descendants()
-                .find_map(|n| if n.has_tag_name((A, "srgbClr")) { n.attribute("val") } else if n.has_tag_name((A, "sysClr")) { n.attribute("lastClr") } else { None });
+            let hex = slot.descendants().find_map(|n| {
+                if n.has_tag_name((A, "srgbClr")) {
+                    n.attribute("val")
+                } else if n.has_tag_name((A, "sysClr")) {
+                    n.attribute("lastClr")
+                } else {
+                    None
+                }
+            });
             if let Some(hex) = hex {
-                f.theme_colors.push((slot.tag_name().name().to_owned(), format!("#{hex}")));
+                f.theme_colors
+                    .push((slot.tag_name().name().to_owned(), format!("#{hex}")));
             }
         }
     }
     for (role, tag) in [("major", "majorFont"), ("minor", "minorFont")] {
         if let Some(font) = doc.descendants().find(|n| n.has_tag_name((A, tag))) {
             for (script, t) in [("latin", "latin"), ("east asian", "ea")] {
-                if let Some(face) = child(font, A, t).and_then(|n| n.attribute("typeface")).filter(|s| !s.is_empty()) {
+                if let Some(face) = child(font, A, t)
+                    .and_then(|n| n.attribute("typeface"))
+                    .filter(|s| !s.is_empty())
+                {
                     f.theme_fonts.push((format!("{role} {script}"), face.to_owned()));
                 }
             }
@@ -522,7 +610,9 @@ fn theme_facts(pkg: &mut Package, part: &str, f: &mut StyleFacts) {
 
 fn twips_cm(v: &str) -> Option<f32> {
     #[allow(clippy::cast_precision_loss)]
-    v.parse::<i64>().ok().map(|t| (t as f32 / 1440.0 * 2.54 * 10.0).round() / 10.0)
+    v.parse::<i64>()
+        .ok()
+        .map(|t| (t as f32 / 1440.0 * 2.54 * 10.0).round() / 10.0)
 }
 
 fn half_points(v: &str) -> Option<f32> {
@@ -530,16 +620,34 @@ fn half_points(v: &str) -> Option<f32> {
 }
 
 fn word_style_fact(st: Node<'_, '_>) -> StyleFact {
-    let name = child(st, W, "name").and_then(|n| attr(n, W, "val")).unwrap_or("").to_owned();
+    let name = child(st, W, "name")
+        .and_then(|n| attr(n, W, "val"))
+        .unwrap_or("")
+        .to_owned();
     let rpr = child(st, W, "rPr");
     let ppr = child(st, W, "pPr");
     let font = rpr.and_then(|r| child(r, W, "rFonts")).and_then(|f| {
-        attr(f, W, "eastAsia").or_else(|| attr(f, W, "ascii")).or_else(|| attr(f, W, "hAnsi")).map(str::to_owned)
+        attr(f, W, "eastAsia")
+            .or_else(|| attr(f, W, "ascii"))
+            .or_else(|| attr(f, W, "hAnsi"))
+            .map(str::to_owned)
     });
-    let size_pt = rpr.and_then(|r| child(r, W, "sz")).and_then(|s| attr(s, W, "val")).and_then(half_points);
-    let bold = rpr.and_then(|r| child(r, W, "b")).is_some_and(|b| attr(b, W, "val").is_none_or(|v| v != "0" && v != "false"));
-    let color = rpr.and_then(|r| child(r, W, "color")).and_then(|c| attr(c, W, "val")).filter(|v| *v != "auto").map(|v| format!("#{v}"));
-    let align = ppr.and_then(|p| child(p, W, "jc")).and_then(|j| attr(j, W, "val")).map(str::to_owned);
+    let size_pt = rpr
+        .and_then(|r| child(r, W, "sz"))
+        .and_then(|s| attr(s, W, "val"))
+        .and_then(half_points);
+    let bold = rpr
+        .and_then(|r| child(r, W, "b"))
+        .is_some_and(|b| attr(b, W, "val").is_none_or(|v| v != "0" && v != "false"));
+    let color = rpr
+        .and_then(|r| child(r, W, "color"))
+        .and_then(|c| attr(c, W, "val"))
+        .filter(|v| *v != "auto")
+        .map(|v| format!("#{v}"));
+    let align = ppr
+        .and_then(|p| child(p, W, "jc"))
+        .and_then(|j| attr(j, W, "val"))
+        .map(str::to_owned);
     let spacing = ppr.and_then(|p| child(p, W, "spacing"));
     let twentieths = |v: &str| v.parse::<f32>().ok().map(|t| t / 20.0);
     let space_before_pt = spacing.and_then(|s| attr(s, W, "before")).and_then(twentieths);
@@ -551,7 +659,18 @@ fn word_style_fact(st: Node<'_, '_>) -> StyleFact {
             rule => format!("{:.1} pt ({rule})", line / 20.0),
         })
     });
-    StyleFact { name, font, size_pt, bold, color, align, space_before_pt, space_after_pt, line_spacing, used: 0 }
+    StyleFact {
+        name,
+        font,
+        size_pt,
+        bold,
+        color,
+        align,
+        space_before_pt,
+        space_after_pt,
+        line_spacing,
+        used: 0,
+    }
 }
 
 fn word_facts(pkg: &mut Package, f: &mut StyleFacts) -> Result<(), KbError> {
@@ -570,7 +689,9 @@ fn word_facts(pkg: &mut Package, f: &mut StyleFacts) -> Result<(), KbError> {
             }
         }
     }
-    let xml = pkg.part("word/document.xml").ok_or_else(|| KbError::Convert("word/document.xml missing".into()))?;
+    let xml = pkg
+        .part("word/document.xml")
+        .ok_or_else(|| KbError::Convert("word/document.xml missing".into()))?;
     let doc = Document::parse(&xml).map_err(|e| KbError::Convert(e.to_string()))?;
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut paragraphs = 0usize;
@@ -595,7 +716,10 @@ fn word_facts(pkg: &mut Package, f: &mut StyleFacts) -> Result<(), KbError> {
     let mut styles: Vec<StyleFact> = used
         .into_iter()
         .map(|(id, n)| {
-            let mut s = defs.get(&id).cloned().unwrap_or_else(|| StyleFact { name: id.clone(), ..StyleFact::default() });
+            let mut s = defs.get(&id).cloned().unwrap_or_else(|| StyleFact {
+                name: id.clone(),
+                ..StyleFact::default()
+            });
             if s.name.is_empty() {
                 s.name = id;
             }
@@ -623,7 +747,10 @@ fn word_facts(pkg: &mut Package, f: &mut StyleFacts) -> Result<(), KbError> {
             ));
         }
     }
-    f.size = format!("{paragraphs} paragraphs, {tables} tables, {} headings", f.outline.len());
+    f.size = format!(
+        "{paragraphs} paragraphs, {tables} tables, {} headings",
+        f.outline.len()
+    );
     Ok(())
 }
 
@@ -631,9 +758,18 @@ fn ppt_facts(pkg: &mut Package, f: &mut StyleFacts) {
     if let Some(xml) = pkg.part("ppt/presentation.xml") {
         if let Ok(doc) = Document::parse(&xml) {
             if let Some(sz) = doc.descendants().find(|n| n.has_tag_name((P, "sldSz"))) {
-                let emu_cm = |v: Option<&str>| v.and_then(|v| v.parse::<f64>().ok()).map(|e| (e / 360_000.0 * 10.0).round() / 10.0);
+                let emu_cm = |v: Option<&str>| {
+                    v.and_then(|v| v.parse::<f64>().ok())
+                        .map(|e| (e / 360_000.0 * 10.0).round() / 10.0)
+                };
                 if let (Some(w), Some(h)) = (emu_cm(sz.attribute("cx")), emu_cm(sz.attribute("cy"))) {
-                    let ratio = if (w / h - 16.0 / 9.0).abs() < 0.05 { " (16:9)" } else if (w / h - 4.0 / 3.0).abs() < 0.05 { " (4:3)" } else { "" };
+                    let ratio = if (w / h - 16.0 / 9.0).abs() < 0.05 {
+                        " (16:9)"
+                    } else if (w / h - 4.0 / 3.0).abs() < 0.05 {
+                        " (4:3)"
+                    } else {
+                        ""
+                    };
                     f.page = Some(format!("slides {w} × {h} cm{ratio}"));
                 }
             }
@@ -648,7 +784,14 @@ fn ppt_facts(pkg: &mut Package, f: &mut StyleFacts) {
         if let Some(layout) = rels.values().find(|t| t.contains("slideLayouts/")) {
             let name = pkg
                 .part(layout)
-                .and_then(|x| Document::parse(&x).ok().and_then(|d| d.descendants().find(|n| n.has_tag_name((P, "cSld"))).and_then(|c| c.attribute("name")).map(str::to_owned)))
+                .and_then(|x| {
+                    Document::parse(&x).ok().and_then(|d| {
+                        d.descendants()
+                            .find(|n| n.has_tag_name((P, "cSld")))
+                            .and_then(|c| c.attribute("name"))
+                            .map(str::to_owned)
+                    })
+                })
                 .unwrap_or_else(|| layout.clone());
             *layout_use.entry(name).or_default() += 1;
         }
@@ -657,8 +800,18 @@ fn ppt_facts(pkg: &mut Package, f: &mut StyleFacts) {
                 let title = doc
                     .descendants()
                     .filter(|n| n.has_tag_name((P, "sp")))
-                    .find(|sp| sp.descendants().find(|n| n.has_tag_name((P, "ph"))).and_then(|ph| ph.attribute("type")).is_some_and(|t| t == "title" || t == "ctrTitle"))
-                    .map(|sp| sp.descendants().filter(|t| t.has_tag_name((A, "t"))).filter_map(|t| t.text()).collect::<String>())
+                    .find(|sp| {
+                        sp.descendants()
+                            .find(|n| n.has_tag_name((P, "ph")))
+                            .and_then(|ph| ph.attribute("type"))
+                            .is_some_and(|t| t == "title" || t == "ctrTitle")
+                    })
+                    .map(|sp| {
+                        sp.descendants()
+                            .filter(|t| t.has_tag_name((A, "t")))
+                            .filter_map(|t| t.text())
+                            .collect::<String>()
+                    })
                     .unwrap_or_default();
                 if !title.trim().is_empty() {
                     f.outline.push((1, format!("{}. {}", i + 1, title.trim())));
@@ -682,7 +835,14 @@ fn excel_facts(pkg: &mut Package, f: &mut StyleFacts) {
             .unwrap_or(0);
         f.sheets.push(SheetFact {
             name,
-            header: rows.first().cloned().unwrap_or_default().into_iter().filter(|h| !h.is_empty()).take(MAX_COLS).collect(),
+            header: rows
+                .first()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|h| !h.is_empty())
+                .take(MAX_COLS)
+                .collect(),
             rows: rows.len(),
             formulas,
         });
@@ -709,11 +869,19 @@ impl StyleFacts {
         }
         s.push_str(&format!("- Size: {}\n", self.size));
         if !self.theme_fonts.is_empty() {
-            let fonts: Vec<String> = self.theme_fonts.iter().map(|(r, f)| format!("{r}: {f}")).collect();
+            let fonts: Vec<String> = self
+                .theme_fonts
+                .iter()
+                .map(|(r, f)| format!("{r}: {f}"))
+                .collect();
             s.push_str(&format!("- Theme fonts: {}\n", fonts.join("; ")));
         }
         if !self.theme_colors.is_empty() {
-            let colors: Vec<String> = self.theme_colors.iter().map(|(k, v)| format!("{k} {v}")).collect();
+            let colors: Vec<String> = self
+                .theme_colors
+                .iter()
+                .map(|(k, v)| format!("{k} {v}"))
+                .collect();
             s.push_str(&format!("- Theme colours: {}\n", colors.join(", ")));
         }
         if !self.styles.is_empty() {
@@ -742,16 +910,28 @@ impl StyleFacts {
         if !self.sheets.is_empty() {
             s.push_str("\n### Sheets\n\n");
             for sh in &self.sheets {
-                s.push_str(&format!("- **{}**: {} rows, {} formulas; columns: {}\n", sh.name, sh.rows, sh.formulas, sh.header.join(" | ")));
+                s.push_str(&format!(
+                    "- **{}**: {} rows, {} formulas; columns: {}\n",
+                    sh.name,
+                    sh.rows,
+                    sh.formulas,
+                    sh.header.join(" | ")
+                ));
             }
         }
         if !self.number_formats.is_empty() {
-            s.push_str(&format!("- Number formats: {}\n", self.number_formats.join("  ·  ")));
+            s.push_str(&format!(
+                "- Number formats: {}\n",
+                self.number_formats.join("  ·  ")
+            ));
         }
         if !self.outline.is_empty() {
             s.push_str("\n### Outline\n\n");
             for (l, t) in &self.outline {
-                s.push_str(&format!("{}- {t}\n", "  ".repeat(usize::from(l.saturating_sub(1)))));
+                s.push_str(&format!(
+                    "{}- {t}\n",
+                    "  ".repeat(usize::from(l.saturating_sub(1)))
+                ));
             }
         }
         s
@@ -793,20 +973,39 @@ mod tests {
     #[test]
     fn a_docx_becomes_markdown_with_headings_and_tables() {
         let bytes = package(&[("word/document.xml", DOC), ("word/styles.xml", STYLES)]);
-        let hint = SourceHint { file_name: Some("论文.docx".into()), ..SourceHint::default() };
+        let hint = SourceHint {
+            file_name: Some("论文.docx".into()),
+            ..SourceHint::default()
+        };
         let out = OoxmlConverter.convert(&bytes, &hint).expect("convert");
         assert_eq!(out.title, "第一章 绪论");
-        assert!(out.markdown.starts_with("# 第一章 绪论\n\n正文一段。"), "{}", out.markdown);
-        assert!(out.markdown.contains("| 季度 | 完成率 |\n| --- | --- |\n| Q1 | 90% |"), "{}", out.markdown);
+        assert!(
+            out.markdown.starts_with("# 第一章 绪论\n\n正文一段。"),
+            "{}",
+            out.markdown
+        );
+        assert!(
+            out.markdown
+                .contains("| 季度 | 完成率 |\n| --- | --- |\n| Q1 | 90% |"),
+            "{}",
+            out.markdown
+        );
     }
 
     #[test]
     fn word_template_facts_cover_page_styles_and_outline() {
         let bytes = package(&[("word/document.xml", DOC), ("word/styles.xml", STYLES)]);
         let f = style_facts(&bytes, Family::Word).expect("facts");
-        assert_eq!(f.page.as_deref(), Some("21 × 29.7 cm; margins top 2.5 / bottom 2.5 / left 3.2 / right 3.2 cm"));
+        assert_eq!(
+            f.page.as_deref(),
+            Some("21 × 29.7 cm; margins top 2.5 / bottom 2.5 / left 3.2 / right 3.2 cm")
+        );
         assert_eq!(f.outline, vec![(1, "第一章 绪论".to_owned())]);
-        let h1 = f.styles.iter().find(|s| s.name == "heading 1").expect("heading style");
+        let h1 = f
+            .styles
+            .iter()
+            .find(|s| s.name == "heading 1")
+            .expect("heading style");
         assert!(h1.bold);
         assert_eq!(h1.size_pt, Some(16.0));
         assert_eq!(h1.align.as_deref(), Some("center"));
@@ -821,7 +1020,9 @@ mod tests {
         let pres = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>"#;
         let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Target="slides/slide1.xml"/><Relationship Id="rId3" Target="slides/slide2.xml"/></Relationships>"#;
         let slide = |title: &str, body: &str| {
-            format!(r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>{body}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#)
+            format!(
+                r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>{body}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+            )
         };
         let s1 = slide("第二页", "要点 B");
         let s2 = slide("封面", "要点 A");
@@ -831,9 +1032,16 @@ mod tests {
             ("ppt/slides/slide1.xml", &s1),
             ("ppt/slides/slide2.xml", &s2),
         ]);
-        let hint = SourceHint { file_name: Some("deck.pptx".into()), ..SourceHint::default() };
+        let hint = SourceHint {
+            file_name: Some("deck.pptx".into()),
+            ..SourceHint::default()
+        };
         let out = OoxmlConverter.convert(&bytes, &hint).expect("convert");
-        assert!(out.markdown.starts_with("## Slide 1: 封面\n\n- 要点 A"), "{}", out.markdown);
+        assert!(
+            out.markdown.starts_with("## Slide 1: 封面\n\n- 要点 A"),
+            "{}",
+            out.markdown
+        );
         let f = style_facts(&bytes, Family::PowerPoint).expect("facts");
         assert_eq!(f.page.as_deref(), Some("slides 33.9 × 19.1 cm (16:9)"));
         assert_eq!(f.outline.len(), 2);
@@ -851,11 +1059,18 @@ mod tests {
             ("xl/sharedStrings.xml", ss),
             ("xl/worksheets/sheet1.xml", sheet),
         ]);
-        let hint = SourceHint { file_name: Some("t.xlsx".into()), ..SourceHint::default() };
+        let hint = SourceHint {
+            file_name: Some("t.xlsx".into()),
+            ..SourceHint::default()
+        };
         let out = OoxmlConverter.convert(&bytes, &hint).expect("convert");
         assert!(out.markdown.contains("## 销售"), "{}", out.markdown);
         assert!(out.markdown.contains("| 月份 | 金额 |  |"), "{}", out.markdown);
-        assert!(out.markdown.contains("| 1 |  | =SUM(A2:B2) |"), "{}", out.markdown);
+        assert!(
+            out.markdown.contains("| 1 |  | =SUM(A2:B2) |"),
+            "{}",
+            out.markdown
+        );
         let f = style_facts(&bytes, Family::Excel).expect("facts");
         assert_eq!(f.sheets[0].header, vec!["月份", "金额"]);
         assert_eq!(f.sheets[0].formulas, 1);

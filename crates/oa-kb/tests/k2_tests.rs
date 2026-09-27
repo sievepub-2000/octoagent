@@ -25,16 +25,24 @@ fn index_chinese_substring_search() {
     let hits = idx.search("公文格式", 5, None).unwrap();
     assert!(!hits.is_empty(), "trigram substring search should hit");
     assert_eq!(hits[0].path, "wiki/公文.md");
-    assert!(hits[0].snippet.contains("«公文格式»"), "snippet marks the match: {}", hits[0].snippet);
+    assert!(
+        hits[0].snippet.contains("«公文格式»"),
+        "snippet marks the match: {}",
+        hits[0].snippet
+    );
     assert_eq!(hits[0].title, "公文格式");
-    assert!(hits[0].heading_path.is_empty(), "preamble chunk has no heading path");
+    assert!(
+        hits[0].heading_path.is_empty(),
+        "preamble chunk has no heading path"
+    );
 }
 
 #[test]
 fn index_short_query_falls_back_to_like() {
     let dir = tempfile::tempdir().unwrap();
     let idx = open_index(dir.path());
-    idx.upsert_page("wiki/a.md", "# 甲\n\n这是关于公文的两个字测试。", 800).unwrap();
+    idx.upsert_page("wiki/a.md", "# 甲\n\n这是关于公文的两个字测试。", 800)
+        .unwrap();
     let hits = idx.search("公文", 5, None).unwrap();
     assert_eq!(hits.len(), 1, "LIKE fallback should hit");
     assert!((hits[0].score - 0.1).abs() < f32::EPSILON);
@@ -46,8 +54,10 @@ fn index_short_query_falls_back_to_like() {
 fn index_english_multiword_or() {
     let dir = tempfile::tempdir().unwrap();
     let idx = open_index(dir.path());
-    idx.upsert_page("wiki/one.md", "# One\n\nalpha only content here", 800).unwrap();
-    idx.upsert_page("wiki/two.md", "# Two\n\nbeta only content here", 800).unwrap();
+    idx.upsert_page("wiki/one.md", "# One\n\nalpha only content here", 800)
+        .unwrap();
+    idx.upsert_page("wiki/two.md", "# Two\n\nbeta only content here", 800)
+        .unwrap();
     let hits = idx.search("alpha beta", 10, None).unwrap();
     let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
     assert!(paths.contains(&"wiki/one.md"));
@@ -69,7 +79,8 @@ fn index_one_hit_per_page() {
 fn index_remove_page() {
     let dir = tempfile::tempdir().unwrap();
     let idx = open_index(dir.path());
-    idx.upsert_page("wiki/gone.md", "# 临时\n\n可删除的索引内容。", 800).unwrap();
+    idx.upsert_page("wiki/gone.md", "# 临时\n\n可删除的索引内容。", 800)
+        .unwrap();
     assert!(!idx.search("可删除的索引内容", 5, None).unwrap().is_empty());
     idx.remove_page("wiki/gone.md").unwrap();
     assert!(idx.search("可删除的索引内容", 5, None).unwrap().is_empty());
@@ -80,7 +91,8 @@ fn index_remove_page() {
 fn index_special_characters_do_not_error() {
     let dir = tempfile::tempdir().unwrap();
     let idx = open_index(dir.path());
-    idx.upsert_page("wiki/s.md", "# S\n\n特殊字符测试 (带括号) 与星号 * 号。", 800).unwrap();
+    idx.upsert_page("wiki/s.md", "# S\n\n特殊字符测试 (带括号) 与星号 * 号。", 800)
+        .unwrap();
     for q in ["\"公文\"", "*(测试)", "(括号)", "**", "\"\"", "a\"b*c(d"] {
         let r = idx.search(q, 5, None);
         assert!(r.is_ok(), "query {q:?} errored: {:?}", r.err());
@@ -94,8 +106,10 @@ fn index_special_characters_do_not_error() {
 fn index_folder_filter_and_hash() {
     let dir = tempfile::tempdir().unwrap();
     let idx = open_index(dir.path());
-    idx.upsert_page("wiki/a.md", "# A\n\n可搜索的索引内容甲", 800).unwrap();
-    idx.upsert_page("raw/b.md", "# B\n\n可搜索的索引内容乙", 800).unwrap();
+    idx.upsert_page("wiki/a.md", "# A\n\n可搜索的索引内容甲", 800)
+        .unwrap();
+    idx.upsert_page("raw/b.md", "# B\n\n可搜索的索引内容乙", 800)
+        .unwrap();
     let hits = idx.search("可搜索的索引内容", 10, Some("wiki")).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "wiki/a.md");
@@ -114,7 +128,8 @@ fn index_title_from_yaml_or_filename() {
         800,
     )
     .unwrap();
-    idx.upsert_page("wiki/file-only.md", "没有标题的纯文本内容。", 800).unwrap();
+    idx.upsert_page("wiki/file-only.md", "没有标题的纯文本内容。", 800)
+        .unwrap();
     // A word both pages contain, so the assertions below are about the titles and nothing else.
     let hits = idx.search("内容", 10, None).unwrap();
     let y = hits.iter().find(|h| h.path == "wiki/y.md").unwrap();
@@ -127,7 +142,12 @@ fn index_title_from_yaml_or_filename() {
 fn index_heading_path_present() {
     let dir = tempfile::tempdir().unwrap();
     let idx = open_index(dir.path());
-    idx.upsert_page("wiki/h.md", "# 顶层\n\n## 二层\n\n这段文字带有标题路径标记。\n", 800).unwrap();
+    idx.upsert_page(
+        "wiki/h.md",
+        "# 顶层\n\n## 二层\n\n这段文字带有标题路径标记。\n",
+        800,
+    )
+    .unwrap();
     let hits = idx.search("标题路径标记", 5, None).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].heading_path, "顶层 > 二层");
@@ -173,7 +193,10 @@ fn lint_alias_and_section_links_resolve() {
     let v = vault_with(
         dir.path(),
         &[
-            ("wiki/a.md", "别名 [[b|显示名]] 小节 [[b#小节]]。来源：[[raw/x]]\n"),
+            (
+                "wiki/a.md",
+                "别名 [[b|显示名]] 小节 [[b#小节]]。来源：[[raw/x]]\n",
+            ),
             ("wiki/b.md", "# b\n\n## 小节\n\n内容。来源：[[raw/x]]\n"),
             ("raw/x.md", "# x\n\n原始资料"),
             ("index.md", "# 目录\n- [[a]]\n- [[b]]\n"),
@@ -206,7 +229,11 @@ fn lint_orphan_and_not_in_index() {
     assert!(issues.contains(&LintIssue::NotInIndex {
         page: "wiki/lonely.md".into()
     }));
-    assert!(!issues.iter().any(|i| matches!(i, LintIssue::NotInIndex { page } if page == "wiki/b.md")));
+    assert!(
+        !issues
+            .iter()
+            .any(|i| matches!(i, LintIssue::NotInIndex { page } if page == "wiki/b.md"))
+    );
 }
 
 #[test]
@@ -234,7 +261,9 @@ fn lint_missing_source() {
     );
     let issues2 = oa_kb::lint(&v2).unwrap();
     assert!(
-        !issues2.iter().any(|i| matches!(i, LintIssue::MissingSource { .. })),
+        !issues2
+            .iter()
+            .any(|i| matches!(i, LintIssue::MissingSource { .. })),
         "{issues2:?}"
     );
 }
@@ -246,7 +275,10 @@ fn lint_duplicate_titles() {
         dir.path(),
         &[
             ("wiki/a.md", "# 同一标题\n\n甲。来源：[[raw/x]]\n"),
-            ("wiki/b.md", "---\ntitle: \"同一标题\"\n---\n\n# 另一标题\n\n乙。来源：[[raw/x]]\n"),
+            (
+                "wiki/b.md",
+                "---\ntitle: \"同一标题\"\n---\n\n# 另一标题\n\n乙。来源：[[raw/x]]\n",
+            ),
             ("raw/x.md", "# x\n\n原始资料"),
             ("index.md", "# 目录\n- [[a]]\n- [[b]]\n"),
         ],
@@ -277,7 +309,10 @@ fn lint_ignores_code_blocks_and_inline_code() {
         !issues.iter().any(|i| matches!(i, LintIssue::BrokenLink { .. })),
         "{issues:?}"
     );
-    assert_eq!(oa_kb::extract_wikilinks("```\n[[x]]\n```\n`[[y]]` [[z]]"), vec!["z".to_string()]);
+    assert_eq!(
+        oa_kb::extract_wikilinks("```\n[[x]]\n```\n`[[y]]` [[z]]"),
+        vec!["z".to_string()]
+    );
 }
 
 // ------------------------------------------------------------ knowledge ----
@@ -304,8 +339,10 @@ fn kb_create_write_search() {
 fn kb_reindex_skips_unchanged_and_removes_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let kb = KnowledgeBase::create(dir.path(), profile("测试库")).unwrap();
-    kb.write_wiki_page("wiki/a.md", "# A\n\n增量索引测试内容甲。\n").unwrap();
-    kb.write_wiki_page("wiki/b.md", "# B\n\n增量索引测试内容乙。\n").unwrap();
+    kb.write_wiki_page("wiki/a.md", "# A\n\n增量索引测试内容甲。\n")
+        .unwrap();
+    kb.write_wiki_page("wiki/b.md", "# B\n\n增量索引测试内容乙。\n")
+        .unwrap();
     let first = kb.reindex().unwrap();
     // The two pages went through `write_wiki_page`, which indexes them, so this sweep skips them.
     // It may still index the vault's own scaffold pages (index.md, log.md, …) for the first time.
@@ -330,7 +367,8 @@ fn kb_open_existing_vault_and_lint() {
     let dir = tempfile::tempdir().unwrap();
     {
         let kb = KnowledgeBase::create(dir.path(), profile("测试库")).unwrap();
-        kb.write_wiki_page("wiki/a.md", "# A\n\n内容。来源：[[raw/x]]\n").unwrap();
+        kb.write_wiki_page("wiki/a.md", "# A\n\n内容。来源：[[raw/x]]\n")
+            .unwrap();
     }
     let kb = KnowledgeBase::open(dir.path()).unwrap();
     assert_eq!(kb.vault().profile().name, "测试库");

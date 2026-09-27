@@ -15,7 +15,11 @@ use oa_core::bus::DockSide;
 pub fn scale(dip: i32, factor: f64) -> i32 {
     let f = if factor.is_finite() { factor.max(0.0) } else { 0.0 };
     let v = dip as f64 * f;
-    let q = if v >= 0.0 { (v + 48.0 / 96.0).floor() } else { -(((-v) + 48.0 / 96.0).floor()) };
+    let q = if v >= 0.0 {
+        (v + 48.0 / 96.0).floor()
+    } else {
+        -(((-v) + 48.0 / 96.0).floor())
+    };
     q as i32
 }
 
@@ -51,11 +55,21 @@ pub struct Placement {
 /// edge (`overlay = true`). With `side == None` the side with more free space
 /// inside `work` wins (ties go to `Right`). The height never exceeds the work
 /// area and `y` is clamped into `work`.
-pub fn placement(target: PhysRect, work: PhysRect, panel_w: i32, side: Option<DockSide>, gap: i32) -> Placement {
+pub fn placement(
+    target: PhysRect,
+    work: PhysRect,
+    panel_w: i32,
+    side: Option<DockSide>,
+    gap: i32,
+) -> Placement {
     let side = side.unwrap_or_else(|| {
         let left_space = target.x - work.x;
         let right_space = work.right() - target.right();
-        if right_space >= left_space { DockSide::Right } else { DockSide::Left }
+        if right_space >= left_space {
+            DockSide::Right
+        } else {
+            DockSide::Left
+        }
     });
 
     let other = match side {
@@ -108,9 +122,17 @@ pub fn placement(target: PhysRect, work: PhysRect, panel_w: i32, side: Option<Do
     // Never past the edge of the screen: a maximized window's frame reaches 8 px beyond the work
     // area (its invisible resize border), and a panel hugging that edge lost its last 8 px — the
     // rail looked off-centre (2026-09-26).
-    let x = if panel_w <= work.w { x.clamp(work.x, work.right() - panel_w) } else { work.x };
+    let x = if panel_w <= work.w {
+        x.clamp(work.x, work.right() - panel_w)
+    } else {
+        work.x
+    };
 
-    Placement { rect: PhysRect { x, y, w: panel_w, h }, side: used, overlay }
+    Placement {
+        rect: PhysRect { x, y, w: panel_w, h },
+        side: used,
+        overlay,
+    }
 }
 
 /// Magnetic snap test while the panel is being dragged freely (§7.4).
@@ -185,11 +207,25 @@ mod tests {
     #[test]
     fn a_panel_inside_a_maximized_window_stays_on_screen() {
         // Maximized on a 1920x1040 work area: the frame runs from -8 to 1928.
-        let work = PhysRect { x: 0, y: 0, w: 1920, h: 1040 };
-        let target = PhysRect { x: -8, y: -8, w: 1936, h: 1056 };
+        let work = PhysRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        let target = PhysRect {
+            x: -8,
+            y: -8,
+            w: 1936,
+            h: 1056,
+        };
         let p = placement(target, work, 414, Some(DockSide::Right), 0);
         assert!(p.overlay);
-        assert_eq!(p.rect.x + p.rect.w, 1920, "right edge on the screen edge, not 8 px past it");
+        assert_eq!(
+            p.rect.x + p.rect.w,
+            1920,
+            "right edge on the screen edge, not 8 px past it"
+        );
         let p = placement(target, work, 414, Some(DockSide::Left), 0);
         assert_eq!(p.rect.x, 0);
     }

@@ -52,7 +52,10 @@ fn normalize_url_rules() {
         "https://example.com/a?q=1"
     );
     // root path keeps its slash
-    assert_eq!(normalize_url("http://example.com").unwrap(), "http://example.com/");
+    assert_eq!(
+        normalize_url("http://example.com").unwrap(),
+        "http://example.com/"
+    );
     match normalize_url("ftp://example.com/x") {
         Err(KbError::Blocked(_)) => {}
         other => panic!("expected Blocked, got {other:?}"),

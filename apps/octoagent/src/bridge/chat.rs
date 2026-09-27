@@ -34,7 +34,9 @@ pub struct ChatModel {
 }
 
 fn strings(v: &[String]) -> ModelRc<SharedString> {
-    ModelRc::from(Rc::new(VecModel::from(v.iter().map(SharedString::from).collect::<Vec<_>>())))
+    ModelRc::from(Rc::new(VecModel::from(
+        v.iter().map(SharedString::from).collect::<Vec<_>>(),
+    )))
 }
 
 fn blocks(v: Vec<MdBlock>) -> ModelRc<MdBlock> {
@@ -62,7 +64,14 @@ pub fn app_of_tool(tool: &str) -> &'static str {
 
 impl ChatModel {
     pub fn new(md: MdFn) -> ChatModel {
-        ChatModel { items: Rc::new(VecModel::default()), rows: HashMap::new(), streaming: None, bubble_seq: 0, md, model_name: String::new() }
+        ChatModel {
+            items: Rc::new(VecModel::default()),
+            rows: HashMap::new(),
+            streaming: None,
+            bubble_seq: 0,
+            md,
+            model_name: String::new(),
+        }
     }
 
     /// Model to assign to `ChatVM.items`.
@@ -240,7 +249,12 @@ impl ChatModel {
                 time: time_label().into(),
                 ..Default::default()
             });
-            self.streaming = Some(Streaming { task, item: id, markdown: String::new(), dirty: false });
+            self.streaming = Some(Streaming {
+                task,
+                item: id,
+                markdown: String::new(),
+                dirty: false,
+            });
         }
         if let Some(s) = self.streaming.as_mut() {
             s.markdown.push_str(delta);
@@ -255,7 +269,9 @@ impl ChatModel {
                 self.append_text(*task, text);
                 true
             }
-            Event::ToolStarted { step, tool, title, .. } => {
+            Event::ToolStarted {
+                step, tool, title, ..
+            } => {
                 self.close_bubble();
                 self.push(ChatItem {
                     id: step_id(*step).into(),
@@ -270,9 +286,18 @@ impl ChatModel {
                 });
                 true
             }
-            Event::ToolProgress { step, done, total, note } => {
+            Event::ToolProgress {
+                step,
+                done,
+                total,
+                note,
+            } => {
                 #[allow(clippy::cast_precision_loss)] // progress ratio for display only
-                let p = if *total > 0 { *done as f32 / *total as f32 } else { -1.0 };
+                let p = if *total > 0 {
+                    *done as f32 / *total as f32
+                } else {
+                    -1.0
+                };
                 let typed = i32::try_from(*done).unwrap_or(i32::MAX);
                 let note = note.clone();
                 self.update(&step_id(*step), |it| {
@@ -284,7 +309,12 @@ impl ChatModel {
                 });
                 false
             }
-            Event::StepFinished { step, status, summary, undoable } => {
+            Event::StepFinished {
+                step,
+                status,
+                summary,
+                undoable,
+            } => {
                 let st = step_status(*status);
                 let (summary, undoable) = (summary.clone(), *undoable);
                 self.update(&step_id(*step), |it| {
@@ -297,7 +327,13 @@ impl ChatModel {
                 });
                 false
             }
-            Event::ApprovalRequested { request_id, title, detail, risk, .. } => {
+            Event::ApprovalRequested {
+                request_id,
+                title,
+                detail,
+                risk,
+                ..
+            } => {
                 self.close_bubble();
                 self.push(ChatItem {
                     id: format!("approval-{request_id}").into(),
@@ -345,7 +381,11 @@ impl ChatModel {
 
 /// Use the translation when one exists (the translator returns the msgid itself when missing).
 fn localized_or(translated: String, msgid: &str, fallback: &str) -> String {
-    if translated == msgid { fallback.to_owned() } else { translated }
+    if translated == msgid {
+        fallback.to_owned()
+    } else {
+        translated
+    }
 }
 
 /// Row id of a step card.
@@ -387,7 +427,11 @@ mod tests {
     }
 
     fn md(s: &str) -> Vec<MdBlock> {
-        vec![MdBlock { kind: "para".into(), text: s.into(), ..Default::default() }]
+        vec![MdBlock {
+            kind: "para".into(),
+            text: s.into(),
+            ..Default::default()
+        }]
     }
 
     #[test]
@@ -396,23 +440,68 @@ mod tests {
         let task = TaskId::new();
         let step = StepId::new();
         c.push_user("u1", "hi", &[]);
-        c.apply(&Event::AssistantDelta { task, text: "Hel".into() }, &Id);
-        c.apply(&Event::AssistantDelta { task, text: "lo".into() }, &Id);
+        c.apply(
+            &Event::AssistantDelta {
+                task,
+                text: "Hel".into(),
+            },
+            &Id,
+        );
+        c.apply(
+            &Event::AssistantDelta {
+                task,
+                text: "lo".into(),
+            },
+            &Id,
+        );
         c.flush();
         assert_eq!(c.len(), 2);
         let agent = c.items.row_data(1).unwrap();
         assert_eq!(agent.text, "Hello");
         assert!(agent.streaming);
-        c.apply(&Event::ToolStarted { task, step, tool: "word.write_text".into(), title: "Write".into() }, &Id);
+        c.apply(
+            &Event::ToolStarted {
+                task,
+                step,
+                tool: "word.write_text".into(),
+                title: "Write".into(),
+            },
+            &Id,
+        );
         let closed = c.items.row_data(1).unwrap();
         assert!(!closed.streaming);
         assert_eq!(closed.blocks.row_count(), 1);
-        c.apply(&Event::ToolProgress { step, done: 5, total: 10, note: String::new() }, &Id);
-        c.apply(&Event::StepFinished { step, status: StepStatus::Done, summary: "ok".into(), undoable: true }, &Id);
+        c.apply(
+            &Event::ToolProgress {
+                step,
+                done: 5,
+                total: 10,
+                note: String::new(),
+            },
+            &Id,
+        );
+        c.apply(
+            &Event::StepFinished {
+                step,
+                status: StepStatus::Done,
+                summary: "ok".into(),
+                undoable: true,
+            },
+            &Id,
+        );
         let s = c.item(&step_id(step)).unwrap();
-        assert_eq!((s.status.as_str(), s.app.as_str(), s.can_undo), ("done", "word", true));
+        assert_eq!(
+            (s.status.as_str(), s.app.as_str(), s.can_undo),
+            ("done", "word", true)
+        );
         assert!((s.progress - 1.0).abs() < f32::EPSILON);
-        c.apply(&Event::AssistantDelta { task, text: "Done.".into() }, &Id);
+        c.apply(
+            &Event::AssistantDelta {
+                task,
+                text: "Done.".into(),
+            },
+            &Id,
+        );
         assert_eq!(c.len(), 4, "text after a step opens a new bubble");
         c.apply(&Event::TaskFinished { task, ok: true }, &Id);
         assert!(!c.items.row_data(3).unwrap().streaming);
@@ -422,9 +511,27 @@ mod tests {
     fn approval_plan_error_rows() {
         let mut c = ChatModel::new(md);
         let task = TaskId::new();
-        c.apply(&Event::ApprovalRequested { request_id: 7, task, title: "Save".into(), detail: "overwrite a.docx".into(), risk: "save_file".into() }, &Id);
-        c.apply(&Event::PlanProposed { task, steps: vec!["a".into(), "b".into()] }, &Id);
-        let err = oa_core::OaError { code: oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::Office, 12), message: "busy".into() };
+        c.apply(
+            &Event::ApprovalRequested {
+                request_id: 7,
+                task,
+                title: "Save".into(),
+                detail: "overwrite a.docx".into(),
+                risk: "save_file".into(),
+            },
+            &Id,
+        );
+        c.apply(
+            &Event::PlanProposed {
+                task,
+                steps: vec!["a".into(), "b".into()],
+            },
+            &Id,
+        );
+        let err = oa_core::OaError {
+            code: oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::Office, 12),
+            message: "busy".into(),
+        };
         c.apply(&Event::Error { error: err }, &Id);
         assert_eq!(c.item("approval-7").unwrap().status, "pending");
         assert_eq!(c.item(&format!("plan-{task}")).unwrap().plan_steps.row_count(), 2);

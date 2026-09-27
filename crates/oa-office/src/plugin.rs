@@ -164,36 +164,75 @@ mod tests {
 
     #[test]
     fn plugin_lookup_round_trips() {
-        assert_eq!(plugin_for(AppKind::Word).map(|p| p.display_name), Some("Microsoft Word"));
-        assert_eq!(plugin_for(AppKind::WpsSheets).map(|p| p.display_name), Some("WPS 表格"));
-        assert_eq!(plugin_for(AppKind::Visio).map(|p| p.status), Some(PluginStatus::Planned));
-        assert_eq!(plugin_for(AppKind::SharePointDesigner).map(|p| p.display_name), Some("SharePoint Designer"));
-        assert!(plugin_for(AppKind::Browser).is_none(), "non-Office kinds have no plugin");
+        assert_eq!(
+            plugin_for(AppKind::Word).map(|p| p.display_name),
+            Some("Microsoft Word")
+        );
+        assert_eq!(
+            plugin_for(AppKind::WpsSheets).map(|p| p.display_name),
+            Some("WPS 表格")
+        );
+        assert_eq!(
+            plugin_for(AppKind::Visio).map(|p| p.status),
+            Some(PluginStatus::Planned)
+        );
+        assert_eq!(
+            plugin_for(AppKind::SharePointDesigner).map(|p| p.display_name),
+            Some("SharePoint Designer")
+        );
+        assert!(
+            plugin_for(AppKind::Browser).is_none(),
+            "non-Office kinds have no plugin"
+        );
         assert!(plugin_for(AppKind::Other).is_none());
     }
 
     #[test]
     fn planned_set_matches_design_11_7() {
-        let planned: Vec<AppKind> = plugins().iter().filter(|p| p.status == PluginStatus::Planned).map(|p| p.app).collect();
+        let planned: Vec<AppKind> = plugins()
+            .iter()
+            .filter(|p| p.status == PluginStatus::Planned)
+            .map(|p| p.app)
+            .collect();
         assert_eq!(
             planned,
-            vec![AppKind::Visio, AppKind::OneNote, AppKind::Publisher, AppKind::SharePointDesigner, AppKind::Outlook]
+            vec![
+                AppKind::Visio,
+                AppKind::OneNote,
+                AppKind::Publisher,
+                AppKind::SharePointDesigner,
+                AppKind::Outlook
+            ]
         );
     }
 
     #[test]
     fn implemented_set_matches_design_11_7() {
-        let implemented: Vec<AppKind> = plugins().iter().filter(|p| p.status == PluginStatus::Implemented).map(|p| p.app).collect();
+        let implemented: Vec<AppKind> = plugins()
+            .iter()
+            .filter(|p| p.status == PluginStatus::Implemented)
+            .map(|p| p.app)
+            .collect();
         assert_eq!(
             implemented,
-            vec![AppKind::Word, AppKind::Excel, AppKind::PowerPoint, AppKind::WpsWriter, AppKind::WpsSheets, AppKind::WpsPresentation]
+            vec![
+                AppKind::Word,
+                AppKind::Excel,
+                AppKind::PowerPoint,
+                AppKind::WpsWriter,
+                AppKind::WpsSheets,
+                AppKind::WpsPresentation
+            ]
         );
     }
 
     #[test]
     fn not_yet_message_names_the_program() {
         let e = not_yet(AppKind::Visio);
-        assert!(e.to_string().contains("编辑 Microsoft Visio 需要尚未安装的插件（计划中）"));
+        assert!(
+            e.to_string()
+                .contains("编辑 Microsoft Visio 需要尚未安装的插件（计划中）")
+        );
         match e {
             crate::OfficeError::Unsupported(s) => assert!(s.contains("计划中")),
             other => panic!("expected Unsupported, got {other:?}"),
@@ -210,9 +249,17 @@ mod tests {
     fn implemented_plugins_all_declare_an_object_model_app() {
         for p in plugins() {
             if p.status == PluginStatus::Implemented {
-                assert!(p.app.has_object_model(), "{} claims implemented without an object model", p.display_name);
+                assert!(
+                    p.app.has_object_model(),
+                    "{} claims implemented without an object model",
+                    p.display_name
+                );
             } else {
-                assert!(!p.app.has_object_model(), "{} is planned but has_object_model is true", p.display_name);
+                assert!(
+                    !p.app.has_object_model(),
+                    "{} is planned but has_object_model is true",
+                    p.display_name
+                );
             }
         }
     }

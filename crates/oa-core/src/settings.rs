@@ -9,7 +9,13 @@
 use serde::{Deserialize, Serialize};
 
 /// Clamp a value into an inclusive range, recording a note when it changed.
-fn clamp<T: PartialOrd + Copy + std::fmt::Display>(value: &mut T, min: T, max: T, key: &str, notes: &mut Vec<String>) {
+fn clamp<T: PartialOrd + Copy + std::fmt::Display>(
+    value: &mut T,
+    min: T,
+    max: T,
+    key: &str,
+    notes: &mut Vec<String>,
+) {
     if *value < min {
         notes.push(format!("{key} was below {min}; clamped to {min}"));
         *value = min;
@@ -497,7 +503,15 @@ pub struct LauncherSettings {
 
 impl Default for LauncherSettings {
     fn default() -> Self {
-        Self { tiles: vec![TileKind::Word, TileKind::Excel, TileKind::Ppt, TileKind::Pdf, TileKind::Ocr] }
+        Self {
+            tiles: vec![
+                TileKind::Word,
+                TileKind::Excel,
+                TileKind::Ppt,
+                TileKind::Pdf,
+                TileKind::Ocr,
+            ],
+        }
     }
 }
 
@@ -515,7 +529,11 @@ pub struct CustomApp {
 
 impl Default for CustomApp {
     fn default() -> Self {
-        Self { process: String::new(), dockable: true, readable: false }
+        Self {
+            process: String::new(),
+            dockable: true,
+            readable: false,
+        }
     }
 }
 
@@ -635,7 +653,12 @@ pub struct McpServerEntry {
 
 impl Default for McpServerEntry {
     fn default() -> Self {
-        Self { name: String::new(), command: None, url: None, enabled: true }
+        Self {
+            name: String::new(),
+            command: None,
+            url: None,
+            enabled: true,
+        }
     }
 }
 
@@ -836,7 +859,10 @@ pub struct ComposerSettings {
 
 impl Default for ComposerSettings {
     fn default() -> Self {
-        Self { send_key: SendKey::Enter, history_size: 200 }
+        Self {
+            send_key: SendKey::Enter,
+            history_size: 200,
+        }
     }
 }
 
@@ -891,7 +917,11 @@ pub struct PrivacySettings {
 
 impl Default for PrivacySettings {
     fn default() -> Self {
-        Self { telemetry: false, crash_reports: CrashReports::Ask, redact_logs: true }
+        Self {
+            telemetry: false,
+            crash_reports: CrashReports::Ask,
+            redact_logs: true,
+        }
     }
 }
 
@@ -938,7 +968,11 @@ pub struct DataSettings {
 
 impl Default for DataSettings {
     fn default() -> Self {
-        Self { history_retention_days: Some(90), snapshot_retention_days: 7, directory: None }
+        Self {
+            history_retention_days: Some(90),
+            snapshot_retention_days: 7,
+            directory: None,
+        }
     }
 }
 
@@ -958,7 +992,12 @@ pub struct UpdateSettings {
 
 impl Default for UpdateSettings {
     fn default() -> Self {
-        Self { auto_check: true, check_interval_days: 1, channel: UpdateChannel::Stable, auto_install_on_exit: false }
+        Self {
+            auto_check: true,
+            check_interval_days: 1,
+            channel: UpdateChannel::Stable,
+            auto_install_on_exit: false,
+        }
     }
 }
 
@@ -1198,33 +1237,111 @@ impl Settings {
 
         clamp(&mut self.ui.max_panels, 1, 5, "ui.max_panels", &mut notes);
         clamp(&mut self.ui.panel_width, 400, 1200, "ui.panel_width", &mut notes);
-        clamp(&mut self.ui.panel_height, 540, 2000, "ui.panel_height", &mut notes);
+        clamp(
+            &mut self.ui.panel_height,
+            540,
+            2000,
+            "ui.panel_height",
+            &mut notes,
+        );
 
-        clamp(&mut self.theme.glass_opacity, 0, 100, "theme.glass_opacity", &mut notes);
+        clamp(
+            &mut self.theme.glass_opacity,
+            0,
+            100,
+            "theme.glass_opacity",
+            &mut notes,
+        );
 
-        clamp(&mut self.dock.snap_threshold, 8, 64, "dock.snap_threshold", &mut notes);
-        clamp(&mut self.dock.undock_threshold, 24, 128, "dock.undock_threshold", &mut notes);
-        clamp(&mut self.dock.pick_countdown_s, 1, 10, "dock.pick_countdown_s", &mut notes);
+        clamp(
+            &mut self.dock.snap_threshold,
+            8,
+            64,
+            "dock.snap_threshold",
+            &mut notes,
+        );
+        clamp(
+            &mut self.dock.undock_threshold,
+            24,
+            128,
+            "dock.undock_threshold",
+            &mut notes,
+        );
+        clamp(
+            &mut self.dock.pick_countdown_s,
+            1,
+            10,
+            "dock.pick_countdown_s",
+            &mut notes,
+        );
 
         clamp(&mut self.agent.max_steps, 10, 200, "agent.max_steps", &mut notes);
-        clamp(&mut self.agent.background_concurrency, 1, 8, "agent.background_concurrency", &mut notes);
-        clamp(&mut self.agent.context_budget_kb, 64, 1024, "agent.context_budget_kb", &mut notes);
-        clamp(&mut self.agent.doc_read_limit, 5_000, 200_000, "agent.doc_read_limit", &mut notes);
+        clamp(
+            &mut self.agent.background_concurrency,
+            1,
+            8,
+            "agent.background_concurrency",
+            &mut notes,
+        );
+        clamp(
+            &mut self.agent.context_budget_kb,
+            64,
+            1024,
+            "agent.context_budget_kb",
+            &mut notes,
+        );
+        clamp(
+            &mut self.agent.doc_read_limit,
+            5_000,
+            200_000,
+            "agent.doc_read_limit",
+            &mut notes,
+        );
 
         clamp(&mut self.typing.cps, 10, 200, "typing.cps", &mut notes);
         clamp(&mut self.typing.jitter, 0, 100, "typing.jitter", &mut notes);
-        clamp(&mut self.typing.instant_threshold, 500, 20_000, "typing.instant_threshold", &mut notes);
+        clamp(
+            &mut self.typing.instant_threshold,
+            500,
+            20_000,
+            "typing.instant_threshold",
+            &mut notes,
+        );
 
-        clamp(&mut self.office.excel_snapshot_limit, 1_000, 1_000_000, "office.excel_snapshot_limit", &mut notes);
-        clamp(&mut self.office.com_timeout_s, 5, 120, "office.com_timeout_s", &mut notes);
+        clamp(
+            &mut self.office.excel_snapshot_limit,
+            1_000,
+            1_000_000,
+            "office.excel_snapshot_limit",
+            &mut notes,
+        );
+        clamp(
+            &mut self.office.com_timeout_s,
+            5,
+            120,
+            "office.com_timeout_s",
+            &mut notes,
+        );
 
         clamp(&mut self.kb.max_file_mb, 1, 2_048, "kb.max_file_mb", &mut notes);
         clamp(&mut self.kb.max_page_mb, 1, 200, "kb.max_page_mb", &mut notes);
         clamp(&mut self.kb.chunk_chars, 200, 4_000, "kb.chunk_chars", &mut notes);
 
         for profile in &mut self.llm.profiles {
-            clamp(&mut profile.temperature, 0.0, 2.0, &format!("llm.profiles[{}].temperature", profile.id), &mut notes);
-            clamp(&mut profile.timeout_s, 5, 600, &format!("llm.profiles[{}].timeout_s", profile.id), &mut notes);
+            clamp(
+                &mut profile.temperature,
+                0.0,
+                2.0,
+                &format!("llm.profiles[{}].temperature", profile.id),
+                &mut notes,
+            );
+            clamp(
+                &mut profile.timeout_s,
+                5,
+                600,
+                &format!("llm.profiles[{}].timeout_s", profile.id),
+                &mut notes,
+            );
         }
 
         notes

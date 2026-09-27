@@ -34,7 +34,10 @@ impl oa_ui::i18n::Translator for Tr {
 /// system locale when the configured language is not installed. Returns the locale in effect.
 pub fn apply_language(i18n: &I18n, configured: &str) -> String {
     if i18n.set_locale(configured).is_err() {
-        tracing::warn!(configured, "configured language is not installed; using the system locale");
+        tracing::warn!(
+            configured,
+            "configured language is not installed; using the system locale"
+        );
         let _ = i18n.set_locale("system");
     }
     i18n.locale()

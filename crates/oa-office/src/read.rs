@@ -20,13 +20,22 @@ pub enum ReadQuery {
     /// Word: comments and tracked revisions.
     Review,
     /// Excel: range values (`Value2`) or formulas, e.g. sheet "Sheet1", address "A1:D20"; capped at `max_cells`.
-    Range { sheet: Option<String>, address: String, formulas: bool, max_cells: u32 },
+    Range {
+        sheet: Option<String>,
+        address: String,
+        formulas: bool,
+        max_cells: u32,
+    },
     /// Excel: list sheets with used ranges, tables, charts, pivots.
     Sheets,
     /// PowerPoint: all shapes and notes of slide `index` (1-based).
     Slide { index: u32 },
     /// Find text; returns up to `max_hits` locations with a short excerpt each.
-    Find { text: String, match_case: bool, max_hits: u32 },
+    Find {
+        text: String,
+        match_case: bool,
+        max_hits: u32,
+    },
 }
 
 /// Result of a read (already JSON-shaped for the model).

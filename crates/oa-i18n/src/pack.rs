@@ -58,8 +58,8 @@ pub fn read_pack(path: &Path) -> Result<(PackManifest, PoFile), I18nError> {
 pub(crate) fn validate_manifest(bytes: &[u8]) -> Result<PackManifest, I18nError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|e| I18nError::InvalidPack(format!("manifest.toml is not UTF-8: {e}")))?;
-    let mut manifest: PackManifest = toml::from_str(text)
-        .map_err(|e| I18nError::InvalidPack(format!("manifest.toml: {e}")))?;
+    let mut manifest: PackManifest =
+        toml::from_str(text).map_err(|e| I18nError::InvalidPack(format!("manifest.toml: {e}")))?;
     manifest.locale = normalize_locale(&manifest.locale);
     if manifest.locale.is_empty() {
         return Err(I18nError::InvalidPack("empty locale".to_string()));
@@ -68,9 +68,8 @@ pub(crate) fn validate_manifest(bytes: &[u8]) -> Result<PackManifest, I18nError>
         .map_err(|e| I18nError::InvalidPack(format!("pack version is not SemVer: {e}")))?;
     let req = semver::VersionReq::parse(&manifest.app_version)
         .map_err(|e| I18nError::InvalidPack(format!("app_version requirement: {e}")))?;
-    let actual = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| {
-        I18nError::InvalidPack(format!("built-in app version is invalid: {e}"))
-    })?;
+    let actual = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+        .map_err(|e| I18nError::InvalidPack(format!("built-in app version is invalid: {e}")))?;
     if !req.matches(&actual) {
         return Err(I18nError::Incompatible {
             required: manifest.app_version.clone(),
@@ -105,9 +104,7 @@ pub(crate) fn check_no_zip_slip<R: Read + std::io::Seek>(
         let entry = reader.by_index(i).map_err(|e| I18nError::Zip(e.to_string()))?;
         let name = entry.name().to_string();
         if is_unsafe_path(&name) {
-            return Err(I18nError::InvalidPack(format!(
-                "unsafe path in archive: {name}"
-            )));
+            return Err(I18nError::InvalidPack(format!("unsafe path in archive: {name}")));
         }
         total = total.saturating_add(entry.size());
         if total > MAX_PACK_BYTES {
@@ -160,5 +157,9 @@ pub(crate) fn completeness_of(po: &PoFile) -> f32 {
             done += 1;
         }
     }
-    if total == 0 { 1.0 } else { done as f32 / total as f32 }
+    if total == 0 {
+        1.0
+    } else {
+        done as f32 / total as f32
+    }
 }

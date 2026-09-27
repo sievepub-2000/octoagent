@@ -134,7 +134,11 @@ pub struct Workflow {
 pub enum JobOutcome {
     /// The file exists and passed verification (`verified` says whether the
     /// read-back check ran clean).
-    Done { path: String, verified: bool, notes: Vec<String> },
+    Done {
+        path: String,
+        verified: bool,
+        notes: Vec<String>,
+    },
     /// The job did not produce a usable file.
     Failed { error: String },
     /// The user (or the workflow) cancelled before the job finished.
@@ -144,14 +148,39 @@ pub enum JobOutcome {
 /// Events the scheduler emits while a workflow runs (§11.2).
 #[derive(Clone, Debug)]
 pub enum WorkflowEvent {
-    Started { workflow: WorkflowId, mode: WorkMode, title: String, jobs: Vec<(JobId, String, OutputKind)> },
-    JobStarted { workflow: WorkflowId, job: JobId },
+    Started {
+        workflow: WorkflowId,
+        mode: WorkMode,
+        title: String,
+        jobs: Vec<(JobId, String, OutputKind)>,
+    },
+    JobStarted {
+        workflow: WorkflowId,
+        job: JobId,
+    },
     /// A tool step of the job's sub-agent (from its `ToolStarted` event).
-    JobStep { workflow: WorkflowId, job: JobId, title: String },
+    JobStep {
+        workflow: WorkflowId,
+        job: JobId,
+        title: String,
+    },
     /// The sub-agent's event, forwarded verbatim (foreground chat area / task panel).
-    Agent { workflow: WorkflowId, job: JobId, event: oa_agent::AgentEvent },
-    JobFinished { workflow: WorkflowId, job: JobId, outcome: JobOutcome },
-    Finished { workflow: WorkflowId, done: usize, failed: usize, cancelled: usize },
+    Agent {
+        workflow: WorkflowId,
+        job: JobId,
+        event: oa_agent::AgentEvent,
+    },
+    JobFinished {
+        workflow: WorkflowId,
+        job: JobId,
+        outcome: JobOutcome,
+    },
+    Finished {
+        workflow: WorkflowId,
+        done: usize,
+        failed: usize,
+        cancelled: usize,
+    },
 }
 
 #[cfg(test)]
@@ -252,8 +281,7 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(&done).unwrap();
         assert_eq!(v["status"], serde_json::json!("done"));
         assert_eq!(v["verified"], serde_json::json!(true));
-        let v: serde_json::Value =
-            serde_json::to_value(JobOutcome::Failed { error: "boom".into() }).unwrap();
+        let v: serde_json::Value = serde_json::to_value(JobOutcome::Failed { error: "boom".into() }).unwrap();
         assert_eq!(v["status"], serde_json::json!("failed"));
         let v: serde_json::Value = serde_json::to_value(JobOutcome::Cancelled).unwrap();
         assert_eq!(v["status"], serde_json::json!("cancelled"));
@@ -276,10 +304,7 @@ mod tests {
         assert_ne!(JobId::default(), JobId::default());
         // Transparent serde: the id serializes as the bare uuid string.
         let raw = uuid::Uuid::now_v7();
-        assert_eq!(
-            serde_json::to_string(&JobId(raw)).unwrap(),
-            format!("\"{raw}\"")
-        );
+        assert_eq!(serde_json::to_string(&JobId(raw)).unwrap(), format!("\"{raw}\""));
     }
 
     #[test]
@@ -289,7 +314,10 @@ mod tests {
             kind: OutputKind::Markdown,
             instruction: "议题与结论".into(),
         };
-        let job = Job { id: JobId::new(), spec: spec.clone() };
+        let job = Job {
+            id: JobId::new(),
+            spec: spec.clone(),
+        };
         let wf = Workflow {
             id: WorkflowId::new(),
             mode: WorkMode::Background,

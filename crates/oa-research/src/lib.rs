@@ -130,10 +130,13 @@ impl Research {
             .connect_timeout(Duration::from_secs(10))
             .timeout(cfg.timeout);
         if let Some(p) = &cfg.proxy {
-            let proxy = reqwest::Proxy::all(p).map_err(|e| ResearchError::Network(format!("invalid proxy: {e}")))?;
+            let proxy =
+                reqwest::Proxy::all(p).map_err(|e| ResearchError::Network(format!("invalid proxy: {e}")))?;
             builder = builder.proxy(proxy);
         }
-        let http = builder.build().map_err(|e| ResearchError::Network(format!("http client: {e}")))?;
+        let http = builder
+            .build()
+            .map_err(|e| ResearchError::Network(format!("http client: {e}")))?;
         Ok(Self { http, cfg })
     }
 
@@ -142,7 +145,12 @@ impl Research {
     }
 
     /// Searches for works matching `query`; at most `limit` results, OpenAlex hits first.
-    pub async fn search(&self, query: &str, limit: usize, catalogue: Catalogue) -> Result<Vec<Work>, ResearchError> {
+    pub async fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        catalogue: Catalogue,
+    ) -> Result<Vec<Work>, ResearchError> {
         let limit = limit.clamp(1, 25);
         let mut works: Vec<Work> = Vec::new();
         let mut first_error = None;
@@ -205,7 +213,9 @@ impl Research {
             .filter_map(|(i, w)| w.doi.clone().map(|d| (i, d)))
             .take(MAX_OA_LOOKUPS)
             .collect();
-        let lookups = wanted.iter().map(|(_, doi)| unpaywall::best_oa_url(self, doi, &email));
+        let lookups = wanted
+            .iter()
+            .map(|(_, doi)| unpaywall::best_oa_url(self, doi, &email));
         let found = futures_util::future::join_all(lookups).await;
         for ((i, _), url) in wanted.iter().zip(found) {
             match url {
@@ -221,19 +231,34 @@ impl Research {
     }
 
     /// GET `url` and parse JSON. `Ok(None)` on 404.
-    async fn get_json(&self, service: &'static str, url: url::Url) -> Result<Option<serde_json::Value>, ResearchError> {
-        let resp = self.http.get(url).send().await.map_err(|e| ResearchError::Network(e.to_string()))?;
+    async fn get_json(
+        &self,
+        service: &'static str,
+        url: url::Url,
+    ) -> Result<Option<serde_json::Value>, ResearchError> {
+        let resp = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| ResearchError::Network(e.to_string()))?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(ResearchError::Status { service, status: status.as_u16() });
+            return Err(ResearchError::Status {
+                service,
+                status: status.as_u16(),
+            });
         }
         let value = resp
             .json::<serde_json::Value>()
             .await
-            .map_err(|e| ResearchError::Parse { service, detail: e.to_string() })?;
+            .map_err(|e| ResearchError::Parse {
+                service,
+                detail: e.to_string(),
+            })?;
         Ok(Some(value))
     }
 }
@@ -244,7 +269,11 @@ pub fn normalize_doi(raw: &str) -> Option<String> {
     let lower = s.to_ascii_lowercase();
     let start = lower.find("10.")?;
     let doi = lower[start..].trim_end_matches(['.', ',', ';', ')', ']', '}', '>', '"', '\'']);
-    if doi.contains('/') && doi.len() > 4 { Some(doi.to_string()) } else { None }
+    if doi.contains('/') && doi.len() > 4 {
+        Some(doi.to_string())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -253,8 +282,14 @@ mod tests {
 
     #[test]
     fn dois_are_normalised_from_urls_and_prefixes() {
-        assert_eq!(normalize_doi("https://doi.org/10.1038/NATURE14539").as_deref(), Some("10.1038/nature14539"));
-        assert_eq!(normalize_doi("doi:10.1145/3292500.3330701.").as_deref(), Some("10.1145/3292500.3330701"));
+        assert_eq!(
+            normalize_doi("https://doi.org/10.1038/NATURE14539").as_deref(),
+            Some("10.1038/nature14539")
+        );
+        assert_eq!(
+            normalize_doi("doi:10.1145/3292500.3330701.").as_deref(),
+            Some("10.1145/3292500.3330701")
+        );
         assert_eq!(normalize_doi("10.5555/abc)").as_deref(), Some("10.5555/abc"));
         assert_eq!(normalize_doi("no doi here"), None);
         assert_eq!(normalize_doi("10.1"), None);

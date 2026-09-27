@@ -55,7 +55,10 @@ async fn empty_jobs_is_invalid_args() {
     let h = Harness::background(None);
     let t = submit_tool(&h, WorkMode::Background, 2);
     let args = serde_json::json!({ "title": "空批次", "jobs": [] });
-    let e = t.run(&background_ctx(dir.path()), args).await.expect_err("empty jobs");
+    let e = t
+        .run(&background_ctx(dir.path()), args)
+        .await
+        .expect_err("empty jobs");
     assert!(
         matches!(&e, oa_agent::ToolError::InvalidArgs(m) if m.contains("at least one")),
         "{e:?}"
@@ -67,10 +70,14 @@ async fn more_than_fifty_jobs_is_invalid_args_naming_the_cap() {
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(None);
     let t = submit_tool(&h, WorkMode::Background, 2);
-    let jobs: Vec<serde_json::Value> =
-        (0..51).map(|i| job_json(&format!("文件{i}"), "markdown")).collect();
+    let jobs: Vec<serde_json::Value> = (0..51)
+        .map(|i| job_json(&format!("文件{i}"), "markdown"))
+        .collect();
     let args = serde_json::json!({ "title": "太多", "jobs": jobs });
-    let e = t.run(&background_ctx(dir.path()), args).await.expect_err("too many");
+    let e = t
+        .run(&background_ctx(dir.path()), args)
+        .await
+        .expect_err("too many");
     match e {
         oa_agent::ToolError::InvalidArgs(m) => {
             assert!(m.contains("50"), "the message must name the cap: {m}");
@@ -85,8 +92,9 @@ async fn exactly_fifty_jobs_passes_validation() {
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(None);
     let t = submit_tool(&h, WorkMode::Background, 2);
-    let jobs: Vec<serde_json::Value> =
-        (0..50).map(|i| job_json(&format!("文件{i}"), "markdown")).collect();
+    let jobs: Vec<serde_json::Value> = (0..50)
+        .map(|i| job_json(&format!("文件{i}"), "markdown"))
+        .collect();
     let args = serde_json::json!({ "title": "刚好", "jobs": jobs });
     // The offline model factory always fails, so the batch runs and reports 50 failures —
     // the point is that validation accepted exactly 50 jobs.
@@ -95,7 +103,11 @@ async fn exactly_fifty_jobs_passes_validation() {
         .expect("no hang")
         .expect("answered");
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
-    assert_eq!(v["failed"], serde_json::json!(50), "all 50 accepted, all fail offline: {v}");
+    assert_eq!(
+        v["failed"],
+        serde_json::json!(50),
+        "all 50 accepted, all fail offline: {v}"
+    );
 }
 
 #[tokio::test]
@@ -104,7 +116,12 @@ async fn malformed_arguments_are_invalid_args() {
     let h = Harness::background(None);
     let t = submit_tool(&h, WorkMode::Background, 2);
     // Missing `jobs` entirely.
-    let e = t.run(&background_ctx(dir.path()), serde_json::json!({ "title": "缺 jobs" })).await;
+    let e = t
+        .run(
+            &background_ctx(dir.path()),
+            serde_json::json!({ "title": "缺 jobs" }),
+        )
+        .await;
     assert!(matches!(e, Err(oa_agent::ToolError::InvalidArgs(_))), "{e:?}");
     // A job whose kind is not a known output kind.
     let args = serde_json::json!({ "title": "坏 kind", "jobs": [job_json("甲", "exe")] });
@@ -177,7 +194,12 @@ fn register_puts_the_tool_on_the_registry_with_the_given_mode() {
     // A background registration reports the background risk.
     let mut reg2 = ToolRegistry::new();
     register(&mut reg2, h.scheduler.clone(), WorkMode::Background, 0);
-    assert_eq!(reg2.get("workflow.submit").expect("registered").risk(&serde_json::json!({})), Risk::SaveFile);
+    assert_eq!(
+        reg2.get("workflow.submit")
+            .expect("registered")
+            .risk(&serde_json::json!({})),
+        Risk::SaveFile
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +230,10 @@ async fn the_report_is_json_with_the_documented_fields_and_chinese_summary() {
     assert_eq!(failures[1]["title"], serde_json::json!("乙"));
     assert!(!failures[0]["error"].as_str().expect("error").trim().is_empty());
     assert_eq!(out.summary, "完成 0 个，失败 2 个");
-    assert!(out.undo.is_none() && out.snapshot.is_none(), "a batch has no single undo handle");
+    assert!(
+        out.undo.is_none() && out.snapshot.is_none(),
+        "a batch has no single undo handle"
+    );
 }
 
 #[tokio::test]
@@ -272,10 +297,16 @@ async fn a_successful_batch_reports_done_files_and_a_chinese_summary() {
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background_scripted(
         None,
-        vec![common::write_file("甲.md", "# 甲
+        vec![
+            common::write_file(
+                "甲.md",
+                "# 甲
 
 纪要正文，写满一行以上。
-"), common::text("已生成")],
+",
+            ),
+            common::text("已生成"),
+        ],
     );
     let t = submit_tool(&h, WorkMode::Background, 2);
     let args = serde_json::json!({ "title": "一份纪要", "jobs": [job_json("甲", "markdown")] });
@@ -287,6 +318,9 @@ async fn a_successful_batch_reports_done_files_and_a_chinese_summary() {
     assert_eq!(v["done"], serde_json::json!(1), "{}", out.content);
     assert_eq!(v["failed"], serde_json::json!(0), "{}", out.content);
     let path = v["files"][0]["path"].as_str().expect("a path");
-    assert!(std::path::Path::new(path).is_file(), "{path} is the file itself, not its folder");
+    assert!(
+        std::path::Path::new(path).is_file(),
+        "{path} is the file itself, not its folder"
+    );
     assert_eq!(out.summary, "完成 1 个，失败 0 个");
 }

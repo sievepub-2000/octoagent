@@ -228,7 +228,11 @@ impl Store {
 
     /// List sessions: pinned first, then by `updated_at` descending.
     pub fn list_sessions(&self, limit: u32, include_archived: bool) -> Result<Vec<SessionRow>, StoreError> {
-        let where_clause = if include_archived { "" } else { "WHERE archived = 0" };
+        let where_clause = if include_archived {
+            ""
+        } else {
+            "WHERE archived = 0"
+        };
         let sql = format!(
             "SELECT id, title, doc_key, app, created_at, updated_at, pinned, model_profile, archived
              FROM sessions {where_clause}
@@ -256,9 +260,10 @@ impl Store {
     /// Rename a session (also bumps `updated_at`).
     pub fn rename_session(&self, id: SessionId, title: &str) -> Result<(), StoreError> {
         self.touch_session(id)?;
-        let n = self
-            .conn
-            .execute("UPDATE sessions SET title = ?2 WHERE id = ?1", params![id.to_string(), title])?;
+        let n = self.conn.execute(
+            "UPDATE sessions SET title = ?2 WHERE id = ?1",
+            params![id.to_string(), title],
+        )?;
         if n == 0 {
             return Err(StoreError::NotFound);
         }
@@ -332,7 +337,15 @@ impl Store {
         tx.execute(
             "INSERT INTO messages (id, session_id, seq, role, content, meta_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id.to_string(), session.to_string(), seq, role.as_str(), content, meta_json, now],
+            params![
+                id.to_string(),
+                session.to_string(),
+                seq,
+                role.as_str(),
+                content,
+                meta_json,
+                now
+            ],
         )?;
         tx.execute(
             "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
@@ -460,16 +473,19 @@ impl Store {
 
     /// Delete snapshots that expired at or before `now`; returns how many.
     pub fn purge_expired(&self, now: i64) -> Result<usize, StoreError> {
-        let n = self.conn.execute("DELETE FROM snapshots WHERE expires_at <= ?1", params![now])?;
+        let n = self
+            .conn
+            .execute("DELETE FROM snapshots WHERE expires_at <= ?1", params![now])?;
         Ok(n)
     }
 
     /// Delete sessions whose last activity is older than `cutoff` (pinned
     /// sessions are kept). Cascades to messages/tool calls/snapshots.
     pub fn purge_sessions_older_than(&self, cutoff: i64) -> Result<usize, StoreError> {
-        let n = self
-            .conn
-            .execute("DELETE FROM sessions WHERE updated_at < ?1 AND pinned = 0", params![cutoff])?;
+        let n = self.conn.execute(
+            "DELETE FROM sessions WHERE updated_at < ?1 AND pinned = 0",
+            params![cutoff],
+        )?;
         Ok(n)
     }
 
@@ -495,12 +511,16 @@ impl Store {
     /// Totals since `since` (Unix seconds), optionally for one profile.
     pub fn usage_totals(&self, profile: Option<&str>, since: i64) -> Result<UsageTotals, StoreError> {
         let sql = match profile {
-            Some(_) => "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
+            Some(_) => {
+                "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
                         COALESCE(AVG(ttft_ms), 0.0)
-                 FROM usage WHERE created_at >= ?1 AND profile = ?2",
-            None => "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
+                 FROM usage WHERE created_at >= ?1 AND profile = ?2"
+            }
+            None => {
+                "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
                         COALESCE(AVG(ttft_ms), 0.0)
-                 FROM usage WHERE created_at >= ?1",
+                 FROM usage WHERE created_at >= ?1"
+            }
         };
         let (requests, prompt_tokens, completion_tokens, avg_ttft_ms): (i64, i64, i64, f64) = match profile {
             Some(p) => self.conn.query_row(sql, params![since, p], |r| {
@@ -542,8 +562,15 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![phrase, limit], |r| {
             Ok(SearchHit {
-                session_id: SessionId(r.get::<_, String>(0)?.parse().map_err(|e| bad_text(0, "invalid session id", e))?),
-                message_id: r.get::<_, String>(1)?.parse().map_err(|e| bad_text(1, "invalid message id", e))?,
+                session_id: SessionId(
+                    r.get::<_, String>(0)?
+                        .parse()
+                        .map_err(|e| bad_text(0, "invalid session id", e))?,
+                ),
+                message_id: r
+                    .get::<_, String>(1)?
+                    .parse()
+                    .map_err(|e| bad_text(1, "invalid message id", e))?,
                 snippet: r.get(3)?,
                 created_at: r.get(2)?,
             })
@@ -560,8 +587,15 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![query, pattern, limit], |r| {
             Ok(SearchHit {
-                session_id: SessionId(r.get::<_, String>(0)?.parse().map_err(|e| bad_text(0, "invalid session id", e))?),
-                message_id: r.get::<_, String>(1)?.parse().map_err(|e| bad_text(1, "invalid message id", e))?,
+                session_id: SessionId(
+                    r.get::<_, String>(0)?
+                        .parse()
+                        .map_err(|e| bad_text(0, "invalid session id", e))?,
+                ),
+                message_id: r
+                    .get::<_, String>(1)?
+                    .parse()
+                    .map_err(|e| bad_text(1, "invalid message id", e))?,
                 snippet: r.get(3)?,
                 created_at: r.get(2)?,
             })
@@ -612,7 +646,11 @@ fn bad_text(idx: usize, s: &str, err: impl std::fmt::Display + Send + Sync + 'st
 
 fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRow> {
     let id_text: String = r.get(0)?;
-    let id = SessionId(id_text.parse().map_err(|e| bad_text(0, "invalid session id", e))?);
+    let id = SessionId(
+        id_text
+            .parse()
+            .map_err(|e| bad_text(0, "invalid session id", e))?,
+    );
     Ok(SessionRow {
         id,
         title: r.get(1)?,
@@ -628,9 +666,15 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRow> {
 
 fn message_from_row(r: &Row<'_>) -> rusqlite::Result<MessageRow> {
     let id_text: String = r.get(0)?;
-    let id: Uuid = id_text.parse().map_err(|e| bad_text(0, "invalid message id", e))?;
+    let id: Uuid = id_text
+        .parse()
+        .map_err(|e| bad_text(0, "invalid message id", e))?;
     let session_text: String = r.get(1)?;
-    let session = SessionId(session_text.parse().map_err(|e| bad_text(1, "invalid session id", e))?);
+    let session = SessionId(
+        session_text
+            .parse()
+            .map_err(|e| bad_text(1, "invalid session id", e))?,
+    );
     let role_text: String = r.get(3)?;
     let role = Role::parse(&role_text).map_err(|e| bad_text(3, "invalid role", e))?;
     Ok(MessageRow {
@@ -648,7 +692,9 @@ fn tool_call_from_row(r: &Row<'_>) -> rusqlite::Result<ToolCallRow> {
     let id_text: String = r.get(0)?;
     let id = StepId(id_text.parse().map_err(|e| bad_text(0, "invalid step id", e))?);
     let msg_text: String = r.get(1)?;
-    let message_id: Uuid = msg_text.parse().map_err(|e| bad_text(1, "invalid message id", e))?;
+    let message_id: Uuid = msg_text
+        .parse()
+        .map_err(|e| bad_text(1, "invalid message id", e))?;
     Ok(ToolCallRow {
         id,
         message_id,

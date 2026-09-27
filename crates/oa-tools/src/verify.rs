@@ -28,12 +28,18 @@ pub struct Verdict {
 impl Verdict {
     /// Everything is fine.
     pub fn ok() -> Self {
-        Self { ok: true, problems: Vec::new() }
+        Self {
+            ok: true,
+            problems: Vec::new(),
+        }
     }
 
     /// One problem found.
     pub fn problem(problem: impl Into<String>) -> Self {
-        Self { ok: false, problems: vec![problem.into()] }
+        Self {
+            ok: false,
+            problems: vec![problem.into()],
+        }
     }
 }
 
@@ -104,7 +110,11 @@ fn collect_excel_errors(
                 .get("sheet")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| o.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
+                .or_else(|| {
+                    o.get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                })
                 .or(sheet);
             let cell = o
                 .get("cell")
@@ -203,7 +213,11 @@ pub fn verify_text_file(path: &Path) -> Verdict {
         Ok(t) => t.trim_start_matches('\u{feff}'),
         Err(e) => return Verdict::problem(format!("{} is not valid UTF-8: {e}", path.display())),
     };
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if ext == "json" {
         if let Err(e) = serde_json::from_str::<Value>(text) {
             return Verdict::problem(format!("{} does not parse as JSON: {e}", path.display()));

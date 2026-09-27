@@ -66,8 +66,19 @@ impl WriteSession {
     /// New session over `chunks`, with the first chunk due at `now_ms`.
     pub fn new(chunks: Vec<Chunk>, now_ms: u64) -> WriteSession {
         let total = chunks.iter().map(|c| c.text.chars().count()).sum();
-        let state = if chunks.is_empty() { SessionState::Done } else { SessionState::Running };
-        WriteSession { chunks, idx: 0, typed: 0, total, due_ms: now_ms, state }
+        let state = if chunks.is_empty() {
+            SessionState::Done
+        } else {
+            SessionState::Running
+        };
+        WriteSession {
+            chunks,
+            idx: 0,
+            typed: 0,
+            total,
+            due_ms: now_ms,
+            state,
+        }
     }
 
     pub fn state(&self) -> SessionState {
@@ -149,7 +160,10 @@ impl WriteSession {
 
     /// Text that was not written (used when the agent replans the remainder, §9.4).
     pub fn remaining(&self) -> String {
-        self.chunks[self.idx.min(self.chunks.len())..].iter().map(|c| c.text.as_str()).collect()
+        self.chunks[self.idx.min(self.chunks.len())..]
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect()
     }
 }
 
@@ -163,7 +177,11 @@ pub enum Progress {
     /// Writing continues after a pause.
     Resumed,
     /// Finished (`ok = false` when it was stopped or failed).
-    Finished { ok: bool, written: usize, error: Option<String> },
+    Finished {
+        ok: bool,
+        written: usize,
+        error: Option<String>,
+    },
 }
 
 /// Drives one [`WriteSession`] against a real window.
@@ -204,11 +222,22 @@ pub struct WriteJob {
 impl Writer {
     /// Start writing the planned chunks into the job's target window.
     pub fn start(job: WriteJob, report: Box<dyn Fn(Progress)>) -> Rc<Writer> {
-        let WriteJob { input, windows, target, target_pid, step, chunks, pause_on_user_input } = job;
+        let WriteJob {
+            input,
+            windows,
+            target,
+            target_pid,
+            step,
+            chunks,
+            pause_on_user_input,
+        } = job;
         let touched = Arc::new(AtomicBool::new(false));
         let watch = if pause_on_user_input {
             let flag = Arc::clone(&touched);
-            match input.monitor_user(target_pid, Box::new(move |_: UserActivity| flag.store(true, Ordering::Relaxed))) {
+            match input.monitor_user(
+                target_pid,
+                Box::new(move |_: UserActivity| flag.store(true, Ordering::Relaxed)),
+            ) {
                 Ok(handle) => Some(handle),
                 Err(e) => {
                     // Without the hook the session still works; it just cannot pause itself.
@@ -234,7 +263,11 @@ impl Writer {
         });
         let this = Rc::clone(&writer);
         let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(BEAT_MS), move || this.tick());
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(BEAT_MS),
+            move || this.tick(),
+        );
         *writer.timer.borrow_mut() = Some(timer);
         writer
     }
@@ -274,7 +307,10 @@ impl Writer {
         let interrupted = self.touched.swap(false, Ordering::Relaxed) || self.lost_focus();
         // Only ask about the IME when a composition could actually be ours to wait for.
         let composing = !interrupted && self.input.ime_composing();
-        let beat = self.session.borrow_mut().beat(self.now_ms(), interrupted, composing);
+        let beat = self
+            .session
+            .borrow_mut()
+            .beat(self.now_ms(), interrupted, composing);
         match beat {
             Beat::Idle => {
                 self.idle_beats.set(self.idle_beats.get() + 1);
@@ -340,7 +376,12 @@ impl Writer {
             return; // already reported
         }
         let written = self.session.borrow().typed();
-        tracing::info!(ok, written, idle_beats = self.idle_beats.get(), "writing finished");
+        tracing::info!(
+            ok,
+            written,
+            idle_beats = self.idle_beats.get(),
+            "writing finished"
+        );
         (self.report)(Progress::Finished { ok, written, error });
     }
 
@@ -355,13 +396,22 @@ mod tests {
     use super::*;
 
     fn chunks(spec: &[(&str, u32)]) -> Vec<Chunk> {
-        spec.iter().map(|(t, d)| Chunk { text: (*t).to_owned(), delay_ms: *d }).collect()
+        spec.iter()
+            .map(|(t, d)| Chunk {
+                text: (*t).to_owned(),
+                delay_ms: *d,
+            })
+            .collect()
     }
 
     #[test]
     fn chunks_are_written_when_they_come_due() {
         let mut s = WriteSession::new(chunks(&[("a", 50), ("b", 50)]), 0);
-        assert_eq!(s.beat(0, false, false), Beat::Write("a".into()), "the first chunk is due at once");
+        assert_eq!(
+            s.beat(0, false, false),
+            Beat::Write("a".into()),
+            "the first chunk is due at once"
+        );
         assert_eq!(s.beat(16, false, false), Beat::Idle, "b is not due before 50 ms");
         assert_eq!(s.beat(48, false, false), Beat::Idle);
         assert_eq!(s.beat(64, false, false), Beat::Write("b".into()));
@@ -382,12 +432,28 @@ mod tests {
     fn user_input_pauses_and_the_rest_is_kept() {
         let mut s = WriteSession::new(chunks(&[("one ", 10), ("two ", 10), ("three", 10)]), 0);
         assert_eq!(s.beat(0, false, false), Beat::Write("one ".into()));
-        assert_eq!(s.beat(16, true, false), Beat::Paused, "a keystroke pauses the session");
+        assert_eq!(
+            s.beat(16, true, false),
+            Beat::Paused,
+            "a keystroke pauses the session"
+        );
         assert_eq!(s.state(), SessionState::Paused);
-        assert_eq!(s.beat(32, false, false), Beat::Idle, "nothing is written while paused");
-        assert_eq!(s.remaining(), "two three", "the unwritten text is available for replanning");
+        assert_eq!(
+            s.beat(32, false, false),
+            Beat::Idle,
+            "nothing is written while paused"
+        );
+        assert_eq!(
+            s.remaining(),
+            "two three",
+            "the unwritten text is available for replanning"
+        );
         s.resume(100);
-        assert_eq!(s.beat(100, false, false), Beat::Write("two ".into()), "resuming writes immediately");
+        assert_eq!(
+            s.beat(100, false, false),
+            Beat::Write("two ".into()),
+            "resuming writes immediately"
+        );
         s.stop();
         assert_eq!(s.state(), SessionState::Stopped);
         assert_eq!(s.beat(200, false, false), Beat::Ended);
@@ -397,9 +463,17 @@ mod tests {
     #[test]
     fn an_open_ime_composition_holds_the_session() {
         let mut s = WriteSession::new(chunks(&[("字", 10)]), 0);
-        assert_eq!(s.beat(0, false, true), Beat::Idle, "never inject into a composition");
+        assert_eq!(
+            s.beat(0, false, true),
+            Beat::Idle,
+            "never inject into a composition"
+        );
         assert_eq!(s.state(), SessionState::Running);
-        assert_eq!(s.beat(20, false, false), Beat::Write("字".into()), "written once composing ends");
+        assert_eq!(
+            s.beat(20, false, false),
+            Beat::Write("字".into()),
+            "written once composing ends"
+        );
     }
 
     #[test]
@@ -437,6 +511,9 @@ mod tests {
         }
         assert_eq!(written, text, "every character reaches the document, in order");
         let expected = text.chars().count() as u64 * 1000 / 40;
-        assert!(now >= expected / 2 && now < expected * 2, "{now} ms vs ~{expected} ms at 40 cps");
+        assert!(
+            now >= expected / 2 && now < expected * 2,
+            "{now} ms vs ~{expected} ms at 40 cps"
+        );
     }
 }

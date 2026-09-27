@@ -170,9 +170,7 @@ pub fn lint(vault: &Vault) -> Result<Vec<LintIssue>, KbError> {
 
     let wiki_pages: Vec<String> = all
         .iter()
-        .filter(|p| {
-            page_id(p).starts_with("wiki/") || page_id(p).starts_with("OctoAgent/wiki/")
-        })
+        .filter(|p| page_id(p).starts_with("wiki/") || page_id(p).starts_with("OctoAgent/wiki/"))
         .cloned()
         .collect();
 

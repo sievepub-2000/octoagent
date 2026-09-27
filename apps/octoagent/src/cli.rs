@@ -64,7 +64,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| -> Result<PathBuf, String> {
-            it.next().map(PathBuf::from).ok_or_else(|| format!("{name} needs a value"))
+            it.next()
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("{name} needs a value"))
         };
         match a.as_str() {
             "--autostart" => {
@@ -92,7 +94,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             other if other.starts_with("--") => return Err(format!("unknown option: {other}")),
             other => {
                 let path = PathBuf::from(other);
-                match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+                match path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_lowercase)
+                    .as_deref()
+                {
                     Some("octheme") => out.install_theme = Some(path),
                     Some("oalang") => out.install_language = Some(path),
                     _ => out.files.push(path),
@@ -144,7 +151,10 @@ mod tests {
 
     #[test]
     fn set_key_takes_the_profile_id() {
-        assert_eq!(parse_str("--set-key local-qwen").set_key.as_deref(), Some("local-qwen"));
+        assert_eq!(
+            parse_str("--set-key local-qwen").set_key.as_deref(),
+            Some("local-qwen")
+        );
         assert!(parse(["--set-key".to_owned()]).is_err());
     }
 }

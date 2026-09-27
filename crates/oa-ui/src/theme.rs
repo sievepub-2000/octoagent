@@ -21,7 +21,11 @@ pub struct ApplyOptions {
 
 impl Default for ApplyOptions {
     fn default() -> Self {
-        Self { font_scale: 1.0, compact: false, reduce_motion: false }
+        Self {
+            font_scale: 1.0,
+            compact: false,
+            reduce_motion: false,
+        }
     }
 }
 
@@ -43,7 +47,22 @@ pub fn scaled(px: f32, scale: f32) -> f32 {
 pub fn text_scrim(t: &ResolvedTheme) -> slint::Color {
     let readable = |alpha: u8| -> bool {
         let tint = t.surface_glass.with_alpha(alpha);
-        [Rgba { r: 0, g: 0, b: 0, a: 255 }, Rgba { r: 255, g: 255, b: 255, a: 255 }].into_iter().all(|desktop| {
+        [
+            Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            },
+        ]
+        .into_iter()
+        .all(|desktop| {
             let bg = contrast::composite(tint, desktop);
             contrast::contrast_ratio(t.text_primary, bg) >= 4.5
                 && contrast::contrast_ratio(t.text_secondary, bg) >= 4.5
@@ -150,7 +169,12 @@ mod tests {
 
     #[test]
     fn colors_keep_their_channels() {
-        let c = color(Rgba { r: 1, g: 2, b: 3, a: 4 });
+        let c = color(Rgba {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 4,
+        });
         assert_eq!((c.red(), c.green(), c.blue(), c.alpha()), (1, 2, 3, 4));
     }
 
@@ -158,13 +182,20 @@ mod tests {
     fn font_scale_rounds_to_whole_pixels() {
         assert!((scaled(14.0, 1.25) - 18.0).abs() < f32::EPSILON);
         assert!((scaled(11.0, 0.9) - 10.0).abs() < f32::EPSILON);
-        assert!((scaled(1.0, 0.1) - 1.0).abs() < f32::EPSILON, "never smaller than 1px");
+        assert!(
+            (scaled(1.0, 0.1) - 1.0).abs() < f32::EPSILON,
+            "never smaller than 1px"
+        );
     }
 
     #[test]
     fn scrim_appears_only_when_the_tint_is_too_transparent() {
         assert_eq!(text_scrim(&theme(255)).alpha(), 0, "opaque tint needs no scrim");
         let scrim = text_scrim(&theme(20));
-        assert!(scrim.alpha() > 20, "a nearly clear tint gets a scrim: {}", scrim.alpha());
+        assert!(
+            scrim.alpha() > 20,
+            "a nearly clear tint gets a scrim: {}",
+            scrim.alpha()
+        );
     }
 }

@@ -20,9 +20,11 @@ const TITLE_RELATED: f64 = 0.5;
 const BARE_DOI_WORDS: usize = 3;
 
 #[allow(clippy::expect_used)] // literal patterns, checked by the unit tests
-static DOI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b10\.\d{4,9}/[^\s<>]+").expect("DOI regex"));
+static DOI_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b10\.\d{4,9}/[^\s<>]+").expect("DOI regex"));
 #[allow(clippy::expect_used)]
-static YEAR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^0-9])(1[5-9][0-9]{2}|20[0-9]{2})(?:[^0-9]|$)").expect("year regex"));
+static YEAR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^0-9])(1[5-9][0-9]{2}|20[0-9]{2})(?:[^0-9]|$)").expect("year regex"));
 
 /// Outcome of a verification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -69,7 +71,9 @@ pub(crate) async fn verify(r: &Research, citation: &str) -> Result<Verification,
         let Some(record) = r.by_doi(&doi).await? else {
             return Ok(Verification {
                 verdict: Verdict::NotFound,
-                notes: vec![format!("DOI {doi} 在 Crossref 中不存在，引文可能是编造的或 DOI 写错了。")],
+                notes: vec![format!(
+                    "DOI {doi} 在 Crossref 中不存在，引文可能是编造的或 DOI 写错了。"
+                )],
                 doi_in_citation: Some(doi),
                 record: None,
                 checks: None,
@@ -79,7 +83,10 @@ pub(crate) async fn verify(r: &Research, citation: &str) -> Result<Verification,
         if tokens(&rest).len() < BARE_DOI_WORDS {
             return Ok(Verification {
                 verdict: Verdict::Verified,
-                notes: vec![format!("DOI {doi} 已注册，对应《{}》。引文只有 DOI，未比对其他字段。", record.title)],
+                notes: vec![format!(
+                    "DOI {doi} 已注册，对应《{}》。引文只有 DOI，未比对其他字段。",
+                    record.title
+                )],
                 doi_in_citation: Some(doi),
                 record: Some(record),
                 checks: None,
@@ -87,7 +94,13 @@ pub(crate) async fn verify(r: &Research, citation: &str) -> Result<Verification,
         }
         let checks = compare(citation, &record);
         let (verdict, notes) = judge_doi(&checks, &record);
-        return Ok(Verification { verdict, doi_in_citation: Some(doi), record: Some(record), checks: Some(checks), notes });
+        return Ok(Verification {
+            verdict,
+            doi_in_citation: Some(doi),
+            record: Some(record),
+            checks: Some(checks),
+            notes,
+        });
     }
 
     let candidates = r.match_citation(citation, 3).await?;
@@ -106,7 +119,13 @@ pub(crate) async fn verify(r: &Research, citation: &str) -> Result<Verification,
     };
     let (verdict, notes) = judge_match(&checks, &record);
     let record = (verdict != Verdict::NotFound).then_some(record);
-    Ok(Verification { verdict, doi_in_citation: None, record, checks: Some(checks), notes })
+    Ok(Verification {
+        verdict,
+        doi_in_citation: None,
+        record,
+        checks: Some(checks),
+        notes,
+    })
 }
 
 fn judge_doi(c: &Checks, record: &Work) -> (Verdict, Vec<String>) {
@@ -115,27 +134,60 @@ fn judge_doi(c: &Checks, record: &Work) -> (Verdict, Vec<String>) {
         bad.push(format!("标题不符（登记的标题是《{}》）", record.title));
     }
     if c.year == Some(false) {
-        bad.push(format!("年份不符（登记为 {}）", record.year.map_or_else(|| "未知".into(), |y| y.to_string())));
+        bad.push(format!(
+            "年份不符（登记为 {}）",
+            record.year.map_or_else(|| "未知".into(), |y| y.to_string())
+        ));
     }
     if c.first_author == Some(false) {
-        bad.push(format!("第一作者不符（登记为 {}）", record.authors.first().map_or("未知", String::as_str)));
+        bad.push(format!(
+            "第一作者不符（登记为 {}）",
+            record.authors.first().map_or("未知", String::as_str)
+        ));
     }
     if bad.is_empty() {
-        (Verdict::Verified, vec![format!("DOI 已注册，标题、年份、作者与《{}》一致。", record.title)])
+        (
+            Verdict::Verified,
+            vec![format!(
+                "DOI 已注册，标题、年份、作者与《{}》一致。",
+                record.title
+            )],
+        )
     } else {
-        (Verdict::Mismatch, vec![format!("DOI 真实存在，但{}。", bad.join("；"))])
+        (
+            Verdict::Mismatch,
+            vec![format!("DOI 真实存在，但{}。", bad.join("；"))],
+        )
     }
 }
 
 fn judge_match(c: &Checks, record: &Work) -> (Verdict, Vec<String>) {
-    let doi = record.doi.as_deref().map_or_else(String::new, |d| format!("（DOI {d}）"));
+    let doi = record
+        .doi
+        .as_deref()
+        .map_or_else(String::new, |d| format!("（DOI {d}）"));
     let contradicted = c.year == Some(false) || c.first_author == Some(false);
     if c.title_coverage >= TITLE_OK && !contradicted {
-        (Verdict::Verified, vec![format!("找到匹配的登记文献《{}》{doi}，建议在引文中补上 DOI。", record.title)])
+        (
+            Verdict::Verified,
+            vec![format!(
+                "找到匹配的登记文献《{}》{doi}，建议在引文中补上 DOI。",
+                record.title
+            )],
+        )
     } else if c.title_coverage >= TITLE_RELATED {
-        (Verdict::Uncertain, vec![format!("最接近的登记文献是《{}》{doi}，但匹配不充分，请人工核对。", record.title)])
+        (
+            Verdict::Uncertain,
+            vec![format!(
+                "最接近的登记文献是《{}》{doi}，但匹配不充分，请人工核对。",
+                record.title
+            )],
+        )
     } else {
-        (Verdict::NotFound, vec!["Crossref 中没有与之相符的文献，引文可能是编造的。".into()])
+        (
+            Verdict::NotFound,
+            vec!["Crossref 中没有与之相符的文献，引文可能是编造的。".into()],
+        )
     }
 }
 
@@ -145,7 +197,10 @@ pub(crate) fn extract_doi(text: &str) -> Option<String> {
 }
 
 fn years(text: &str) -> Vec<i32> {
-    YEAR_RE.captures_iter(text).filter_map(|c| c.get(1)?.as_str().parse().ok()).collect()
+    YEAR_RE
+        .captures_iter(text)
+        .filter_map(|c| c.get(1)?.as_str().parse().ok())
+        .collect()
 }
 
 fn compare(citation: &str, record: &Work) -> Checks {
@@ -165,8 +220,17 @@ fn compare(citation: &str, record: &Work) -> Checks {
         _ => None,
     };
     let lower = citation.to_lowercase();
-    let first_author = record.authors.first().map(|a| surname(a)).filter(|s| !s.is_empty()).map(|s| lower.contains(&s));
-    Checks { title_coverage, year, first_author }
+    let first_author = record
+        .authors
+        .first()
+        .map(|a| surname(a))
+        .filter(|s| !s.is_empty())
+        .map(|s| lower.contains(&s));
+    Checks {
+        title_coverage,
+        year,
+        first_author,
+    }
 }
 
 /// Family name used for the author check: the whole name for CJK names, else the last word.
@@ -175,14 +239,20 @@ fn surname(name: &str) -> String {
     if name.chars().any(is_cjk) {
         return name.chars().filter(|c| !c.is_whitespace()).collect();
     }
-    name.split_whitespace().last().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric()).to_string()
+    name.split_whitespace()
+        .last()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_string()
 }
 
 fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF)
 }
 
-const STOPWORDS: &[&str] = &["a", "an", "the", "of", "and", "in", "on", "for", "to", "with", "by", "from", "at", "as", "is"];
+const STOPWORDS: &[&str] = &[
+    "a", "an", "the", "of", "and", "in", "on", "for", "to", "with", "by", "from", "at", "as", "is",
+];
 
 /// Lower-case word set; each CJK character is its own token so Chinese titles compare too.
 fn tokens(text: &str) -> HashSet<String> {
@@ -217,7 +287,11 @@ mod tests {
     fn record() -> Work {
         Work {
             title: "Deep learning".into(),
-            authors: vec!["Yann LeCun".into(), "Yoshua Bengio".into(), "Geoffrey Hinton".into()],
+            authors: vec![
+                "Yann LeCun".into(),
+                "Yoshua Bengio".into(),
+                "Geoffrey Hinton".into(),
+            ],
             year: Some(2015),
             venue: Some("Nature".into()),
             doi: Some("10.1038/nature14539".into()),
@@ -238,7 +312,10 @@ mod tests {
 
     #[test]
     fn a_correct_reference_passes_every_check() {
-        let c = compare("LeCun, Y., Bengio, Y. & Hinton, G. Deep learning. Nature 521, 436–444 (2015).", &record());
+        let c = compare(
+            "LeCun, Y., Bengio, Y. & Hinton, G. Deep learning. Nature 521, 436–444 (2015).",
+            &record(),
+        );
         assert!(c.title_coverage >= TITLE_OK);
         assert_eq!(c.year, Some(true));
         assert_eq!(c.first_author, Some(true));
@@ -247,13 +324,20 @@ mod tests {
 
     #[test]
     fn a_real_doi_with_a_wrong_title_and_year_is_a_mismatch() {
-        let c = compare("Smith, J. Quantum gravity for beginners. Physics Letters (2003). doi:10.1038/nature14539", &record());
+        let c = compare(
+            "Smith, J. Quantum gravity for beginners. Physics Letters (2003). doi:10.1038/nature14539",
+            &record(),
+        );
         assert!(c.title_coverage < TITLE_OK);
         assert_eq!(c.year, Some(false));
         assert_eq!(c.first_author, Some(false));
         let (verdict, notes) = judge_doi(&c, &record());
         assert_eq!(verdict, Verdict::Mismatch);
-        assert!(notes[0].contains("标题不符") && notes[0].contains("年份不符") && notes[0].contains("第一作者不符"));
+        assert!(
+            notes[0].contains("标题不符")
+                && notes[0].contains("年份不符")
+                && notes[0].contains("第一作者不符")
+        );
     }
 
     #[test]

@@ -74,13 +74,14 @@ impl AccessibilityReader for WinReader {
         let _com = ComGuard::new();
 
         // SAFETY: CoCreateInstance with the documented UI Automation class; failure is reported.
-        let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| PlatformError::Os(format!("UI Automation is unavailable: {e}")))?;
+        let automation: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| PlatformError::Os(format!("UI Automation is unavailable: {e}")))?;
 
         // SAFETY: the handle is validated by UI Automation itself, which returns an error for a
         // window that no longer exists.
-        let element = unsafe { automation.ElementFromHandle(hwnd) }
-            .map_err(|_| PlatformError::WindowGone(id))?;
+        let element =
+            unsafe { automation.ElementFromHandle(hwnd) }.map_err(|_| PlatformError::WindowGone(id))?;
 
         // Route 1 / 2 on the window itself. A top-level window rarely carries the text directly,
         // but Win32 dialogs that are a single control do.
@@ -110,10 +111,14 @@ fn descendant_text(
     root: &IUIAutomationElement,
     limit_chars: usize,
 ) -> Option<TextSnapshot> {
-    for property in [UIA_IsTextPatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId] {
+    for property in [
+        UIA_IsTextPatternAvailablePropertyId,
+        UIA_IsValuePatternAvailablePropertyId,
+    ] {
         // SAFETY: building a property condition from a documented property id and a VARIANT of
         // the matching type (VT_BOOL).
-        let Ok(condition) = (unsafe { automation.CreatePropertyCondition(property, &VARIANT::from(true)) }) else {
+        let Ok(condition) = (unsafe { automation.CreatePropertyCondition(property, &VARIANT::from(true)) })
+        else {
             continue;
         };
         // SAFETY: searching the live subtree; a missing match returns an error or a null element.
@@ -243,10 +248,18 @@ fn window_message_text(hwnd: HWND, limit_chars: usize) -> Option<TextSnapshot> {
 /// The cut is on a character boundary, never inside a code point.
 fn cap(text: String, selection: Option<String>, limit_chars: usize) -> TextSnapshot {
     if limit_chars == 0 || text.chars().count() <= limit_chars {
-        return TextSnapshot { text, selection, truncated: false };
+        return TextSnapshot {
+            text,
+            selection,
+            truncated: false,
+        };
     }
     let cut: String = text.chars().take(limit_chars).collect();
-    TextSnapshot { text: cut, selection, truncated: true }
+    TextSnapshot {
+        text: cut,
+        selection,
+        truncated: true,
+    }
 }
 
 #[cfg(test)]

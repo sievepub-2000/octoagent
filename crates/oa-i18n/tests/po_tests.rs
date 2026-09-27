@@ -4,13 +4,14 @@
 
 mod common;
 
+use oa_core::error::HasErrorCode;
 use oa_i18n::po::parse_po;
 use oa_i18n::{Catalog, I18nError};
-use oa_core::error::HasErrorCode;
 
 #[test]
 fn parses_basic_entries() {
-    let po = parse_po("msgid \"Send\"\nmsgstr \"发送\"\n\nmsgid \"Stop\"\nmsgstr \"停止\"\n").expect("parses");
+    let po =
+        parse_po("msgid \"Send\"\nmsgstr \"发送\"\n\nmsgid \"Stop\"\nmsgstr \"停止\"\n").expect("parses");
     assert_eq!(po.entries.len(), 2);
     assert_eq!(po.entries[0].msgid, "Send");
     assert_eq!(po.entries[0].msgstr, vec!["发送"]);
@@ -93,7 +94,10 @@ fn syntax_error_carries_line_number() {
         I18nError::Parse { line, .. } => assert_eq!(*line, 3),
         other => panic!("unexpected error: {other:?}"),
     }
-    assert_eq!(err.code(), oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::I18n, 1));
+    assert_eq!(
+        err.code(),
+        oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::I18n, 1)
+    );
 }
 
 #[test]

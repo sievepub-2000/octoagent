@@ -4,8 +4,8 @@
 
 mod common;
 
-use oa_i18n::{I18n, I18nError, pack::read_pack};
 use oa_core::error::HasErrorCode;
+use oa_i18n::{I18n, I18nError, pack::read_pack};
 
 fn current_version_req() -> String {
     // Matches the running crate version (workspace version 1.0.0).
@@ -69,7 +69,10 @@ fn incompatible_app_version_is_rejected() {
         I18nError::Incompatible { required, .. } => assert_eq!(required, ">=99.0"),
         other => panic!("unexpected error: {other:?}"),
     }
-    assert_eq!(err.code(), oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::I18n, 5));
+    assert_eq!(
+        err.code(),
+        oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::I18n, 5)
+    );
 }
 
 #[test]
@@ -84,7 +87,11 @@ fn reinstall_with_lower_or_equal_version_is_rejected() {
     let err = i18n.install_pack(&old_pack).expect_err("must reject downgrade");
     assert!(matches!(err, I18nError::AlreadyInstalled(_)), "got {err:?}");
     // A newer version still installs.
-    let v3 = common::write_pack(&packs, "newer.oalang", &common::build_pack("it-IT", "3.0.0", &current_version_req(), &po));
+    let v3 = common::write_pack(
+        &packs,
+        "newer.oalang",
+        &common::build_pack("it-IT", "3.0.0", &current_version_req(), &po),
+    );
     i18n.install_pack(&v3).expect("upgrade to v3");
 }
 
@@ -93,7 +100,10 @@ fn uninstall_builtin_is_rejected() {
     let (_d, i18n, _packs) = setup();
     let err = i18n.uninstall("zh-CN").expect_err("builtin is locked");
     assert!(matches!(err, I18nError::BuiltinLocked(_)), "got {err:?}");
-    assert_eq!(err.code(), oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::I18n, 8));
+    assert_eq!(
+        err.code(),
+        oa_core::error::ErrorCode::new(oa_core::error::ErrorDomain::I18n, 8)
+    );
     assert!(i18n.uninstall("en-US").is_err());
 }
 

@@ -99,7 +99,10 @@ impl DocSlot {
         Self(Arc::new(std::sync::Mutex::new(doc)))
     }
     pub fn get(&self) -> Option<AttachedDoc> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub fn set(&self, doc: Option<AttachedDoc>) {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = doc;
@@ -156,7 +159,10 @@ pub trait HostServices: Send + Sync {
     fn dock_to(&self, window: &oa_core::WindowRef) -> Result<(), String>;
     /// Move a file to the Recycle Bin (never a permanent delete).
     fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
-        Err(format!("the Recycle Bin is not available here; {} was not deleted", path.display()))
+        Err(format!(
+            "the Recycle Bin is not available here; {} was not deleted",
+            path.display()
+        ))
     }
 }
 
@@ -186,12 +192,36 @@ pub trait Tool: Send + Sync {
 pub enum AgentEvent {
     Text(String),
     Reasoning(String),
-    ToolStarted { step: StepId, tool: String, title: String, risk: Risk },
-    ToolFinished { step: StepId, ok: bool, summary: String, undo: Option<oa_office::UndoToken> },
-    ApprovalNeeded { request_id: u64, step: StepId, title: String, detail: String, risk: Risk },
+    ToolStarted {
+        step: StepId,
+        tool: String,
+        title: String,
+        risk: Risk,
+    },
+    ToolFinished {
+        step: StepId,
+        ok: bool,
+        summary: String,
+        undo: Option<oa_office::UndoToken>,
+    },
+    ApprovalNeeded {
+        request_id: u64,
+        step: StepId,
+        title: String,
+        detail: String,
+        risk: Risk,
+    },
     Plan(Vec<String>),
-    Finished { ok: bool, text: String, reason: FinishReason },
-    Usage { prompt_tokens: u32, completion_tokens: u32, ttft_ms: Option<u64> },
+    Finished {
+        ok: bool,
+        text: String,
+        reason: FinishReason,
+    },
+    Usage {
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        ttft_ms: Option<u64>,
+    },
 }
 
 /// Why a task ended.

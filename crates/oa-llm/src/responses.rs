@@ -10,17 +10,17 @@
 //! counter kept in the stateful SSE handler closure (hence `FnMut`), and the
 //! `item_id` -> index mapping lets the argument fragments find their call.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::LlmError;
 use crate::chat_types::{
-    base64_encode, ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream,
-    ModelConfig, StopReason, Usage,
+    ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream, ModelConfig, StopReason, Usage,
+    base64_encode,
 };
-use crate::compat::{apply_thinking, ThinkingLevel, ThinkingWire};
+use crate::compat::{ThinkingLevel, ThinkingWire, apply_thinking};
 use crate::http;
 use crate::sse::SseEvent;
-use crate::LlmError;
 
 /// Client for the OpenAI Responses API.
 pub struct ResponsesModel {
@@ -40,14 +40,20 @@ impl ResponsesModel {
         self: &std::sync::Arc<Self>,
         req: ChatRequest,
         cancel: CancellationToken,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + 'static>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + 'static>>
+    {
         let body = build_request(&self.cfg, &req);
         let headers: Vec<(&'static str, String)> = auth_headers(&self.cfg);
         let cfg = self.cfg.clone();
         let url = self.url.clone();
-        Box::pin(http::stream_deltas(cfg, url, headers, body, cancel, make_handler()))
+        Box::pin(http::stream_deltas(
+            cfg,
+            url,
+            headers,
+            body,
+            cancel,
+            make_handler(),
+        ))
     }
 }
 
@@ -165,12 +171,7 @@ pub(crate) fn build_request(cfg: &ModelConfig, req: &ChatRequest) -> Value {
     // Reasoning effort: `Default` sends nothing; the wire helper gets the
     // canonical level->effort mapping (no model metadata available here).
     if !matches!(cfg.thinking, ThinkingLevel::Default) {
-        apply_thinking(
-            &mut body,
-            ThinkingWire::ResponsesReasoning,
-            cfg.thinking,
-            None,
-        );
+        apply_thinking(&mut body, ThinkingWire::ResponsesReasoning, cfg.thinking, None);
     }
     body
 }
@@ -185,8 +186,8 @@ fn make_handler() -> impl FnMut(&SseEvent) -> Result<Vec<ChatDelta>, LlmError> +
     // Known function calls in arrival order, with all their wire keys.
     let mut calls: Vec<CallSlot> = Vec::new();
     move |ev: &SseEvent| -> Result<Vec<ChatDelta>, LlmError> {
-        let v: Value = serde_json::from_str(&ev.data)
-            .map_err(|e| LlmError::Protocol(format!("bad sse json: {e}")))?;
+        let v: Value =
+            serde_json::from_str(&ev.data).map_err(|e| LlmError::Protocol(format!("bad sse json: {e}")))?;
         // `data.type` is authoritative; the `event:` name mirrors it.
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         let mut out = Vec::new();
@@ -228,11 +229,7 @@ fn make_handler() -> impl FnMut(&SseEvent) -> Result<Vec<ChatDelta>, LlmError> +
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string(),
-                            name: item
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
+                            name: item.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
                         });
                     }
                 }
@@ -244,7 +241,10 @@ fn make_handler() -> impl FnMut(&SseEvent) -> Result<Vec<ChatDelta>, LlmError> +
                     let frag = v.get("delta").and_then(Value::as_str).unwrap_or("").to_string();
                     if !frag.is_empty() {
                         calls[pos].saw_delta = true;
-                        out.push(ChatDelta::ToolCallArgs { index, fragment: frag });
+                        out.push(ChatDelta::ToolCallArgs {
+                            index,
+                            fragment: frag,
+                        });
                     }
                 }
             }
@@ -270,7 +270,10 @@ fn make_handler() -> impl FnMut(&SseEvent) -> Result<Vec<ChatDelta>, LlmError> +
                 if let Some(u) = v.get("response").and_then(|r| r.get("usage")) {
                     let p = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
                     let c = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    out.push(ChatDelta::Usage(Usage { prompt_tokens: p, completion_tokens: c }));
+                    out.push(ChatDelta::Usage(Usage {
+                        prompt_tokens: p,
+                        completion_tokens: c,
+                    }));
                 }
                 out.push(ChatDelta::Done(if saw_call {
                     StopReason::ToolCalls
@@ -336,11 +339,7 @@ impl CallSlot {
 /// Resolve a (item_id, output_index) pair to the stream index of a known
 /// function call; prefers the `item_id` mapping and falls back to the
 /// `output_index` mapping (either field may be missing on the wire).
-fn find_call(
-    calls: &[CallSlot],
-    id: &str,
-    output_index: Option<&Value>,
-) -> Option<usize> {
+fn find_call(calls: &[CallSlot], id: &str, output_index: Option<&Value>) -> Option<usize> {
     calls.iter().position(|c| c.matches(id, output_index))
 }
 
@@ -377,7 +376,10 @@ mod tests {
     }
 
     fn ev(data: &str) -> SseEvent {
-        SseEvent { event: String::new(), data: data.to_string() }
+        SseEvent {
+            event: String::new(),
+            data: data.to_string(),
+        }
     }
 
     // ---- request building -------------------------------------------------
@@ -429,7 +431,11 @@ mod tests {
         assert_eq!(input.len(), 1);
         assert_eq!(input[0]["role"], "user");
         // No system role anywhere in input.
-        assert!(input.iter().all(|i| i.get("role").and_then(Value::as_str) != Some("system")));
+        assert!(
+            input
+                .iter()
+                .all(|i| i.get("role").and_then(Value::as_str) != Some("system"))
+        );
     }
 
     #[test]
@@ -519,7 +525,10 @@ mod tests {
     #[test]
     fn tool_result_becomes_function_call_output() {
         let req = ChatRequest {
-            messages: vec![ChatMessage::Tool { call_id: "call_9".into(), content: "ok".into() }],
+            messages: vec![ChatMessage::Tool {
+                call_id: "call_9".into(),
+                content: "ok".into(),
+            }],
             tools: vec![],
             temperature: None,
             max_tokens: None,
@@ -669,7 +678,11 @@ mod tests {
         .expect("ok");
         assert_eq!(
             d,
-            vec![ChatDelta::ToolCallStart { index: 0, id: "call_a".into(), name: "a".into() }]
+            vec![ChatDelta::ToolCallStart {
+                index: 0,
+                id: "call_a".into(),
+                name: "a".into()
+            }]
         );
         let d = h(&ev(
             r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"fc_b","type":"function_call","call_id":"call_b","name":"b","arguments":""}}"#,
@@ -677,7 +690,11 @@ mod tests {
         .expect("ok");
         assert_eq!(
             d,
-            vec![ChatDelta::ToolCallStart { index: 1, id: "call_b".into(), name: "b".into() }]
+            vec![ChatDelta::ToolCallStart {
+                index: 1,
+                id: "call_b".into(),
+                name: "b".into()
+            }]
         );
         // Interleaved argument fragments land on the right index.
         let d = h(&ev(
@@ -686,7 +703,10 @@ mod tests {
         .expect("ok");
         assert_eq!(
             d,
-            vec![ChatDelta::ToolCallArgs { index: 1, fragment: "{\"y\"".into() }]
+            vec![ChatDelta::ToolCallArgs {
+                index: 1,
+                fragment: "{\"y\"".into()
+            }]
         );
         let d = h(&ev(
             r#"{"type":"response.function_call_arguments.delta","item_id":"fc_a","output_index":0,"delta":"{\"x\":1}"}"#,
@@ -694,13 +714,22 @@ mod tests {
         .expect("ok");
         assert_eq!(
             d,
-            vec![ChatDelta::ToolCallArgs { index: 0, fragment: "{\"x\":1}".into() }]
+            vec![ChatDelta::ToolCallArgs {
+                index: 0,
+                fragment: "{\"x\":1}".into()
+            }]
         );
         let d = h(&ev(
             r#"{"type":"response.function_call_arguments.delta","item_id":"fc_b","output_index":1,"delta":":2}"}"#,
         ))
         .expect("ok");
-        assert_eq!(d, vec![ChatDelta::ToolCallArgs { index: 1, fragment: ":2}".into() }]);
+        assert_eq!(
+            d,
+            vec![ChatDelta::ToolCallArgs {
+                index: 1,
+                fragment: ":2}".into()
+            }]
+        );
         let d = h(&ev(r#"{"type":"response.completed","response":{}}"#)).expect("ok");
         assert_eq!(d, vec![ChatDelta::Done(StopReason::ToolCalls)]);
     }
@@ -717,7 +746,13 @@ mod tests {
             r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}"#,
         ))
         .expect("ok");
-        assert_eq!(d, vec![ChatDelta::ToolCallArgs { index: 0, fragment: "{}".into() }]);
+        assert_eq!(
+            d,
+            vec![ChatDelta::ToolCallArgs {
+                index: 0,
+                fragment: "{}".into()
+            }]
+        );
     }
 
     #[test]
@@ -733,7 +768,10 @@ mod tests {
         .expect("ok");
         assert_eq!(
             d,
-            vec![ChatDelta::ToolCallArgs { index: 0, fragment: "{\"a\":1}".into() }]
+            vec![ChatDelta::ToolCallArgs {
+                index: 0,
+                fragment: "{\"a\":1}".into()
+            }]
         );
     }
 
@@ -769,7 +807,10 @@ mod tests {
         assert_eq!(
             d,
             vec![
-                ChatDelta::Usage(Usage { prompt_tokens: 11, completion_tokens: 5 }),
+                ChatDelta::Usage(Usage {
+                    prompt_tokens: 11,
+                    completion_tokens: 5
+                }),
                 ChatDelta::Done(StopReason::ToolCalls),
             ]
         );
@@ -785,7 +826,10 @@ mod tests {
         assert_eq!(
             d,
             vec![
-                ChatDelta::Usage(Usage { prompt_tokens: 2, completion_tokens: 3 }),
+                ChatDelta::Usage(Usage {
+                    prompt_tokens: 2,
+                    completion_tokens: 3
+                }),
                 ChatDelta::Done(StopReason::EndTurn),
             ]
         );
@@ -803,7 +847,10 @@ mod tests {
             r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}"#,
         ))
         .expect("ok");
-        assert_eq!(d, vec![ChatDelta::Done(StopReason::Other("content_filter".into()))]);
+        assert_eq!(
+            d,
+            vec![ChatDelta::Done(StopReason::Other("content_filter".into()))]
+        );
     }
 
     #[test]
@@ -813,10 +860,16 @@ mod tests {
             r#"{"type":"response.failed","response":{"error":{"message":"server boom"}}}"#,
         ))
         .expect_err("should fail");
-        assert!(matches!(e, LlmError::Protocol(ref m) if m == "server boom"), "{e}");
-        let e = h(&ev(r#"{"type":"error","error":{"message":"stream cancelled"}}"#))
-            .expect_err("should fail");
-        assert!(matches!(e, LlmError::Protocol(ref m) if m == "stream cancelled"), "{e}");
+        assert!(
+            matches!(e, LlmError::Protocol(ref m) if m == "server boom"),
+            "{e}"
+        );
+        let e =
+            h(&ev(r#"{"type":"error","error":{"message":"stream cancelled"}}"#)).expect_err("should fail");
+        assert!(
+            matches!(e, LlmError::Protocol(ref m) if m == "stream cancelled"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -867,7 +920,13 @@ mod tests {
         assert_eq!(resp.tool_calls[0].id, "call_a");
         assert_eq!(resp.tool_calls[0].name, "calc");
         assert_eq!(resp.tool_calls[0].arguments, "{\"a\":2}");
-        assert_eq!(resp.usage, Usage { prompt_tokens: 7, completion_tokens: 9 });
+        assert_eq!(
+            resp.usage,
+            Usage {
+                prompt_tokens: 7,
+                completion_tokens: 9
+            }
+        );
         assert_eq!(resp.stop, Some(StopReason::ToolCalls));
     }
 
@@ -876,7 +935,10 @@ mod tests {
         let m = crate::client(cfg()).expect("client");
         assert!(matches!(m, crate::AnyModel::Responses(_)));
         assert_eq!(m.config().model, "gpt-6");
-        let bad = ModelConfig { base_url: String::new(), ..cfg() };
+        let bad = ModelConfig {
+            base_url: String::new(),
+            ..cfg()
+        };
         assert!(matches!(crate::client(bad), Err(LlmError::Protocol(_))));
     }
 }

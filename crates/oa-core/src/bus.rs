@@ -47,26 +47,72 @@ pub enum Attachment {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    RunTask { session: SessionId, text: String, attachments: Vec<Attachment>, write_mode: WriteModeChoice, model_profile: Option<String> },
-    StopTask { task: TaskId },
-    PauseTask { task: TaskId },
-    ResumeTask { task: TaskId },
-    Approve { request_id: u64, decision: ApprovalDecision },
-    UndoStep { step: StepId },
-    UndoTask { task: TaskId },
-    DockTo { panel: WindowId, target: WindowId, side: Option<DockSide> },
-    DockToForeground { panel: WindowId },
-    Undock { panel: WindowId },
-    SwapDockSide { panel: WindowId },
-    RefreshContext { session: SessionId },
-    NewDocument { kind: DocKind, template: Option<std::path::PathBuf> },
+    RunTask {
+        session: SessionId,
+        text: String,
+        attachments: Vec<Attachment>,
+        write_mode: WriteModeChoice,
+        model_profile: Option<String>,
+    },
+    StopTask {
+        task: TaskId,
+    },
+    PauseTask {
+        task: TaskId,
+    },
+    ResumeTask {
+        task: TaskId,
+    },
+    Approve {
+        request_id: u64,
+        decision: ApprovalDecision,
+    },
+    UndoStep {
+        step: StepId,
+    },
+    UndoTask {
+        task: TaskId,
+    },
+    DockTo {
+        panel: WindowId,
+        target: WindowId,
+        side: Option<DockSide>,
+    },
+    DockToForeground {
+        panel: WindowId,
+    },
+    Undock {
+        panel: WindowId,
+    },
+    SwapDockSide {
+        panel: WindowId,
+    },
+    RefreshContext {
+        session: SessionId,
+    },
+    NewDocument {
+        kind: DocKind,
+        template: Option<std::path::PathBuf>,
+    },
     NewSession,
-    OpenSession { session: SessionId },
-    SetTheme { id: String },
-    SetGlassOpacity { percent: u8 },
-    SetLanguage { locale: String },
-    InstallThemePack { path: std::path::PathBuf },
-    InstallLanguagePack { path: std::path::PathBuf },
+    OpenSession {
+        session: SessionId,
+    },
+    SetTheme {
+        id: String,
+    },
+    SetGlassOpacity {
+        percent: u8,
+    },
+    SetLanguage {
+        locale: String,
+    },
+    InstallThemePack {
+        path: std::path::PathBuf,
+    },
+    InstallLanguagePack {
+        path: std::path::PathBuf,
+    },
     SaveSettings,
     Quit,
 }
@@ -97,22 +143,84 @@ pub enum DockState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    DockChanged { panel: WindowId, state: DockState },
-    DocumentAttached { session: SessionId, title: String, path: Option<String>, app: crate::AppKind, summary_chars: usize },
-    DocumentDetached { session: SessionId },
-    TaskStarted { session: SessionId, task: TaskId },
-    AssistantDelta { task: TaskId, text: String },
-    ReasoningDelta { task: TaskId, text: String },
-    ToolStarted { task: TaskId, step: StepId, tool: String, title: String },
-    ToolProgress { step: StepId, done: u32, total: u32, note: String },
-    StepFinished { step: StepId, status: StepStatus, summary: String, undoable: bool },
-    ApprovalRequested { request_id: u64, task: TaskId, title: String, detail: String, risk: String },
-    PlanProposed { task: TaskId, steps: Vec<String> },
-    TaskFinished { task: TaskId, ok: bool },
-    TypingPaused { task: TaskId, reason: String },
-    ModelStatus { profile: String, ok: bool, latency_ms: Option<u32> },
-    ThemeChanged { id: String },
-    LanguageChanged { locale: String },
-    Notice { text: String },
-    Error { error: OaError },
+    DockChanged {
+        panel: WindowId,
+        state: DockState,
+    },
+    DocumentAttached {
+        session: SessionId,
+        title: String,
+        path: Option<String>,
+        app: crate::AppKind,
+        summary_chars: usize,
+    },
+    DocumentDetached {
+        session: SessionId,
+    },
+    TaskStarted {
+        session: SessionId,
+        task: TaskId,
+    },
+    AssistantDelta {
+        task: TaskId,
+        text: String,
+    },
+    ReasoningDelta {
+        task: TaskId,
+        text: String,
+    },
+    ToolStarted {
+        task: TaskId,
+        step: StepId,
+        tool: String,
+        title: String,
+    },
+    ToolProgress {
+        step: StepId,
+        done: u32,
+        total: u32,
+        note: String,
+    },
+    StepFinished {
+        step: StepId,
+        status: StepStatus,
+        summary: String,
+        undoable: bool,
+    },
+    ApprovalRequested {
+        request_id: u64,
+        task: TaskId,
+        title: String,
+        detail: String,
+        risk: String,
+    },
+    PlanProposed {
+        task: TaskId,
+        steps: Vec<String>,
+    },
+    TaskFinished {
+        task: TaskId,
+        ok: bool,
+    },
+    TypingPaused {
+        task: TaskId,
+        reason: String,
+    },
+    ModelStatus {
+        profile: String,
+        ok: bool,
+        latency_ms: Option<u32>,
+    },
+    ThemeChanged {
+        id: String,
+    },
+    LanguageChanged {
+        locale: String,
+    },
+    Notice {
+        text: String,
+    },
+    Error {
+        error: OaError,
+    },
 }

@@ -8,8 +8,14 @@ use crate::{Research, ResearchError, Work, WorkSource, normalize_doi};
 const SERVICE: &str = "Crossref";
 
 fn works_url(r: &Research) -> Result<url::Url, ResearchError> {
-    url::Url::parse(&format!("{}/works", r.config().crossref_base.trim_end_matches('/')))
-        .map_err(|e| ResearchError::Parse { service: SERVICE, detail: e.to_string() })
+    url::Url::parse(&format!(
+        "{}/works",
+        r.config().crossref_base.trim_end_matches('/')
+    ))
+    .map_err(|e| ResearchError::Parse {
+        service: SERVICE,
+        detail: e.to_string(),
+    })
 }
 
 async fn query(r: &Research, field: &str, text: &str, rows: usize) -> Result<Vec<Work>, ResearchError> {
@@ -34,7 +40,11 @@ pub(crate) async fn search(r: &Research, text: &str, rows: usize) -> Result<Vec<
 }
 
 /// Citation matcher: `query.bibliographic` is tuned for whole reference strings.
-pub(crate) async fn bibliographic(r: &Research, citation: &str, rows: usize) -> Result<Vec<Work>, ResearchError> {
+pub(crate) async fn bibliographic(
+    r: &Research,
+    citation: &str,
+    rows: usize,
+) -> Result<Vec<Work>, ResearchError> {
     query(r, "query.bibliographic", citation, rows.clamp(1, 10)).await
 }
 
@@ -45,7 +55,10 @@ pub(crate) async fn by_doi(r: &Research, doi: &str) -> Result<Option<Work>, Rese
     };
     let mut url = works_url(r)?;
     url.path_segments_mut()
-        .map_err(|()| ResearchError::Parse { service: SERVICE, detail: "base URL cannot take a path".into() })?
+        .map_err(|()| ResearchError::Parse {
+            service: SERVICE,
+            detail: "base URL cannot take a path".into(),
+        })?
         .push(&doi);
     if let Some(m) = &r.config().mailto {
         url.query_pairs_mut().append_pair("mailto", m);
@@ -53,9 +66,10 @@ pub(crate) async fn by_doi(r: &Research, doi: &str) -> Result<Option<Work>, Rese
     let Some(body) = r.get_json(SERVICE, url).await? else {
         return Ok(None);
     };
-    let message = body
-        .get("message")
-        .ok_or_else(|| ResearchError::Parse { service: SERVICE, detail: "no `message`".into() })?;
+    let message = body.get("message").ok_or_else(|| ResearchError::Parse {
+        service: SERVICE,
+        detail: "no `message`".into(),
+    })?;
     Ok(parse_work(message))
 }
 
@@ -63,13 +77,21 @@ pub(crate) fn parse_list(body: &Value) -> Result<Vec<Work>, ResearchError> {
     let items = body
         .pointer("/message/items")
         .and_then(Value::as_array)
-        .ok_or_else(|| ResearchError::Parse { service: SERVICE, detail: "no `message.items` array".into() })?;
+        .ok_or_else(|| ResearchError::Parse {
+            service: SERVICE,
+            detail: "no `message.items` array".into(),
+        })?;
     Ok(items.iter().filter_map(parse_work).collect())
 }
 
 fn first_string(v: &Value, key: &str) -> Option<String> {
     match v.get(key)? {
-        Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::trim).find(|s| !s.is_empty()).map(str::to_string),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map(str::to_string),
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         _ => None,
     }
@@ -96,10 +118,16 @@ pub(crate) fn parse_work(v: &Value) -> Option<Work> {
                 .collect()
         })
         .unwrap_or_default();
-    let year = ["issued", "published", "published-print", "published-online", "created"]
-        .iter()
-        .find_map(|k| v.pointer(&format!("/{k}/date-parts/0/0")).and_then(Value::as_i64))
-        .and_then(|y| i32::try_from(y).ok());
+    let year = [
+        "issued",
+        "published",
+        "published-print",
+        "published-online",
+        "created",
+    ]
+    .iter()
+    .find_map(|k| v.pointer(&format!("/{k}/date-parts/0/0")).and_then(Value::as_i64))
+    .and_then(|y| i32::try_from(y).ok());
     let venue = first_string(v, "container-title");
     let doi = v.get("DOI").and_then(Value::as_str).and_then(normalize_doi);
     let url = v
@@ -108,8 +136,23 @@ pub(crate) fn parse_work(v: &Value) -> Option<Work> {
         .map(str::to_string)
         .or_else(|| doi.as_ref().map(|d| format!("https://doi.org/{d}")));
     let cited_by = v.get("is-referenced-by-count").and_then(Value::as_u64);
-    let abstract_text = v.get("abstract").and_then(Value::as_str).map(strip_jats).filter(|s| !s.is_empty());
-    Some(Work { title, authors, year, venue, doi, url, oa_url: None, cited_by, abstract_text, source: WorkSource::Crossref })
+    let abstract_text = v
+        .get("abstract")
+        .and_then(Value::as_str)
+        .map(strip_jats)
+        .filter(|s| !s.is_empty());
+    Some(Work {
+        title,
+        authors,
+        year,
+        venue,
+        doi,
+        url,
+        oa_url: None,
+        cited_by,
+        abstract_text,
+        source: WorkSource::Crossref,
+    })
 }
 
 /// Crossref abstracts are JATS XML fragments; keep the text.
@@ -154,13 +197,19 @@ mod tests {
     #[test]
     fn a_work_record_is_normalised() {
         let w = parse_work(&item()).unwrap();
-        assert_eq!(w.title, "Optuna: A Next-generation Hyperparameter Optimization Framework");
+        assert_eq!(
+            w.title,
+            "Optuna: A Next-generation Hyperparameter Optimization Framework"
+        );
         assert_eq!(w.authors, vec!["Takuya Akiba", "Sano", "Preferred Networks"]);
         assert_eq!(w.year, Some(2019));
         assert_eq!(w.venue.as_deref(), Some("Proceedings of the 25th ACM SIGKDD"));
         assert_eq!(w.doi.as_deref(), Some("10.1145/3292500.3330701"));
         assert_eq!(w.cited_by, Some(5000));
-        assert_eq!(w.abstract_text.as_deref(), Some("The purpose of this study is to introduce."));
+        assert_eq!(
+            w.abstract_text.as_deref(),
+            Some("The purpose of this study is to introduce.")
+        );
         assert_eq!(w.source, WorkSource::Crossref);
     }
 

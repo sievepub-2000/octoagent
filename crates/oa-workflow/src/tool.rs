@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::scheduler::Scheduler;
-use crate::types::{Job, JobId, JobSpec, Workflow, WorkflowId, WorkMode};
+use crate::types::{Job, JobId, JobSpec, WorkMode, Workflow, WorkflowId};
 
 /// Most files one batch may ask for. Beyond this the model has almost certainly lost track of
 /// what the user asked for, and the task panel becomes unreadable.
@@ -40,7 +40,11 @@ pub struct WorkflowSubmit {
 impl WorkflowSubmit {
     /// New submitter bound to `scheduler`, for an agent running in `mode`.
     pub fn new(scheduler: Arc<Scheduler>, mode: WorkMode, concurrency: usize) -> Self {
-        Self { scheduler, mode, concurrency: concurrency.max(1) }
+        Self {
+            scheduler,
+            mode,
+            concurrency: concurrency.max(1),
+        }
     }
 }
 
@@ -105,10 +109,7 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
     }
 
     fn title(&self, args: &serde_json::Value) -> String {
-        let n = args
-            .get("jobs")
-            .and_then(|j| j.as_array())
-            .map_or(0, |a| a.len());
+        let n = args.get("jobs").and_then(|j| j.as_array()).map_or(0, |a| a.len());
         let title = args
             .get("title")
             .and_then(|t| t.as_str())
@@ -142,8 +143,18 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
                 id: WorkflowId::new(),
                 mode: self.mode,
                 title: args.title.clone(),
-                jobs: specs.into_iter().map(|spec| Job { id: JobId::new(), spec }).collect(),
-                concurrency: if self.mode == WorkMode::Background { self.concurrency } else { 1 },
+                jobs: specs
+                    .into_iter()
+                    .map(|spec| Job {
+                        id: JobId::new(),
+                        spec,
+                    })
+                    .collect(),
+                concurrency: if self.mode == WorkMode::Background {
+                    self.concurrency
+                } else {
+                    1
+                },
                 output_dir: ctx.output_dir.as_ref().map(|d| d.as_path().to_path_buf()),
             };
             // The batch lives and dies with the calling task: when the agent stops the task it
@@ -172,13 +183,23 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
             for ((_, outcome), title) in outcomes.iter().zip(titles.iter()) {
                 match outcome {
                     crate::types::JobOutcome::Done { path, verified, .. } => {
-                        files.push(ReportFile { title: title.clone(), path: path.clone(), verified: *verified });
+                        files.push(ReportFile {
+                            title: title.clone(),
+                            path: path.clone(),
+                            verified: *verified,
+                        });
                     }
                     crate::types::JobOutcome::Failed { error } => {
-                        failures.push(ReportFailure { title: title.clone(), error: error.clone() });
+                        failures.push(ReportFailure {
+                            title: title.clone(),
+                            error: error.clone(),
+                        });
                     }
                     crate::types::JobOutcome::Cancelled => {
-                        failures.push(ReportFailure { title: title.clone(), error: "cancelled".into() });
+                        failures.push(ReportFailure {
+                            title: title.clone(),
+                            error: "cancelled".into(),
+                        });
                     }
                 }
             }

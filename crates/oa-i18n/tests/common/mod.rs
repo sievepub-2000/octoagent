@@ -7,8 +7,8 @@
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
-use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 /// Minimal valid PO for a language, with a few translated entries.
 pub fn sample_po(locale: &str, send: &str, settings: &str) -> String {
@@ -64,7 +64,11 @@ fn add_dir(zip: &mut MemZip, name: &str) {
 /// Build a well-formed `.oalang` archive in memory.
 pub fn build_pack(locale: &str, version: &str, app_version: &str, po: &str) -> Vec<u8> {
     let mut zip = new_zip();
-    add_file(&mut zip, "manifest.toml", manifest_toml(locale, version, app_version).as_bytes());
+    add_file(
+        &mut zip,
+        "manifest.toml",
+        manifest_toml(locale, version, app_version).as_bytes(),
+    );
     add_dir(&mut zip, "messages/");
     add_file(&mut zip, "messages/octoagent.po", po.as_bytes());
     add_dir(&mut zip, "fonts/");
@@ -75,8 +79,16 @@ pub fn build_pack(locale: &str, version: &str, app_version: &str, po: &str) -> V
 /// Build an archive whose entries escape the install directory (zip-slip).
 pub fn build_zipslip_pack(locale: &str) -> Vec<u8> {
     let mut zip = new_zip();
-    add_file(&mut zip, "manifest.toml", manifest_toml(locale, "1.0.0", "*").as_bytes());
-    add_file(&mut zip, "messages/octoagent.po", sample_po(locale, "x", "y").as_bytes());
+    add_file(
+        &mut zip,
+        "manifest.toml",
+        manifest_toml(locale, "1.0.0", "*").as_bytes(),
+    );
+    add_file(
+        &mut zip,
+        "messages/octoagent.po",
+        sample_po(locale, "x", "y").as_bytes(),
+    );
     add_file(&mut zip, "../evil.txt", b"pwned");
     finish(zip)
 }
@@ -84,7 +96,11 @@ pub fn build_zipslip_pack(locale: &str) -> Vec<u8> {
 /// Build an archive missing `messages/octoagent.po`.
 pub fn build_missing_po_pack(locale: &str) -> Vec<u8> {
     let mut zip = new_zip();
-    add_file(&mut zip, "manifest.toml", manifest_toml(locale, "1.0.0", "*").as_bytes());
+    add_file(
+        &mut zip,
+        "manifest.toml",
+        manifest_toml(locale, "1.0.0", "*").as_bytes(),
+    );
     finish(zip)
 }
 

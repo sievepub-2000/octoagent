@@ -91,7 +91,10 @@ impl Paths {
     /// Create every directory (idempotent).
     pub fn ensure(&self) -> Result<(), ConfigError> {
         for dir in self.all() {
-            std::fs::create_dir_all(dir).map_err(|e| ConfigError::Io { path: dir.clone(), source: e })?;
+            std::fs::create_dir_all(dir).map_err(|e| ConfigError::Io {
+                path: dir.clone(),
+                source: e,
+            })?;
         }
         Ok(())
     }
@@ -156,7 +159,10 @@ mod tests {
     #[test]
     fn settings_and_database_files_use_expected_names() {
         let p = Paths::under(Path::new("/tmp/octo-root"));
-        assert_eq!(p.settings_file(), Path::new("/tmp/octo-root/config/settings.toml"));
+        assert_eq!(
+            p.settings_file(),
+            Path::new("/tmp/octo-root/config/settings.toml")
+        );
         assert_eq!(p.database_file(), Path::new("/tmp/octo-root/data/octoagent.db"));
     }
 

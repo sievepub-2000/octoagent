@@ -3,8 +3,8 @@
 use oa_platform::{Autostart, PResult, PlatformError};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::HSTRING;
 
@@ -23,8 +23,18 @@ pub fn autostart_command(exe: &std::path::Path) -> String {
 fn open_run_key() -> PResult<HKEY> {
     let mut key = HKEY::default();
     // SAFETY: writes one HKEY into our local; the key is closed by the caller.
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), Some(0), KEY_SET_VALUE, &raw mut key) };
-    status.ok().map_err(|e| PlatformError::Os(format!("RegOpenKeyExW(Run): {e}")))?;
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(RUN_KEY),
+            Some(0),
+            KEY_SET_VALUE,
+            &raw mut key,
+        )
+    };
+    status
+        .ok()
+        .map_err(|e| PlatformError::Os(format!("RegOpenKeyExW(Run): {e}")))?;
     Ok(key)
 }
 
@@ -46,7 +56,9 @@ impl Autostart for WinAutostart {
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(false);
         }
-        status.ok().map_err(|e| PlatformError::Os(format!("RegGetValueW(Run): {e}")))?;
+        status
+            .ok()
+            .map_err(|e| PlatformError::Os(format!("RegGetValueW(Run): {e}")))?;
         Ok(size > 0)
     }
 
@@ -56,19 +68,26 @@ impl Autostart for WinAutostart {
             let command: Vec<u16> = autostart_command(exe).encode_utf16().chain([0]).collect();
             // SAFETY: `bytes` borrows `command` (alive until the end of this block) and reads it as
             // the byte view REG_SZ expects; the string is null-terminated UTF-16.
-            let bytes = unsafe { std::slice::from_raw_parts(command.as_ptr().cast::<u8>(), command.len() * 2) };
+            let bytes =
+                unsafe { std::slice::from_raw_parts(command.as_ptr().cast::<u8>(), command.len() * 2) };
             // SAFETY: writes `bytes` (a REG_SZ value) into the key opened above.
             unsafe { RegSetValueExW(key, &HSTRING::from(VALUE_NAME), Some(0), REG_SZ, Some(bytes)) }
         } else {
             // SAFETY: deleting a value of an opened key; missing values are tolerated below.
             let status = unsafe { RegDeleteValueW(key, &HSTRING::from(VALUE_NAME)) };
-            if status == ERROR_FILE_NOT_FOUND { windows::Win32::Foundation::WIN32_ERROR(0) } else { status }
+            if status == ERROR_FILE_NOT_FOUND {
+                windows::Win32::Foundation::WIN32_ERROR(0)
+            } else {
+                status
+            }
         };
         // SAFETY: closing the key we opened above.
         unsafe {
             let _ = RegCloseKey(key);
         }
-        result.ok().map_err(|e| PlatformError::Os(format!("Run key update: {e}")))?;
+        result
+            .ok()
+            .map_err(|e| PlatformError::Os(format!("Run key update: {e}")))?;
         Ok(())
     }
 }
@@ -94,9 +113,11 @@ mod tests {
     fn enable_then_disable() {
         let a = WinAutostart;
         let before = a.is_enabled().expect("read");
-        a.set_enabled(true, std::path::Path::new(r"C:\Temp\octoagent.exe")).expect("enable");
+        a.set_enabled(true, std::path::Path::new(r"C:\Temp\octoagent.exe"))
+            .expect("enable");
         assert!(a.is_enabled().expect("read"));
-        a.set_enabled(false, std::path::Path::new(r"C:\Temp\octoagent.exe")).expect("disable");
+        a.set_enabled(false, std::path::Path::new(r"C:\Temp\octoagent.exe"))
+            .expect("disable");
         assert!(!a.is_enabled().expect("read"));
         assert!(!before, "the test machine had no autostart entry before");
     }

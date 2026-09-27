@@ -9,7 +9,11 @@ pub const PICK_PREFIX: &str = "dock:";
 
 /// View state of the dock strip for one engine state.
 pub fn info_of(state: &DockState, countdown: u32) -> DockInfo {
-    let mut info = DockInfo { state: "idle".into(), side: "right".into(), ..Default::default() };
+    let mut info = DockInfo {
+        state: "idle".into(),
+        side: "right".into(),
+        ..Default::default()
+    };
     match state {
         DockState::Floating => {}
         DockState::Picking { secs_left } => {
@@ -72,7 +76,11 @@ pub fn document_name(target: &WindowRef) -> String {
     // Word: "报告.docx - Word"; Notepad: "无标题 - 记事本"; VS Code: "file - folder - Visual Studio Code".
     let cut = title.rsplit_once(" - ").map_or(title, |(head, _tail)| head);
     let cut = cut.trim_start_matches('*').trim();
-    if cut.is_empty() { title.to_owned() } else { cut.to_owned() }
+    if cut.is_empty() {
+        title.to_owned()
+    } else {
+        cut.to_owned()
+    }
 }
 
 /// Menu shown by the "Dock" button (§6.4): pick by click, then the candidate list.
@@ -85,7 +93,11 @@ pub fn dock_menu(candidates: &[WindowRef], tr: &dyn oa_ui::i18n::Translator) -> 
             enabled: true,
             ..Default::default()
         },
-        MenuEntry { kind: "separator".into(), enabled: true, ..Default::default() },
+        MenuEntry {
+            kind: "separator".into(),
+            enabled: true,
+            ..Default::default()
+        },
         MenuEntry {
             id: String::new().into(),
             label: tr.tr("Open windows").into(),
@@ -132,25 +144,56 @@ mod tests {
     use oa_core::{AppKind, WindowId};
 
     fn wref(title: &str, process: &str, app: AppKind) -> WindowRef {
-        WindowRef { id: WindowId(7), pid: 1, app, title: title.into(), process: process.into(), class: String::new() }
+        WindowRef {
+            id: WindowId(7),
+            pid: 1,
+            app,
+            title: title.into(),
+            process: process.into(),
+            class: String::new(),
+        }
     }
 
     #[test]
     fn document_names_drop_the_application_suffix() {
-        assert_eq!(document_name(&wref("报告.docx - Word", "WINWORD.EXE", AppKind::Word)), "报告.docx");
-        assert_eq!(document_name(&wref("*无标题 - 记事本", "notepad.exe", AppKind::TextEditor)), "无标题");
-        assert_eq!(document_name(&wref("", "notepad.exe", AppKind::TextEditor)), "notepad.exe");
+        assert_eq!(
+            document_name(&wref("报告.docx - Word", "WINWORD.EXE", AppKind::Word)),
+            "报告.docx"
+        );
+        assert_eq!(
+            document_name(&wref("*无标题 - 记事本", "notepad.exe", AppKind::TextEditor)),
+            "无标题"
+        );
+        assert_eq!(
+            document_name(&wref("", "notepad.exe", AppKind::TextEditor)),
+            "notepad.exe"
+        );
         assert_eq!(document_name(&wref("single", "x.exe", AppKind::Other)), "single");
     }
 
     #[test]
     fn states_map_to_the_strip() {
-        let docked = DockState::Docked { target: wref("a.docx - Word", "WINWORD.EXE", AppKind::Word), side: DockSide::Left };
+        let docked = DockState::Docked {
+            target: wref("a.docx - Word", "WINWORD.EXE", AppKind::Word),
+            side: DockSide::Left,
+        };
         let info = info_of(&docked, 0);
-        assert_eq!((info.state.as_str(), info.side.as_str(), info.app.as_str()), ("docked", "left", "word"));
+        assert_eq!(
+            (info.state.as_str(), info.side.as_str(), info.app.as_str()),
+            ("docked", "left", "word")
+        );
         assert_eq!(info.doc_name, "a.docx");
         assert_eq!(info_of(&DockState::Picking { secs_left: 3 }, 0).countdown, 3);
-        assert_eq!(info_of(&DockState::Lost { reason: "closed".into() }, 0).reason, "closed");
+        assert_eq!(
+            info_of(
+                &DockState::Lost {
+                    reason: "closed".into()
+                },
+                0
+            )
+            .reason,
+            "closed"
+        );
         assert_eq!(info_of(&DockState::Floating, 0).state, "idle");
     }
 
@@ -177,7 +220,10 @@ mod tests {
         let cands = vec![wref("a.docx - Word", "WINWORD.EXE", AppKind::Word)];
         let menu = dock_menu(&cands, &Id);
         assert_eq!(menu[0].id, "dock:pick");
-        assert!(menu.iter().any(|e| e.id.starts_with(PICK_PREFIX) && e.label.contains("a.docx")));
+        assert!(
+            menu.iter()
+                .any(|e| e.id.starts_with(PICK_PREFIX) && e.label.contains("a.docx"))
+        );
         let empty = dock_menu(&[], &Id);
         assert!(empty.last().is_some_and(|e| !e.enabled));
     }

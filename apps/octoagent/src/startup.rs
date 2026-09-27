@@ -42,7 +42,9 @@ pub fn run() -> Result<()> {
     }
     if let Some(profile) = &args.set_key {
         let mut key = String::new();
-        std::io::stdin().read_line(&mut key).context("reading the key from stdin")?;
+        std::io::stdin()
+            .read_line(&mut key)
+            .context("reading the key from stdin")?;
         // Windows PowerShell pipes text to native programs with a UTF-8 BOM in front.
         let key = key.trim().trim_start_matches('\u{feff}').trim();
         anyhow::ensure!(!key.is_empty(), "no key on stdin");
@@ -65,14 +67,22 @@ fn start(args: Args) -> Result<()> {
 
     let _log = oa_telemetry::init(&oa_telemetry::LogConfig {
         logs_dir: paths.logs_dir.clone(),
-        level: if settings.advanced.diagnostic_mode { "debug".into() } else { "info".into() },
+        level: if settings.advanced.diagnostic_mode {
+            "debug".into()
+        } else {
+            "info".into()
+        },
         diagnostic: settings.advanced.diagnostic_mode,
         also_stderr: cfg!(debug_assertions),
         retain_days: 7,
     })
     .context("starting the log subscriber")?;
     let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-    let _ = oa_telemetry::prune_logs(&paths.logs_dir, 7, (today.year(), today.month() as u32, u32::from(today.day())));
+    let _ = oa_telemetry::prune_logs(
+        &paths.logs_dir,
+        7,
+        (today.year(), today.month() as u32, u32::from(today.day())),
+    );
     for w in &warnings {
         tracing::warn!("settings: {w}");
     }
@@ -124,16 +134,20 @@ fn start(args: Args) -> Result<()> {
     let caption_watch = {
         let weak = app.as_weak();
         let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(400), move || {
-            if let Some(app) = weak.upgrade() {
-                if let Some(id) = panel_window_id(&app) {
-                    let _ = oa_platform_windows::install_frameless(id);
-                    oa_platform_windows::windows_sys::strip_caption(id);
-                    sync_min_size(&app);
-                    update_compact(&app);
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(400),
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    if let Some(id) = panel_window_id(&app) {
+                        let _ = oa_platform_windows::install_frameless(id);
+                        oa_platform_windows::windows_sys::strip_caption(id);
+                        sync_min_size(&app);
+                        update_compact(&app);
+                    }
                 }
-            }
-        });
+            },
+        );
         timer
     };
 
@@ -164,7 +178,10 @@ fn new_agent_host(
     let timeout_ms = settings.office.com_timeout_s.saturating_mul(1000);
     #[cfg(windows)]
     let office: Option<crate::agent_host::OfficePlugins> = {
-        let prefer_wps = matches!(settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
+        let prefer_wps = matches!(
+            settings.office.preferred_suite,
+            oa_core::settings::PreferredSuite::Wps
+        );
         Some(Arc::new(move |mode| match mode {
             oa_agent::WorkMode::Foreground => oa_office_com::plugin::foreground(timeout_ms, prefer_wps),
             oa_agent::WorkMode::Background => oa_office_com::plugin::background(timeout_ms),
@@ -183,7 +200,12 @@ fn new_agent_host(
     };
     let model = crate::agent_host::chat_profile(&settings.llm)
         .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(&p.id)));
-    let image_key = settings.image.key_profile.as_deref().filter(|_| settings.image.enabled).and_then(secret);
+    let image_key = settings
+        .image
+        .key_profile
+        .as_deref()
+        .filter(|_| settings.image.enabled)
+        .and_then(secret);
     let diagrams = crate::agent_host::diagram_service(settings, data_dir);
     let images = crate::agent_host::image_service(settings, data_dir, image_key);
     let hooks = crate::agent_host::hook_rules(settings, data_dir).unwrap_or_else(|e| {
@@ -191,7 +213,10 @@ fn new_agent_host(
         None
     });
     // Tools may insert the pictures they made into documents.
-    let made_dirs = [diagrams.as_ref().map(|_| data_dir.join("diagrams")), images.as_ref().map(|_| data_dir.join("images"))];
+    let made_dirs = [
+        diagrams.as_ref().map(|_| data_dir.join("diagrams")),
+        images.as_ref().map(|_| data_dir.join("images")),
+    ];
     let opts = crate::agent_host::HostOptions {
         mode,
         office,
@@ -232,12 +257,24 @@ fn new_agent_host(
 /// same lists, so a choice index means the same profile in both.
 fn setting_choices(settings: &Settings) -> settings_ui::Extras {
     let mut extras = settings_ui::Extras::default();
-    let profiles: Vec<(String, String)> =
-        settings.llm.profiles.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+    let profiles: Vec<(String, String)> = settings
+        .llm
+        .profiles
+        .iter()
+        .map(|p| (p.id.clone(), p.name.clone()))
+        .collect();
     let none = (String::new(), "—".to_owned());
     extras.choices.insert("llm.default_profile", profiles.clone());
-    extras.choices.insert("kb.embedding_profile", std::iter::once(none.clone()).chain(profiles.iter().cloned()).collect());
-    extras.choices.insert("image.key_profile", std::iter::once(none).chain(profiles).collect());
+    extras.choices.insert(
+        "kb.embedding_profile",
+        std::iter::once(none.clone())
+            .chain(profiles.iter().cloned())
+            .collect(),
+    );
+    extras.choices.insert(
+        "image.key_profile",
+        std::iter::once(none).chain(profiles).collect(),
+    );
     extras
 }
 
@@ -248,11 +285,18 @@ fn output_dir(settings: &Settings) -> std::path::PathBuf {
         return std::path::PathBuf::from(configured);
     }
     let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .unwrap_or_default();
     std::path::PathBuf::from(home)
         .join("Desktop")
         .join("OctoAgent 输出")
-        .join(format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()))
+        .join(format!(
+            "{:04}-{:02}-{:02}",
+            today.year(),
+            u8::from(today.month()),
+            today.day()
+        ))
 }
 
 /// What to tell the user when a dock request was refused.
@@ -277,7 +321,10 @@ fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
         "opengl" => "femtovg",
         _ => "software",
     };
-    match slint::BackendSelector::new().renderer_name(renderer.to_owned()).select() {
+    match slint::BackendSelector::new()
+        .renderer_name(renderer.to_owned())
+        .select()
+    {
         Ok(()) => tracing::info!(renderer, "renderer selected"),
         Err(e) => tracing::warn!(renderer, "renderer selection failed ({e}); using the default"),
     }
@@ -394,19 +441,36 @@ enum Bg {
 }
 
 impl Controller {
-    fn new(window: slint::Weak<AppWindow>, store: SettingsStore, settings: Settings, i18n: Arc<I18n>, paths: Paths) -> Rc<Controller> {
+    fn new(
+        window: slint::Weak<AppWindow>,
+        store: SettingsStore,
+        settings: Settings,
+        i18n: Arc<I18n>,
+        paths: Paths,
+    ) -> Rc<Controller> {
         let themes = oa_theme::ThemeRegistry::new(paths.themes_dir.clone());
         let paths_db = paths.data_dir.join("octoagent.db");
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
         let templates_dir = paths.data_dir.join("templates");
-        let ext = crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.data_dir.join("plugins"));
+        let ext =
+            crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.data_dir.join("plugins"));
         let kb = crate::knowledge::open_default(&paths.data_dir.join("kb"));
-        let agent = new_agent_host(&settings, &paths.data_dir, std::slice::from_ref(&templates_dir), &ext, kb.clone());
+        let agent = new_agent_host(
+            &settings,
+            &paths.data_dir,
+            std::slice::from_ref(&templates_dir),
+            &ext,
+            kb.clone(),
+        );
         Rc::new(Controller {
             window,
             store,
-            state: RefCell::new(State { settings, dirty: false, themes }),
+            state: RefCell::new(State {
+                settings,
+                dirty: false,
+                themes,
+            }),
             i18n,
             paths,
             chat,
@@ -451,7 +515,8 @@ impl Controller {
     /// Connect every global this controller serves.
     fn install(self: &Rc<Self>, app: &AppWindow) {
         oa_ui::i18n::bind(app, Rc::new(Tr(Arc::clone(&self.i18n))));
-        app.global::<ShellVM>().set_version(SharedString::from(env!("CARGO_PKG_VERSION")));
+        app.global::<ShellVM>()
+            .set_version(SharedString::from(env!("CARGO_PKG_VERSION")));
 
         let this = Rc::clone(self);
         app.global::<Nav>().on_navigate(move |page| {
@@ -462,9 +527,11 @@ impl Controller {
         self.install_shell(app);
         {
             let this = Rc::clone(self);
-            app.global::<oa_ui::MenuVM>().on_activated(move |id| this.on_menu(&id));
+            app.global::<oa_ui::MenuVM>()
+                .on_activated(move |id| this.on_menu(&id));
             let this = Rc::clone(self);
-            app.global::<oa_ui::MenuVM>().on_slider_changed(move |id, value| this.on_menu_slider(&id, value));
+            app.global::<oa_ui::MenuVM>()
+                .on_slider_changed(move |id, value| this.on_menu_slider(&id, value));
         }
         self.install_chat(app);
         self.install_tiles(app);
@@ -539,7 +606,8 @@ impl Controller {
         }
         let platform = oa_platform_windows::platform();
         let windows: Rc<dyn oa_platform::WindowSystem> = Rc::new(oa_platform_windows::WinWindows);
-        let tracker: Rc<dyn oa_platform::WindowTracker> = Rc::new(oa_dock::win::WinTracker::new(Arc::clone(&platform.windows)));
+        let tracker: Rc<dyn oa_platform::WindowTracker> =
+            Rc::new(oa_dock::win::WinTracker::new(Arc::clone(&platform.windows)));
         let this = Rc::clone(self);
         let config = self.dock_config();
         match oa_dock::Dock::new(
@@ -659,7 +727,9 @@ impl Controller {
         let Some(app) = self.window.upgrade() else { return };
         let mut info = crate::bridge::dock::info_of(state, self.pick_countdown.get());
         // §11.7: say exactly which program and version the panel is docked to.
-        if let oa_core::bus::DockState::Docked { target, .. } | oa_core::bus::DockState::TargetHidden { target } = state {
+        if let oa_core::bus::DockState::Docked { target, .. }
+        | oa_core::bus::DockState::TargetHidden { target } = state
+        {
             if let Some(id) = self.identity_of(target) {
                 info.process = id.short_label().into();
             }
@@ -671,14 +741,18 @@ impl Controller {
         if was_docked && !docked && info.state != "picking" {
             let (w, h) = {
                 let st = self.state.borrow();
-                (st.settings.ui.panel_width.max(min_content_width(&st.settings.ui)), st.settings.ui.panel_height)
+                (
+                    st.settings.ui.panel_width.max(min_content_width(&st.settings.ui)),
+                    st.settings.ui.panel_height,
+                )
             };
             apply_panel_size(&app, w, h);
         }
         let side = info.side.to_string();
         app.global::<oa_ui::DockVM>().set_info(info);
         app.global::<ShellVM>().set_docked(docked);
-        app.global::<ShellVM>().set_docked_side(SharedString::from(side.clone()));
+        app.global::<ShellVM>()
+            .set_docked_side(SharedString::from(side.clone()));
         if !docked {
             app.global::<ShellVM>().set_collapsed(false);
         }
@@ -712,7 +786,12 @@ impl Controller {
     /// composer stays locked until the read finishes.
     fn start_reading(self: &Rc<Self>, target: &oa_core::WindowRef) {
         // Re-docking the same window mid-read must not start a second worker.
-        if self.reading.borrow().as_ref().is_some_and(|r| r.target == target.id) {
+        if self
+            .reading
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| r.target == target.id)
+        {
             return;
         }
         self.stop_reading();
@@ -742,18 +821,26 @@ impl Controller {
         // spinning; the timer stops itself once the read has finished or failed.
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(50), move || {
-            while let Ok(event) = rx.try_recv() {
-                let finished = !matches!(event, crate::reading::ReadEvent::Progress(_));
-                this.on_read_event(&event);
-                if finished {
-                    this.read_timer.borrow_mut().take();
-                    return;
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(50),
+            move || {
+                while let Ok(event) = rx.try_recv() {
+                    let finished = !matches!(event, crate::reading::ReadEvent::Progress(_));
+                    this.on_read_event(&event);
+                    if finished {
+                        this.read_timer.borrow_mut().take();
+                        return;
+                    }
                 }
-            }
-        });
+            },
+        );
         *self.read_timer.borrow_mut() = Some(timer);
-        *self.reading.borrow_mut() = Some(ActiveRead { target: target.id, name, handle });
+        *self.reading.borrow_mut() = Some(ActiveRead {
+            target: target.id,
+            name,
+            handle,
+        });
     }
 
     /// Cancel a read in flight and unlock the composer.
@@ -768,7 +855,12 @@ impl Controller {
     fn on_read_event(self: &Rc<Self>, event: &crate::reading::ReadEvent) {
         let Some(app) = self.window.upgrade() else { return };
         let vm = app.global::<oa_ui::ComposerVM>();
-        let name = self.reading.borrow().as_ref().map(|r| r.name.clone()).unwrap_or_default();
+        let name = self
+            .reading
+            .borrow()
+            .as_ref()
+            .map(|r| r.name.clone())
+            .unwrap_or_default();
         match event {
             crate::reading::ReadEvent::Progress(p) => vm.set_read_progress(p.clamp(0.0, 1.0)),
             crate::reading::ReadEvent::Done { text, truncated } => {
@@ -778,11 +870,25 @@ impl Controller {
                 self.document_text.replace(text.clone());
                 // An empty Word document still holds its final paragraph mark.
                 let note = if *truncated {
-                    tr2(&self.i18n, "Read {0} — the first {1} characters are attached.", &name, &chars.to_string())
+                    tr2(
+                        &self.i18n,
+                        "Read {0} — the first {1} characters are attached.",
+                        &name,
+                        &chars.to_string(),
+                    )
                 } else if text.trim().is_empty() {
-                    tr1(&self.i18n, "{0} is empty — anything written goes in at the cursor.", &name)
+                    tr1(
+                        &self.i18n,
+                        "{0} is empty — anything written goes in at the cursor.",
+                        &name,
+                    )
                 } else {
-                    tr2(&self.i18n, "Read {0} — {1} characters attached.", &name, &chars.to_string())
+                    tr2(
+                        &self.i18n,
+                        "Read {0} — {1} characters attached.",
+                        &name,
+                        &chars.to_string(),
+                    )
                 };
                 // The panel re-reads on every re-dock; the same note over and over was noise
                 // (13 identical lines in one session, 2026-09-25).
@@ -819,7 +925,8 @@ impl Controller {
     /// Tiles: create a new document of that kind and dock to it (§6.5, requirement F5).
     fn install_tiles(self: &Rc<Self>, app: &AppWindow) {
         let this = Rc::clone(self);
-        app.global::<oa_ui::TilesVM>().on_tile_clicked(move |id, _x, _y| this.tile_activated(&id));
+        app.global::<oa_ui::TilesVM>()
+            .on_tile_clicked(move |id, _x, _y| this.tile_activated(&id));
     }
 
     fn tile_activated(self: &Rc<Self>, id: &str) {
@@ -852,11 +959,18 @@ impl Controller {
     fn new_document(self: &Rc<Self>, kind: oa_core::DocKind) {
         use oa_office::{OfficeDriver, OfficeRequest};
         let timeout_s = self.state.borrow().settings.office.com_timeout_s;
-        let prefer_wps = matches!(self.state.borrow().settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
+        let prefer_wps = matches!(
+            self.state.borrow().settings.office.preferred_suite,
+            oa_core::settings::PreferredSuite::Wps
+        );
         let driver = oa_office_com::ComDriver::new(timeout_s.saturating_mul(1000), prefer_wps);
         // Windows that already exist: anything new belongs to the document we are creating.
         let before = self.dockable_ids();
-        let mut reply = driver.submit(OfficeRequest::Create { kind, template: None, visible: true });
+        let mut reply = driver.submit(OfficeRequest::Create {
+            kind,
+            template: None,
+            visible: true,
+        });
         {
             let note = self.i18n.tr("Creating a document…");
             self.chat.borrow_mut().push_system(&note, "", "");
@@ -864,26 +978,30 @@ impl Controller {
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), move || {
-            match reply.try_recv() {
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
-                    if std::time::Instant::now() > deadline {
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(150),
+            move || {
+                match reply.try_recv() {
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                        if std::time::Instant::now() > deadline {
+                            this.new_doc_timer.borrow_mut().take();
+                            let note = this.i18n.tr("The application did not answer in time.");
+                            this.chat.borrow_mut().push_system(&note, "", "");
+                        }
+                    }
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
                         this.new_doc_timer.borrow_mut().take();
-                        let note = this.i18n.tr("The application did not answer in time.");
-                        this.chat.borrow_mut().push_system(&note, "", "");
+                    }
+                    Ok(result) => {
+                        this.new_doc_timer.borrow_mut().take();
+                        this.on_document_created(&result, &before);
                     }
                 }
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    this.new_doc_timer.borrow_mut().take();
-                }
-                Ok(result) => {
-                    this.new_doc_timer.borrow_mut().take();
-                    this.on_document_created(&result, &before);
-                }
-            }
-            // Keep the driver alive for as long as the session exists.
-            let _ = &driver;
-        });
+                // Keep the driver alive for as long as the session exists.
+                let _ = &driver;
+            },
+        );
         *self.new_doc_timer.borrow_mut() = Some(timer);
     }
 
@@ -915,18 +1033,22 @@ impl Controller {
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), move || {
-            if let Some(id) = this.dockable_ids().into_iter().find(|id| !before.contains(id)) {
-                this.new_doc_timer.borrow_mut().take();
-                this.dock_to_id(id);
-                return;
-            }
-            if std::time::Instant::now() > deadline {
-                this.new_doc_timer.borrow_mut().take();
-                let note = this.i18n.tr("The application did not answer in time.");
-                this.chat.borrow_mut().push_system(&note, "", "");
-            }
-        });
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(150),
+            move || {
+                if let Some(id) = this.dockable_ids().into_iter().find(|id| !before.contains(id)) {
+                    this.new_doc_timer.borrow_mut().take();
+                    this.dock_to_id(id);
+                    return;
+                }
+                if std::time::Instant::now() > deadline {
+                    this.new_doc_timer.borrow_mut().take();
+                    let note = this.i18n.tr("The application did not answer in time.");
+                    this.chat.borrow_mut().push_system(&note, "", "");
+                }
+            },
+        );
         *self.new_doc_timer.borrow_mut() = Some(timer);
     }
 
@@ -936,7 +1058,10 @@ impl Controller {
     /// Ids of the dockable windows that exist right now.
     #[cfg(windows)]
     fn dockable_ids(self: &Rc<Self>) -> Vec<u64> {
-        self.dock.borrow().as_ref().map_or_else(Vec::new, |d| d.candidates().iter().map(|w| w.id.0).collect())
+        self.dock
+            .borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.candidates().iter().map(|w| w.id.0).collect())
     }
 
     /// The driver answered: dock to the window it reported, or to whichever window appeared.
@@ -952,11 +1077,16 @@ impl Controller {
                 tracing::info!(name = %info.name, "document created");
                 // `Window.Hwnd` is missing before Office 2013, so fall back to the window that
                 // appeared while we were waiting.
-                let id = window.as_ref().map(|w| w.id.0).or_else(|| self.dockable_ids().into_iter().find(|id| !before.contains(id)));
+                let id = window
+                    .as_ref()
+                    .map(|w| w.id.0)
+                    .or_else(|| self.dockable_ids().into_iter().find(|id| !before.contains(id)));
                 match id {
                     Some(id) => self.dock_to_id(id),
                     None => {
-                        let note = self.i18n.tr("The document was created, but its window could not be found.");
+                        let note = self
+                            .i18n
+                            .tr("The document was created, but its window could not be found.");
                         self.chat.borrow_mut().push_system(&note, "", "");
                     }
                 }
@@ -1072,13 +1202,21 @@ impl Controller {
         // The same path as the settings page: apply → persist → re-theme, so the two controls
         // can never drift apart.
         #[allow(clippy::cast_precision_loss)] // 0..=100 is exact in f32
-        self.edit("theme.glass_opacity", settings_ui::Edit::Num(value.clamp(0, 100) as f32));
+        self.edit(
+            "theme.glass_opacity",
+            settings_ui::Edit::Num(value.clamp(0, 100) as f32),
+        );
     }
 
     /// "Dock" button: pick by click, or choose from the list of open windows.
     fn open_dock_menu(self: &Rc<Self>, x: f32, y: f32) {
         let Some(app) = self.window.upgrade() else { return };
-        let candidates = self.dock.borrow().as_ref().map(oa_dock::Dock::candidates).unwrap_or_default();
+        let candidates = self
+            .dock
+            .borrow()
+            .as_ref()
+            .map(oa_dock::Dock::candidates)
+            .unwrap_or_default();
         let tr = Tr(Arc::clone(&self.i18n));
         let entries = crate::bridge::dock::dock_menu(&candidates, &tr);
         let vm = app.global::<oa_ui::MenuVM>();
@@ -1095,21 +1233,27 @@ impl Controller {
         self.show_picking();
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), move || {
-            let left = this.pick_countdown.get().saturating_sub(1);
-            this.pick_countdown.set(left);
-            if left > 0 {
-                this.show_picking();
-                return;
-            }
-            this.pick_timer.borrow_mut().take();
-            this.dock_to_foreground();
-        });
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                let left = this.pick_countdown.get().saturating_sub(1);
+                this.pick_countdown.set(left);
+                if left > 0 {
+                    this.show_picking();
+                    return;
+                }
+                this.pick_timer.borrow_mut().take();
+                this.dock_to_foreground();
+            },
+        );
         *self.pick_timer.borrow_mut() = Some(timer);
     }
 
     fn show_picking(self: &Rc<Self>) {
-        let state = oa_core::bus::DockState::Picking { secs_left: self.pick_countdown.get() };
+        let state = oa_core::bus::DockState::Picking {
+            secs_left: self.pick_countdown.get(),
+        };
         self.apply_dock_state(&state);
     }
 
@@ -1126,7 +1270,9 @@ impl Controller {
             Some(Ok(())) => {}
             Some(Err(e)) => {
                 tracing::warn!("dock to foreground: {e}");
-                self.chat.borrow_mut().push_system(&self.i18n.tr(dock_refusal(&e)), "", "");
+                self.chat
+                    .borrow_mut()
+                    .push_system(&self.i18n.tr(dock_refusal(&e)), "", "");
             }
             None => {}
         }
@@ -1139,10 +1285,16 @@ impl Controller {
     /// Dock to a window chosen from the menu.
     #[cfg(windows)]
     fn dock_to_id(self: &Rc<Self>, id: u64) {
-        let result = self.dock.borrow().as_ref().map(|d| d.dock_to(oa_core::WindowId(id), None));
+        let result = self
+            .dock
+            .borrow()
+            .as_ref()
+            .map(|d| d.dock_to(oa_core::WindowId(id), None));
         if let Some(Err(e)) = result {
             tracing::warn!("dock to {id}: {e}");
-            self.chat.borrow_mut().push_system(&self.i18n.tr(dock_refusal(&e)), "", "");
+            self.chat
+                .borrow_mut()
+                .push_system(&self.i18n.tr(dock_refusal(&e)), "", "");
         }
         self.refresh_dock();
     }
@@ -1187,14 +1339,21 @@ impl Controller {
         let chat = app.global::<ChatVM>();
         chat.set_items(self.chat.borrow().model());
         chat.set_suggestions(ModelRc::from(Rc::new(VecModel::from(
-            ["Summarize the open document", "Fix the formatting of this file", "Build a table from these notes"]
-                .into_iter()
-                .map(|s| oa_ui::Suggestion { text: self.i18n.tr(s).into() })
-                .collect::<Vec<_>>(),
+            [
+                "Summarize the open document",
+                "Fix the formatting of this file",
+                "Build a table from these notes",
+            ]
+            .into_iter()
+            .map(|s| oa_ui::Suggestion {
+                text: self.i18n.tr(s).into(),
+            })
+            .collect::<Vec<_>>(),
         ))));
 
         let this = Rc::clone(self);
-        app.global::<ComposerVM>().on_send(move |text| this.send_message(&text));
+        app.global::<ComposerVM>()
+            .on_send(move |text| this.send_message(&text));
         let this = Rc::clone(self);
         app.global::<ComposerVM>().on_stop(move || {
             this.write_action("stop");
@@ -1204,13 +1363,16 @@ impl Controller {
         });
         // Work mode chip (§11.5): switching restarts the agent, so it is confirmed first.
         let this = Rc::clone(self);
-        app.global::<ComposerVM>().on_switch_mode(move || this.ask_switch_mode());
+        app.global::<ComposerVM>()
+            .on_switch_mode(move || this.ask_switch_mode());
         let this = Rc::clone(self);
-        app.global::<ComposerVM>().on_open_output_dir(move || this.open_output_dir());
+        app.global::<ComposerVM>()
+            .on_open_output_dir(move || this.open_output_dir());
         let this = Rc::clone(self);
         app.global::<oa_ui::DialogVM>().on_answered(move |token, ok| {
             if let Some(app) = this.window.upgrade() {
-                app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog::default());
+                app.global::<oa_ui::DialogVM>()
+                    .set_confirm(oa_ui::ConfirmDialog::default());
             }
             if ok && token == "switch-mode" {
                 this.switch_mode();
@@ -1230,11 +1392,14 @@ impl Controller {
         });
         // Conversations (left rail).
         let this = Rc::clone(self);
-        app.global::<oa_ui::HistoryVM>().on_new_chat(move || this.new_chat());
+        app.global::<oa_ui::HistoryVM>()
+            .on_new_chat(move || this.new_chat());
         let this = Rc::clone(self);
-        app.global::<oa_ui::HistoryVM>().on_open(move |id| this.open_session(&id));
+        app.global::<oa_ui::HistoryVM>()
+            .on_open(move |id| this.open_session(&id));
         let this = Rc::clone(self);
-        app.global::<oa_ui::HistoryVM>().on_delete(move |id| this.ask_delete_session(&id));
+        app.global::<oa_ui::HistoryVM>()
+            .on_delete(move |id| this.ask_delete_session(&id));
         self.refresh_history();
         self.install_manage(app);
         self.show_work_mode();
@@ -1246,21 +1411,31 @@ impl Controller {
         });
         // Step-card buttons: pause / continue / stop the writing session (§9.5).
         let this = Rc::clone(self);
-        app.global::<ChatVM>().on_item_action(move |id, action| this.item_action(&id, &action));
+        app.global::<ChatVM>()
+            .on_item_action(move |id, action| this.item_action(&id, &action));
         let this = Rc::clone(self);
-        app.global::<ChatVM>().on_resume_paused(move || this.write_action("resume"));
+        app.global::<ChatVM>()
+            .on_resume_paused(move || this.write_action("resume"));
 
         // Agent messages arrive from worker threads; 30 ms keeps streaming text smooth.
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(30), move || this.drain_agent());
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(30),
+            move || this.drain_agent(),
+        );
         *self.agent_timer.borrow_mut() = Some(timer);
 
         // A dialog in the Office window blocks every call the agent makes until someone answers
         // it (2026-09-26: a macro's MsgBox held a task for 15 minutes with nothing in the panel).
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(1500), move || this.check_office_dialogs());
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(1500),
+            move || this.check_office_dialogs(),
+        );
         *self.dialog_timer.borrow_mut() = Some(timer);
     }
 
@@ -1283,11 +1458,17 @@ impl Controller {
             chat.push_user(&id, &text, &names);
         }
         {
-            let doc = self.agent.borrow().as_ref().and_then(crate::agent_host::AgentHost::document);
+            let doc = self
+                .agent
+                .borrow()
+                .as_ref()
+                .and_then(crate::agent_host::AgentHost::document);
             let label = doc.as_ref().map(|d| d.label.clone());
             let app = doc.as_ref().map(|d| format!("{:?}", d.app).to_lowercase());
             let fresh = self.log.borrow().current().is_none();
-            self.log.borrow_mut().user(&text, label.as_deref(), app.as_deref());
+            self.log
+                .borrow_mut()
+                .user(&text, label.as_deref(), app.as_deref());
             if fresh {
                 self.refresh_history();
             }
@@ -1306,12 +1487,16 @@ impl Controller {
     fn run_agent(self: &Rc<Self>, text: &str, images_png: Vec<Vec<u8>>, target: Option<&oa_core::WindowRef>) {
         let agent_ref = self.agent.borrow();
         let Some(agent) = agent_ref.as_ref() else {
-            let note = self.i18n.tr("The agent could not start; see the log for details.");
+            let note = self
+                .i18n
+                .tr("The agent could not start; see the log for details.");
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         };
         if agent.busy() {
-            let note = self.i18n.tr("The agent is still working — stop it first or wait for it to finish.");
+            let note = self
+                .i18n
+                .tr("The agent is still working — stop it first or wait for it to finish.");
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         }
@@ -1319,18 +1504,24 @@ impl Controller {
             let st = self.state.borrow();
             let llm = &st.settings.llm;
             crate::agent_host::chat_profile(llm).map(|profile| {
-                let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id)).unwrap_or_else(|e| {
-                    tracing::warn!("reading the API key: {e}");
-                    None
-                });
+                let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))
+                    .unwrap_or_else(|e| {
+                        tracing::warn!("reading the API key: {e}");
+                        None
+                    });
                 let config = crate::agent_host::model_config(profile, llm, key);
                 // Batch workers use the same model as the chat.
                 agent.set_job_model(config.clone());
-                (oa_llm::client(config), crate::agent_host::agent_config(&st.settings.agent, &self.i18n.locale()))
+                (
+                    oa_llm::client(config),
+                    crate::agent_host::agent_config(&st.settings.agent, &self.i18n.locale()),
+                )
             })
         };
         let Some((model, mut cfg)) = built else {
-            let note = self.i18n.tr("No model is configured. Add one in Settings → Models.");
+            let note = self
+                .i18n
+                .tr("No model is configured. Add one in Settings → Models.");
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         };
@@ -1356,8 +1547,15 @@ impl Controller {
             app: doc.as_ref().map(|d| d.app).or(target.map(|t| t.app)),
             doc_label: doc.as_ref().map(|d| d.label.clone()),
             doc_summary: doc.as_ref().and(summary),
-            scope: doc.as_ref().map_or_else(|| "no-document".to_owned(), |d| d.label.clone()),
-            today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
+            scope: doc
+                .as_ref()
+                .map_or_else(|| "no-document".to_owned(), |d| d.label.clone()),
+            today: format!(
+                "{:04}-{:02}-{:02}",
+                today.year(),
+                u8::from(today.month()),
+                today.day()
+            ),
             year: today.year(),
         };
         if agent.send(model, cfg, input).is_some() {
@@ -1386,27 +1584,67 @@ impl Controller {
                             self.log.borrow_mut().agent_delta(&text);
                             Some(Event::AssistantDelta { task, text })
                         }
-                        oa_agent::AgentEvent::ToolStarted { step, tool, title, .. } => {
-                            self.log.borrow_mut().step_started(&crate::bridge::chat::step_id(step), &title, &tool);
-                            Some(Event::ToolStarted { task, step, tool, title })
+                        oa_agent::AgentEvent::ToolStarted {
+                            step, tool, title, ..
+                        } => {
+                            self.log.borrow_mut().step_started(
+                                &crate::bridge::chat::step_id(step),
+                                &title,
+                                &tool,
+                            );
+                            Some(Event::ToolStarted {
+                                task,
+                                step,
+                                tool,
+                                title,
+                            })
                         }
-                        oa_agent::AgentEvent::ToolFinished { step, ok, summary, undo } => {
+                        oa_agent::AgentEvent::ToolFinished {
+                            step,
+                            ok,
+                            summary,
+                            undo,
+                        } => {
                             self.log.borrow_mut().step_finished(
                                 &crate::bridge::chat::step_id(step),
                                 if ok { "done" } else { "failed" },
                                 &summary,
                             );
-                            let undoable = ok && undo.as_ref().is_some_and(|u| *u != oa_office::UndoToken::None);
+                            let undoable =
+                                ok && undo.as_ref().is_some_and(|u| *u != oa_office::UndoToken::None);
                             if let Some(token) = undo.filter(|_| undoable) {
-                                self.undo_tokens.borrow_mut().insert(crate::bridge::chat::step_id(step), token);
+                                self.undo_tokens
+                                    .borrow_mut()
+                                    .insert(crate::bridge::chat::step_id(step), token);
                             }
                             let status = if ok { StepStatus::Done } else { StepStatus::Failed };
-                            Some(Event::StepFinished { step, status, summary, undoable })
+                            Some(Event::StepFinished {
+                                step,
+                                status,
+                                summary,
+                                undoable,
+                            })
                         }
-                        oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, risk, .. } => {
-                            self.push_inbox("approval", &title, &self.i18n.tr("Waiting for your approval in the conversation"));
+                        oa_agent::AgentEvent::ApprovalNeeded {
+                            request_id,
+                            title,
+                            detail,
+                            risk,
+                            ..
+                        } => {
+                            self.push_inbox(
+                                "approval",
+                                &title,
+                                &self.i18n.tr("Waiting for your approval in the conversation"),
+                            );
                             let risk = crate::agent_host::risk_name(risk).to_owned();
-                            Some(Event::ApprovalRequested { request_id, task, title, detail, risk })
+                            Some(Event::ApprovalRequested {
+                                request_id,
+                                task,
+                                title,
+                                detail,
+                                risk,
+                            })
                         }
                         oa_agent::AgentEvent::Plan(steps) => Some(Event::PlanProposed { task, steps }),
                         oa_agent::AgentEvent::Finished { ok, text, reason } => {
@@ -1422,16 +1660,30 @@ impl Controller {
                             history_changed = true;
                             let failed = !ok && reason != oa_agent::FinishReason::Cancelled;
                             let detail = if text.trim().is_empty() {
-                                if ok { self.i18n.tr("Done.") } else { self.i18n.tr("Stopped.") }
+                                if ok {
+                                    self.i18n.tr("Done.")
+                                } else {
+                                    self.i18n.tr("Stopped.")
+                                }
                             } else {
-                                text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(120).collect()
+                                text.lines()
+                                    .map(str::trim)
+                                    .find(|l| !l.is_empty())
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(120)
+                                    .collect()
                             };
                             let title = self.task_title.borrow().clone();
                             self.push_inbox(if failed { "failed" } else { "done" }, &title, &detail);
                             Some(Event::TaskFinished { task, ok })
                         }
                         oa_agent::AgentEvent::Reasoning(_) => None,
-                        oa_agent::AgentEvent::Usage { prompt_tokens, completion_tokens, ttft_ms } => {
+                        oa_agent::AgentEvent::Usage {
+                            prompt_tokens,
+                            completion_tokens,
+                            ttft_ms,
+                        } => {
                             tracing::debug!(prompt_tokens, completion_tokens, ?ttft_ms, "model usage");
                             None
                         }
@@ -1449,7 +1701,9 @@ impl Controller {
                 }
                 UiMsg::DockTo(window) => self.dock_to_id(window.id.0),
                 UiMsg::Attached(Ok(label)) => tracing::info!(%label, "document attached for the agent"),
-                UiMsg::Attached(Err(why)) => tracing::warn!(%why, "attaching the document for the agent failed"),
+                UiMsg::Attached(Err(why)) => {
+                    tracing::warn!(%why, "attaching the document for the agent failed")
+                }
                 UiMsg::Notice(text) => {
                     self.chat.borrow_mut().push_system(&text, "", "");
                     self.log.borrow_mut().system(&text);
@@ -1497,9 +1751,15 @@ impl Controller {
 
     /// Refuse to switch conversations under a running task.
     fn busy_note(&self) -> bool {
-        let busy = self.agent.borrow().as_ref().is_some_and(crate::agent_host::AgentHost::busy);
+        let busy = self
+            .agent
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::agent_host::AgentHost::busy);
         if busy {
-            let note = self.i18n.tr("The agent is still working — stop it first or wait for it to finish.");
+            let note = self
+                .i18n
+                .tr("The agent is still working — stop it first or wait for it to finish.");
             self.chat.borrow_mut().push_system(&note, "", "");
         }
         busy
@@ -1526,7 +1786,9 @@ impl Controller {
 
     /// Reopen a saved conversation: the chat shows it and the agent continues from it.
     fn open_session(self: &Rc<Self>, id: &str) {
-        let Ok(sid) = id.parse::<oa_core::SessionId>() else { return };
+        let Ok(sid) = id.parse::<oa_core::SessionId>() else {
+            return;
+        };
         if self.log.borrow().current() == Some(sid) {
             if let Some(app) = self.window.upgrade() {
                 app.global::<Nav>().invoke_go(SharedString::from("chat"));
@@ -1536,7 +1798,9 @@ impl Controller {
         if self.busy_note() {
             return;
         }
-        let Some(rows) = self.log.borrow_mut().load(sid) else { return };
+        let Some(rows) = self.log.borrow_mut().load(sid) else {
+            return;
+        };
         let now = oa_store::now_unix();
         {
             let mut chat = self.chat.borrow_mut();
@@ -1595,11 +1859,18 @@ impl Controller {
     }
 
     fn delete_session(self: &Rc<Self>, id: &str) {
-        let Ok(sid) = id.parse::<oa_core::SessionId>() else { return };
+        let Ok(sid) = id.parse::<oa_core::SessionId>() else {
+            return;
+        };
         let was_current = self.log.borrow_mut().delete(sid);
         if was_current {
             // The conversation on screen is gone: continue in an empty one.
-            if self.agent.borrow().as_ref().is_some_and(crate::agent_host::AgentHost::busy) {
+            if self
+                .agent
+                .borrow()
+                .as_ref()
+                .is_some_and(crate::agent_host::AgentHost::busy)
+            {
                 if let Some(agent) = self.agent.borrow().as_ref() {
                     agent.stop();
                 }
@@ -1623,7 +1894,12 @@ impl Controller {
         vm.on_remove_attachment(move |id| this.remove_attachment(&id));
         let this = Rc::clone(self);
         vm.on_attachment_to_template(move |id| {
-            let path = this.attachments.borrow().iter().find(|a| a.id == id.as_str()).map(|a| a.path.clone());
+            let path = this
+                .attachments
+                .borrow()
+                .iter()
+                .find(|a| a.id == id.as_str())
+                .map(|a| a.path.clone());
             if let Some(path) = path {
                 this.extract_template(path);
             }
@@ -1712,8 +1988,10 @@ impl Controller {
 
     #[cfg(windows)]
     fn pick(&self, title: &str, filters: &[(&str, &str)], multiple: bool) -> Vec<std::path::PathBuf> {
-        let rows: Vec<oa_platform_windows::dialogs::Filter<'_>> =
-            filters.iter().map(|(label, patterns)| oa_platform_windows::dialogs::Filter { label, patterns }).collect();
+        let rows: Vec<oa_platform_windows::dialogs::Filter<'_>> = filters
+            .iter()
+            .map(|(label, patterns)| oa_platform_windows::dialogs::Filter { label, patterns })
+            .collect();
         oa_platform_windows::dialogs::pick_files(self.panel_id(), title, &rows, multiple)
     }
 
@@ -1749,7 +2027,11 @@ impl Controller {
     fn add_attachments(self: &Rc<Self>, paths: Vec<std::path::PathBuf>) {
         for path in paths {
             if !crate::attachments::supported(&path) {
-                let note = format!("{}: {}", path.display(), self.i18n.tr("this kind of file cannot be attached"));
+                let note = format!(
+                    "{}: {}",
+                    path.display(),
+                    self.i18n.tr("this kind of file cannot be attached")
+                );
                 self.chat.borrow_mut().push_system(&note, "", "");
                 continue;
             }
@@ -1807,7 +2089,11 @@ impl Controller {
                     }
                     drop(sources);
                     if let Some(app) = self.window.upgrade() {
-                        let pending = self.kb_sources.borrow().iter().any(|r| r.status.as_str() == "queued");
+                        let pending = self
+                            .kb_sources
+                            .borrow()
+                            .iter()
+                            .any(|r| r.status.as_str() == "queued");
                         app.global::<oa_ui::KbVM>().set_busy(pending);
                         self.refresh_kb(&app);
                     }
@@ -1837,28 +2123,43 @@ impl Controller {
             .map(|a| oa_ui::Attachment {
                 id: a.id.clone().into(),
                 name: a.name.clone().into(),
-                kind: if a.kind == crate::attachments::Kind::Image { "image".into() } else { "doc".into() },
+                kind: if a.kind == crate::attachments::Kind::Image {
+                    "image".into()
+                } else {
+                    "doc".into()
+                },
             })
             .collect();
-        if let Some(t) = self.active_template.borrow().as_deref().and_then(|id| self.templates.get(id)) {
+        if let Some(t) = self
+            .active_template
+            .borrow()
+            .as_deref()
+            .and_then(|id| self.templates.get(id))
+        {
             chips.push(oa_ui::Attachment {
                 id: "template".into(),
                 name: format!("{} {}", self.i18n.tr("Template:"), t.meta.name).into(),
                 kind: "template".into(),
             });
         }
-        app.global::<ComposerVM>().set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
+        app.global::<ComposerVM>()
+            .set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
         let rows: Vec<oa_ui::AttachmentRow> = atts
             .iter()
             .map(|a| oa_ui::AttachmentRow {
                 id: a.id.clone().into(),
                 name: a.name.clone().into(),
-                kind: if a.kind == crate::attachments::Kind::Image { "image".into() } else { "doc".into() },
+                kind: if a.kind == crate::attachments::Kind::Image {
+                    "image".into()
+                } else {
+                    "doc".into()
+                },
                 detail: a.detail.clone().into(),
                 sent: a.sent,
             })
             .collect();
-        app.global::<ManageVM>().set_attachments(ModelRc::from(Rc::new(VecModel::from(rows))));
+        app.global::<ManageVM>()
+            .set_attachments(ModelRc::from(Rc::new(VecModel::from(rows))));
     }
 
     fn refresh_templates(&self) {
@@ -1881,11 +2182,17 @@ impl Controller {
                     id: t.meta.id.clone().into(),
                     name: t.meta.name.clone().into(),
                     family: t.meta.family.clone().into(),
-                    detail: format!("{family} · {} · {}", t.meta.source_name, crate::history::when(t.meta.created, now)).into(),
+                    detail: format!(
+                        "{family} · {} · {}",
+                        t.meta.source_name,
+                        crate::history::when(t.meta.created, now)
+                    )
+                    .into(),
                 }
             })
             .collect();
-        app.global::<ManageVM>().set_templates(ModelRc::from(Rc::new(VecModel::from(rows))));
+        app.global::<ManageVM>()
+            .set_templates(ModelRc::from(Rc::new(VecModel::from(rows))));
     }
 
     /// This message's text for the agent (template instructions + attachment contents), its
@@ -1895,10 +2202,18 @@ impl Controller {
         let pending: Vec<&crate::attachments::Attachment> = atts.iter().filter(|a| !a.sent).collect();
         let mut names: Vec<String> = pending.iter().map(|a| a.name.clone()).collect();
         let (mut body, images) = crate::attachments::compose(text, &pending);
-        if let Some(t) = self.active_template.borrow().as_deref().and_then(|id| self.templates.get(id)) {
-            body = format!("{}
+        if let Some(t) = self
+            .active_template
+            .borrow()
+            .as_deref()
+            .and_then(|id| self.templates.get(id))
+        {
+            body = format!(
+                "{}
 
-{body}", t.instructions());
+{body}",
+                t.instructions()
+            );
             names.push(format!("{} {}", self.i18n.tr("Template:"), t.meta.name));
         }
         for a in atts.iter_mut() {
@@ -1915,7 +2230,10 @@ impl Controller {
         let paths = self.pick(
             &self.i18n.tr("Extract a template from a document"),
             &[
-                (&office, "*.docx;*.docm;*.dotx;*.dotm;*.pptx;*.pptm;*.potx;*.potm;*.xlsx;*.xlsm;*.xltx;*.xltm"),
+                (
+                    &office,
+                    "*.docx;*.docm;*.dotx;*.dotm;*.pptx;*.pptm;*.potx;*.potm;*.xlsx;*.xlsm;*.xltx;*.xltm",
+                ),
                 (&other, "*.md;*.txt;*.pdf;*.html;*.htm"),
             ],
             false,
@@ -1932,7 +2250,10 @@ impl Controller {
         if !app.global::<ManageVM>().get_extracting().is_empty() {
             return;
         }
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         app.global::<ManageVM>().set_extracting(name.into());
         app.global::<ManageVM>().set_tab("templates".into());
         app.global::<Nav>().invoke_go(SharedString::from("manage"));
@@ -1950,7 +2271,9 @@ impl Controller {
                     }),
                     None => String::new(),
                 };
-                crate::templates::Library::new(root).save(&draft, &content, oa_store::now_unix()).map(|t| t.meta.name)
+                crate::templates::Library::new(root)
+                    .save(&draft, &content, oa_store::now_unix())
+                    .map(|t| t.meta.name)
             })();
             let _ = tx.send(Bg::Template(result));
         });
@@ -1970,7 +2293,11 @@ impl Controller {
     fn use_template(self: &Rc<Self>, id: &str) {
         {
             let mut active = self.active_template.borrow_mut();
-            *active = if active.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
+            *active = if active.as_deref() == Some(id) {
+                None
+            } else {
+                Some(id.to_owned())
+            };
         }
         self.refresh_templates();
         self.refresh_attachments();
@@ -1982,7 +2309,12 @@ impl Controller {
         app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
             visible: true,
             title: self.i18n.tr("Delete this template?").into(),
-            body: format!("「{name}」\n\n{}", self.i18n.tr("It goes to the Recycle Bin, where it can be restored.")).into(),
+            body: format!(
+                "「{name}」\n\n{}",
+                self.i18n
+                    .tr("It goes to the Recycle Bin, where it can be restored.")
+            )
+            .into(),
             ok: self.i18n.tr("Delete").into(),
             cancel: SharedString::new(),
             danger: true,
@@ -2011,7 +2343,11 @@ impl Controller {
     /// "Today" / "Yesterday" / "Earlier" for a timestamp.
     fn day_group(&self, unix: i64, now: i64) -> String {
         let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
-        let day = |t: i64| time::OffsetDateTime::from_unix_timestamp(t).map(|d| d.to_offset(offset).date()).ok();
+        let day = |t: i64| {
+            time::OffsetDateTime::from_unix_timestamp(t)
+                .map(|d| d.to_offset(offset).date())
+                .ok()
+        };
         match (day(unix), day(now)) {
             (Some(d), Some(n)) if d == n => self.i18n.tr("Today"),
             (Some(d), Some(n)) if d.next_day() == Some(n) => self.i18n.tr("Yesterday"),
@@ -2022,12 +2358,15 @@ impl Controller {
     fn install_pages(self: &Rc<Self>, app: &AppWindow) {
         // Search
         let this = Rc::clone(self);
-        app.global::<oa_ui::SearchVM>().on_search(move |q, _| this.search(&q));
+        app.global::<oa_ui::SearchVM>()
+            .on_search(move |q, _| this.search(&q));
         let this = Rc::clone(self);
-        app.global::<oa_ui::SearchVM>().on_open(move |id| this.open_session(&id));
+        app.global::<oa_ui::SearchVM>()
+            .on_open(move |id| this.open_session(&id));
         // Files
         let this = Rc::clone(self);
-        app.global::<oa_ui::FilesVM>().on_open(move |path| open_path(std::path::Path::new(path.as_str())));
+        app.global::<oa_ui::FilesVM>()
+            .on_open(move |path| open_path(std::path::Path::new(path.as_str())));
         let this2 = Rc::clone(&this);
         app.global::<oa_ui::FilesVM>().on_attach(move |path| {
             if let Some(app) = this2.window.upgrade() {
@@ -2037,11 +2376,17 @@ impl Controller {
             this2.add_attachments(vec![std::path::PathBuf::from(path.as_str())]);
         });
         let this = Rc::clone(self);
-        app.global::<oa_ui::FilesVM>().on_open_folder(move || this.open_output_dir());
+        app.global::<oa_ui::FilesVM>()
+            .on_open_folder(move || this.open_output_dir());
         // Inbox
         let this = Rc::clone(self);
         app.global::<oa_ui::InboxVM>().on_open(move |id| {
-            if let Some(row) = this.inbox.borrow_mut().iter_mut().find(|r| r.id.as_str() == id.as_str()) {
+            if let Some(row) = this
+                .inbox
+                .borrow_mut()
+                .iter_mut()
+                .find(|r| r.id.as_str() == id.as_str())
+            {
                 row.unread = false;
             }
             this.refresh_inbox();
@@ -2065,10 +2410,13 @@ impl Controller {
         });
         // About
         let this = Rc::clone(self);
-        app.global::<oa_ui::AboutVM>().on_open_log_folder(move || open_path(&this.paths.logs_dir));
+        app.global::<oa_ui::AboutVM>()
+            .on_open_log_folder(move || open_path(&this.paths.logs_dir));
         let this = Rc::clone(self);
         app.global::<oa_ui::AboutVM>().on_open_notices(move || {
-            let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
             let notice = exe_dir
                 .iter()
                 .flat_map(|d| ["THIRD-PARTY-NOTICES.txt", "LICENSE.txt", "LICENSE"].map(|f| d.join(f)))
@@ -2077,7 +2425,9 @@ impl Controller {
                 Some(p) => open_path(&p),
                 None => {
                     if let Some(app) = this.window.upgrade() {
-                        app.global::<oa_ui::AboutVM>().set_update_status(this.i18n.tr("The licence file ships with the installer.").into());
+                        app.global::<oa_ui::AboutVM>().set_update_status(
+                            this.i18n.tr("The licence file ships with the installer.").into(),
+                        );
                     }
                 }
             }
@@ -2134,14 +2484,24 @@ impl Controller {
                 })
                 .collect()
         };
-        app.global::<oa_ui::SearchVM>().set_results(ModelRc::from(Rc::new(VecModel::from(rows))));
+        app.global::<oa_ui::SearchVM>()
+            .set_results(ModelRc::from(Rc::new(VecModel::from(rows))));
     }
 
     /// Recent documents (30 days) on the Desktop, in Documents and in the output folder.
     fn refresh_files(&self, app: &AppWindow) {
-        const EXTS: &[&str] = &["docx", "doc", "xlsx", "xls", "pptx", "ppt", "pdf", "md", "txt", "csv", "rtf", "png", "jpg", "jpeg"];
-        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
-        let roots = [(home.join("Desktop"), 1usize), (home.join("Documents"), 2), (output_dir(&self.settings()), 3)];
+        const EXTS: &[&str] = &[
+            "docx", "doc", "xlsx", "xls", "pptx", "ppt", "pdf", "md", "txt", "csv", "rtf", "png", "jpg",
+            "jpeg",
+        ];
+        let home = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let roots = [
+            (home.join("Desktop"), 1usize),
+            (home.join("Documents"), 2),
+            (output_dir(&self.settings()), 3),
+        ];
         let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 3600);
         let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
         for (root, depth) in roots {
@@ -2157,7 +2517,10 @@ impl Controller {
                         }
                         continue;
                     }
-                    let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    let ext = p
+                        .extension()
+                        .map(|x| x.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
                     let name = e.file_name().to_string_lossy().into_owned();
                     if !EXTS.contains(&ext.as_str()) || name.starts_with("~$") {
                         continue;
@@ -2177,11 +2540,25 @@ impl Controller {
         let rows: Vec<oa_ui::FileRow> = found
             .into_iter()
             .map(|(m, p)| {
-                let t = m.duration_since(std::time::UNIX_EPOCH).map(|d| i64::try_from(d.as_secs()).unwrap_or(0)).unwrap_or(0);
-                let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let t = m
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+                    .unwrap_or(0);
+                let ext = p
+                    .extension()
+                    .map(|x| x.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
                 oa_ui::FileRow {
-                    name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
-                    kind: if ["png", "jpg", "jpeg"].contains(&ext.as_str()) { "image".into() } else { "doc".into() },
+                    name: p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .into(),
+                    kind: if ["png", "jpg", "jpeg"].contains(&ext.as_str()) {
+                        "image".into()
+                    } else {
+                        "doc".into()
+                    },
                     time: crate::history::when(t, now).into(),
                     group: self.day_group(t, now).into(),
                     path: p.display().to_string().into(),
@@ -2189,7 +2566,11 @@ impl Controller {
             })
             .collect();
         let vm = app.global::<oa_ui::FilesVM>();
-        vm.set_folder(self.i18n.tr("Desktop, Documents and the output folder — last 30 days").into());
+        vm.set_folder(
+            self.i18n
+                .tr("Desktop, Documents and the output folder — last 30 days")
+                .into(),
+        );
         vm.set_files(ModelRc::from(Rc::new(VecModel::from(rows))));
     }
 
@@ -2198,14 +2579,17 @@ impl Controller {
         self.next_inbox.set(n + 1);
         let now = oa_store::now_unix();
         let mut inbox = self.inbox.borrow_mut();
-        inbox.insert(0, oa_ui::InboxRow {
-            id: format!("in-{n}").into(),
-            kind: kind.into(),
-            title: title.into(),
-            detail: detail.into(),
-            time: crate::history::when(now, now).into(),
-            unread: true,
-        });
+        inbox.insert(
+            0,
+            oa_ui::InboxRow {
+                id: format!("in-{n}").into(),
+                kind: kind.into(),
+                title: title.into(),
+                detail: detail.into(),
+                time: crate::history::when(now, now).into(),
+                unread: true,
+            },
+        );
         inbox.truncate(100);
         drop(inbox);
         self.refresh_inbox();
@@ -2215,7 +2599,8 @@ impl Controller {
         let Some(app) = self.window.upgrade() else { return };
         let rows = self.inbox.borrow().clone();
         let unread = i32::try_from(rows.iter().filter(|r| r.unread).count()).unwrap_or(0);
-        app.global::<oa_ui::InboxVM>().set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+        app.global::<oa_ui::InboxVM>()
+            .set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
         // The rail's inbox icon shows how many are unread.
         use slint::Model as _;
         let vm = app.global::<ShellVM>();
@@ -2235,7 +2620,17 @@ impl Controller {
     fn fill_about(&self, app: &AppWindow) {
         let vm = app.global::<oa_ui::AboutVM>();
         vm.set_version(env!("CARGO_PKG_VERSION").into());
-        vm.set_build(format!("Windows x64 · Rust · Slint · {}", if cfg!(debug_assertions) { "debug" } else { "release" }).into());
+        vm.set_build(
+            format!(
+                "Windows x64 · Rust · Slint · {}",
+                if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                }
+            )
+            .into(),
+        );
         vm.set_license_text(
             "OctoAgent — Office agent panel.\n\nThird-party components (all permissive licences): Slint (royalty-free desktop licence), tokio, reqwest, rusqlite / SQLite, windows-rs, zip, roxmltree, image, serde, schemars, pdf-extract, dom_smoothie, htmd and others; the full list with licence texts ships in THIRD-PARTY-NOTICES.txt next to the program.\n\nNo AGPL or GPL code is bundled."
                 .into(),
@@ -2247,12 +2642,19 @@ impl Controller {
         let vm = app.global::<oa_ui::QuickVM>();
         vm.set_opacity(f32::from(st.settings.theme.glass_opacity));
         vm.set_opacity_follow_theme(st.settings.theme.glass_opacity_follow_theme);
-        vm.set_model(crate::agent_host::chat_profile(&st.settings.llm).map(|p| p.name.clone()).unwrap_or_default().into());
+        vm.set_model(
+            crate::agent_host::chat_profile(&st.settings.llm)
+                .map(|p| p.name.clone())
+                .unwrap_or_default()
+                .into(),
+        );
     }
 
     fn refresh_kb(&self, app: &AppWindow) {
         let vm = app.global::<oa_ui::KbVM>();
-        vm.set_sources(ModelRc::from(Rc::new(VecModel::from(self.kb_sources.borrow().clone()))));
+        vm.set_sources(ModelRc::from(Rc::new(VecModel::from(
+            self.kb_sources.borrow().clone(),
+        ))));
         let Some(kb) = &self.kb else { return };
         let q = vm.get_query().trim().to_owned();
         let rows: Vec<oa_ui::KbPageRow> = if q.is_empty() {
@@ -2261,7 +2663,11 @@ impl Controller {
                 .into_iter()
                 .take(500)
                 .map(|p| oa_ui::KbPageRow {
-                    title: std::path::Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone()).into(),
+                    title: std::path::Path::new(&p)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p.clone())
+                        .into(),
                     path: p.into(),
                     depth: 0,
                     folder: false,
@@ -2271,7 +2677,12 @@ impl Controller {
             kb.search(&q, 40)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|h| oa_ui::KbPageRow { title: h.title.into(), path: h.path.into(), depth: 0, folder: false })
+                .map(|h| oa_ui::KbPageRow {
+                    title: h.title.into(),
+                    path: h.path.into(),
+                    depth: 0,
+                    folder: false,
+                })
                 .collect()
         };
         vm.set_pages(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -2283,15 +2694,18 @@ impl Controller {
         self.next_inbox.set(n + 1);
         let id = format!("kb-{n}");
         let now = oa_store::now_unix();
-        self.kb_sources.borrow_mut().insert(0, oa_ui::KbSourceRow {
-            id: id.clone().into(),
-            title: title.into(),
-            kind: kind.into(),
-            status: "queued".into(),
-            error: SharedString::new(),
-            time: crate::history::when(now, now).into(),
-            rel_path: SharedString::new(),
-        });
+        self.kb_sources.borrow_mut().insert(
+            0,
+            oa_ui::KbSourceRow {
+                id: id.clone().into(),
+                title: title.into(),
+                kind: kind.into(),
+                status: "queued".into(),
+                error: SharedString::new(),
+                time: crate::history::when(now, now).into(),
+                rel_path: SharedString::new(),
+            },
+        );
         if let Some(app) = self.window.upgrade() {
             let vm = app.global::<oa_ui::KbVM>();
             vm.set_busy(true);
@@ -2306,7 +2720,8 @@ impl Controller {
                 .map_err(|e| e.to_string())
                 .and_then(|rt| rt.block_on(kb.ingest_simple(src)).map_err(|e| e.to_string()))
                 .and_then(|status| match status {
-                    oa_kb::IngestStatus::Stored { rel_path } | oa_kb::IngestStatus::Duplicate { rel_path } => Ok(rel_path),
+                    oa_kb::IngestStatus::Stored { rel_path }
+                    | oa_kb::IngestStatus::Duplicate { rel_path } => Ok(rel_path),
                     oa_kb::IngestStatus::Failed { error, .. } => Err(error),
                     other => Err(format!("{other:?}")),
                 });
@@ -2318,17 +2733,27 @@ impl Controller {
         let docs = self.i18n.tr("Documents");
         let paths = self.pick(
             &self.i18n.tr("Add to the knowledge base"),
-            &[(&docs, "*.docx;*.docm;*.pptx;*.xlsx;*.pdf;*.md;*.txt;*.csv;*.html;*.htm;*.json")],
+            &[(
+                &docs,
+                "*.docx;*.docm;*.pptx;*.xlsx;*.pdf;*.md;*.txt;*.csv;*.html;*.htm;*.json",
+            )],
             true,
         );
         for p in paths {
-            let title = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let title = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             self.kb_queue(&title, "file", oa_kb::Source::File(p));
         }
     }
 
     fn kb_add_urls(self: &Rc<Self>, text: &str) {
-        for url in text.lines().map(str::trim).filter(|l| l.starts_with("http://") || l.starts_with("https://")) {
+        for url in text
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("http://") || l.starts_with("https://"))
+        {
             self.kb_queue(url, "url", oa_kb::Source::Url(url.to_owned()));
         }
         if let Some(app) = self.window.upgrade() {
@@ -2338,14 +2763,34 @@ impl Controller {
 
     fn kb_add_current_doc(self: &Rc<Self>) {
         let text = self.document_text.borrow().clone();
-        let label = self.agent.borrow().as_ref().and_then(crate::agent_host::AgentHost::document).map(|d| d.label).unwrap_or_default();
+        let label = self
+            .agent
+            .borrow()
+            .as_ref()
+            .and_then(crate::agent_host::AgentHost::document)
+            .map(|d| d.label)
+            .unwrap_or_default();
         if text.trim().is_empty() {
-            let note = self.i18n.tr("Dock the panel to a document first; its text is added once it has been read.");
+            let note = self
+                .i18n
+                .tr("Dock the panel to a document first; its text is added once it has been read.");
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         }
-        let title = if label.is_empty() { self.i18n.tr("Open document") } else { label.clone() };
-        self.kb_queue(&title, "doc", oa_kb::Source::Text { title: title.clone(), markdown: text, origin: format!("document:{label}") });
+        let title = if label.is_empty() {
+            self.i18n.tr("Open document")
+        } else {
+            label.clone()
+        };
+        self.kb_queue(
+            &title,
+            "doc",
+            oa_kb::Source::Text {
+                title: title.clone(),
+                markdown: text,
+                origin: format!("document:{label}"),
+            },
+        );
     }
 
     fn kb_open_page(&self, path: &str) {
@@ -2353,14 +2798,21 @@ impl Controller {
         let vm = app.global::<oa_ui::KbVM>();
         if path.is_empty() {
             vm.set_preview_title(SharedString::new());
-            vm.set_preview(ModelRc::from(Rc::new(VecModel::from(Vec::<oa_ui::MdBlock>::new()))));
+            vm.set_preview(ModelRc::from(Rc::new(VecModel::from(
+                Vec::<oa_ui::MdBlock>::new(),
+            ))));
             return;
         }
         let Some(kb) = &self.kb else { return };
         let text = kb.read_page(path, 60_000).unwrap_or_default();
-        let title = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = std::path::Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         vm.set_preview_title(title.into());
-        vm.set_preview(ModelRc::from(Rc::new(VecModel::from(oa_ui::markdown::to_blocks(&text)))));
+        vm.set_preview(ModelRc::from(Rc::new(VecModel::from(
+            oa_ui::markdown::to_blocks(&text),
+        ))));
     }
 
     // ── skills / MCP / plugins ─────────────────────────────────────────────────────────────
@@ -2376,13 +2828,20 @@ impl Controller {
             .all_skills()
             .into_iter()
             .map(|s| {
-                let plugin_off = s.source.strip_prefix("plugin:").is_some_and(|p| off(&ext.disabled_plugins, p));
+                let plugin_off = s
+                    .source
+                    .strip_prefix("plugin:")
+                    .is_some_and(|p| off(&ext.disabled_plugins, p));
                 oa_ui::SkillItem {
                     id: s.name.clone().into(),
                     enabled: !off(&ext.disabled_skills, &s.name) && !plugin_off,
                     name: s.name.into(),
                     description: s.description.into(),
-                    source: if s.source == "user" { "user".into() } else { s.source.replace("plugin:", "").into() },
+                    source: if s.source == "user" {
+                        "user".into()
+                    } else {
+                        s.source.replace("plugin:", "").into()
+                    },
                     license: s.license.unwrap_or_default().into(),
                 }
             })
@@ -2407,7 +2866,11 @@ impl Controller {
                 enabled: !off(&ext.disabled_plugins, &p.name),
                 detail: format!(
                     "{}{} · {} {} · {} {} · {} {}",
-                    if p.version.is_empty() { String::new() } else { format!("v{} · ", p.version) },
+                    if p.version.is_empty() {
+                        String::new()
+                    } else {
+                        format!("v{} · ", p.version)
+                    },
                     self.i18n.tr("plugin"),
                     p.skills.len(),
                     self.i18n.tr("skills"),
@@ -2430,7 +2893,11 @@ impl Controller {
 
     /// Restart the agent so it sees the current skills and servers (after the running task).
     fn reload_agent(self: &Rc<Self>) {
-        let busy = self.agent.borrow().as_ref().is_some_and(crate::agent_host::AgentHost::busy);
+        let busy = self
+            .agent
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::agent_host::AgentHost::busy);
         if busy {
             self.reload_pending.set(true);
             return;
@@ -2439,10 +2906,20 @@ impl Controller {
         if let Some(old) = self.agent.borrow_mut().take() {
             old.shutdown();
         }
-        let new = new_agent_host(&self.settings(), &self.paths.data_dir, &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
+        let new = new_agent_host(
+            &self.settings(),
+            &self.paths.data_dir,
+            &[self.templates.root().to_path_buf()],
+            &self.ext,
+            self.kb.clone(),
+        );
         *self.agent.borrow_mut() = new;
         // The conversation on screen continues in the new agent.
-        let rows = self.log.borrow().current().and_then(|id| self.log.borrow_mut().load(id));
+        let rows = self
+            .log
+            .borrow()
+            .current()
+            .and_then(|id| self.log.borrow_mut().load(id));
         if let (Some(rows), Some(agent)) = (rows, self.agent.borrow().as_ref()) {
             agent.load_conversation(crate::history::agent_messages(&rows));
         }
@@ -2463,21 +2940,45 @@ impl Controller {
 
     fn import_extension(self: &Rc<Self>, skill: bool) {
         let (title, label) = if skill {
-            (self.i18n.tr("Import a skill: its SKILL.md or a .zip"), self.i18n.tr("Skill (SKILL.md, .zip)"))
+            (
+                self.i18n.tr("Import a skill: its SKILL.md or a .zip"),
+                self.i18n.tr("Skill (SKILL.md, .zip)"),
+            )
         } else {
-            (self.i18n.tr("Import a plugin: its plugin.json or a .zip"), self.i18n.tr("Plugin (plugin.json, .zip)"))
+            (
+                self.i18n.tr("Import a plugin: its plugin.json or a .zip"),
+                self.i18n.tr("Plugin (plugin.json, .zip)"),
+            )
         };
-        let patterns = if skill { "SKILL.md;skill.md;*.zip" } else { "plugin.json;*.zip;.mcp.json" };
-        let Some(picked) = self.pick(&title, &[(&label, patterns)], false).into_iter().next() else { return };
+        let patterns = if skill {
+            "SKILL.md;skill.md;*.zip"
+        } else {
+            "plugin.json;*.zip;.mcp.json"
+        };
+        let Some(picked) = self.pick(&title, &[(&label, patterns)], false).into_iter().next() else {
+            return;
+        };
         let src = crate::extensions::import_source(&picked);
-        let root = if skill { self.ext.skills_root.clone() } else { self.ext.plugins_root.clone() };
+        let root = if skill {
+            self.ext.skills_root.clone()
+        } else {
+            self.ext.plugins_root.clone()
+        };
         match oa_tools::skills::install(&src, &root) {
             Ok(dir) => {
-                let ok = if skill { oa_tools::skills::read_skill(&dir, "user").is_some() } else { oa_tools::skills::read_plugin(&dir).is_some() };
+                let ok = if skill {
+                    oa_tools::skills::read_skill(&dir, "user").is_some()
+                } else {
+                    oa_tools::skills::read_plugin(&dir).is_some()
+                };
                 if !ok {
                     #[cfg(windows)]
                     let _ = oa_platform_windows::windows_sys::recycle(&dir);
-                    let note = if skill { self.i18n.tr("No SKILL.md was found in it.") } else { self.i18n.tr("No plugin was found in it.") };
+                    let note = if skill {
+                        self.i18n.tr("No SKILL.md was found in it.")
+                    } else {
+                        self.i18n.tr("No plugin was found in it.")
+                    };
                     self.chat.borrow_mut().push_system(&note, "", "");
                     return;
                 }
@@ -2495,7 +2996,11 @@ impl Controller {
     fn set_disabled(self: &Rc<Self>, name: &str, disabled: bool, skill: bool) {
         {
             let mut st = self.state.borrow_mut();
-            let list = if skill { &mut st.settings.extensions.disabled_skills } else { &mut st.settings.extensions.disabled_plugins };
+            let list = if skill {
+                &mut st.settings.extensions.disabled_skills
+            } else {
+                &mut st.settings.extensions.disabled_plugins
+            };
             list.retain(|n| !n.eq_ignore_ascii_case(name));
             if disabled {
                 list.push(name.to_owned());
@@ -2509,11 +3014,20 @@ impl Controller {
 
     fn ask_delete_extension(self: &Rc<Self>, name: &str, skill: bool) {
         let Some(app) = self.window.upgrade() else { return };
-        let title = if skill { self.i18n.tr("Delete this skill?") } else { self.i18n.tr("Delete this plugin?") };
+        let title = if skill {
+            self.i18n.tr("Delete this skill?")
+        } else {
+            self.i18n.tr("Delete this plugin?")
+        };
         app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
             visible: true,
             title: title.into(),
-            body: format!("「{name}」\n\n{}", self.i18n.tr("Its folder goes to the Recycle Bin, where it can be restored.")).into(),
+            body: format!(
+                "「{name}」\n\n{}",
+                self.i18n
+                    .tr("Its folder goes to the Recycle Bin, where it can be restored.")
+            )
+            .into(),
             ok: self.i18n.tr("Delete").into(),
             cancel: SharedString::new(),
             danger: true,
@@ -2523,9 +3037,17 @@ impl Controller {
 
     fn delete_extension_dir(self: &Rc<Self>, name: &str, skill: bool) {
         let dir = if skill {
-            self.ext.user_skills().into_iter().find(|s| s.name == name).map(|s| s.dir)
+            self.ext
+                .user_skills()
+                .into_iter()
+                .find(|s| s.name == name)
+                .map(|s| s.dir)
         } else {
-            self.ext.plugins().into_iter().find(|p| p.name == name).map(|p| p.dir)
+            self.ext
+                .plugins()
+                .into_iter()
+                .find(|p| p.name == name)
+                .map(|p| p.dir)
         };
         let Some(dir) = dir else { return };
         #[cfg(windows)]
@@ -2542,13 +3064,24 @@ impl Controller {
     fn add_mcp(self: &Rc<Self>) {
         let Some(app) = self.window.upgrade() else { return };
         let vm = app.global::<ManageVM>();
-        let (name, command) = (vm.get_mcp_name().trim().to_owned(), vm.get_mcp_command().trim().to_owned());
+        let (name, command) = (
+            vm.get_mcp_name().trim().to_owned(),
+            vm.get_mcp_command().trim().to_owned(),
+        );
         if name.is_empty() || command.is_empty() {
             return;
         }
         {
             let mut st = self.state.borrow_mut();
-            st.settings.mcp.client_servers.push(oa_core::settings::McpServerEntry { name, command: Some(command), url: None, enabled: true });
+            st.settings
+                .mcp
+                .client_servers
+                .push(oa_core::settings::McpServerEntry {
+                    name,
+                    command: Some(command),
+                    url: None,
+                    enabled: true,
+                });
             st.dirty = true;
         }
         self.save_settings_now();
@@ -2577,7 +3110,9 @@ impl Controller {
     }
 
     fn delete_mcp(self: &Rc<Self>, id: &str) {
-        let Some(i) = id.strip_prefix("s:").and_then(|i| i.parse::<usize>().ok()) else { return };
+        let Some(i) = id.strip_prefix("s:").and_then(|i| i.parse::<usize>().ok()) else {
+            return;
+        };
         {
             let mut st = self.state.borrow_mut();
             if i < st.settings.mcp.client_servers.len() {
@@ -2593,13 +3128,23 @@ impl Controller {
 
     /// Start the server once on a worker thread and report how many tools it has.
     fn test_mcp(self: &Rc<Self>, id: &str) {
-        let spec = self.ext.servers(&self.settings()).into_iter().find(|r| r.id == id).and_then(|r| r.spec);
+        let spec = self
+            .ext
+            .servers(&self.settings())
+            .into_iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.spec);
         let Some(spec) = spec else {
-            self.mcp_status.borrow_mut().insert(id.to_owned(), self.i18n.tr("only stdio servers (a command) are supported"));
+            self.mcp_status.borrow_mut().insert(
+                id.to_owned(),
+                self.i18n.tr("only stdio servers (a command) are supported"),
+            );
             self.refresh_extensions();
             return;
         };
-        self.mcp_status.borrow_mut().insert(id.to_owned(), self.i18n.tr("testing…"));
+        self.mcp_status
+            .borrow_mut()
+            .insert(id.to_owned(), self.i18n.tr("testing…"));
         self.refresh_extensions();
         let tx = self.bg_tx.clone();
         let id = id.to_owned();
@@ -2630,7 +3175,10 @@ impl Controller {
         }
         #[cfg(windows)]
         let docked = self.dock.borrow().as_ref().is_some_and(|d| {
-            matches!(d.state(), oa_core::bus::DockState::Docked { .. } | oa_core::bus::DockState::TargetHidden { .. })
+            matches!(
+                d.state(),
+                oa_core::bus::DockState::Docked { .. } | oa_core::bus::DockState::TargetHidden { .. }
+            )
         });
         #[cfg(not(windows))]
         let docked = false;
@@ -2669,24 +3217,53 @@ impl Controller {
                 let mut titles = self.workflow_titles.borrow_mut();
                 titles.clear();
                 titles.extend(jobs.iter().map(|(id, t, _)| (*id, t.clone())));
-                Some(tr2(&self.i18n, "Batch started: {0} ({1} files)", &title, &jobs.len().to_string()))
+                Some(tr2(
+                    &self.i18n,
+                    "Batch started: {0} ({1} files)",
+                    &title,
+                    &jobs.len().to_string(),
+                ))
             }
             E::JobFinished { job, outcome, .. } => {
-                let title = self.workflow_titles.borrow().get(&job).cloned().unwrap_or_default();
+                let title = self
+                    .workflow_titles
+                    .borrow()
+                    .get(&job)
+                    .cloned()
+                    .unwrap_or_default();
                 match outcome {
-                    JobOutcome::Done { path, verified: true, .. } => Some(tr1(&self.i18n, "✓ {0}", &path)),
-                    JobOutcome::Done { path, .. } => Some(tr1(&self.i18n, "✓ {0} (could not be fully checked)", &path)),
+                    JobOutcome::Done {
+                        path, verified: true, ..
+                    } => Some(tr1(&self.i18n, "✓ {0}", &path)),
+                    JobOutcome::Done { path, .. } => {
+                        Some(tr1(&self.i18n, "✓ {0} (could not be fully checked)", &path))
+                    }
                     JobOutcome::Failed { error } => Some(tr2(&self.i18n, "✗ {0}: {1}", &title, &error)),
                     JobOutcome::Cancelled => None,
                 }
             }
             E::Finished { done, failed, .. } => {
                 self.workflow_titles.borrow_mut().clear();
-                Some(tr2(&self.i18n, "Batch finished: {0} done, {1} failed", &done.to_string(), &failed.to_string()))
+                Some(tr2(
+                    &self.i18n,
+                    "Batch finished: {0} done, {1} failed",
+                    &done.to_string(),
+                    &failed.to_string(),
+                ))
             }
             // A job's step that needs the user (overwriting a file, a macro…) asks through the
             // same broker as the chat, so its card must show up here or the job waits forever.
-            E::Agent { event: oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, risk, .. }, .. } => {
+            E::Agent {
+                event:
+                    oa_agent::AgentEvent::ApprovalNeeded {
+                        request_id,
+                        title,
+                        detail,
+                        risk,
+                        ..
+                    },
+                ..
+            } => {
                 let tr = Tr(Arc::clone(&self.i18n));
                 let ev = oa_core::bus::Event::ApprovalRequested {
                     request_id,
@@ -2708,20 +3285,37 @@ impl Controller {
     /// Show the current mode and output folder on the composer chips.
     fn show_work_mode(&self) {
         let Some(app) = self.window.upgrade() else { return };
-        let background = matches!(self.settings().agent.work_mode, oa_core::settings::WorkModeSetting::Background);
+        let background = matches!(
+            self.settings().agent.work_mode,
+            oa_core::settings::WorkModeSetting::Background
+        );
         let vm = app.global::<ComposerVM>();
-        vm.set_work_mode(SharedString::from(if background { "background" } else { "foreground" }));
+        vm.set_work_mode(SharedString::from(if background {
+            "background"
+        } else {
+            "foreground"
+        }));
         let dir = output_dir(&self.settings());
         // The chip is narrow: the last two parts ("OctoAgent 输出\2026-09-25") say enough.
         let parts: Vec<String> = dir.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let short = parts.iter().rev().take(2).rev().cloned().collect::<Vec<_>>().join("\\");
+        let short = parts
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\\");
         vm.set_output_dir(SharedString::from(short));
     }
 
     /// The mode chip was clicked: confirm, because the switch restarts the agent (§11.0).
     fn ask_switch_mode(self: &Rc<Self>) {
         let Some(app) = self.window.upgrade() else { return };
-        let to_background = matches!(self.settings().agent.work_mode, oa_core::settings::WorkModeSetting::Foreground);
+        let to_background = matches!(
+            self.settings().agent.work_mode,
+            oa_core::settings::WorkModeSetting::Foreground
+        );
         let busy = self.agent.borrow().as_ref().is_some_and(|a| a.busy());
         let (title, mut body) = if to_background {
             (
@@ -2780,7 +3374,13 @@ impl Controller {
                 if let Some(old) = self.agent.borrow_mut().take() {
                     old.shutdown();
                 }
-                let new = new_agent_host(&self.settings(), &self.paths.data_dir, &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
+                let new = new_agent_host(
+                    &self.settings(),
+                    &self.paths.data_dir,
+                    &[self.templates.root().to_path_buf()],
+                    &self.ext,
+                    self.kb.clone(),
+                );
                 let started = new.is_some();
                 *self.agent.borrow_mut() = new;
                 started
@@ -2797,9 +3397,13 @@ impl Controller {
         }
         self.show_work_mode();
         let note = match (started, matches!(self.settings().agent.work_mode, W::Background)) {
-            (false, _) => self.i18n.tr("The agent could not start; see the log for details."),
+            (false, _) => self
+                .i18n
+                .tr("The agent could not start; see the log for details."),
             (true, true) => self.i18n.tr("Background mode: files go to the output folder."),
-            (true, false) => self.i18n.tr("Foreground mode: the agent works in the docked window."),
+            (true, false) => self
+                .i18n
+                .tr("Foreground mode: the agent works in the docked window."),
         };
         let mut chat = self.chat.borrow_mut();
         chat.push_system(&note, "", "");
@@ -2826,7 +3430,12 @@ impl Controller {
                 "allow-session" => (D::AllowForSession, "allowed-session"),
                 _ => (D::Deny, "denied"),
             };
-            if self.agent.borrow().as_ref().is_some_and(|a| a.resolve_approval(request, decision)) {
+            if self
+                .agent
+                .borrow()
+                .as_ref()
+                .is_some_and(|a| a.resolve_approval(request, decision))
+            {
                 self.chat.borrow_mut().set_status(id, status);
             }
             return;
@@ -2842,7 +3451,6 @@ impl Controller {
         self.write_action(action);
     }
 
-
     /// While the agent works, say so in the conversation when the docked Office window shows a
     /// dialog: the agent is waiting for it, and only the user can answer it.
     fn check_office_dialogs(self: &Rc<Self>) {
@@ -2853,15 +3461,28 @@ impl Controller {
         }
         #[cfg(windows)]
         {
-            let Some(target) = self.docked_target() else { return };
-            let program = self.identity_of(&target).map_or_else(|| target.process.clone(), |i| i.program);
+            let Some(target) = self.docked_target() else {
+                return;
+            };
+            let program = self
+                .identity_of(&target)
+                .map_or_else(|| target.process.clone(), |i| i.program);
             let mut announced = false;
             for (handle, title) in oa_platform_windows::windows_sys::dialogs_of(target.pid) {
                 if !self.seen_dialogs.borrow_mut().insert(handle) {
                     continue;
                 }
-                let title = if title.trim().is_empty() { self.i18n.tr("dialog") } else { title };
-                let note = tr2(&self.i18n, "{0} is showing “{1}” and waits for you — answer it and the agent continues.", &program, &title);
+                let title = if title.trim().is_empty() {
+                    self.i18n.tr("dialog")
+                } else {
+                    title
+                };
+                let note = tr2(
+                    &self.i18n,
+                    "{0} is showing “{1}” and waits for you — answer it and the agent continues.",
+                    &program,
+                    &title,
+                );
                 self.chat.borrow_mut().push_system(&note, "", "");
                 announced = true;
             }
@@ -2921,7 +3542,14 @@ impl Controller {
                 row("Version", &id.build);
                 row("License", &id.license);
                 row("Update channel", &id.channel);
-                row("Bitness", &if id.bitness == 0 { String::new() } else { format!("{} 位", id.bitness) });
+                row(
+                    "Bitness",
+                    &if id.bitness == 0 {
+                        String::new()
+                    } else {
+                        format!("{} 位", id.bitness)
+                    },
+                );
                 row("Installed as", &id.install);
             } else {
                 row("Program", &t.process);
@@ -2947,7 +3575,9 @@ impl Controller {
     /// Type `text` into the docked window, human-like, with a step card (§9.2 keyboard channel).
     #[cfg(windows)]
     fn write_into_target(self: &Rc<Self>, text: &str) {
-        let Some(target) = self.docked_target() else { return };
+        let Some(target) = self.docked_target() else {
+            return;
+        };
         // One session at a time: stop the previous one before starting another.
         if let Some(old) = self.writer.borrow_mut().take() {
             old.stop();
@@ -2967,7 +3597,12 @@ impl Controller {
         {
             let mut chat = self.chat.borrow_mut();
             chat.apply(
-                &oa_core::bus::Event::ToolStarted { task, step, tool: "text.type".into(), title },
+                &oa_core::bus::Event::ToolStarted {
+                    task,
+                    step,
+                    tool: "text.type".into(),
+                    title,
+                },
                 &Tr(Arc::clone(&self.i18n)),
             );
         }
@@ -3009,15 +3644,24 @@ impl Controller {
                 );
                 let done = u32::try_from(*done).unwrap_or(u32::MAX);
                 let total = u32::try_from(*total).unwrap_or(u32::MAX);
-                let ev = Event::ToolProgress { step, done, total, note };
+                let ev = Event::ToolProgress {
+                    step,
+                    done,
+                    total,
+                    note,
+                };
                 self.chat.borrow_mut().apply(&ev, &tr);
             }
             P::Paused => {
-                self.chat.borrow_mut().set_status(&crate::bridge::chat::step_id(step), "paused");
+                self.chat
+                    .borrow_mut()
+                    .set_status(&crate::bridge::chat::step_id(step), "paused");
                 banner(&self.i18n.tr("Paused: you are editing the document. Continue?"));
             }
             P::Resumed => {
-                self.chat.borrow_mut().set_status(&crate::bridge::chat::step_id(step), "running");
+                self.chat
+                    .borrow_mut()
+                    .set_status(&crate::bridge::chat::step_id(step), "running");
                 banner("");
             }
             P::Finished { ok, written, error } => {
@@ -3025,15 +3669,21 @@ impl Controller {
                 let status = if *ok { StepStatus::Done } else { StepStatus::Failed };
                 let summary = match error {
                     Some(e) => e.clone(),
-                    None if *ok => {
-                        oa_ui::i18n::format(&self.i18n.tr("{n} characters written"), &[("n", &written.to_string())])
-                    }
+                    None if *ok => oa_ui::i18n::format(
+                        &self.i18n.tr("{n} characters written"),
+                        &[("n", &written.to_string())],
+                    ),
                     None => oa_ui::i18n::format(
                         &self.i18n.tr("Stopped after {done} of {total} characters"),
                         &[("done", &written.to_string()), ("total", &total.to_string())],
                     ),
                 };
-                let ev = Event::StepFinished { step, status, summary, undoable: false };
+                let ev = Event::StepFinished {
+                    step,
+                    status,
+                    summary,
+                    undoable: false,
+                };
                 self.chat.borrow_mut().apply(&ev, &tr);
                 self.writer.borrow_mut().take();
             }
@@ -3043,7 +3693,9 @@ impl Controller {
 
     /// Step-card buttons and the paused banner act on the running session.
     fn write_action(self: &Rc<Self>, action: &str) {
-        let Some(writer) = self.writer.borrow().clone() else { return };
+        let Some(writer) = self.writer.borrow().clone() else {
+            return;
+        };
         match action {
             "pause" => writer.pause(),
             "resume" => writer.resume(),
@@ -3094,10 +3746,17 @@ impl Controller {
     /// so dragging does not hit the disk on every frame).
     fn remember_size(self: &Rc<Self>, width: i32, height: i32) {
         // While collapsed the width is the grip's, not a size the user chose.
-        if self.window.upgrade().is_some_and(|a| a.global::<ShellVM>().get_collapsed()) {
+        if self
+            .window
+            .upgrade()
+            .is_some_and(|a| a.global::<ShellVM>().get_collapsed())
+        {
             return;
         }
-        let (w, h) = (u32::try_from(width).unwrap_or(400), u32::try_from(height).unwrap_or(720));
+        let (w, h) = (
+            u32::try_from(width).unwrap_or(400),
+            u32::try_from(height).unwrap_or(720),
+        );
         // Narrow layout: decided here rather than inside the layout, which would loop (§6.2).
         if let Some(app) = self.window.upgrade() {
             update_compact(&app);
@@ -3107,16 +3766,27 @@ impl Controller {
         // panel came back from a tall Word window just as tall).
         #[cfg(windows)]
         let docked = self.dock.borrow().as_ref().is_some_and(|d| {
-            matches!(d.state(), oa_core::bus::DockState::Docked { .. } | oa_core::bus::DockState::TargetHidden { .. })
+            matches!(
+                d.state(),
+                oa_core::bus::DockState::Docked { .. } | oa_core::bus::DockState::TargetHidden { .. }
+            )
         });
         #[cfg(not(windows))]
         let docked = false;
         let mut st = self.state.borrow_mut();
         let old_w = st.settings.ui.panel_width;
-        let new_h = if docked { st.settings.ui.panel_height } else { h.clamp(540, 2000) };
+        let new_h = if docked {
+            st.settings.ui.panel_height
+        } else {
+            h.clamp(540, 2000)
+        };
         // Docked, the window also holds the collapse grip on the document side: the width the
         // user chose is the rest.
-        let content_w = if docked { w.saturating_sub(COLLAPSE_GRIP) } else { w };
+        let content_w = if docked {
+            w.saturating_sub(COLLAPSE_GRIP)
+        } else {
+            w
+        };
         let new_w = content_w.clamp(400, 1200);
         // 1 px either way is DPI rounding of the width the engine itself just applied; answering
         // it with another width change made the two sides trade pixels.
@@ -3151,7 +3821,11 @@ impl Controller {
             let radius = {
                 let st = self.state.borrow();
                 st.themes
-                    .resolve(&st.settings.theme.id, st.settings.theme.glass_opacity, st.settings.theme.glass_opacity_follow_theme)
+                    .resolve(
+                        &st.settings.theme.id,
+                        st.settings.theme.glass_opacity,
+                        st.settings.theme.glass_opacity_follow_theme,
+                    )
                     .map_or(14.0, |t| t.radius_window)
             };
             let scale = f64::from(app.window().scale_factor()).max(0.1);
@@ -3160,7 +3834,12 @@ impl Controller {
             let side = app.global::<ShellVM>().get_docked_side().to_string();
             let docked = app.global::<ShellVM>().get_docked();
             if let Some(id) = panel_window_id(app) {
-                if let Err(e) = oa_platform_windows::windows_sys::set_rounded_region(id, px, docked && side == "left", docked && side == "right") {
+                if let Err(e) = oa_platform_windows::windows_sys::set_rounded_region(
+                    id,
+                    px,
+                    docked && side == "left",
+                    docked && side == "right",
+                ) {
                     tracing::debug!("reclip: {e}");
                 }
             }
@@ -3171,7 +3850,8 @@ impl Controller {
 
     /// The close button hides to the tray unless the user configured "quit" (§6.11.1).
     fn close_panel(self: &Rc<Self>) {
-        let quit = self.state.borrow().settings.ui.close_button_action == oa_core::settings::CloseButtonAction::Quit;
+        let quit =
+            self.state.borrow().settings.ui.close_button_action == oa_core::settings::CloseButtonAction::Quit;
         if quit {
             self.quit();
         } else if let Some(app) = self.window.upgrade() {
@@ -3198,11 +3878,21 @@ impl Controller {
     fn apply_theme(self: &Rc<Self>, app: &AppWindow) {
         let st = self.state.borrow();
         let t = &st.settings.theme;
-        let id = if t.id == "system" { oa_theme::system_theme_id(t.follow_system || system_prefers_dark()) } else { t.id.as_str() };
-        let resolved = match st.themes.resolve(id, t.glass_opacity, t.glass_opacity_follow_theme) {
+        let id = if t.id == "system" {
+            oa_theme::system_theme_id(t.follow_system || system_prefers_dark())
+        } else {
+            t.id.as_str()
+        };
+        let resolved = match st
+            .themes
+            .resolve(id, t.glass_opacity, t.glass_opacity_follow_theme)
+        {
             Ok(r) => r,
             Err(e) => {
-                tracing::warn!(theme = id, "theme could not be resolved ({e}); falling back to glass-dark");
+                tracing::warn!(
+                    theme = id,
+                    "theme could not be resolved ({e}); falling back to glass-dark"
+                );
                 match st.themes.resolve("glass-dark", t.glass_opacity, false) {
                     Ok(r) => r,
                     Err(e) => {
@@ -3218,7 +3908,11 @@ impl Controller {
             reduce_motion: matches!(st.settings.ui.reduce_motion, oa_core::settings::ReduceMotion::On),
         };
         oa_ui::theme::apply(app, &resolved, &opts);
-        apply_panel_size(app, st.settings.ui.panel_width.max(min_content_width(&st.settings.ui)), st.settings.ui.panel_height);
+        apply_panel_size(
+            app,
+            st.settings.ui.panel_width.max(min_content_width(&st.settings.ui)),
+            st.settings.ui.panel_height,
+        );
         apply_backdrop(app, &resolved, st.settings.theme.backdrop);
         // Contrast check against the worst-case desktop (pure black / pure white behind the glass).
         // Built-in themes are compensated at runtime by the text scrim (§6.11.2), so their findings
@@ -3245,7 +3939,9 @@ impl Controller {
         }
         vm.on_set_bool(edit_handler!(on_set_bool, settings_ui::Edit::Bool));
         vm.on_set_num(edit_handler!(on_set_num, settings_ui::Edit::Num));
-        vm.on_set_text(edit_handler!(on_set_text, |v: SharedString| settings_ui::Edit::Text(v.to_string())));
+        vm.on_set_text(edit_handler!(on_set_text, |v: SharedString| {
+            settings_ui::Edit::Text(v.to_string())
+        }));
         vm.on_choose(edit_handler!(on_choose, settings_ui::Edit::Choice));
 
         let this = Rc::clone(self);
@@ -3344,8 +4040,12 @@ impl Controller {
         if st.settings.theme.glass_opacity_follow_theme {
             extras.disabled.insert("theme.glass_opacity");
         }
-        extras.info.insert("data.location", self.paths.data_dir.display().to_string());
-        extras.info.insert("update.current", env!("CARGO_PKG_VERSION").to_owned());
+        extras
+            .info
+            .insert("data.location", self.paths.data_dir.display().to_string());
+        extras
+            .info
+            .insert("update.current", env!("CARGO_PKG_VERSION").to_owned());
         let groups = settings_ui::build_groups(&st.settings, &tr, &query, &extras);
         vm.set_groups(ModelRc::from(Rc::new(VecModel::from(groups))));
     }
@@ -3391,13 +4091,21 @@ fn apply_panel_size(app: &AppWindow, width_dip: u32, height_dip: u32) {
     let scale = f64::from(app.window().scale_factor()).max(0.1);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // window sizes are small positives
     let px = |dip: u32| (f64::from(dip) * scale).round() as u32;
-    app.window().set_size(slint::PhysicalSize::new(px(width_dip), px(height_dip)));
+    app.window()
+        .set_size(slint::PhysicalSize::new(px(width_dip), px(height_dip)));
 }
 
 /// Ask the chat model for a template's content and style part (one request, off the UI thread).
-fn summarize_template(draft: &crate::templates::Draft, cfg: oa_llm::ModelConfig, locale: &str) -> Result<String, String> {
+fn summarize_template(
+    draft: &crate::templates::Draft,
+    cfg: oa_llm::ModelConfig,
+    locale: &str,
+) -> Result<String, String> {
     use oa_llm::ChatModel as _;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
     rt.block_on(async {
         let model = oa_llm::client(cfg).map_err(|e| e.to_string())?;
         let req = oa_llm::ChatRequest {
@@ -3407,7 +4115,9 @@ fn summarize_template(draft: &crate::templates::Draft, cfg: oa_llm::ModelConfig,
             max_tokens: Some(3_000),
         };
         let run = async {
-            let stream = model.stream(req, tokio_util::sync::CancellationToken::new()).await?;
+            let stream = model
+                .stream(req, tokio_util::sync::CancellationToken::new())
+                .await?;
             oa_llm::collect(stream, |_| {}).await
         };
         match tokio::time::timeout(std::time::Duration::from_secs(300), run).await {
@@ -3463,7 +4173,11 @@ fn sync_min_size(app: &AppWindow) {
         let vm = app.global::<ShellVM>();
         let rails = shown_rails(vm.get_rail_hidden(), vm.get_history_hidden());
         let grip = if vm.get_docked() { COLLAPSE_GRIP } else { 0 };
-        let (w, h) = if vm.get_collapsed() { (14, 80) } else { (GLASS_MIN + rails + grip, 540) };
+        let (w, h) = if vm.get_collapsed() {
+            (14, 80)
+        } else {
+            (GLASS_MIN + rails + grip, 540)
+        };
         oa_platform_windows::set_min_size(id, i32::try_from(w).unwrap_or(400), h);
     }
 }
@@ -3555,8 +4269,9 @@ fn start_resize(app: &AppWindow, edge: &str) {
             return;
         }
     };
-    let failed: Option<Option<String>> =
-        app.window().with_winit_window(|w| w.drag_resize_window(dir).err().map(|e| e.to_string()));
+    let failed: Option<Option<String>> = app
+        .window()
+        .with_winit_window(|w| w.drag_resize_window(dir).err().map(|e| e.to_string()));
     if let Some(Some(e)) = failed {
         tracing::warn!("resize drag failed: {e}");
     }
@@ -3565,8 +4280,16 @@ fn start_resize(app: &AppWindow, edge: &str) {
 /// Keep the floating panel above other windows (§6.3 📌).
 fn set_topmost(app: &AppWindow, on: bool) {
     use slint::winit_030::{WinitWindowAccessor, winit::window::WindowLevel};
-    let level = if on { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
-    if app.window().with_winit_window(|w| w.set_window_level(level)).is_none() {
+    let level = if on {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    };
+    if app
+        .window()
+        .with_winit_window(|w| w.set_window_level(level))
+        .is_none()
+    {
         tracing::warn!("topmost: no winit window yet");
     }
 }
@@ -3574,7 +4297,11 @@ fn set_topmost(app: &AppWindow, on: bool) {
 /// Minimize the panel window.
 fn set_minimized(app: &AppWindow) {
     use slint::winit_030::WinitWindowAccessor;
-    if app.window().with_winit_window(|w| w.set_minimized(true)).is_none() {
+    if app
+        .window()
+        .with_winit_window(|w| w.set_minimized(true))
+        .is_none()
+    {
         tracing::warn!("minimize: no winit window yet");
     }
 }

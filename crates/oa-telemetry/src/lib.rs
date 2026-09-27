@@ -19,9 +19,9 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 use thiserror::Error;
+use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::EnvFilter;
 
 /// Errors that can happen while initializing telemetry.
 ///
@@ -99,10 +99,7 @@ impl UtcRfc3339 {
 }
 
 impl tracing_subscriber::fmt::time::FormatTime for UtcRfc3339 {
-    fn format_time(
-        &self,
-        w: &mut tracing_subscriber::fmt::format::Writer<'_>,
-    ) -> std::fmt::Result {
+    fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
         let now = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
@@ -149,7 +146,9 @@ pub fn init(cfg: &LogConfig) -> Result<LogGuard, TelemetryError> {
         .with_ansi(false)
         .with_timer(UtcRfc3339);
 
-    let registry = tracing_subscriber::registry().with(file_layer).with(filter.clone());
+    let registry = tracing_subscriber::registry()
+        .with(file_layer)
+        .with(filter.clone());
     let result = if cfg.also_stderr {
         let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
         registry.with(stderr_layer).try_init()
@@ -192,11 +191,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 /// before `today` (by the date in the file name). Returns the deleted count.
 ///
 /// Files that do not match the `octoagent.YYYY-MM-DD.log` pattern are kept.
-pub fn prune_logs(
-    logs_dir: &Path,
-    retain_days: usize,
-    today: (i32, u32, u32),
-) -> std::io::Result<usize> {
+pub fn prune_logs(logs_dir: &Path, retain_days: usize, today: (i32, u32, u32)) -> std::io::Result<usize> {
     let today_serial = days_from_civil(i64::from(today.0), today.1, today.2);
     let mut deleted = 0usize;
     for entry in std::fs::read_dir(logs_dir)? {
@@ -323,8 +318,7 @@ fn win_memory() -> MemoryInfo {
     // extension of the base struct and we pass the EX size, so the OS fills
     // the extra field as well.
     let base = std::ptr::addr_of_mut!(counters).cast::<PROCESS_MEMORY_COUNTERS>();
-    let size =
-        u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or(u32::MAX);
+    let size = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or(u32::MAX);
     // SAFETY: `base` points to a fully-initialized PROCESS_MEMORY_COUNTERS_EX
     // that lives for the whole call, and `size` is its exact size in bytes, so
     // the OS writes only within that allocation. `GetCurrentProcess()` returns
@@ -390,7 +384,11 @@ mod tests {
         assert_eq!(UtcRfc3339::civil_from_days(0), (1970, 1, 1));
         // 2026-09-25 is day 20721 since the epoch (the log that showed "740000-09-05").
         assert_eq!(UtcRfc3339::civil_from_days(20_721), (2026, 9, 25));
-        assert_eq!(UtcRfc3339::civil_from_days(11_016), (2000, 2, 29), "leap day of a /400 year");
+        assert_eq!(
+            UtcRfc3339::civil_from_days(11_016),
+            (2000, 2, 29),
+            "leap day of a /400 year"
+        );
         assert_eq!(UtcRfc3339::civil_from_days(-1), (1969, 12, 31));
     }
     use serde_json::json;
@@ -485,7 +483,7 @@ mod tests {
         mk("octoagent.2026-01-10.log"); // yesterday   -> keep
         mk("octoagent.2026-01-11.log"); // today       -> keep
         mk("other.2025-12-01.log"); //   not our pattern -> keep
-        mk("octoagent.log");            // no date     -> keep
+        mk("octoagent.log"); // no date     -> keep
 
         let deleted = prune_logs(dir.path(), 7, (2026, 1, 11)).expect("prune");
         assert_eq!(deleted, 1);

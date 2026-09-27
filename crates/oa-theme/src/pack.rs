@@ -19,11 +19,15 @@ pub fn is_valid_pack_id(id: &str) -> bool {
     let mut parts = id.split('.');
     let first = parts.next().unwrap_or("");
     let ok_first = !first.is_empty()
-        && first.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        && first
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     let rest: Vec<&str> = parts.collect();
     let ok_rest = !rest.is_empty()
         && rest.iter().all(|p| {
-            !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         });
     ok_first && ok_rest
 }
@@ -61,7 +65,11 @@ pub fn validate_structure(file: &ThemeFile) -> Result<(), ThemeError> {
     }
     semver::Version::parse(&meta.version)
         .map_err(|e| ThemeError::InvalidPack(format!("theme version is not SemVer: {e}")))?;
-    let req_text = if meta.app_version.is_empty() { "*" } else { &meta.app_version };
+    let req_text = if meta.app_version.is_empty() {
+        "*"
+    } else {
+        &meta.app_version
+    };
     let req = semver::VersionReq::parse(req_text)
         .map_err(|e| ThemeError::InvalidPack(format!("app_version requirement: {e}")))?;
     let actual = semver::Version::parse(env!("CARGO_PKG_VERSION"))
@@ -167,8 +175,6 @@ pub fn build_pack_bytes(file: &ThemeFile) -> Result<Vec<u8>, ThemeError> {
     let toml_text = file.to_toml()?;
     std::io::Write::write_all(&mut writer, toml_text.as_bytes())
         .map_err(|e| ThemeError::Zip(e.to_string()))?;
-    let out = writer
-        .finish()
-        .map_err(|e| ThemeError::Zip(e.to_string()))?;
+    let out = writer.finish().map_err(|e| ThemeError::Zip(e.to_string()))?;
     Ok(out.into_inner())
 }

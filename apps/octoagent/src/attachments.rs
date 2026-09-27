@@ -19,8 +19,8 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp"];
 /// Extensions read as documents (their text).
 pub const DOC_EXTS: &[&str] = &[
-    "docx", "docm", "dotx", "dotm", "pptx", "pptm", "potx", "ppsx", "xlsx", "xlsm", "xltx", "pdf", "html", "htm", "md",
-    "markdown", "txt", "csv", "tsv", "json", "xml", "yaml", "yml", "log", "rtf",
+    "docx", "docm", "dotx", "dotm", "pptx", "pptm", "potx", "ppsx", "xlsx", "xlsm", "xltx", "pdf", "html",
+    "htm", "md", "markdown", "txt", "csv", "tsv", "json", "xml", "yaml", "yml", "log", "rtf",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,9 @@ pub struct Attachment {
 }
 
 fn ext_of(path: &Path) -> String {
-    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Whether `path` is a file this module can attach.
@@ -57,7 +59,10 @@ pub fn supported(path: &Path) -> bool {
 
 /// Read `path` into an attachment (slow for big PDFs: call it off the UI thread).
 pub fn load(path: &Path, id: String) -> Result<Attachment, String> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let meta = std::fs::metadata(path).map_err(|e| format!("{name}: {e}"))?;
     if meta.len() > MAX_FILE_BYTES {
         return Err(format!("{name}: larger than {} MB", MAX_FILE_BYTES / 1024 / 1024));
@@ -79,7 +84,9 @@ pub fn load(path: &Path, id: String) -> Result<Attachment, String> {
     if !DOC_EXTS.contains(&ext.as_str()) {
         return Err(format!("{name}: this kind of file cannot be attached"));
     }
-    let doc = oa_kb::Converters::builtin().convert_file(path).map_err(|e| format!("{name}: {e}"))?;
+    let doc = oa_kb::Converters::builtin()
+        .convert_file(path)
+        .map_err(|e| format!("{name}: {e}"))?;
     let total = doc.markdown.chars().count();
     let text: String = if total > MAX_DOC_CHARS {
         let mut t: String = doc.markdown.chars().take(MAX_DOC_CHARS).collect();
@@ -108,9 +115,14 @@ fn picture_png(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
         .map_err(|e| e.to_string())?
         .decode()
         .map_err(|e| e.to_string())?;
-    let img = if img.width().max(img.height()) > MAX_SIDE { img.thumbnail(MAX_SIDE, MAX_SIDE) } else { img };
+    let img = if img.width().max(img.height()) > MAX_SIDE {
+        img.thumbnail(MAX_SIDE, MAX_SIDE)
+    } else {
+        img
+    };
     let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     Ok((out.into_inner(), img.width(), img.height()))
 }
 
@@ -127,7 +139,10 @@ pub fn compose(text: &str, pending: &[&Attachment]) -> (String, Vec<Vec<u8>>) {
             }
             Kind::Doc => {
                 if let Some(t) = &a.text {
-                    out.push_str(&format!("\n\n<attachment name=\"{}\">\n{t}\n</attachment>", a.name.replace('"', "'")));
+                    out.push_str(&format!(
+                        "\n\n<attachment name=\"{}\">\n{t}\n</attachment>",
+                        a.name.replace('"', "'")
+                    ));
                 }
             }
         }
@@ -146,7 +161,9 @@ mod tests {
         let md = dir.join("notes.md");
         std::fs::write(&md, "# 标题\n\n正文").expect("write");
         let png = dir.join("big.png");
-        image::RgbImage::from_pixel(3200, 1000, image::Rgb([200, 30, 30])).save(&png).expect("png");
+        image::RgbImage::from_pixel(3200, 1000, image::Rgb([200, 30, 30]))
+            .save(&png)
+            .expect("png");
 
         let doc = load(&md, "a1".into()).expect("doc");
         assert_eq!(doc.kind, Kind::Doc);

@@ -34,15 +34,26 @@ fn route(request_line: &str) -> (u16, String) {
         return (200, openalex_page());
     }
     if path.starts_with("/works?query.bibliographic=") {
-        let items = vec![crossref_item("10.1000/rice", "Rice cultivation in the Yangtze delta", "Wang", 2011)];
-        return (200, serde_json::json!({ "message": { "items": items } }).to_string());
+        let items = vec![crossref_item(
+            "10.1000/rice",
+            "Rice cultivation in the Yangtze delta",
+            "Wang",
+            2011,
+        )];
+        return (
+            200,
+            serde_json::json!({ "message": { "items": items } }).to_string(),
+        );
     }
     if path.starts_with("/works?query=") {
         let items = vec![
             crossref_item("10.1038/nature14539", "Deep learning", "LeCun", 2015),
             crossref_item("10.1000/extra", "Deep learning in practice", "Doe", 2019),
         ];
-        return (200, serde_json::json!({ "message": { "items": items } }).to_string());
+        return (
+            200,
+            serde_json::json!({ "message": { "items": items } }).to_string(),
+        );
     }
     if path.starts_with("/works/10.1038%2Fnature14539") || path.starts_with("/works/10.1038/nature14539") {
         let item = crossref_item("10.1038/nature14539", "Deep learning", "LeCun", 2015);
@@ -52,7 +63,11 @@ fn route(request_line: &str) -> (u16, String) {
         return (404, "Resource not found.".into());
     }
     if path.starts_with("/v2/10.1000") {
-        return (200, serde_json::json!({ "best_oa_location": { "url_for_pdf": "https://oa.example/extra.pdf" } }).to_string());
+        return (
+            200,
+            serde_json::json!({ "best_oa_location": { "url_for_pdf": "https://oa.example/extra.pdf" } })
+                .to_string(),
+        );
     }
     if path.starts_with("/v2/") {
         return (200, serde_json::json!({ "best_oa_location": null }).to_string());
@@ -109,9 +124,17 @@ async fn search_merges_catalogues_without_duplicate_dois_and_fills_open_access()
     let r = client(Some("dev@example.com")).await;
     let works = r.search("deep learning", 5, Catalogue::All).await.unwrap();
     let dois: Vec<_> = works.iter().map(|w| w.doi.as_deref().unwrap_or("")).collect();
-    assert_eq!(dois, vec!["10.1038/nature14539", "10.1000/extra"], "OpenAlex first, Crossref duplicate dropped");
+    assert_eq!(
+        dois,
+        vec!["10.1038/nature14539", "10.1000/extra"],
+        "OpenAlex first, Crossref duplicate dropped"
+    );
     assert_eq!(works[0].source, WorkSource::OpenAlex);
-    assert_eq!(works[1].oa_url.as_deref(), Some("https://oa.example/extra.pdf"), "Unpaywall filled the gap");
+    assert_eq!(
+        works[1].oa_url.as_deref(),
+        Some("https://oa.example/extra.pdf"),
+        "Unpaywall filled the gap"
+    );
     assert_eq!(works[0].oa_url, None);
 }
 
@@ -125,7 +148,10 @@ async fn open_access_lookup_needs_a_contact_email() {
 #[tokio::test]
 async fn a_correct_reference_with_a_doi_is_verified() {
     let r = client(None).await;
-    let v = r.verify("LeCun Y. Deep learning. Nature, 2015. https://doi.org/10.1038/nature14539").await.unwrap();
+    let v = r
+        .verify("LeCun Y. Deep learning. Nature, 2015. https://doi.org/10.1038/nature14539")
+        .await
+        .unwrap();
     assert_eq!(v.verdict, Verdict::Verified, "{:?}", v.notes);
     assert_eq!(v.doi_in_citation.as_deref(), Some("10.1038/nature14539"));
 }
@@ -133,7 +159,10 @@ async fn a_correct_reference_with_a_doi_is_verified() {
 #[tokio::test]
 async fn an_unregistered_doi_is_reported_as_not_found() {
     let r = client(None).await;
-    let v = r.verify("Smith J. A made-up study. Journal of Things, 2020. doi:10.9999/fake.123").await.unwrap();
+    let v = r
+        .verify("Smith J. A made-up study. Journal of Things, 2020. doi:10.9999/fake.123")
+        .await
+        .unwrap();
     assert_eq!(v.verdict, Verdict::NotFound);
     assert!(v.record.is_none());
 }
@@ -141,14 +170,21 @@ async fn an_unregistered_doi_is_reported_as_not_found() {
 #[tokio::test]
 async fn a_reference_without_doi_that_matches_nothing_is_not_found() {
     let r = client(None).await;
-    let v = r.verify("Zhao Q. Quantum knitting of hyperbolic scarves. Imaginary Letters, 2022.").await.unwrap();
+    let v = r
+        .verify("Zhao Q. Quantum knitting of hyperbolic scarves. Imaginary Letters, 2022.")
+        .await
+        .unwrap();
     assert_eq!(v.verdict, Verdict::NotFound);
 }
 
 #[tokio::test]
 async fn a_server_error_surfaces_as_an_error_not_an_empty_result() {
     let base = serve().await;
-    let cfg = ResearchConfig { openalex_base: format!("{base}/boom"), crossref_base: format!("{base}/boom"), ..ResearchConfig::default() };
+    let cfg = ResearchConfig {
+        openalex_base: format!("{base}/boom"),
+        crossref_base: format!("{base}/boom"),
+        ..ResearchConfig::default()
+    };
     let r = Research::new(cfg).unwrap();
     assert!(r.search("x", 3, Catalogue::All).await.is_err());
 }

@@ -45,7 +45,11 @@ impl Template {
 
     /// The kept Office file a document can be built from.
     pub fn source_path(&self) -> Option<PathBuf> {
-        self.meta.source_file.as_ref().map(|f| self.dir.join(f)).filter(|p| p.is_file())
+        self.meta
+            .source_file
+            .as_ref()
+            .map(|f| self.dir.join(f))
+            .filter(|p| p.is_file())
     }
 
     /// What the agent is told when the template is in use.
@@ -92,13 +96,16 @@ impl Library {
 
     /// Saved templates, newest first.
     pub fn list(&self) -> Vec<Template> {
-        let Ok(rd) = std::fs::read_dir(&self.root) else { return Vec::new() };
+        let Ok(rd) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
         let mut out: Vec<Template> = rd
             .filter_map(Result::ok)
             .filter(|e| e.path().is_dir())
             .filter_map(|e| {
                 let dir = e.path();
-                let meta: Meta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
+                let meta: Meta =
+                    serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
                 Some(Template { meta, dir })
             })
             .collect();
@@ -112,10 +119,18 @@ impl Library {
 
     /// Store a finished template.
     pub fn save(&self, draft: &Draft, content_md: &str, now: i64) -> Result<Template, String> {
-        let id = format!("{}-{:x}", oa_kb::slugify(&draft.name).chars().take(40).collect::<String>(), now);
+        let id = format!(
+            "{}-{:x}",
+            oa_kb::slugify(&draft.name).chars().take(40).collect::<String>(),
+            now
+        );
         let dir = self.root.join(&id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let ext = draft.source.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let ext = draft
+            .source
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         let source_file = if Family::of_ext(&ext).is_some() {
             let f = format!("source.{ext}");
             std::fs::copy(&draft.source, dir.join(&f)).map_err(|e| e.to_string())?;
@@ -123,25 +138,54 @@ impl Library {
         } else {
             None
         };
-        let source_name = draft.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let source_name = draft
+            .source
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let md = format!(
             "# Template: {name}\n\n- Kind: {family}\n- From: {source_name}\n\n## Format\n\n{format}\n\n## Content and style\n\n{content}\n",
             name = draft.name,
             family = draft.family,
-            format = if draft.format_md.trim().is_empty() { "(no format information: plain text source)".to_owned() } else { draft.format_md.clone() },
-            content = if content_md.trim().is_empty() { "(not summarised: no model was available)" } else { content_md.trim() },
+            format = if draft.format_md.trim().is_empty() {
+                "(no format information: plain text source)".to_owned()
+            } else {
+                draft.format_md.clone()
+            },
+            content = if content_md.trim().is_empty() {
+                "(not summarised: no model was available)"
+            } else {
+                content_md.trim()
+            },
         );
         std::fs::write(dir.join("template.md"), md).map_err(|e| e.to_string())?;
-        let meta = Meta { id, name: draft.name.clone(), family: draft.family.clone(), source_name, source_file, created: now };
-        std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let meta = Meta {
+            id,
+            name: draft.name.clone(),
+            family: draft.family.clone(),
+            source_name,
+            source_file,
+            created: now,
+        };
+        std::fs::write(
+            dir.join("meta.json"),
+            serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
         Ok(Template { meta, dir })
     }
 }
 
 /// Read a document's format facts and an excerpt of its text.
 pub fn extract(path: &Path) -> Result<Draft, String> {
-    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "template".into());
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "template".into());
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     let (family, format_md) = match Family::of_ext(&ext) {
         Some(f) => {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -155,18 +199,31 @@ pub fn extract(path: &Path) -> Result<Draft, String> {
         }
         None => ("text".to_owned(), String::new()),
     };
-    let text = oa_kb::Converters::builtin().convert_file(path).map(|d| d.markdown).unwrap_or_default();
+    let text = oa_kb::Converters::builtin()
+        .convert_file(path)
+        .map(|d| d.markdown)
+        .unwrap_or_default();
     let excerpt: String = text.chars().take(EXCERPT_CHARS).collect();
     if format_md.is_empty() && excerpt.trim().is_empty() {
         return Err(format!("{}: nothing readable in this file", path.display()));
     }
-    Ok(Draft { name, family, source: path.to_path_buf(), format_md, excerpt })
+    Ok(Draft {
+        name,
+        family,
+        source: path.to_path_buf(),
+        format_md,
+        excerpt,
+    })
 }
 
 /// The request that asks the model for the content template.
 pub fn content_prompt(draft: &Draft, locale: &str) -> Vec<oa_llm::ChatMessage> {
     use oa_llm::{ChatMessage, ContentPart};
-    let lang = if locale.starts_with("zh") { "Write it in Simplified Chinese." } else { "Write it in the document's language." };
+    let lang = if locale.starts_with("zh") {
+        "Write it in Simplified Chinese."
+    } else {
+        "Write it in the document's language."
+    };
     let system = format!(
         "You turn an example document into a reusable template description for an office assistant. \
          Output Markdown with these sections: Purpose (what kind of document, for whom); Structure \
@@ -181,7 +238,10 @@ pub fn content_prompt(draft: &Draft, locale: &str) -> Vec<oa_llm::ChatMessage> {
         "Kind: {}\n\n## Format facts (read from the file)\n\n{}\n\n## Text of the example (excerpt)\n\n{}",
         draft.family, draft.format_md, draft.excerpt
     );
-    vec![ChatMessage::System(system), ChatMessage::User(vec![ContentPart::Text(user)])]
+    vec![
+        ChatMessage::System(system),
+        ChatMessage::User(vec![ContentPart::Text(user)]),
+    ]
 }
 
 #[cfg(test)]
@@ -193,7 +253,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("oa-tpl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let src = std::env::temp_dir().join(format!("oa-tpl-src-{}.md", std::process::id()));
-        std::fs::write(&src, "# 周报\n\n## 本周完成\n\n- 事项一\n\n## 下周计划\n\n- 事项二").expect("write");
+        std::fs::write(
+            &src,
+            "# 周报\n\n## 本周完成\n\n- 事项一\n\n## 下周计划\n\n- 事项二",
+        )
+        .expect("write");
         let draft = extract(&src).expect("draft");
         assert_eq!(draft.family, "text");
         assert!(draft.excerpt.contains("本周完成"));
@@ -201,7 +265,9 @@ mod tests {
         assert_eq!(prompt.len(), 2);
 
         let lib = Library::new(root.clone());
-        let t = lib.save(&draft, "## Purpose\n\n每周工作汇报", 1_700_000_000).expect("save");
+        let t = lib
+            .save(&draft, "## Purpose\n\n每周工作汇报", 1_700_000_000)
+            .expect("save");
         assert!(t.source_path().is_none(), "plain text keeps no source copy");
         let listed = lib.list();
         assert_eq!(listed.len(), 1);

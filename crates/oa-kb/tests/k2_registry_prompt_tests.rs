@@ -71,7 +71,10 @@ fn registry_save_load_roundtrip_and_name_lookup() {
     let reg2 = KbRegistry::load(&file).unwrap();
     assert_eq!(reg2.entries(), std::slice::from_ref(&e));
     assert_eq!(reg2.find_by_name("产品文档").unwrap().id, e.id);
-    assert_eq!(reg2.find_by_name("产品文档".to_uppercase().as_str()).unwrap().id, e.id);
+    assert_eq!(
+        reg2.find_by_name("产品文档".to_uppercase().as_str()).unwrap().id,
+        e.id
+    );
     assert!(reg2.find_by_name("不存在").is_none());
 }
 

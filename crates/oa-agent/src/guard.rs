@@ -81,7 +81,8 @@ impl Guards {
     /// Called once per model turn with a signature of (assistant text + tool
     /// calls) and whether every tool in it failed.
     pub fn on_turn(&mut self, signature: &str, tool_count: u32, all_failed: bool) -> Option<GuardTrip> {
-        self.on_turn_start(signature).or_else(|| self.on_turn_end(tool_count, all_failed))
+        self.on_turn_start(signature)
+            .or_else(|| self.on_turn_end(tool_count, all_failed))
     }
 
     /// First half of [`Self::on_turn`], called *before* the turn's tools run: a turn identical to
@@ -200,7 +201,13 @@ fn sort_json(v: &serde_json::Value) -> String {
             keys.sort();
             let inner: Vec<String> = keys
                 .iter()
-                .map(|k| format!("{}:{}", serde_json::Value::String((*k).clone()), sort_json(&map[*k])))
+                .map(|k| {
+                    format!(
+                        "{}:{}",
+                        serde_json::Value::String((*k).clone()),
+                        sort_json(&map[*k])
+                    )
+                })
                 .collect();
             format!("{{{}}}", inner.join(","))
         }
@@ -326,7 +333,11 @@ mod tests {
         assert_eq!(g.on_tool_result("t", "{\"a\":1}", false), None);
         assert_eq!(g.on_tool_result("t", "{\"a\":2}", false), None);
         // Different args do not share a counter.
-        assert_eq!(g.on_tool_result("t", "{\"a\":1}", false).map(|s| s.contains("word")), Some(false));
+        assert_eq!(
+            g.on_tool_result("t", "{\"a\":1}", false)
+                .map(|s| s.contains("word")),
+            Some(false)
+        );
     }
 
     #[test]

@@ -34,10 +34,25 @@ impl Rgba {
                         .map_err(|_| ThemeError::Parse(format!("invalid hex color '{hex}'")))
                 };
                 let (r, g, b) = (nib(0)?, nib(1)?, nib(2)?);
-                Ok(Rgba { r: r * 17, g: g * 17, b: b * 17, a: 255 })
+                Ok(Rgba {
+                    r: r * 17,
+                    g: g * 17,
+                    b: b * 17,
+                    a: 255,
+                })
             }
-            6 => Ok(Rgba { r: byte(0)?, g: byte(2)?, b: byte(4)?, a: 255 }),
-            8 => Ok(Rgba { r: byte(0)?, g: byte(2)?, b: byte(4)?, a: byte(6)? }),
+            6 => Ok(Rgba {
+                r: byte(0)?,
+                g: byte(2)?,
+                b: byte(4)?,
+                a: 255,
+            }),
+            8 => Ok(Rgba {
+                r: byte(0)?,
+                g: byte(2)?,
+                b: byte(4)?,
+                a: byte(6)?,
+            }),
             _ => Err(ThemeError::Parse(format!(
                 "invalid hex color '{hex}': expected #RGB, #RRGGBB or #RRGGBBAA"
             ))),

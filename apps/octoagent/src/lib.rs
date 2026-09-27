@@ -8,8 +8,8 @@
 pub mod agent_host;
 pub mod attachments;
 pub mod bridge;
-pub mod extensions;
 pub mod cli;
+pub mod extensions;
 pub mod history;
 pub mod i18n;
 pub mod knowledge;

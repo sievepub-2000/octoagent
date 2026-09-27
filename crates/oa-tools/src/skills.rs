@@ -66,10 +66,15 @@ pub struct PluginInfo {
 /// Front matter fields of a SKILL.md / command file, and the body after it.
 pub fn front_matter(text: &str) -> (Vec<(String, String)>, String) {
     let text = text.trim_start_matches('\u{feff}');
-    let Some(rest) = text.strip_prefix("---").filter(|r| r.starts_with('\n') || r.starts_with("\r\n")) else {
+    let Some(rest) = text
+        .strip_prefix("---")
+        .filter(|r| r.starts_with('\n') || r.starts_with("\r\n"))
+    else {
         return (Vec::new(), text.to_owned());
     };
-    let Some(end) = rest.find("\n---") else { return (Vec::new(), text.to_owned()) };
+    let Some(end) = rest.find("\n---") else {
+        return (Vec::new(), text.to_owned());
+    };
     let head = &rest[..end];
     let body = rest[end + 4..].trim_start_matches(['\r', '\n']).to_owned();
     let mut fields: Vec<(String, String)> = Vec::new();
@@ -91,7 +96,11 @@ pub fn front_matter(text: &str) -> (Vec<(String, String)>, String) {
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             let v = v.trim();
-            let v = if matches!(v, ">" | "|" | ">-" | "|-") { "" } else { v };
+            let v = if matches!(v, ">" | "|" | ">-" | "|-") {
+                ""
+            } else {
+                v
+            };
             fields.push((k.trim().to_owned(), unquote(v).to_owned()));
         }
     }
@@ -100,7 +109,9 @@ pub fn front_matter(text: &str) -> (Vec<(String, String)>, String) {
 
 fn unquote(v: &str) -> &str {
     let v = v.trim();
-    if v.len() >= 2 && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\''))) {
+    if v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+    {
         &v[1..v.len() - 1]
     } else {
         v
@@ -108,47 +119,92 @@ fn unquote(v: &str) -> &str {
 }
 
 fn field<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+    fields
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
 }
 
 /// Read one skill folder.
 pub fn read_skill(dir: &Path, source: &str) -> Option<SkillInfo> {
-    let text = std::fs::read_to_string(dir.join("SKILL.md")).or_else(|_| std::fs::read_to_string(dir.join("skill.md"))).ok()?;
+    let text = std::fs::read_to_string(dir.join("SKILL.md"))
+        .or_else(|_| std::fs::read_to_string(dir.join("skill.md")))
+        .ok()?;
     let (fields, body) = front_matter(&text);
     let folder = dir.file_name()?.to_string_lossy().into_owned();
     let name = field(&fields, "name").map_or(folder, str::to_owned);
-    let description = field(&fields, "description").map(str::to_owned).unwrap_or_else(|| {
-        body.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or("").chars().take(200).collect()
-    });
+    let description = field(&fields, "description")
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            body.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect()
+        });
     let license = field(&fields, "license").map(str::to_owned).or_else(|| {
         ["LICENSE", "LICENSE.txt", "LICENSE.md"]
             .iter()
             .find_map(|f| std::fs::read_to_string(dir.join(f)).ok())
-            .map(|t| t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("LICENSE").chars().take(60).collect())
+            .map(|t| {
+                t.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("LICENSE")
+                    .chars()
+                    .take(60)
+                    .collect()
+            })
     });
-    Some(SkillInfo { name, description, license, dir: dir.to_path_buf(), source: source.to_owned() })
+    Some(SkillInfo {
+        name,
+        description,
+        license,
+        dir: dir.to_path_buf(),
+        source: source.to_owned(),
+    })
 }
 
 /// Skills directly under `root` (each sub-folder with a SKILL.md), sorted by name.
 pub fn skills_in(root: &Path, source: &str) -> Vec<SkillInfo> {
-    let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
-    let mut out: Vec<SkillInfo> = rd.flatten().filter(|e| e.path().is_dir()).filter_map(|e| read_skill(&e.path(), source)).collect();
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<SkillInfo> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| read_skill(&e.path(), source))
+        .collect();
     out.sort_by_key(|x| x.name.to_lowercase());
     out
 }
 
 /// Read one plugin folder.
 pub fn read_plugin(dir: &Path) -> Option<PluginInfo> {
-    let manifest = [dir.join(".claude-plugin").join("plugin.json"), dir.join(".codex-plugin").join("plugin.json"), dir.join("plugin.json")]
-        .into_iter()
-        .find_map(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    let has_parts = dir.join("skills").is_dir() || dir.join("commands").is_dir() || dir.join(".mcp.json").is_file();
+    let manifest = [
+        dir.join(".claude-plugin").join("plugin.json"),
+        dir.join(".codex-plugin").join("plugin.json"),
+        dir.join("plugin.json"),
+    ]
+    .into_iter()
+    .find_map(|p| std::fs::read_to_string(p).ok())
+    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let has_parts =
+        dir.join("skills").is_dir() || dir.join("commands").is_dir() || dir.join(".mcp.json").is_file();
     if manifest.is_none() && !has_parts {
         return None;
     }
     let folder = dir.file_name()?.to_string_lossy().into_owned();
-    let get = |k: &str| manifest.as_ref().and_then(|m| m.get(k)).and_then(|v| v.as_str()).map(str::to_owned);
+    let get = |k: &str| {
+        manifest
+            .as_ref()
+            .and_then(|m| m.get(k))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+    };
     let name = get("name").unwrap_or(folder);
     let source = format!("plugin:{name}");
     let skills = skills_in(&dir.join("skills"), &source);
@@ -160,7 +216,10 @@ pub fn read_plugin(dir: &Path) -> Option<PluginInfo> {
                 if let Ok(text) = std::fs::read_to_string(&p) {
                     let (fields, body) = front_matter(&text);
                     commands.push(CommandInfo {
-                        name: p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        name: p
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
                         description: field(&fields, "description").unwrap_or("").to_owned(),
                         body,
                         plugin: name.clone(),
@@ -175,33 +234,67 @@ pub fn read_plugin(dir: &Path) -> Option<PluginInfo> {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .map(|v| mcp_servers_of(&v, &name, dir))
         .unwrap_or_default();
-    Some(PluginInfo { description: get("description").unwrap_or_default(), version: get("version").unwrap_or_default(), dir: dir.to_path_buf(), name, skills, commands, servers })
+    Some(PluginInfo {
+        description: get("description").unwrap_or_default(),
+        version: get("version").unwrap_or_default(),
+        dir: dir.to_path_buf(),
+        name,
+        skills,
+        commands,
+        servers,
+    })
 }
 
 /// `{"mcpServers": {"name": {"command": "...", "args": [...], "env": {...}}}}` (stdio servers only).
 fn mcp_servers_of(v: &serde_json::Value, plugin: &str, dir: &Path) -> Vec<PluginServer> {
-    let map = v.get("mcpServers").or_else(|| v.get("servers")).and_then(|m| m.as_object());
+    let map = v
+        .get("mcpServers")
+        .or_else(|| v.get("servers"))
+        .and_then(|m| m.as_object());
     let Some(map) = map else { return Vec::new() };
     let root = dir.display().to_string();
-    let expand = |s: &str| s.replace("${CLAUDE_PLUGIN_ROOT}", &root).replace("${PLUGIN_ROOT}", &root);
+    let expand = |s: &str| {
+        s.replace("${CLAUDE_PLUGIN_ROOT}", &root)
+            .replace("${PLUGIN_ROOT}", &root)
+    };
     map.iter()
         .filter_map(|(name, spec)| {
             let command = spec.get("command")?.as_str()?;
-            let args = spec.get("args").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(&expand).collect()).unwrap_or_default();
+            let args = spec
+                .get("args")
+                .and_then(|a| a.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).map(&expand).collect())
+                .unwrap_or_default();
             let env = spec
                 .get("env")
                 .and_then(|e| e.as_object())
-                .map(|e| e.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), expand(v)))).collect())
+                .map(|e| {
+                    e.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), expand(v))))
+                        .collect()
+                })
                 .unwrap_or_default();
-            Some(PluginServer { name: name.clone(), command: expand(command), args, env, plugin: plugin.to_owned() })
+            Some(PluginServer {
+                name: name.clone(),
+                command: expand(command),
+                args,
+                env,
+                plugin: plugin.to_owned(),
+            })
         })
         .collect()
 }
 
 /// Plugins directly under `root`, sorted by name.
 pub fn plugins_in(root: &Path) -> Vec<PluginInfo> {
-    let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
-    let mut out: Vec<PluginInfo> = rd.flatten().filter(|e| e.path().is_dir()).filter_map(|e| read_plugin(&e.path())).collect();
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PluginInfo> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| read_plugin(&e.path()))
+        .collect();
     out.sort_by_key(|x| x.name.to_lowercase());
     out
 }
@@ -209,8 +302,20 @@ pub fn plugins_in(root: &Path) -> Vec<PluginInfo> {
 /// Install a skill or plugin from a folder or a .zip into `dest_root/<name>`; returns the new
 /// folder. Zip entries that would land outside it are skipped (zip-slip).
 pub fn install(src: &Path, dest_root: &Path) -> Result<PathBuf, String> {
-    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "skill".into());
-    let name: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }).collect();
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "skill".into());
+    let name: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     let mut dest = dest_root.join(&name);
     let mut n = 2;
     while dest.exists() {
@@ -225,7 +330,9 @@ pub fn install(src: &Path, dest_root: &Path) -> Result<PathBuf, String> {
         let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-            let Some(rel) = entry.enclosed_name() else { continue };
+            let Some(rel) = entry.enclosed_name() else {
+                continue;
+            };
             let out = dest.join(rel);
             if entry.is_dir() {
                 let _ = std::fs::create_dir_all(&out);
@@ -239,11 +346,17 @@ pub fn install(src: &Path, dest_root: &Path) -> Result<PathBuf, String> {
         }
         // A zip that wraps everything in one top folder: use that folder's content.
         flatten_single_folder(&dest)?;
-    } else if src.file_name().is_some_and(|f| f.eq_ignore_ascii_case("SKILL.md")) {
+    } else if src
+        .file_name()
+        .is_some_and(|f| f.eq_ignore_ascii_case("SKILL.md"))
+    {
         let dir = src.parent().ok_or("no folder")?;
         copy_dir(dir, &dest, 0)?;
     } else {
-        return Err(format!("{}: choose a skill or plugin folder, its SKILL.md, or a .zip", src.display()));
+        return Err(format!(
+            "{}: choose a skill or plugin folder, its SKILL.md, or a .zip",
+            src.display()
+        ));
     }
     Ok(dest)
 }
@@ -269,7 +382,10 @@ fn copy_dir(from: &Path, to: &Path, depth: usize) -> Result<(), String> {
 }
 
 fn flatten_single_folder(dest: &Path) -> Result<(), String> {
-    let entries: Vec<_> = std::fs::read_dir(dest).map_err(|e| e.to_string())?.flatten().collect();
+    let entries: Vec<_> = std::fs::read_dir(dest)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
     if entries.len() == 1 && entries[0].path().is_dir() && !dest.join("SKILL.md").exists() {
         let inner = entries[0].path();
         for e in std::fs::read_dir(&inner).map_err(|e| e.to_string())?.flatten() {
@@ -283,7 +399,9 @@ fn flatten_single_folder(dest: &Path) -> Result<(), String> {
 /// A relative path that stays inside its folder.
 fn safe_relative(p: &str) -> Option<PathBuf> {
     let path = PathBuf::from(p.replace('\\', "/"));
-    path.components().all(|c| matches!(c, Component::Normal(_))).then_some(path)
+    path.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then_some(path)
 }
 
 fn cap(mut s: String) -> String {
@@ -346,10 +464,16 @@ pub struct SkillLoad(pub Arc<Vec<SkillInfo>>);
 pub struct SkillRead(pub Arc<Vec<SkillInfo>>);
 
 fn find<'a>(skills: &'a [SkillInfo], name: &str) -> Result<&'a SkillInfo, ToolError> {
-    skills.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())).ok_or_else(|| {
-        let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).take(40).collect();
-        ToolError::InvalidArgs(format!("no enabled skill named {name:?}; available: {}", names.join(", ")))
-    })
+    skills
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+        .ok_or_else(|| {
+            let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).take(40).collect();
+            ToolError::InvalidArgs(format!(
+                "no enabled skill named {name:?}; available: {}",
+                names.join(", ")
+            ))
+        })
 }
 
 impl Tool for SkillLoad {
@@ -371,9 +495,16 @@ impl Tool for SkillLoad {
         Risk::Read
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!("加载技能 {}", args.get("name").and_then(|n| n.as_str()).unwrap_or(""))
+        format!(
+            "加载技能 {}",
+            args.get("name").and_then(|n| n.as_str()).unwrap_or("")
+        )
     }
-    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<LoadArgs>(args)?;
             let skill = find(&self.0, &args.name)?;
@@ -382,8 +513,14 @@ impl Tool for SkillLoad {
                 .map_err(|e| ToolError::Retryable(format!("cannot read the skill: {e}")))?;
             let (_, body) = front_matter(&text);
             let files = list_files(&skill.dir);
-            let content = serde_json::json!({ "name": skill.name, "instructions": cap(body), "files": files });
-            Ok(ToolOutput { content: content.to_string(), summary: format!("已加载技能 {}", skill.name), undo: None, snapshot: None })
+            let content =
+                serde_json::json!({ "name": skill.name, "instructions": cap(body), "files": files });
+            Ok(ToolOutput {
+                content: content.to_string(),
+                summary: format!("已加载技能 {}", skill.name),
+                undo: None,
+                snapshot: None,
+            })
         })
     }
 }
@@ -406,15 +543,25 @@ impl Tool for SkillRead {
         Risk::Read
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!("读取技能资料 {}", args.get("path").and_then(|n| n.as_str()).unwrap_or(""))
+        format!(
+            "读取技能资料 {}",
+            args.get("path").and_then(|n| n.as_str()).unwrap_or("")
+        )
     }
-    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<ReadArgs>(args)?;
             let skill = find(&self.0, &args.name)?;
-            let rel = safe_relative(&args.path).ok_or_else(|| ToolError::InvalidArgs("the path must stay inside the skill folder".into()))?;
-            let bytes = std::fs::read(skill.dir.join(&rel)).map_err(|e| ToolError::InvalidArgs(format!("{}: {e}", rel.display())))?;
-            let text = String::from_utf8(bytes).map_err(|_| ToolError::InvalidArgs(format!("{} is not a text file", rel.display())))?;
+            let rel = safe_relative(&args.path)
+                .ok_or_else(|| ToolError::InvalidArgs("the path must stay inside the skill folder".into()))?;
+            let bytes = std::fs::read(skill.dir.join(&rel))
+                .map_err(|e| ToolError::InvalidArgs(format!("{}: {e}", rel.display())))?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| ToolError::InvalidArgs(format!("{} is not a text file", rel.display())))?;
             Ok(ToolOutput {
                 content: serde_json::json!({ "path": args.path, "text": cap(text) }).to_string(),
                 summary: format!("已读取 {}", args.path),
@@ -431,7 +578,9 @@ mod tests {
 
     #[test]
     fn front_matter_handles_quotes_and_folded_values() {
-        let (f, body) = front_matter("---\nname: humanizer\ndescription: >\n  Removes signs of\n  AI writing\nlicense: \"MIT\"\n---\n# Humanizer\n\nDo this.");
+        let (f, body) = front_matter(
+            "---\nname: humanizer\ndescription: >\n  Removes signs of\n  AI writing\nlicense: \"MIT\"\n---\n# Humanizer\n\nDo this.",
+        );
         assert_eq!(field(&f, "name"), Some("humanizer"));
         assert_eq!(field(&f, "description"), Some("Removes signs of AI writing"));
         assert_eq!(field(&f, "license"), Some("MIT"));
@@ -447,7 +596,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let src = root.join("src").join("writing-coach");
         std::fs::create_dir_all(src.join("references")).expect("dirs");
-        std::fs::write(src.join("SKILL.md"), "---\nname: writing-coach\ndescription: Tighten prose\n---\nSteps.").expect("skill");
+        std::fs::write(
+            src.join("SKILL.md"),
+            "---\nname: writing-coach\ndescription: Tighten prose\n---\nSteps.",
+        )
+        .expect("skill");
         std::fs::write(src.join("references").join("rules.md"), "规则一").expect("ref");
         let skills_root = root.join("skills");
         let installed = install(&src, &skills_root).expect("install");
@@ -461,10 +614,26 @@ mod tests {
         std::fs::create_dir_all(plugin.join(".claude-plugin")).expect("dirs");
         std::fs::create_dir_all(plugin.join("skills").join("call-prep")).expect("dirs");
         std::fs::create_dir_all(plugin.join("commands")).expect("dirs");
-        std::fs::write(plugin.join(".claude-plugin").join("plugin.json"), r#"{"name":"sales","version":"1.2.0","description":"Sales"}"#).expect("manifest");
-        std::fs::write(plugin.join("skills").join("call-prep").join("SKILL.md"), "---\nname: call-prep\ndescription: Prep a call\n---\n.").expect("skill");
-        std::fs::write(plugin.join("commands").join("battlecard.md"), "---\ndescription: Build a battlecard\n---\nBuild a battlecard for $ARGUMENTS").expect("cmd");
-        std::fs::write(plugin.join(".mcp.json"), r#"{"mcpServers":{"crm":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/server.js"]}}}"#).expect("mcp");
+        std::fs::write(
+            plugin.join(".claude-plugin").join("plugin.json"),
+            r#"{"name":"sales","version":"1.2.0","description":"Sales"}"#,
+        )
+        .expect("manifest");
+        std::fs::write(
+            plugin.join("skills").join("call-prep").join("SKILL.md"),
+            "---\nname: call-prep\ndescription: Prep a call\n---\n.",
+        )
+        .expect("skill");
+        std::fs::write(
+            plugin.join("commands").join("battlecard.md"),
+            "---\ndescription: Build a battlecard\n---\nBuild a battlecard for $ARGUMENTS",
+        )
+        .expect("cmd");
+        std::fs::write(
+            plugin.join(".mcp.json"),
+            r#"{"mcpServers":{"crm":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/server.js"]}}}"#,
+        )
+        .expect("mcp");
         let plugins = plugins_in(&root.join("plugins"));
         assert_eq!(plugins.len(), 1);
         let p = &plugins[0];

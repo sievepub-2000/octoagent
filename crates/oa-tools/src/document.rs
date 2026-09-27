@@ -209,9 +209,15 @@ pub fn output_path(ctx: &ToolContext, title_or_name: &str, kind: DocKind) -> Pat
 
 /// The attached document, when it is a blank, never-saved document of `kind` that
 /// `document.create` can use instead of opening another window.
-async fn attached_blank(ctx: &ToolContext, kind: DocKind) -> Option<(DocSession, DocInfo, Option<oa_core::WindowRef>)> {
+async fn attached_blank(
+    ctx: &ToolContext,
+    kind: DocKind,
+) -> Option<(DocSession, DocInfo, Option<oa_core::WindowRef>)> {
     let doc = ctx.doc.get().filter(|d| d.kind == kind)?;
-    match submit(ctx, OfficeRequest::Info { session: doc.session }).await.ok()? {
+    match submit(ctx, OfficeRequest::Info { session: doc.session })
+        .await
+        .ok()?
+    {
         OfficeResponse::Info(info) if is_blank(&info) => Some((doc.session, info, doc.window.clone())),
         _ => None,
     }
@@ -239,25 +245,51 @@ fn save_target_for(ctx: &ToolContext, args: &SaveArgs, kind: DocKind) -> Result<
         SaveWhere::As { path } | SaveWhere::Pdf { path } => Some(path.as_str()),
         SaveWhere::InPlace => None,
     };
-    let has_folder = named.is_some_and(|p| PathBuf::from(p.trim()).parent().is_some_and(|d| !d.as_os_str().is_empty()));
+    let has_folder = named.is_some_and(|p| {
+        PathBuf::from(p.trim())
+            .parent()
+            .is_some_and(|d| !d.as_os_str().is_empty())
+    });
     if ctx.mode == WorkMode::Foreground && has_folder {
         if let Some(raw) = named {
             let full = crate::file_ops::resolve(ctx, raw)?;
-            let folder = full.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| output_base(ctx));
+            let folder = full
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| output_base(ctx));
             std::fs::create_dir_all(&folder)
                 .map_err(|e| ToolError::Fatal(format!("could not create {}: {e}", folder.display())))?;
-            let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = full
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let local = match &args.target {
-                SaveWhere::As { .. } => SaveArgs { target: SaveWhere::As { path: name }, keep_original: args.keep_original },
-                _ => SaveArgs { target: SaveWhere::Pdf { path: name }, keep_original: args.keep_original },
+                SaveWhere::As { .. } => SaveArgs {
+                    target: SaveWhere::As { path: name },
+                    keep_original: args.keep_original,
+                },
+                _ => SaveArgs {
+                    target: SaveWhere::Pdf { path: name },
+                    keep_original: args.keep_original,
+                },
             };
             return Ok(save_target_in(&local, kind, &folder));
         }
     }
     // Background (or a bare name): the file name only, in the default folder.
     let local = match &args.target {
-        SaveWhere::As { path } => SaveArgs { target: SaveWhere::As { path: file_name_of(path) }, keep_original: args.keep_original },
-        SaveWhere::Pdf { path } => SaveArgs { target: SaveWhere::Pdf { path: file_name_of(path) }, keep_original: args.keep_original },
+        SaveWhere::As { path } => SaveArgs {
+            target: SaveWhere::As {
+                path: file_name_of(path),
+            },
+            keep_original: args.keep_original,
+        },
+        SaveWhere::Pdf { path } => SaveArgs {
+            target: SaveWhere::Pdf {
+                path: file_name_of(path),
+            },
+            keep_original: args.keep_original,
+        },
         SaveWhere::InPlace => args.clone(),
     };
     Ok(save_target_in(&local, kind, &output_base(ctx)))
@@ -267,24 +299,36 @@ fn save_target_for(ctx: &ToolContext, args: &SaveArgs, kind: DocKind) -> Result<
 /// inside the folders the agent may use (the template library is one of them).
 fn template_path(ctx: &ToolContext, raw: &str, kind: DocKind) -> Result<String, ToolError> {
     let path = crate::file_ops::resolve(ctx, raw)?;
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     let fits = match kind {
         DocKind::Word => matches!(ext.as_str(), "dotx" | "dotm" | "dot" | "docx" | "docm" | "doc"),
         DocKind::Excel => matches!(ext.as_str(), "xltx" | "xltm" | "xlt" | "xlsx" | "xlsm" | "xls"),
         DocKind::PowerPoint => matches!(ext.as_str(), "potx" | "potm" | "pot" | "pptx" | "pptm" | "ppt"),
     };
     if !fits {
-        return Err(ToolError::InvalidArgs(format!("{} is not a {} template", path.display(), kind_name(kind))));
+        return Err(ToolError::InvalidArgs(format!(
+            "{} is not a {} template",
+            path.display(),
+            kind_name(kind)
+        )));
     }
     if !path.is_file() {
-        return Err(ToolError::InvalidArgs(format!("template {} does not exist", path.display())));
+        return Err(ToolError::InvalidArgs(format!(
+            "template {} does not exist",
+            path.display()
+        )));
     }
     Ok(path.display().to_string())
 }
 
 /// Last path component of a model-supplied path (its folder is not honoured here).
 fn file_name_of(path: &str) -> String {
-    PathBuf::from(path.trim()).file_name().map_or_else(|| path.trim().to_owned(), |n| n.to_string_lossy().into_owned())
+    PathBuf::from(path.trim())
+        .file_name()
+        .map_or_else(|| path.trim().to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Where a never-saved document goes on its first plain "save": `None` when it already has a
@@ -293,17 +337,28 @@ async fn first_save_path(ctx: &ToolContext, doc: &AttachedDoc, info: &DocInfo) -
     if info.path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
         return None;
     }
-    let first_line = match submit(ctx, OfficeRequest::Read {
-        session: doc.session,
-        query: ReadQuery::Paragraphs { from: 1, to: 3, max_chars: 200 },
-    })
+    let first_line = match submit(
+        ctx,
+        OfficeRequest::Read {
+            session: doc.session,
+            query: ReadQuery::Paragraphs {
+                from: 1,
+                to: 3,
+                max_chars: 200,
+            },
+        },
+    )
     .await
     {
         Ok(OfficeResponse::Read(r)) => first_text_line(&r.data),
         _ => None,
     };
     let stem = first_line.unwrap_or_else(|| info.name.clone());
-    Some(resolve_save_path_in(&stem, doc.kind, &output_base(ctx)).display().to_string())
+    Some(
+        resolve_save_path_in(&stem, doc.kind, &output_base(ctx))
+            .display()
+            .to_string(),
+    )
 }
 
 /// First non-empty paragraph text of a `Paragraphs` read, shortened to a file-name length.
@@ -328,18 +383,25 @@ pub fn save_target_of(args: &SaveArgs, kind: DocKind) -> SaveTarget {
 pub fn save_target_in(args: &SaveArgs, kind: DocKind, base: &std::path::Path) -> SaveTarget {
     match &args.target {
         SaveWhere::InPlace => SaveTarget::Save,
-        SaveWhere::As { path } => SaveTarget::SaveAs { path: resolve_save_path_in(path, kind, base).display().to_string() },
+        SaveWhere::As { path } => SaveTarget::SaveAs {
+            path: resolve_save_path_in(path, kind, base).display().to_string(),
+        },
         SaveWhere::Pdf { path } => {
             // A PDF keeps its own extension whatever the document kind is.
             let raw = PathBuf::from(path.trim());
             let has_folder = raw.parent().is_some_and(|p| !p.as_os_str().is_empty());
             let with_dir = if has_folder { raw } else { base.join(raw) };
-            let pdf = if with_dir.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            let pdf = if with_dir
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            {
                 with_dir
             } else {
                 with_dir.with_extension("pdf")
             };
-            SaveTarget::ExportPdf { path: unique(&pdf).display().to_string() }
+            SaveTarget::ExportPdf {
+                path: unique(&pdf).display().to_string(),
+            }
         }
     }
 }
@@ -429,9 +491,10 @@ fn current(ctx: &ToolContext) -> Result<AttachedDoc, ToolError> {
 
 /// Submit a request to the Office driver and await its reply.
 async fn submit(ctx: &ToolContext, req: OfficeRequest) -> Result<OfficeResponse, ToolError> {
-    let driver: &Arc<dyn OfficeDriver> = ctx.office.as_ref().ok_or_else(|| {
-        ToolError::Fatal("Office automation is not available on this machine.".into())
-    })?;
+    let driver: &Arc<dyn OfficeDriver> = ctx
+        .office
+        .as_ref()
+        .ok_or_else(|| ToolError::Fatal("Office automation is not available on this machine.".into()))?;
     driver
         .submit(req)
         .await
@@ -513,9 +576,11 @@ fn save_target_label(target: &SaveTarget) -> String {
 #[cfg(windows)]
 fn backup_of(path: Option<&str>) -> Result<Option<String>, ToolError> {
     match path {
-        Some(p) if !p.is_empty() => oa_office_com::save::make_backup(std::path::Path::new(p), &backup_stamp(now_local()))
-            .map(|b| Some(b.display().to_string()))
-            .map_err(|e| ToolError::Fatal(format!("could not keep the original: {e}"))),
+        Some(p) if !p.is_empty() => {
+            oa_office_com::save::make_backup(std::path::Path::new(p), &backup_stamp(now_local()))
+                .map(|b| Some(b.display().to_string()))
+                .map_err(|e| ToolError::Fatal(format!("could not keep the original: {e}")))
+        }
         _ => Ok(None),
     }
 }
@@ -566,7 +631,14 @@ impl Tool for DocumentRead {
         Box::pin(async move {
             let args = parse_args::<ReadArgs>(args)?;
             let doc = current(ctx)?;
-            let reply = submit(ctx, OfficeRequest::Read { session: doc.session, query: args.query }).await?;
+            let reply = submit(
+                ctx,
+                OfficeRequest::Read {
+                    session: doc.session,
+                    query: args.query,
+                },
+            )
+            .await?;
             match reply {
                 OfficeResponse::Read(r) => Ok(ToolOutput {
                     content: serde_json::json!({ "truncated": r.truncated, "data": r.data }).to_string(),
@@ -629,7 +701,9 @@ impl Tool for DocumentEdit {
         Box::pin(async move {
             let args = parse_args::<EditArgs>(args)?;
             if args.ops.is_empty() {
-                return Err(ToolError::InvalidArgs("ops must contain at least one operation".into()));
+                return Err(ToolError::InvalidArgs(
+                    "ops must contain at least one operation".into(),
+                ));
             }
             let doc = current(ctx)?;
             let reply = submit(
@@ -734,7 +808,14 @@ impl Tool for DocumentSave {
                     target = SaveTarget::SaveAs { path };
                 }
             }
-            submit(ctx, OfficeRequest::Save { session: doc.session, target: target.clone() }).await?;
+            submit(
+                ctx,
+                OfficeRequest::Save {
+                    session: doc.session,
+                    target: target.clone(),
+                },
+            )
+            .await?;
             Ok(ToolOutput {
                 content: serde_json::json!({
                     "saved": true,
@@ -782,18 +863,19 @@ impl Tool for DocumentCreate {
     fn title(&self, args: &serde_json::Value) -> String {
         // Read straight out of the JSON rather than through `CreateArgs`: a card title must
         // never be blank, so it may not depend on the whole argument blob parsing cleanly.
-        let kind = args
-            .get("kind")
-            .and_then(|k| match k.as_str() {
-                Some("word") => Some(DocKind::Word),
-                Some("excel") => Some(DocKind::Excel),
-                Some("powerpoint") => Some(DocKind::PowerPoint),
-                // Any other kind still gets a card title; the run fails with the driver's own
-                // message rather than the step card going blank.
-                Some(_) => Some(DocKind::Word),
-                None => None,
-            });
-        let title = args.get("title").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty());
+        let kind = args.get("kind").and_then(|k| match k.as_str() {
+            Some("word") => Some(DocKind::Word),
+            Some("excel") => Some(DocKind::Excel),
+            Some("powerpoint") => Some(DocKind::PowerPoint),
+            // Any other kind still gets a card title; the run fails with the driver's own
+            // message rather than the step card going blank.
+            Some(_) => Some(DocKind::Word),
+            None => None,
+        });
+        let title = args
+            .get("title")
+            .and_then(|t| t.as_str())
+            .filter(|t| !t.trim().is_empty());
         match (kind, title) {
             (Some(k), Some(t)) => format!("新建 {} 文档「{t}」", kind_name(k)),
             (Some(k), None) => format!("新建 {} 文档", kind_name(k)),
@@ -818,7 +900,11 @@ impl Tool for DocumentCreate {
             // tile just made one). Use it instead of opening a second window the panel is not
             // attached to (2026-09-26: the deck was built in a new window next to the empty one).
             // A template needs a document built from it, so it always gets a new one.
-            let reused = if background || template.is_some() { None } else { attached_blank(ctx, args.kind).await };
+            let reused = if background || template.is_some() {
+                None
+            } else {
+                attached_blank(ctx, args.kind).await
+            };
             let is_reused = reused.is_some();
             let (session, info, window) = match reused {
                 Some(found) => found,
@@ -833,7 +919,11 @@ impl Tool for DocumentCreate {
                     )
                     .await?;
                     match reply {
-                        OfficeResponse::Created { session, info, window } => (session, info, window),
+                        OfficeResponse::Created {
+                            session,
+                            info,
+                            window,
+                        } => (session, info, window),
                         _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
                     }
                 }
@@ -853,8 +943,17 @@ impl Tool for DocumentCreate {
                 // to give the file, so `save_now` cannot do anything and is ignored.
                 if save_now {
                     let path = output_path(ctx, t, args.kind);
-                    let target = SaveTarget::SaveAs { path: path.display().to_string() };
-                    submit(ctx, OfficeRequest::Save { session, target: target.clone() }).await?;
+                    let target = SaveTarget::SaveAs {
+                        path: path.display().to_string(),
+                    };
+                    submit(
+                        ctx,
+                        OfficeRequest::Save {
+                            session,
+                            target: target.clone(),
+                        },
+                    )
+                    .await?;
                     saved_to = Some(save_target_label(&target));
                 }
             }
@@ -924,7 +1023,8 @@ impl Tool for DocumentRename {
     }
 
     fn schema(&self) -> serde_json::Value {
-        serde_json::to_value(schemars::schema_for!(RenameArgs)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
+        serde_json::to_value(schemars::schema_for!(RenameArgs))
+            .unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
     }
 
     fn apps(&self) -> AppMask {
@@ -961,30 +1061,56 @@ impl Tool for DocumentRename {
                 .map(|dir| PathBuf::from(dir).join(&info.name));
             // A bare new name stays in the document's own folder.
             let raw = args.name.trim();
-            let has_folder = PathBuf::from(raw).parent().is_some_and(|d| !d.as_os_str().is_empty());
+            let has_folder = PathBuf::from(raw)
+                .parent()
+                .is_some_and(|d| !d.as_os_str().is_empty());
             let wanted = if has_folder {
                 crate::file_ops::resolve(ctx, raw)?
             } else {
-                let dir = old.as_ref().and_then(|o| o.parent().map(std::path::Path::to_path_buf)).unwrap_or_else(|| output_base(ctx));
+                let dir = old
+                    .as_ref()
+                    .and_then(|o| o.parent().map(std::path::Path::to_path_buf))
+                    .unwrap_or_else(|| output_base(ctx));
                 crate::file_ops::resolve(ctx, &dir.join(raw).display().to_string())?
             };
             let wanted = if wanted.extension().is_none() {
-                let ext = old.as_ref().and_then(|o| o.extension()).map_or_else(|| extension_of(doc.kind).to_owned(), |e| e.to_string_lossy().into_owned());
+                let ext = old.as_ref().and_then(|o| o.extension()).map_or_else(
+                    || extension_of(doc.kind).to_owned(),
+                    |e| e.to_string_lossy().into_owned(),
+                );
                 wanted.with_extension(ext)
             } else {
                 wanted
             };
-            if old.as_ref().is_some_and(|o| o.to_string_lossy().eq_ignore_ascii_case(&wanted.to_string_lossy())) {
-                return Err(ToolError::InvalidArgs("the document already has that name".into()));
+            if old.as_ref().is_some_and(|o| {
+                o.to_string_lossy()
+                    .eq_ignore_ascii_case(&wanted.to_string_lossy())
+            }) {
+                return Err(ToolError::InvalidArgs(
+                    "the document already has that name".into(),
+                ));
             }
             if wanted.exists() {
-                return Err(ToolError::InvalidArgs(format!("“{}” already exists; choose another name", wanted.display())));
+                return Err(ToolError::InvalidArgs(format!(
+                    "“{}” already exists; choose another name",
+                    wanted.display()
+                )));
             }
             if let Some(dir) = wanted.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| ToolError::Fatal(format!("could not create {}: {e}", dir.display())))?;
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| ToolError::Fatal(format!("could not create {}: {e}", dir.display())))?;
             }
-            let target = SaveTarget::SaveAs { path: wanted.display().to_string() };
-            submit(ctx, OfficeRequest::Save { session: doc.session, target }).await?;
+            let target = SaveTarget::SaveAs {
+                path: wanted.display().to_string(),
+            };
+            submit(
+                ctx,
+                OfficeRequest::Save {
+                    session: doc.session,
+                    target,
+                },
+            )
+            .await?;
             // The window now shows the new file; the old one is recycled (restorable).
             let recycled = match &old {
                 Some(o) if o.exists() => match ctx.services.recycle(o) {
@@ -996,8 +1122,14 @@ impl Tool for DocumentRename {
                 },
                 _ => false,
             };
-            let name = wanted.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            ctx.doc.set(Some(AttachedDoc { label: format!("{} · {}", kind_name(doc.kind), name), ..doc.clone() }));
+            let name = wanted
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ctx.doc.set(Some(AttachedDoc {
+                label: format!("{} · {}", kind_name(doc.kind), name),
+                ..doc.clone()
+            }));
             Ok(ToolOutput {
                 content: serde_json::json!({
                     "renamed": true,
@@ -1057,7 +1189,14 @@ impl Tool for DocumentLocate {
             }
             let args = parse_args::<LocateArgs>(args)?;
             let doc = current(ctx)?;
-            submit(ctx, OfficeRequest::Select { session: doc.session, target: args.target }).await?;
+            submit(
+                ctx,
+                OfficeRequest::Select {
+                    session: doc.session,
+                    target: args.target,
+                },
+            )
+            .await?;
             Ok(ToolOutput {
                 content: "{\"selected\":true}".into(),
                 summary: "已定位".into(),
@@ -1116,7 +1255,13 @@ fn unstringify(v: serde_json::Value) -> serde_json::Value {
 
 /// An operation the application cannot undo.
 fn is_destructive_op(op: &EditOp) -> bool {
-    op.is_destructive() || matches!(op, EditOp::Delete { target: Target::Document })
+    op.is_destructive()
+        || matches!(
+            op,
+            EditOp::Delete {
+                target: Target::Document
+            }
+        )
 }
 
 #[cfg(test)]
@@ -1128,12 +1273,20 @@ mod arg_tests {
         // Real qwen38 output, 2026-09-25.
         let raw = serde_json::json!({"query": "{\"query\": \"paragraphs\", \"from\": 1, \"to\": 5, \"max_chars\": 500}"});
         let a: ReadArgs = decode(raw).expect("decodes");
-        assert!(matches!(a.query, ReadQuery::Paragraphs { from: 1, to: 5, max_chars: 500 }));
+        assert!(matches!(
+            a.query,
+            ReadQuery::Paragraphs {
+                from: 1,
+                to: 5,
+                max_chars: 500
+            }
+        ));
     }
 
     #[test]
     fn a_stringified_destructive_op_is_still_judged_destructive() {
-        let raw = serde_json::json!({"label": "x", "ops": "[{\"op\": \"delete_sheet\", \"name\": \"Sheet1\"}]"});
+        let raw =
+            serde_json::json!({"label": "x", "ops": "[{\"op\": \"delete_sheet\", \"name\": \"Sheet1\"}]"});
         assert_eq!(DocumentEdit.risk(&raw), Risk::Destructive);
     }
 
@@ -1151,7 +1304,10 @@ mod arg_tests {
         let path = resolve_save_path("oa-test 历史漫谈 7f3c", DocKind::Word);
         assert_eq!(path.parent(), Some(desktop().as_path()));
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some("docx"));
-        assert_eq!(path.file_stem().and_then(|s| s.to_str()), Some("oa-test 历史漫谈 7f3c"));
+        assert_eq!(
+            path.file_stem().and_then(|s| s.to_str()),
+            Some("oa-test 历史漫谈 7f3c")
+        );
     }
 
     #[test]
@@ -1170,7 +1326,12 @@ mod arg_tests {
 
     #[test]
     fn a_pdf_export_keeps_the_pdf_extension_whatever_the_document_is() {
-        let args = SaveArgs { target: SaveWhere::Pdf { path: "演示稿".into() }, keep_original: false };
+        let args = SaveArgs {
+            target: SaveWhere::Pdf {
+                path: "演示稿".into(),
+            },
+            keep_original: false,
+        };
         let SaveTarget::ExportPdf { path } = save_target_of(&args, DocKind::PowerPoint) else {
             panic!("a pdf request must produce a pdf export");
         };
@@ -1191,16 +1352,32 @@ mod arg_tests {
             units,
             size_hint,
         };
-        assert!(is_blank(&blank(DocKind::Word, None, 1, 1)), "a fresh Word document");
+        assert!(
+            is_blank(&blank(DocKind::Word, None, 1, 1)),
+            "a fresh Word document"
+        );
         assert!(!is_blank(&blank(DocKind::Word, None, 1, 40)), "has text");
-        assert!(!is_blank(&blank(DocKind::Word, Some(r"C:\a.docx"), 1, 1)), "the user's saved file");
-        assert!(is_blank(&blank(DocKind::PowerPoint, None, 1, 2)), "one slide, two empty placeholders");
+        assert!(
+            !is_blank(&blank(DocKind::Word, Some(r"C:\a.docx"), 1, 1)),
+            "the user's saved file"
+        );
+        assert!(
+            is_blank(&blank(DocKind::PowerPoint, None, 1, 2)),
+            "one slide, two empty placeholders"
+        );
         assert!(!is_blank(&blank(DocKind::PowerPoint, None, 3, 6)), "a deck");
         assert!(is_blank(&blank(DocKind::Excel, None, 1, 1)));
         let lines = serde_json::json!({ "paragraphs": [{ "index": 1, "text": "  " }, { "index": 2, "text": "年度总结" }] });
-        assert_eq!(first_text_line(&lines).as_deref(), Some("年度总结"), "the first non-empty line names the file");
+        assert_eq!(
+            first_text_line(&lines).as_deref(),
+            Some("年度总结"),
+            "the first non-empty line names the file"
+        );
         assert_eq!(first_text_line(&serde_json::json!({ "paragraphs": [] })), None);
-        let args = SaveArgs { target: SaveWhere::InPlace, keep_original: false };
+        let args = SaveArgs {
+            target: SaveWhere::InPlace,
+            keep_original: false,
+        };
         assert_eq!(save_target_of(&args, DocKind::Word), SaveTarget::Save);
     }
 
@@ -1219,7 +1396,12 @@ mod arg_tests {
         assert!(!in_place.keep_original, "backups are opt-in");
         let as_new: SaveArgs =
             serde_json::from_str(r#"{"where":"as","path":"报告.docx","keep_original":true}"#).expect("parse");
-        assert_eq!(as_new.target, SaveWhere::As { path: "报告.docx".into() });
+        assert_eq!(
+            as_new.target,
+            SaveWhere::As {
+                path: "报告.docx".into()
+            }
+        );
         assert!(as_new.keep_original);
     }
 
@@ -1262,7 +1444,12 @@ mod arg_tests {
     #[test]
     fn background_save_as_lands_in_the_output_dir() {
         let out = tempfile::tempdir().expect("temp dir");
-        let args = SaveArgs { target: SaveWhere::As { path: "C:\\Windows\\evil.docx".into() }, keep_original: false };
+        let args = SaveArgs {
+            target: SaveWhere::As {
+                path: "C:\\Windows\\evil.docx".into(),
+            },
+            keep_original: false,
+        };
         let SaveTarget::SaveAs { path } = save_target_in(&args, DocKind::Word, out.path()) else {
             panic!("save-as");
         };
@@ -1317,8 +1504,14 @@ mod arg_tests {
         let date = time::Date::from_calendar_date(2026, time::Month::September, 12).expect("date");
         let early = date.with_hms(9, 5, 3).expect("time").assume_utc();
         let late = date.with_hms(15, 30, 0).expect("time").assume_utc();
-        assert_eq!(backup_stamp(early), "20260912-090503", "single digits are zero-padded");
-        assert!(backup_stamp(early) < backup_stamp(late), "names must sort in time order");
+        assert_eq!(
+            backup_stamp(early),
+            "20260912-090503",
+            "single digits are zero-padded"
+        );
+        assert!(
+            backup_stamp(early) < backup_stamp(late),
+            "names must sort in time order"
+        );
     }
 }
-

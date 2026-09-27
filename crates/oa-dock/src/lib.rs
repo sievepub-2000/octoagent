@@ -15,7 +15,10 @@
 
 // SAFETY: the only `unsafe` code lives in `win.rs` (Win32 WinEvent hooks with
 // out-of-context delivery); the contract is documented per block there.
-#![allow(unsafe_code, reason = "Win32 WinEvent hooks in win.rs are the only unsafe code")]
+#![allow(
+    unsafe_code,
+    reason = "Win32 WinEvent hooks in win.rs are the only unsafe code"
+)]
 
 pub mod geometry;
 mod state;
@@ -33,9 +36,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use oa_core::bus::{DockSide, DockState};
 use oa_core::WindowId;
-use oa_platform::{OwnMoveEvent, PlatformError, PResult, WindowSystem, WindowTracker};
+use oa_core::bus::{DockSide, DockState};
+use oa_platform::{OwnMoveEvent, PResult, PlatformError, WindowSystem, WindowTracker};
 
 use crate::geometry::MaximizedBehavior;
 use crate::state::DockInner;

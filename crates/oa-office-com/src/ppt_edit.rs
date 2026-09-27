@@ -101,7 +101,11 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
     }
 
     Ok(EditReport {
-        undo: UndoToken::UndoGroup { session: s.id, label: ctx.label.to_owned(), count: 1 },
+        undo: UndoToken::UndoGroup {
+            session: s.id,
+            label: ctx.label.to_owned(),
+            count: 1,
+        },
         summary: summarize(ops, chars),
         chars_written: chars,
         cancelled,
@@ -163,16 +167,24 @@ struct Outcome {
 
 impl Outcome {
     fn at(where_: impl Into<String>) -> Outcome {
-        Outcome { chars: 0, cancelled: false, affected: Some(where_.into()) }
+        Outcome {
+            chars: 0,
+            cancelled: false,
+            affected: Some(where_.into()),
+        }
     }
 }
 
 fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeError> {
     match op {
         // ---- slides ----
-        EditOp::AddSlide { after, layout, title, body, notes } => {
-            add_slide(s, *after, layout, title.as_deref(), body, notes.as_deref(), ctx)
-        }
+        EditOp::AddSlide {
+            after,
+            layout,
+            title,
+            body,
+            notes,
+        } => add_slide(s, *after, layout, title.as_deref(), body, notes.as_deref(), ctx),
         EditOp::DeleteSlide { index } => {
             slide_at(s, *index)?.call("Delete", &[])?;
             Ok(Outcome::at(format!("slide {index}")))
@@ -194,7 +206,11 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
         }
         EditOp::SetNotes { slide, notes } => {
             set_notes(&slide_at(s, *slide)?, notes)?;
-            Ok(Outcome { chars: notes.chars().count() as u64, cancelled: false, affected: Some(format!("notes of slide {slide}")) })
+            Ok(Outcome {
+                chars: notes.chars().count() as u64,
+                cancelled: false,
+                affected: Some(format!("notes of slide {slide}")),
+            })
         }
         EditOp::ApplyDesign { theme_path, font } => {
             apply_design(s, theme_path.as_deref(), font.as_deref())?;
@@ -202,26 +218,71 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
         }
 
         // ---- shapes ----
-        EditOp::AddTextBox { slide, text, left_pt, top_pt, width_pt, height_pt, format } => {
-            add_text_box(s, *slide, text, [*left_pt, *top_pt, *width_pt, *height_pt], format.as_ref(), ctx)
-        }
-        EditOp::AddShape { slide, shape, left_pt, top_pt, width_pt, height_pt, fill } => {
-            add_shape(s, *slide, shape, [*left_pt, *top_pt, *width_pt, *height_pt], fill.as_deref())
-        }
+        EditOp::AddTextBox {
+            slide,
+            text,
+            left_pt,
+            top_pt,
+            width_pt,
+            height_pt,
+            format,
+        } => add_text_box(
+            s,
+            *slide,
+            text,
+            [*left_pt, *top_pt, *width_pt, *height_pt],
+            format.as_ref(),
+            ctx,
+        ),
+        EditOp::AddShape {
+            slide,
+            shape,
+            left_pt,
+            top_pt,
+            width_pt,
+            height_pt,
+            fill,
+        } => add_shape(
+            s,
+            *slide,
+            shape,
+            [*left_pt, *top_pt, *width_pt, *height_pt],
+            fill.as_deref(),
+        ),
 
         // ---- animation & transition ----
-        EditOp::AddAnimation { slide, shape, effect, trigger, delay_s, duration_s } => {
-            add_animation(s, *slide, shape, effect, trigger.as_deref(), *delay_s, *duration_s)
-        }
+        EditOp::AddAnimation {
+            slide,
+            shape,
+            effect,
+            trigger,
+            delay_s,
+            duration_s,
+        } => add_animation(
+            s,
+            *slide,
+            shape,
+            effect,
+            trigger.as_deref(),
+            *delay_s,
+            *duration_s,
+        ),
         EditOp::ClearAnimations { slide, shape } => clear_animations(s, *slide, shape.as_ref()),
-        EditOp::SetTransition { slide, effect, duration_s, advance_after_s } => {
-            set_transition(s, *slide, effect, *duration_s, *advance_after_s)
-        }
+        EditOp::SetTransition {
+            slide,
+            effect,
+            duration_s,
+            advance_after_s,
+        } => set_transition(s, *slide, effect, *duration_s, *advance_after_s),
 
         // ---- text ----
-        EditOp::WriteText { target, at, text, style, format } => {
-            write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx)
-        }
+        EditOp::WriteText {
+            target,
+            at,
+            text,
+            style,
+            format,
+        } => write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx),
         EditOp::Delete { target } => {
             delete(s, target)?;
             Ok(Outcome::at(describe(target)))
@@ -242,7 +303,13 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             list_format(&text_range_of(s, target)?, *numbered)?;
             Ok(Outcome::at(describe(target)))
         }
-        EditOp::FindReplace { find, replace, match_case, whole_word, all } => {
+        EditOp::FindReplace {
+            find,
+            replace,
+            match_case,
+            whole_word,
+            all,
+        } => {
             let hits = find_replace(s, find, replace, *match_case, *whole_word, *all)?;
             Ok(Outcome {
                 chars: hits * replace.chars().count() as u64,
@@ -252,19 +319,36 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
         }
 
         // ---- slide furniture ----
-        EditOp::InsertTable { target, rows, header, style, .. } => {
+        EditOp::InsertTable {
+            target,
+            rows,
+            header,
+            style,
+            ..
+        } => {
             insert_table(s, target, rows, *header, style.as_deref())?;
             Ok(Outcome::at(describe(target)))
         }
-        EditOp::InsertImage { target, path, width_pt, .. } => {
+        EditOp::InsertImage {
+            target,
+            path,
+            width_pt,
+            ..
+        } => {
             insert_image(s, target, path, *width_pt)?;
             Ok(Outcome::at(describe(target)))
         }
-        EditOp::HeaderFooter { header, footer, page_numbers } => {
+        EditOp::HeaderFooter {
+            header,
+            footer,
+            page_numbers,
+        } => {
             header_footer(s, header.as_deref(), footer.as_deref(), *page_numbers)?;
             Ok(Outcome::at("footer / slide numbers"))
         }
-        EditOp::PageSetup { orientation, paper, .. } => {
+        EditOp::PageSetup {
+            orientation, paper, ..
+        } => {
             page_setup(s, orientation.as_deref(), paper.as_deref())?;
             Ok(Outcome::at("slide size"))
         }
@@ -278,14 +362,21 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             "slides have no page, section or column breaks — add a slide instead".into(),
         )),
         EditOp::InsertToc { .. } => Err(OfficeError::Unsupported(
-            "PowerPoint has no table-of-contents field — build an agenda slide from the slide titles instead".into(),
+            "PowerPoint has no table-of-contents field — build an agenda slide from the slide titles instead"
+                .into(),
         )),
         EditOp::TrackChanges { .. } => Err(OfficeError::Unsupported(
             "PowerPoint does not track revisions; use comments to mark up a deck".into(),
         )),
         EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
-        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(&s.document, module, code)?)),
-        other => Err(OfficeError::Unsupported(format!("PowerPoint cannot do this operation: {other:?}"))),
+        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(
+            &s.document,
+            module,
+            code,
+        )?)),
+        other => Err(OfficeError::Unsupported(format!(
+            "PowerPoint cannot do this operation: {other:?}"
+        ))),
     }
 }
 
@@ -349,7 +440,9 @@ fn shape_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
             .call("Item", &[Arg::I32(1)])?
             .object("Item")
             .map_err(|_| OfficeError::InvalidArgument("nothing is selected in PowerPoint".into())),
-        other => Err(OfficeError::Unsupported(format!("PowerPoint has no such location: {other:?}"))),
+        other => Err(OfficeError::Unsupported(format!(
+            "PowerPoint has no such location: {other:?}"
+        ))),
     }
 }
 
@@ -366,14 +459,20 @@ fn main_text_shape(slide: &Dispatch) -> Result<Dispatch, OfficeError> {
             if count < i64::from(i) {
                 continue;
             }
-            if let Ok(p) = placeholders.call("Item", &[Arg::I32(i)]).and_then(|o| o.object("Item")) {
+            if let Ok(p) = placeholders
+                .call("Item", &[Arg::I32(i)])
+                .and_then(|o| o.object("Item"))
+            {
                 return Ok(p);
             }
         }
     }
     let count = shapes.int("Count").unwrap_or(0);
     for i in 1..=count {
-        let Ok(shape) = shapes.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+        let Ok(shape) = shapes
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+        else {
             continue;
         };
         if tri_state(&shape, "HasTextFrame") {
@@ -406,8 +505,16 @@ fn slide_size(s: &Session) -> (f64, f64) {
     let width = setup.int("SlideWidth").unwrap_or(0);
     let height = setup.int("SlideHeight").unwrap_or(0);
     (
-        if width > 0 { width as f64 } else { DEFAULT_SLIDE_WIDTH },
-        if height > 0 { height as f64 } else { DEFAULT_SLIDE_HEIGHT },
+        if width > 0 {
+            width as f64
+        } else {
+            DEFAULT_SLIDE_WIDTH
+        },
+        if height > 0 {
+            height as f64
+        } else {
+            DEFAULT_SLIDE_HEIGHT
+        },
     )
 }
 
@@ -416,8 +523,14 @@ fn describe(target: &Target) -> String {
     match target {
         Target::Selection => "the selection".into(),
         Target::Slide { index } => format!("slide {index}"),
-        Target::Shape { slide, shape: ShapeRef::Index(n) } => format!("shape {n} on slide {slide}"),
-        Target::Shape { slide, shape: ShapeRef::Name(name) } => format!("“{name}” on slide {slide}"),
+        Target::Shape {
+            slide,
+            shape: ShapeRef::Index(n),
+        } => format!("shape {n} on slide {slide}"),
+        Target::Shape {
+            slide,
+            shape: ShapeRef::Name(name),
+        } => format!("“{name}” on slide {slide}"),
         other => format!("{other:?}"),
     }
 }
@@ -438,7 +551,12 @@ fn ppt_text(text: &str) -> String {
 /// chaining on that is what keeps successive chunks in order instead of re-inserting at one spot.
 /// An insertion *before* the range can only anchor once — the first chunk goes in with
 /// `InsertBefore` and the rest chain after it, otherwise the text would come out reversed.
-fn type_into(range: &Dispatch, text: &str, at: InsertAt, ctx: &ApplyCtx<'_>) -> Result<crate::typing::Typed, OfficeError> {
+fn type_into(
+    range: &Dispatch,
+    text: &str,
+    at: InsertAt,
+    ctx: &ApplyCtx<'_>,
+) -> Result<crate::typing::Typed, OfficeError> {
     let text = ppt_text(text);
     if at == InsertAt::Replace {
         // Setting Text to "" is the documented way to empty a range; Delete would remove the
@@ -447,13 +565,24 @@ fn type_into(range: &Dispatch, text: &str, at: InsertAt, ctx: &ApplyCtx<'_>) -> 
     }
     let cursor = RefCell::new(range.clone());
     let mut anchor_before = matches!(at, InsertAt::Before | InsertAt::Start);
-    crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
-        let member = if anchor_before { "InsertBefore" } else { "InsertAfter" };
-        let inserted = cursor.borrow().call(member, &[Arg::Str(chunk)])?.object(member)?;
-        *cursor.borrow_mut() = inserted;
-        anchor_before = false;
-        Ok(())
-    })
+    crate::typing::run(
+        &text,
+        ctx.mode,
+        ctx.control,
+        ctx.progress,
+        oa_office::pace::WORD_PAGE_CHARS_PER_SEC,
+        |chunk| {
+            let member = if anchor_before {
+                "InsertBefore"
+            } else {
+                "InsertAfter"
+            };
+            let inserted = cursor.borrow().call(member, &[Arg::Str(chunk)])?.object(member)?;
+            *cursor.borrow_mut() = inserted;
+            anchor_before = false;
+            Ok(())
+        },
+    )
 }
 
 /// Write text into the shape a target denotes, optionally styled and formatted.
@@ -477,7 +606,11 @@ fn write_text(
     if let Some(format) = format {
         format_text(&range, format)?;
     }
-    Ok(Outcome { chars: typed.chars, cancelled: typed.cancelled, affected: Some(describe(target)) })
+    Ok(Outcome {
+        chars: typed.chars,
+        cancelled: typed.cancelled,
+        affected: Some(describe(target)),
+    })
 }
 
 /// Delete what a target denotes: a whole slide, or one shape.
@@ -688,7 +821,10 @@ fn add_slide(
         } else {
             None
         };
-        if let Some(range) = holder.and_then(|h| h.obj("TextFrame").ok()).and_then(|f| f.obj("TextRange").ok()) {
+        if let Some(range) = holder
+            .and_then(|h| h.obj("TextFrame").ok())
+            .and_then(|f| f.obj("TextRange").ok())
+        {
             let typed = type_into(&range, title, InsertAt::Replace, ctx)?;
             chars += typed.chars;
             cancelled |= typed.cancelled;
@@ -709,7 +845,11 @@ fn add_slide(
         chars += notes.chars().count() as u64;
     }
 
-    Ok(Outcome { chars, cancelled, affected: Some(format!("slide {position}")) })
+    Ok(Outcome {
+        chars,
+        cancelled,
+        affected: Some(format!("slide {position}")),
+    })
 }
 
 thread_local! {
@@ -762,7 +902,11 @@ fn placeholder_body_range(shapes: &Dispatch) -> Option<Dispatch> {
     if placeholders.int("Count").unwrap_or(0) < 2 {
         return None;
     }
-    let body = placeholders.call("Item", &[Arg::I32(2)]).ok()?.object("Item").ok()?;
+    let body = placeholders
+        .call("Item", &[Arg::I32(2)])
+        .ok()?
+        .object("Item")
+        .ok()?;
     if !tri_state(&body, "HasTextFrame") {
         return None;
     }
@@ -798,8 +942,13 @@ fn set_notes(slide: &Dispatch, notes: &str) -> Result<(), OfficeError> {
         .obj("Placeholders")?
         .call("Item", &[Arg::I32(NOTES_BODY_PLACEHOLDER)])?
         .object("Item")
-        .map_err(|_| OfficeError::InvalidArgument("this slide's notes page has no notes placeholder".into()))?;
-    placeholder.obj("TextFrame")?.obj("TextRange")?.put("Text", Arg::Str(&ppt_text(notes)))?;
+        .map_err(|_| {
+            OfficeError::InvalidArgument("this slide's notes page has no notes placeholder".into())
+        })?;
+    placeholder
+        .obj("TextFrame")?
+        .obj("TextRange")?
+        .put("Text", Arg::Str(&ppt_text(notes)))?;
     Ok(())
 }
 
@@ -811,7 +960,9 @@ fn apply_design(s: &Session, theme_path: Option<&str>, font: Option<&str>) -> Re
         // so the second is tried when the first refuses the file.
         if s.document.call("ApplyTheme", &[Arg::Str(path)]).is_err() {
             s.document.call("ApplyTemplate", &[Arg::Str(path)]).map_err(|e| {
-                OfficeError::InvalidArgument(format!("PowerPoint could not apply “{path}” as a theme or a template: {e}"))
+                OfficeError::InvalidArgument(format!(
+                    "PowerPoint could not apply “{path}” as a theme or a template: {e}"
+                ))
             })?;
         }
     }
@@ -827,7 +978,10 @@ fn apply_design(s: &Session, theme_path: Option<&str>, font: Option<&str>) -> Re
         let slides = s.document.obj("Slides")?;
         let count = slides.int("Count").unwrap_or(0);
         for i in 1..=count {
-            let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            let Ok(slide) = slides
+                .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+                .and_then(|o| o.object("Item"))
+            else {
                 continue;
             };
             set_slide_font(&slide, font);
@@ -863,13 +1017,20 @@ fn set_slide_font(slide: &Dispatch, font: &str) {
     let Ok(shapes) = slide.obj("Shapes") else { return };
     let count = shapes.int("Count").unwrap_or(0);
     for i in 1..=count {
-        let Ok(shape) = shapes.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+        let Ok(shape) = shapes
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+        else {
             continue;
         };
         if !tri_state(&shape, "HasTextFrame") {
             continue;
         }
-        let Ok(f) = shape.obj("TextFrame").and_then(|t| t.obj("TextRange")).and_then(|r| r.obj("Font")) else {
+        let Ok(f) = shape
+            .obj("TextFrame")
+            .and_then(|t| t.obj("TextRange"))
+            .and_then(|r| r.obj("Font"))
+        else {
             continue;
         };
         let _ = f.put("Name", Arg::Str(font));
@@ -911,12 +1072,22 @@ fn add_text_box(
     if let Some(format) = format {
         format_text(&range, format)?;
     }
-    Ok(Outcome { chars: typed.chars, cancelled: typed.cancelled, affected: Some(format!("slide {slide}")) })
+    Ok(Outcome {
+        chars: typed.chars,
+        cancelled: typed.cancelled,
+        affected: Some(format!("slide {slide}")),
+    })
 }
 
 /// `Shapes.AddShape(Type, Left, Top, Width, Height)` — or `Shapes.AddLine` for a line, which
 /// `AddShape` cannot make (there is no `MsoAutoShapeType` for one).
-fn add_shape(s: &Session, slide: u32, shape: &str, geometry: [f32; 4], fill: Option<&str>) -> Result<Outcome, OfficeError> {
+fn add_shape(
+    s: &Session,
+    slide: u32,
+    shape: &str,
+    geometry: [f32; 4],
+    fill: Option<&str>,
+) -> Result<Outcome, OfficeError> {
     let [left, top, width, height] = geometry;
     let Some(kind) = shape_kind(shape) else {
         return Err(OfficeError::InvalidArgument(format!(
@@ -953,7 +1124,9 @@ fn add_shape(s: &Session, slide: u32, shape: &str, geometry: [f32; 4], fill: Opt
     };
     if let Some(color) = fill {
         let Some(bgr) = bgr_of(color) else {
-            return Err(OfficeError::InvalidArgument(format!("“{color}” is not a #RRGGBB colour")));
+            return Err(OfficeError::InvalidArgument(format!(
+                "“{color}” is not a #RRGGBB colour"
+            )));
         };
         match kind {
             // A line has no interior; its colour lives on `Line.ForeColor`.
@@ -1022,7 +1195,9 @@ fn insert_table(
     style: Option<&str>,
 ) -> Result<(), OfficeError> {
     if rows.is_empty() {
-        return Err(OfficeError::InvalidArgument("a table needs at least one row".into()));
+        return Err(OfficeError::InvalidArgument(
+            "a table needs at least one row".into(),
+        ));
     }
     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let slide = slide_of(s, target)?;
@@ -1050,9 +1225,18 @@ fn insert_table(
                 continue;
             }
             let cell = table
-                .call("Cell", &[Arg::I32(i32::try_from(r + 1).unwrap_or(1)), Arg::I32(i32::try_from(c + 1).unwrap_or(1))])?
+                .call(
+                    "Cell",
+                    &[
+                        Arg::I32(i32::try_from(r + 1).unwrap_or(1)),
+                        Arg::I32(i32::try_from(c + 1).unwrap_or(1)),
+                    ],
+                )?
                 .object("Cell")?;
-            cell.obj("Shape")?.obj("TextFrame")?.obj("TextRange")?.put("Text", Arg::Str(&ppt_text(value)))?;
+            cell.obj("Shape")?
+                .obj("TextFrame")?
+                .obj("TextRange")?
+                .put("Text", Arg::Str(&ppt_text(value)))?;
         }
     }
     // `Table.FirstRow` is the header-row switch of the table style, which is how PowerPoint (unlike
@@ -1102,7 +1286,9 @@ fn slide_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
         // `DocumentWindow.View.Slide` is the slide the user is looking at, which is what "here"
         // means when no slide was named.
         Target::Selection => s.window.obj("View")?.obj("Slide"),
-        other => Err(OfficeError::Unsupported(format!("PowerPoint has no such location: {other:?}"))),
+        other => Err(OfficeError::Unsupported(format!(
+            "PowerPoint has no such location: {other:?}"
+        ))),
     }
 }
 
@@ -1126,19 +1312,27 @@ fn find_replace(
     let slide_count = slides.int("Count").unwrap_or(0);
     let mut hits = 0u64;
     for i in 1..=slide_count {
-        let Ok(slide) = slides.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+        let Ok(slide) = slides
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+        else {
             continue;
         };
         let Ok(shapes) = slide.obj("Shapes") else { continue };
         let shape_count = shapes.int("Count").unwrap_or(0);
         for j in 1..=shape_count {
-            let Ok(shape) = shapes.call("Item", &[Arg::I32(i32::try_from(j).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+            let Ok(shape) = shapes
+                .call("Item", &[Arg::I32(i32::try_from(j).unwrap_or(1))])
+                .and_then(|o| o.object("Item"))
+            else {
                 continue;
             };
             if !tri_state(&shape, "HasTextFrame") {
                 continue;
             }
-            let Ok(range) = shape.obj("TextFrame").and_then(|f| f.obj("TextRange")) else { continue };
+            let Ok(range) = shape.obj("TextFrame").and_then(|f| f.obj("TextRange")) else {
+                continue;
+            };
             hits += replace_in(&range, find, replace, match_case, whole_word, all)?;
             if hits > 0 && !all {
                 return Ok(hits);
@@ -1195,7 +1389,12 @@ fn replace_in(
 ///
 /// A slide has no header — only notes pages and handouts do — so `header` is applied to the notes
 /// master instead of being dropped, and `page_numbers` means the slide number placeholder.
-fn header_footer(s: &Session, header: Option<&str>, footer: Option<&str>, page_numbers: bool) -> Result<(), OfficeError> {
+fn header_footer(
+    s: &Session,
+    header: Option<&str>,
+    footer: Option<&str>,
+    page_numbers: bool,
+) -> Result<(), OfficeError> {
     if footer.is_some() || page_numbers {
         let hf = s.document.obj("SlideMaster")?.obj("HeadersFooters")?;
         if let Some(text) = footer {
@@ -1208,7 +1407,11 @@ fn header_footer(s: &Session, header: Option<&str>, footer: Option<&str>, page_n
         }
     }
     if let Some(text) = header {
-        let h = s.document.obj("NotesMaster")?.obj("HeadersFooters")?.obj("Header")?;
+        let h = s
+            .document
+            .obj("NotesMaster")?
+            .obj("HeadersFooters")?
+            .obj("Header")?;
         h.put("Text", Arg::Str(text))?;
         h.put("Visible", Arg::I32(mso(!text.is_empty())))?;
     }
@@ -1420,7 +1623,13 @@ fn add_animation(
     if let Some(duration) = duration_s {
         timing.put("Duration", Arg::F64(f64::from(duration)))?;
     }
-    Ok(Outcome::at(format!("{effect} animation on {}", describe(&Target::Shape { slide, shape: shape.clone() }))))
+    Ok(Outcome::at(format!(
+        "{effect} animation on {}",
+        describe(&Target::Shape {
+            slide,
+            shape: shape.clone()
+        })
+    )))
 }
 
 /// Remove animations: every effect of the slide's main sequence, or only those of one shape.
@@ -1434,13 +1643,19 @@ fn clear_animations(s: &Session, slide: u32, shape: Option<&ShapeRef>) -> Result
     let wanted = shape.map(|sh| shape_on(&slide_obj, sh)).transpose()?;
     let mut removed = 0i64;
     for i in (1..=count).rev() {
-        let Ok(effect) = sequence.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).and_then(|o| o.object("Item")) else {
+        let Ok(effect) = sequence
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+        else {
             continue;
         };
         if let Some(target) = wanted.as_ref() {
             // `Effect.Shape.Name` is the only stable identity a late-bound effect exposes; a shape
             // whose name cannot be read is left alone rather than deleted on a guess.
-            let name = effect.obj("Shape").and_then(|sh| sh.string("Name")).unwrap_or_default();
+            let name = effect
+                .obj("Shape")
+                .and_then(|sh| sh.string("Name"))
+                .unwrap_or_default();
             let matches = target.string("Name").map(|t| t == name).unwrap_or(false);
             if !matches {
                 continue;
@@ -1450,13 +1665,25 @@ fn clear_animations(s: &Session, slide: u32, shape: Option<&ShapeRef>) -> Result
         removed += 1;
     }
     Ok(Outcome::at(match shape {
-        Some(sh) => format!("animations of {} ({removed} removed)", describe(&Target::Shape { slide, shape: sh.clone() })),
+        Some(sh) => format!(
+            "animations of {} ({removed} removed)",
+            describe(&Target::Shape {
+                slide,
+                shape: sh.clone()
+            })
+        ),
         None => format!("animations of slide {slide} ({removed} removed)"),
     }))
 }
 
 /// `Slide.SlideShowTransition`: entry effect, duration and auto-advance.
-fn set_transition(s: &Session, slide: u32, effect: &str, duration_s: Option<f32>, advance_after_s: Option<f32>) -> Result<Outcome, OfficeError> {
+fn set_transition(
+    s: &Session,
+    slide: u32,
+    effect: &str,
+    duration_s: Option<f32>,
+    advance_after_s: Option<f32>,
+) -> Result<Outcome, OfficeError> {
     let id = entry_effect_id(effect)?;
     if let Some(a) = advance_after_s {
         if a <= 0.0 || a > 3600.0 {
@@ -1491,7 +1718,9 @@ fn set_transition(s: &Session, slide: u32, effect: &str, duration_s: Option<f32>
 /// The slide an operation worked on (1-based); a new slide is the one just added.
 fn ppt_op_slide(s: &Session, op: &EditOp) -> Option<i64> {
     match op {
-        EditOp::AddSlide { after: Some(after), .. } => Some(i64::from(*after) + 1),
+        EditOp::AddSlide {
+            after: Some(after), ..
+        } => Some(i64::from(*after) + 1),
         EditOp::AddSlide { after: None, .. } => s.document.obj("Slides").and_then(|sl| sl.int("Count")).ok(),
         EditOp::AddTextBox { slide, .. }
         | EditOp::AddShape { slide, .. }
@@ -1500,8 +1729,14 @@ fn ppt_op_slide(s: &Session, op: &EditOp) -> Option<i64> {
         | EditOp::ClearAnimations { slide, .. }
         | EditOp::SetTransition { slide, .. } => Some(i64::from(*slide)),
         EditOp::DuplicateSlide { index } => Some(i64::from(*index) + 1),
-        EditOp::WriteText { target: Target::Shape { slide, .. }, .. } => Some(i64::from(*slide)),
-        EditOp::WriteText { target: Target::Slide { index }, .. } => Some(i64::from(*index)),
+        EditOp::WriteText {
+            target: Target::Shape { slide, .. },
+            ..
+        } => Some(i64::from(*slide)),
+        EditOp::WriteText {
+            target: Target::Slide { index },
+            ..
+        } => Some(i64::from(*index)),
         _ => None,
     }
 }
@@ -1512,17 +1747,25 @@ pub(crate) fn select(s: &Session, target: &Target) -> Result<(), OfficeError> {
     match target {
         Target::Slide { index } => {
             slide_at(s, *index)?;
-            s.window.obj("View")?.call("GotoSlide", &[Arg::I32(idx(*index))])?;
+            s.window
+                .obj("View")?
+                .call("GotoSlide", &[Arg::I32(idx(*index))])?;
         }
         Target::Shape { slide, shape } => {
             let slide_obj = slide_at(s, *slide)?;
             let shape_obj = shape_on(&slide_obj, shape)?;
-            s.window.obj("View")?.call("GotoSlide", &[Arg::I32(idx(*slide))])?;
+            s.window
+                .obj("View")?
+                .call("GotoSlide", &[Arg::I32(idx(*slide))])?;
             shape_obj.call("Select", &[])?;
         }
         // The selection is already where the user is looking; there is nothing to reveal.
         Target::Selection => {}
-        other => return Err(OfficeError::Unsupported(format!("PowerPoint has no such location: {other:?}"))),
+        other => {
+            return Err(OfficeError::Unsupported(format!(
+                "PowerPoint has no such location: {other:?}"
+            )));
+        }
     }
     Ok(())
 }
@@ -1589,23 +1832,59 @@ mod tests {
         assert_eq!(layout_code("title"), 1, "ppLayoutTitle");
         assert_eq!(layout_code("Title Slide"), 1);
         assert_eq!(layout_code("text"), 2, "ppLayoutText");
-        assert_eq!(layout_code("title and content"), 2, "the unknown-name fallback is the content layout");
+        assert_eq!(
+            layout_code("title and content"),
+            2,
+            "the unknown-name fallback is the content layout"
+        );
         assert_eq!(layout_code("two content"), 3, "ppLayoutTwoColumnText");
-        assert_eq!(layout_code("  BLANK  "), 12, "ppLayoutBlank, trimmed and case-insensitive");
+        assert_eq!(
+            layout_code("  BLANK  "),
+            12,
+            "ppLayoutBlank, trimmed and case-insensitive"
+        );
         assert_eq!(layout_code("title only"), 11, "ppLayoutTitleOnly");
-        assert_eq!(layout_code("something nobody defined"), PP_LAYOUT_TEXT, "an unknown layout must not abort the batch");
+        assert_eq!(
+            layout_code("something nobody defined"),
+            PP_LAYOUT_TEXT,
+            "an unknown layout must not abort the batch"
+        );
     }
 
     #[test]
     fn shape_names_map_to_auto_shape_types() {
-        assert_eq!(shape_kind("rectangle"), Some(ShapeKind::Auto(1)), "msoShapeRectangle");
-        assert_eq!(shape_kind("Rounded Rectangle"), Some(ShapeKind::Auto(5)), "msoShapeRoundedRectangle");
+        assert_eq!(
+            shape_kind("rectangle"),
+            Some(ShapeKind::Auto(1)),
+            "msoShapeRectangle"
+        );
+        assert_eq!(
+            shape_kind("Rounded Rectangle"),
+            Some(ShapeKind::Auto(5)),
+            "msoShapeRoundedRectangle"
+        );
         assert_eq!(shape_kind("oval"), Some(ShapeKind::Auto(9)), "msoShapeOval");
-        assert_eq!(shape_kind("circle"), Some(ShapeKind::Auto(9)), "a circle is an oval to PowerPoint");
-        assert_eq!(shape_kind("arrow"), Some(ShapeKind::Auto(33)), "msoShapeRightArrow");
+        assert_eq!(
+            shape_kind("circle"),
+            Some(ShapeKind::Auto(9)),
+            "a circle is an oval to PowerPoint"
+        );
+        assert_eq!(
+            shape_kind("arrow"),
+            Some(ShapeKind::Auto(33)),
+            "msoShapeRightArrow"
+        );
         assert_eq!(shape_kind("right arrow"), Some(ShapeKind::Auto(33)));
-        assert_eq!(shape_kind(" LINE "), Some(ShapeKind::Line), "a line is drawn by AddLine, not AddShape");
-        assert_eq!(shape_kind("dodecahedron"), None, "an unknown name must be refused, not guessed");
+        assert_eq!(
+            shape_kind(" LINE "),
+            Some(ShapeKind::Line),
+            "a line is drawn by AddLine, not AddShape"
+        );
+        assert_eq!(
+            shape_kind("dodecahedron"),
+            None,
+            "an unknown name must be refused, not guessed"
+        );
     }
 
     #[test]
@@ -1629,7 +1908,11 @@ mod tests {
     #[test]
     fn alignment_names_map_to_paragraph_alignments() {
         assert_eq!(alignment_code("center"), 2, "ppAlignCenter");
-        assert_eq!(alignment_code("Centre"), 2, "the British spelling is the same request");
+        assert_eq!(
+            alignment_code("Centre"),
+            2,
+            "the British spelling is the same request"
+        );
         assert_eq!(alignment_code("right"), 3, "ppAlignRight");
         assert_eq!(alignment_code("justify"), 4, "ppAlignJustify");
         assert_eq!(alignment_code("anything else"), 1, "ppAlignLeft is the default");
@@ -1641,7 +1924,11 @@ mod tests {
         assert_eq!(text_style_id("Heading 1"), Some(PP_TITLE_STYLE));
         assert_eq!(text_style_id("body"), Some(PP_BODY_STYLE));
         assert_eq!(text_style_id("default"), Some(PP_DEFAULT_STYLE));
-        assert_eq!(text_style_id("Heading 7"), None, "PowerPoint has no outline styles beyond title and body");
+        assert_eq!(
+            text_style_id("Heading 7"),
+            None,
+            "PowerPoint has no outline styles beyond title and body"
+        );
     }
 
     #[test]
@@ -1664,9 +1951,18 @@ mod tests {
     #[test]
     fn targets_describe_themselves_for_the_step_card() {
         assert_eq!(describe(&Target::Slide { index: 3 }), "slide 3");
-        assert_eq!(describe(&Target::Shape { slide: 2, shape: ShapeRef::Index(4) }), "shape 4 on slide 2");
         assert_eq!(
-            describe(&Target::Shape { slide: 1, shape: ShapeRef::Name("Title 1".into()) }),
+            describe(&Target::Shape {
+                slide: 2,
+                shape: ShapeRef::Index(4)
+            }),
+            "shape 4 on slide 2"
+        );
+        assert_eq!(
+            describe(&Target::Shape {
+                slide: 1,
+                shape: ShapeRef::Name("Title 1".into())
+            }),
             "“Title 1” on slide 1"
         );
         assert_eq!(describe(&Target::Selection), "the selection");
@@ -1682,13 +1978,29 @@ mod tests {
             format: None,
         };
         assert_eq!(summarize(std::slice::from_ref(&write), 12), "wrote 12 characters");
-        let add = EditOp::AddSlide { after: None, layout: "blank".into(), title: None, body: Vec::new(), notes: None };
+        let add = EditOp::AddSlide {
+            after: None,
+            layout: "blank".into(),
+            title: None,
+            body: Vec::new(),
+            notes: None,
+        };
         assert_eq!(summarize(&[add], 0), "added a “blank” slide");
         let mv = EditOp::MoveSlide { from: 4, to: 1 };
         assert_eq!(summarize(&[mv], 0), "moved slide 4 to position 1");
-        let design = EditOp::ApplyDesign { theme_path: None, font: Some("Noto Sans".into()) };
-        assert_eq!(summarize(&[design], 0), "applied a design", "an op without its own phrasing falls back to its name");
-        assert_eq!(summarize(&[write.clone(), write], 5), "2 changes, 5 characters written");
+        let design = EditOp::ApplyDesign {
+            theme_path: None,
+            font: Some("Noto Sans".into()),
+        };
+        assert_eq!(
+            summarize(&[design], 0),
+            "applied a design",
+            "an op without its own phrasing falls back to its name"
+        );
+        assert_eq!(
+            summarize(&[write.clone(), write], 5),
+            "2 changes, 5 characters written"
+        );
     }
 
     #[test]
@@ -1697,7 +2009,11 @@ mod tests {
         assert_eq!(idx(0), 1);
         assert_eq!(idx(1), 1);
         assert_eq!(idx(7), 7);
-        assert_eq!(idx(u32::MAX), 1, "an index COM cannot express falls back to the first item");
+        assert_eq!(
+            idx(u32::MAX),
+            1,
+            "an index COM cannot express falls back to the first item"
+        );
     }
 
     #[test]
@@ -1713,7 +2029,11 @@ mod tests {
         assert_eq!(effect_id("bounce").unwrap(), 26);
         assert_eq!(effect_id("float_in").unwrap(), 30);
         assert_eq!(effect_id("grow_turn").unwrap(), 31);
-        assert_eq!(effect_id("  Fade  ").unwrap(), 10, "case and surrounding spaces are tolerated");
+        assert_eq!(
+            effect_id("  Fade  ").unwrap(),
+            10,
+            "case and surrounding spaces are tolerated"
+        );
     }
 
     #[test]
@@ -1721,7 +2041,18 @@ mod tests {
         let err = effect_id("teleport").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("teleport"), "{msg}");
-        for want in ["appear", "fade", "fly_in", "wipe", "zoom", "float_in", "split", "wheel", "grow_turn", "bounce"] {
+        for want in [
+            "appear",
+            "fade",
+            "fly_in",
+            "wipe",
+            "zoom",
+            "float_in",
+            "split",
+            "wheel",
+            "grow_turn",
+            "bounce",
+        ] {
             assert!(msg.contains(want), "{msg} should list {want}");
         }
     }
@@ -1734,7 +2065,10 @@ mod tests {
         assert_eq!(trigger_id(Some("after_previous")).unwrap(), 3);
         let err = trigger_id(Some("whenever")).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("on_click") && msg.contains("with_previous") && msg.contains("after_previous"), "{msg}");
+        assert!(
+            msg.contains("on_click") && msg.contains("with_previous") && msg.contains("after_previous"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -1756,7 +2090,17 @@ mod tests {
         let err = entry_effect_id("morph").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("morph"), "{msg}");
-        for want in ["none", "cut", "fade", "fade_smoothly", "push", "wipe", "split", "reveal", "cover"] {
+        for want in [
+            "none",
+            "cut",
+            "fade",
+            "fade_smoothly",
+            "push",
+            "wipe",
+            "split",
+            "reveal",
+            "cover",
+        ] {
             assert!(msg.contains(want), "{msg} should list {want}");
         }
     }
@@ -1764,11 +2108,26 @@ mod tests {
     #[test]
     fn effect_and_trigger_names_round_trip_through_ids() {
         // what the reader shows must be what the writer accepted
-        for name in ["appear", "fade", "fly_in", "wipe", "zoom", "float_in", "split", "wheel", "grow_turn", "bounce"] {
+        for name in [
+            "appear",
+            "fade",
+            "fly_in",
+            "wipe",
+            "zoom",
+            "float_in",
+            "split",
+            "wheel",
+            "grow_turn",
+            "bounce",
+        ] {
             let id = effect_id(name).unwrap();
             assert_eq!(effect_name(i64::from(id)), Some(name), "{name} <-> {id}");
         }
-        assert_eq!(effect_name(999), None, "an id outside the supported set reads back as no name");
+        assert_eq!(
+            effect_name(999),
+            None,
+            "an id outside the supported set reads back as no name"
+        );
         assert_eq!(trigger_name(1), "on_click");
         assert_eq!(trigger_name(2), "with_previous");
         assert_eq!(trigger_name(3), "after_previous");
@@ -1788,12 +2147,20 @@ mod tests {
         assert!(json.contains("\"op\":\"add_animation\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), add);
 
-        let clear = EditOp::ClearAnimations { slide: 3, shape: Some(ShapeRef::Index(1)) };
+        let clear = EditOp::ClearAnimations {
+            slide: 3,
+            shape: Some(ShapeRef::Index(1)),
+        };
         let json = serde_json::to_string(&clear).unwrap();
         assert!(json.contains("\"op\":\"clear_animations\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), clear);
 
-        let transition = EditOp::SetTransition { slide: 1, effect: "fade".into(), duration_s: None, advance_after_s: Some(5.0) };
+        let transition = EditOp::SetTransition {
+            slide: 1,
+            effect: "fade".into(),
+            duration_s: None,
+            advance_after_s: Some(5.0),
+        };
         let json = serde_json::to_string(&transition).unwrap();
         assert!(json.contains("\"op\":\"set_transition\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), transition);
@@ -1809,6 +2176,12 @@ mod tests {
     #[test]
     fn clear_animations_may_omit_the_shape() {
         let clear: EditOp = serde_json::from_str("{\"op\":\"clear_animations\",\"slide\":2}").unwrap();
-        assert_eq!(clear, EditOp::ClearAnimations { slide: 2, shape: None });
+        assert_eq!(
+            clear,
+            EditOp::ClearAnimations {
+                slide: 2,
+                shape: None
+            }
+        );
     }
 }

@@ -13,7 +13,9 @@ fn main() {
             slint_build::compile_with_config("ui/app.slint", config).map_err(|e| e.to_string())
         });
     let result = match worker {
-        Ok(handle) => handle.join().unwrap_or_else(|_| Err("the Slint compiler panicked".into())),
+        Ok(handle) => handle
+            .join()
+            .unwrap_or_else(|_| Err("the Slint compiler panicked".into())),
         Err(e) => Err(format!("could not start the Slint compiler thread: {e}")),
     };
     if let Err(e) = result {

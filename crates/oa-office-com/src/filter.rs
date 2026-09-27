@@ -19,7 +19,13 @@ const CANCEL_CALL: u32 = u32::MAX;
 struct RetryFilter;
 
 impl IMessageFilter_Impl for RetryFilter_Impl {
-    fn HandleInComingCall(&self, _calltype: u32, _caller: HTASK, _tick: u32, _info: *const INTERFACEINFO) -> u32 {
+    fn HandleInComingCall(
+        &self,
+        _calltype: u32,
+        _caller: HTASK,
+        _tick: u32,
+        _info: *const INTERFACEINFO,
+    ) -> u32 {
         SERVERCALL_ISHANDLED
     }
 

@@ -5,7 +5,10 @@ use std::collections::HashMap;
 
 use oa_office::OfficeError;
 use serde_json::Value;
-use windows::Win32::System::Com::{DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO, IDispatch};
+use windows::Win32::System::Com::{
+    DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO,
+    IDispatch,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows_core::{GUID, HSTRING, PCWSTR};
 
@@ -77,7 +80,10 @@ impl Arg<'_> {
 
 impl Dispatch {
     pub(crate) fn new(inner: IDispatch) -> Self {
-        Self { inner, ids: std::rc::Rc::default() }
+        Self {
+            inner,
+            ids: std::rc::Rc::default(),
+        }
     }
 
     pub(crate) fn raw(&self) -> &IDispatch {
@@ -93,19 +99,32 @@ impl Dispatch {
         let names = [PCWSTR(wide.as_ptr())];
         let mut id = 0i32;
         // SAFETY: `names` holds one valid NUL-terminated wide string that outlives the call; `id` receives one DISPID.
-        unsafe { self.inner.GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, LCID, &mut id) }
-            .map_err(|e| classify(e.code().0, name, None))?;
+        unsafe {
+            self.inner
+                .GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, LCID, &mut id)
+        }
+        .map_err(|e| classify(e.code().0, name, None))?;
         self.ids.borrow_mut().insert(key, id);
         Ok(id)
     }
 
-    fn invoke(&self, name: &str, flags: DISPATCH_FLAGS, args: &[Arg<'_>], put: bool) -> Result<Out, OfficeError> {
+    fn invoke(
+        &self,
+        name: &str,
+        flags: DISPATCH_FLAGS,
+        args: &[Arg<'_>],
+        put: bool,
+    ) -> Result<Out, OfficeError> {
         let id = self.dispid(name)?;
         // COM wants arguments in reverse order.
         let mut vars: Vec<OwnedVariant> = args.iter().rev().map(Arg::to_variant).collect::<Result<_, _>>()?;
         let mut put_id = DISPID_PROPERTYPUT;
         let params = DISPPARAMS {
-            rgvarg: if vars.is_empty() { std::ptr::null_mut() } else { vars.as_mut_ptr().cast::<VARIANT>() },
+            rgvarg: if vars.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                vars.as_mut_ptr().cast::<VARIANT>()
+            },
             rgdispidNamedArgs: if put { &mut put_id } else { std::ptr::null_mut() },
             cArgs: u32::try_from(vars.len()).unwrap_or(u32::MAX),
             cNamedArgs: u32::from(put),
@@ -113,7 +132,8 @@ impl Dispatch {
         // Excel refuses automation with VBA_E_IGNORE while the user is typing in a cell; that
         // error comes back directly, not through the message filter, so it is retried here with
         // the same patience (the user may be editing the workbook at the same time as the agent).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(crate::filter::timeout_ms()));
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(u64::from(crate::filter::timeout_ms()));
         let mut pause_ms = 100;
         let mut result: OwnedVariant;
         loop {
@@ -136,13 +156,21 @@ impl Dispatch {
             };
             let Err(e) = hr else { break };
             let code = e.code().0;
-            let effective = if code == DISP_E_EXCEPTION && excep.scode != 0 { excep.scode } else { code };
+            let effective = if code == DISP_E_EXCEPTION && excep.scode != 0 {
+                excep.scode
+            } else {
+                code
+            };
             if effective == VBA_E_IGNORE && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(pause_ms));
                 pause_ms = (pause_ms * 2).min(500);
                 continue;
             }
-            let detail = if code == DISP_E_EXCEPTION { Some(excep.bstrDescription.to_string()).filter(|s| !s.is_empty()) } else { None };
+            let detail = if code == DISP_E_EXCEPTION {
+                Some(excep.bstrDescription.to_string()).filter(|s| !s.is_empty())
+            } else {
+                None
+            };
             // EXCEPINFO owns BSTRs; windows-rs drops them with the struct.
             return Err(classify(effective, name, detail));
         }
@@ -156,17 +184,28 @@ impl Dispatch {
     /// Property get (with optional index arguments, e.g. `Paragraphs(3)` → `get("Paragraphs", [3])` then `Item`).
     pub(crate) fn get(&self, name: &str, args: &[Arg<'_>]) -> Result<Out, OfficeError> {
         // Collections are both callable and indexable; METHOD|PROPERTYGET matches VBA semantics.
-        self.invoke(name, DISPATCH_FLAGS(DISPATCH_METHOD.0 | DISPATCH_PROPERTYGET.0), args, false)
+        self.invoke(
+            name,
+            DISPATCH_FLAGS(DISPATCH_METHOD.0 | DISPATCH_PROPERTYGET.0),
+            args,
+            false,
+        )
     }
 
     /// Property put.
     pub(crate) fn put(&self, name: &str, value: Arg<'_>) -> Result<(), OfficeError> {
-        self.invoke(name, DISPATCH_PROPERTYPUT, &[value], true).map(|_| ())
+        self.invoke(name, DISPATCH_PROPERTYPUT, &[value], true)
+            .map(|_| ())
     }
 
     /// Method call.
     pub(crate) fn call(&self, name: &str, args: &[Arg<'_>]) -> Result<Out, OfficeError> {
-        self.invoke(name, DISPATCH_FLAGS(DISPATCH_METHOD.0 | DISPATCH_PROPERTYGET.0), args, false)
+        self.invoke(
+            name,
+            DISPATCH_FLAGS(DISPATCH_METHOD.0 | DISPATCH_PROPERTYGET.0),
+            args,
+            false,
+        )
     }
 
     /// Shorthand: get an object property.

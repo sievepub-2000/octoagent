@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -32,10 +32,16 @@ pub enum IpcRequest {
     Show,
     NewPanel,
     DockForeground,
-    InstallTheme { path: PathBuf },
-    InstallLanguage { path: PathBuf },
+    InstallTheme {
+        path: PathBuf,
+    },
+    InstallLanguage {
+        path: PathBuf,
+    },
     /// Open some other file (e.g. as an attachment) with OctoAgent.
-    Open { path: PathBuf },
+    Open {
+        path: PathBuf,
+    },
     Quit,
 }
 
@@ -71,7 +77,9 @@ pub struct Primary {
 
 impl Primary {
     /// Receiving end: one element per request. Stops listening when `Primary` is dropped.
-    pub fn requests(&self) -> &Receiver<IpcRequest> { &self.rx }
+    pub fn requests(&self) -> &Receiver<IpcRequest> {
+        &self.rx
+    }
 
     /// Register a callback invoked on the listener thread for every request received (an
     /// alternative to polling [`Self::requests`]; the app uses it to wake the UI loop).
@@ -85,9 +93,10 @@ impl Drop for Primary {
         self.stop.store(true, Ordering::SeqCst);
         // Wake the blocking accept() by connecting once to our own name.
         if let Ok(name) = self.name.as_str().to_ns_name::<GenericNamespaced>()
-            && let Ok(_conn) = Stream::connect(name) {
-                // Connection accepted; the thread will notice `stop` and exit.
-            }
+            && let Ok(_conn) = Stream::connect(name)
+        {
+            // Connection accepted; the thread will notice `stop` and exit.
+        }
         if let Some(handle) = self.handle.take() {
             let deadline = Instant::now() + JOIN_BUDGET;
             while !handle.is_finished() && Instant::now() < deadline {
@@ -149,7 +158,10 @@ fn read_ack(conn: &mut impl Read) -> Result<(), IpcError> {
     if v.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         Ok(())
     } else {
-        Err(IpcError::Protocol(format!("server rejected request: {}", text.trim())))
+        Err(IpcError::Protocol(format!(
+            "server rejected request: {}",
+            text.trim()
+        )))
     }
 }
 
@@ -241,7 +253,9 @@ pub fn acquire(app_id: &str, forward: &[IpcRequest]) -> Result<Instance, IpcErro
         }
     }
     let Some(listener) = listener else {
-        return Err(IpcError::Protocol(format!("could not acquire socket name {name}")));
+        return Err(IpcError::Protocol(format!(
+            "could not acquire socket name {name}"
+        )));
     };
 
     let (tx, rx) = mpsc::channel::<IpcRequest>();
@@ -256,9 +270,19 @@ pub fn acquire(app_id: &str, forward: &[IpcRequest]) -> Result<Instance, IpcErro
         .spawn(move || {
             listener_thread(listener, &thread_name, tx, stop_thread, waker_thread);
         })
-        .map_err(|e| IpcError::Io(std::io::Error::other(format!("spawn oa-ipc listener thread: {e}"))))?;
+        .map_err(|e| {
+            IpcError::Io(std::io::Error::other(format!(
+                "spawn oa-ipc listener thread: {e}"
+            )))
+        })?;
 
-    Ok(Instance::Primary(Primary { rx, name, stop, handle: Some(handle), waker }))
+    Ok(Instance::Primary(Primary {
+        rx,
+        name,
+        stop,
+        handle: Some(handle),
+        waker,
+    }))
 }
 
 /// Body of the background listener thread.
@@ -278,9 +302,8 @@ fn listener_thread(
                 // A panic while handling one connection must not kill the listener.
                 let tx = tx.clone();
                 let waker = Arc::clone(&waker);
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handle_conn(conn, tx, waker)
-                }));
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle_conn(conn, tx, waker)));
                 if result.is_err() {
                     tracing::error!("oa-ipc: panic while handling a connection");
                 }
@@ -352,11 +375,15 @@ pub fn requests_from_args<I: IntoIterator<Item = String>>(args: I) -> Vec<IpcReq
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--install-theme" => match iter.next() {
-                Some(f) => out.push(IpcRequest::InstallTheme { path: PathBuf::from(f) }),
+                Some(f) => out.push(IpcRequest::InstallTheme {
+                    path: PathBuf::from(f),
+                }),
                 None => tracing::warn!("oa-ipc: --install-theme requires a file argument"),
             },
             "--install-language" => match iter.next() {
-                Some(f) => out.push(IpcRequest::InstallLanguage { path: PathBuf::from(f) }),
+                Some(f) => out.push(IpcRequest::InstallLanguage {
+                    path: PathBuf::from(f),
+                }),
                 None => tracing::warn!("oa-ipc: --install-language requires a file argument"),
             },
             "--new-panel" => out.push(IpcRequest::NewPanel),
@@ -377,7 +404,11 @@ pub fn requests_from_args<I: IntoIterator<Item = String>>(args: I) -> Vec<IpcReq
 /// Map a bare file argument to a request by its extension.
 fn request_from_path(path: &str) -> IpcRequest {
     let p = PathBuf::from(path);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     match ext.as_str() {
         "octheme" => IpcRequest::InstallTheme { path: p },
         "oalang" => IpcRequest::InstallLanguage { path: p },
@@ -430,10 +461,15 @@ mod tests {
 
     #[test]
     fn args_flags() {
-        let reqs = requests_from_args(
-            ["--new-panel".to_string(), "--dock".to_string(), "--quit".to_string()],
+        let reqs = requests_from_args([
+            "--new-panel".to_string(),
+            "--dock".to_string(),
+            "--quit".to_string(),
+        ]);
+        assert_eq!(
+            reqs,
+            vec![IpcRequest::NewPanel, IpcRequest::DockForeground, IpcRequest::Quit]
         );
-        assert_eq!(reqs, vec![IpcRequest::NewPanel, IpcRequest::DockForeground, IpcRequest::Quit]);
     }
 
     #[test]
@@ -447,8 +483,12 @@ mod tests {
         assert_eq!(
             reqs,
             vec![
-                IpcRequest::InstallTheme { path: PathBuf::from("c:\\themes\\a.octheme") },
-                IpcRequest::InstallLanguage { path: PathBuf::from("c:\\langs\\zh.oalang") },
+                IpcRequest::InstallTheme {
+                    path: PathBuf::from("c:\\themes\\a.octheme")
+                },
+                IpcRequest::InstallLanguage {
+                    path: PathBuf::from("c:\\langs\\zh.oalang")
+                },
             ]
         );
     }
@@ -463,9 +503,15 @@ mod tests {
         assert_eq!(
             reqs,
             vec![
-                IpcRequest::InstallTheme { path: PathBuf::from("C:\\x\\cool.OCTHEME") },
-                IpcRequest::InstallLanguage { path: PathBuf::from("C:\\x\\zh.OALANG") },
-                IpcRequest::Open { path: PathBuf::from("C:\\x\\notes.txt") },
+                IpcRequest::InstallTheme {
+                    path: PathBuf::from("C:\\x\\cool.OCTHEME")
+                },
+                IpcRequest::InstallLanguage {
+                    path: PathBuf::from("C:\\x\\zh.OALANG")
+                },
+                IpcRequest::Open {
+                    path: PathBuf::from("C:\\x\\notes.txt")
+                },
             ]
         );
     }
@@ -484,11 +530,15 @@ mod tests {
     fn acquire_primary_then_secondary_forwards_in_order() {
         let app_id = unique_app_id("fwd");
         let inst = acquire(&app_id, &[]).expect("acquire primary");
-        let Instance::Primary(primary) = inst else { panic!("expected Primary") };
+        let Instance::Primary(primary) = inst else {
+            panic!("expected Primary")
+        };
 
         let forward = vec![
             IpcRequest::NewPanel,
-            IpcRequest::InstallTheme { path: PathBuf::from("t.octheme") },
+            IpcRequest::InstallTheme {
+                path: PathBuf::from("t.octheme"),
+            },
             IpcRequest::Quit,
         ];
         match acquire(&app_id, &forward).expect("acquire secondary") {
@@ -497,7 +547,12 @@ mod tests {
         }
 
         let got: Vec<IpcRequest> = (0..forward.len())
-            .map(|_| primary.requests().recv_timeout(Duration::from_secs(5)).expect("request"))
+            .map(|_| {
+                primary
+                    .requests()
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("request")
+            })
             .collect();
         assert_eq!(got, forward);
     }
@@ -506,13 +561,18 @@ mod tests {
     fn secondary_without_forward_sends_show() {
         let app_id = unique_app_id("show");
         let inst = acquire(&app_id, &[]).expect("acquire primary");
-        let Instance::Primary(primary) = inst else { panic!("expected Primary") };
+        let Instance::Primary(primary) = inst else {
+            panic!("expected Primary")
+        };
 
         match acquire(&app_id, &[]).expect("acquire secondary") {
             Instance::Secondary => {}
             Instance::Primary(_) => panic!("expected Secondary"),
         }
-        let got = primary.requests().recv_timeout(Duration::from_secs(5)).expect("request");
+        let got = primary
+            .requests()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("request");
         assert_eq!(got, IpcRequest::Show);
     }
 
@@ -535,7 +595,9 @@ mod tests {
     fn bad_json_does_not_crash_server() {
         let app_id = unique_app_id("bad");
         let inst = acquire(&app_id, &[]).expect("acquire primary");
-        let Instance::Primary(primary) = inst else { panic!("expected Primary") };
+        let Instance::Primary(primary) = inst else {
+            panic!("expected Primary")
+        };
 
         let name = socket_name(&app_id);
         let ns = name.as_str().to_ns_name::<GenericNamespaced>().expect("name");
@@ -566,7 +628,10 @@ mod tests {
             Instance::Secondary => {}
             Instance::Primary(_) => panic!("expected Secondary"),
         }
-        let got = primary.requests().recv_timeout(Duration::from_secs(5)).expect("request");
+        let got = primary
+            .requests()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("request");
         assert_eq!(got, IpcRequest::NewPanel);
     }
 
@@ -574,7 +639,9 @@ mod tests {
     fn set_waker_is_called() {
         let app_id = unique_app_id("wake");
         let inst = acquire(&app_id, &[]).expect("acquire primary");
-        let Instance::Primary(primary) = inst else { panic!("expected Primary") };
+        let Instance::Primary(primary) = inst else {
+            panic!("expected Primary")
+        };
 
         let fired = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&fired);

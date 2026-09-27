@@ -3,8 +3,8 @@
 use dom_smoothie::Readability;
 
 use super::{
-    ConvertedDoc, Converter, SourceHint, charset_from_content_type, decode_with_label,
-    detect_html_text, meta_charset,
+    ConvertedDoc, Converter, SourceHint, charset_from_content_type, decode_with_label, detect_html_text,
+    meta_charset,
 };
 use crate::error::KbError;
 
@@ -17,9 +17,7 @@ impl Converter for HtmlConverter {
     }
 
     fn accepts(&self, mime: &str, ext: &str) -> bool {
-        mime == "text/html"
-            || mime == "application/xhtml+xml"
-            || matches!(ext, "html" | "htm" | "xhtml")
+        mime == "text/html" || mime == "application/xhtml+xml" || matches!(ext, "html" | "htm" | "xhtml")
     }
 
     fn convert(&self, bytes: &[u8], hint: &SourceHint) -> Result<ConvertedDoc, KbError> {
@@ -61,8 +59,8 @@ impl Converter for HtmlConverter {
 
         // 3. HTML fragment → Markdown.
         let content = article.content.to_string();
-        let markdown = htmd::convert(&content)
-            .map_err(|e| KbError::Convert(format!("html-to-markdown failed: {e}")))?;
+        let markdown =
+            htmd::convert(&content).map_err(|e| KbError::Convert(format!("html-to-markdown failed: {e}")))?;
         let markdown = markdown.trim().to_string() + "\n";
 
         let title = {
@@ -72,7 +70,8 @@ impl Converter for HtmlConverter {
             } else {
                 t.to_string()
             }
-        };        Ok(ConvertedDoc {
+        };
+        Ok(ConvertedDoc {
             title,
             markdown,
             attachments: Vec::new(),
@@ -82,12 +81,11 @@ impl Converter for HtmlConverter {
 
 fn fallback_title(html: &str) -> String {
     static TITLE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = TITLE
-        .get_or_init(|| {
-            // Infallible: the pattern is a compile-time constant.
-            #[allow(clippy::expect_used)]
-            regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("valid title regex")
-        });
+    let re = TITLE.get_or_init(|| {
+        // Infallible: the pattern is a compile-time constant.
+        #[allow(clippy::expect_used)]
+        regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("valid title regex")
+    });
     re.captures(html)
         .and_then(|c| c.get(1))
         .map(|m| html_unescape(m.as_str()).trim().to_string())

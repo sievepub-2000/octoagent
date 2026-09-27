@@ -150,7 +150,11 @@ pub trait Input: Send + Sync {
     /// Unicode text injection into the focused control of `target` (bypasses IME). Brings `target` to the foreground.
     fn type_text(&self, target: WindowId, text: &str) -> PResult<()>;
     /// Starts monitoring real (non-injected) keyboard/mouse input in `target_pid`'s windows.
-    fn monitor_user(&self, target_pid: u32, sink: Box<dyn Fn(UserActivity) + Send + Sync>) -> PResult<WatchHandle>;
+    fn monitor_user(
+        &self,
+        target_pid: u32,
+        sink: Box<dyn Fn(UserActivity) + Send + Sync>,
+    ) -> PResult<WatchHandle>;
     /// True while an IME composition is in progress in the foreground window.
     fn ime_composing(&self) -> bool;
 }

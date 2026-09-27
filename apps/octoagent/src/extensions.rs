@@ -39,7 +39,10 @@ impl Extensions {
         let _ = std::fs::create_dir_all(&skills_root);
         let _ = std::fs::create_dir_all(&plugins_root);
         install_builtin(&skills_root);
-        Extensions { skills_root, plugins_root }
+        Extensions {
+            skills_root,
+            plugins_root,
+        }
     }
 
     pub fn user_skills(&self) -> Vec<SkillInfo> {
@@ -62,9 +65,21 @@ impl Extensions {
     /// Skills offered to the agent.
     pub fn enabled_skills(&self, s: &Settings) -> Vec<SkillInfo> {
         let ext = &s.extensions;
-        let mut out: Vec<SkillInfo> = self.user_skills().into_iter().filter(|k| !listed(&ext.disabled_skills, &k.name)).collect();
-        for p in self.plugins().into_iter().filter(|p| !listed(&ext.disabled_plugins, &p.name)) {
-            out.extend(p.skills.into_iter().filter(|k| !listed(&ext.disabled_skills, &k.name)));
+        let mut out: Vec<SkillInfo> = self
+            .user_skills()
+            .into_iter()
+            .filter(|k| !listed(&ext.disabled_skills, &k.name))
+            .collect();
+        for p in self
+            .plugins()
+            .into_iter()
+            .filter(|p| !listed(&ext.disabled_plugins, &p.name))
+        {
+            out.extend(
+                p.skills
+                    .into_iter()
+                    .filter(|k| !listed(&ext.disabled_skills, &k.name)),
+            );
         }
         out
     }
@@ -82,7 +97,11 @@ impl Extensions {
                     id: format!("s:{i}"),
                     name: e.name.clone(),
                     spec: ServerSpec::from_command_line(&e.name, &command),
-                    command: if command.is_empty() { e.url.clone().unwrap_or_default() } else { command },
+                    command: if command.is_empty() {
+                        e.url.clone().unwrap_or_default()
+                    } else {
+                        command
+                    },
                     origin: String::new(),
                     enabled: e.enabled,
                 }
@@ -94,10 +113,18 @@ impl Extensions {
                 out.push(ServerRow {
                     id: format!("p:{}:{}", p.name, srv.name),
                     name: srv.name.clone(),
-                    command: std::iter::once(srv.command.clone()).chain(srv.args.iter().cloned()).collect::<Vec<_>>().join(" "),
+                    command: std::iter::once(srv.command.clone())
+                        .chain(srv.args.iter().cloned())
+                        .collect::<Vec<_>>()
+                        .join(" "),
                     origin: p.name.clone(),
                     enabled: on,
-                    spec: Some(ServerSpec { name: srv.name, program: srv.command, args: srv.args, env: srv.env }),
+                    spec: Some(ServerSpec {
+                        name: srv.name,
+                        program: srv.command,
+                        args: srv.args,
+                        env: srv.env,
+                    }),
                 });
             }
         }
@@ -106,7 +133,11 @@ impl Extensions {
 
     /// MCP servers the agent may start (stdio ones with a command).
     pub fn enabled_servers(&self, s: &Settings) -> Vec<ServerSpec> {
-        self.servers(s).into_iter().filter(|r| r.enabled).filter_map(|r| r.spec).collect()
+        self.servers(s)
+            .into_iter()
+            .filter(|r| r.enabled)
+            .filter_map(|r| r.spec)
+            .collect()
     }
 
     /// The slash command `/name` from an enabled plugin.
@@ -121,7 +152,10 @@ impl Extensions {
 
 /// Skills that ship with OctoAgent (written for it; see `apps/octoagent/skills/`).
 const BUILTIN: &[(&str, &str)] = &[
-    ("chinese-plain-writing", include_str!("../skills/chinese-plain-writing/SKILL.md")),
+    (
+        "chinese-plain-writing",
+        include_str!("../skills/chinese-plain-writing/SKILL.md"),
+    ),
     ("long-article", include_str!("../skills/long-article/SKILL.md")),
     ("ppt-design", include_str!("../skills/ppt-design/SKILL.md")),
     ("use-template", include_str!("../skills/use-template/SKILL.md")),
@@ -141,7 +175,9 @@ fn install_builtin(root: &Path) {
         }
         let dir = root.join(name);
         if !dir.join("SKILL.md").exists()
-            && std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("SKILL.md"), body)).is_err()
+            && std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(dir.join("SKILL.md"), body))
+                .is_err()
         {
             continue;
         }
@@ -156,16 +192,25 @@ fn install_builtin(root: &Path) {
 /// What the user picked for an import: the folder to copy (from a SKILL.md, a plugin.json —
 /// also inside `.claude-plugin/` — or a folder), or the .zip itself.
 pub fn import_source(picked: &Path) -> PathBuf {
-    let name = picked.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = picked
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     match name.as_str() {
-        "skill.md" => picked.parent().map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
+        "skill.md" => picked
+            .parent()
+            .map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
         "plugin.json" => {
             let dir = picked.parent().unwrap_or(picked);
             let is_manifest_dir = dir.file_name().is_some_and(|d| {
                 let d = d.to_string_lossy().to_lowercase();
                 d == ".claude-plugin" || d == ".codex-plugin"
             });
-            if is_manifest_dir { dir.parent().unwrap_or(dir).to_path_buf() } else { dir.to_path_buf() }
+            if is_manifest_dir {
+                dir.parent().unwrap_or(dir).to_path_buf()
+            } else {
+                dir.to_path_buf()
+            }
         }
         _ => picked.to_path_buf(),
     }
@@ -201,7 +246,10 @@ mod tests {
                 plugin: "sales".into(),
             })
         };
-        assert_eq!(expand_command("/battlecard 华为", find).as_deref(), Some("Build a battlecard for 华为."));
+        assert_eq!(
+            expand_command("/battlecard 华为", find).as_deref(),
+            Some("Build a battlecard for 华为.")
+        );
         assert!(expand_command("/unknown x", find).is_none());
         assert!(expand_command("not a command", find).is_none());
     }
@@ -224,8 +272,17 @@ mod tests {
 
     #[test]
     fn import_sources_resolve_to_the_folder() {
-        assert_eq!(import_source(Path::new(r"C:\x\writer\SKILL.md")), PathBuf::from(r"C:\x\writer"));
-        assert_eq!(import_source(Path::new(r"C:\x\sales\.claude-plugin\plugin.json")), PathBuf::from(r"C:\x\sales"));
-        assert_eq!(import_source(Path::new(r"C:\x\pack.zip")), PathBuf::from(r"C:\x\pack.zip"));
+        assert_eq!(
+            import_source(Path::new(r"C:\x\writer\SKILL.md")),
+            PathBuf::from(r"C:\x\writer")
+        );
+        assert_eq!(
+            import_source(Path::new(r"C:\x\sales\.claude-plugin\plugin.json")),
+            PathBuf::from(r"C:\x\sales")
+        );
+        assert_eq!(
+            import_source(Path::new(r"C:\x\pack.zip")),
+            PathBuf::from(r"C:\x\pack.zip")
+        );
     }
 }

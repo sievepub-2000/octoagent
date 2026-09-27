@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use oa_agent::engine::{AgentConfig, AgentRunResult, Conversation, TaskDeps, TaskInput};
 use oa_agent::policy::{ApprovalBroker, ApprovalPolicy, SessionGrants};
 use oa_agent::registry::ToolRegistry;
-use oa_agent::{AgentEvent, AttachedDoc, DocSlot, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode};
+use oa_agent::{
+    AgentEvent, AttachedDoc, DocSlot, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode,
+};
 use oa_core::bus::ApprovalDecision;
 use oa_core::settings::{AgentLanguage, LlmProfile, LlmSettings, ProviderKind, ThinkingSetting};
 use oa_core::{SessionId, TaskId, WindowRef};
@@ -99,7 +101,9 @@ impl HostServices for UiServices {
         Err("ask the user in your reply and end the turn".into())
     }
     fn dock_to(&self, window: &WindowRef) -> Result<(), String> {
-        self.tx.send(UiMsg::DockTo(window.clone())).map_err(|e| e.to_string())
+        self.tx
+            .send(UiMsg::DockTo(window.clone()))
+            .map_err(|e| e.to_string())
     }
     #[cfg(windows)]
     fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
@@ -170,7 +174,12 @@ impl Tool for HookedTool {
             let mut out = self.inner.run(ctx, args.clone()).await;
             let notes = oa_hooks::after_tool(
                 &self.rules,
-                &oa_hooks::AfterToolCall { tool: self.inner.name().to_owned(), risk, args, ok: out.is_ok() },
+                &oa_hooks::AfterToolCall {
+                    tool: self.inner.name().to_owned(),
+                    risk,
+                    args,
+                    ok: out.is_ok(),
+                },
             );
             if let (Ok(output), false) = (&mut out, notes.is_empty()) {
                 output.content.push_str("\n\n[tool rules] ");
@@ -237,49 +246,79 @@ impl AgentHost {
         let kernel = Kernel::new();
         let ctx = kernel.context();
         ctx.plugin(ToolHubPlugin)?;
-        let hub = ctx.get::<ToolHub>().ok_or_else(|| anyhow::anyhow!("the tool hub did not load"))?;
+        let hub = ctx
+            .get::<ToolHub>()
+            .ok_or_else(|| anyhow::anyhow!("the tool hub did not load"))?;
         ctx.plugin(DocumentToolsPlugin)?;
 
         // Skills and MCP servers: the model sees their index in the system prompt (`skill_index`)
         // and reaches them through these tools. The MCP hub (and the servers it started) goes
         // away with the kernel when the agent is replaced.
-        let mut skill_index: Vec<(String, String)> =
-            opts.skills.iter().map(|s| (s.name.clone(), s.description.chars().take(160).collect())).collect();
+        let mut skill_index: Vec<(String, String)> = opts
+            .skills
+            .iter()
+            .map(|s| (s.name.clone(), s.description.chars().take(160).collect()))
+            .collect();
         if !opts.skills.is_empty() {
-            ctx.plugin(tools_plugin("skills", vec![
-                Arc::new(oa_tools::skills::SkillLoad(Arc::clone(&opts.skills))),
-                Arc::new(oa_tools::skills::SkillRead(Arc::clone(&opts.skills))),
-            ]))?;
+            ctx.plugin(tools_plugin(
+                "skills",
+                vec![
+                    Arc::new(oa_tools::skills::SkillLoad(Arc::clone(&opts.skills))),
+                    Arc::new(oa_tools::skills::SkillRead(Arc::clone(&opts.skills))),
+                ],
+            ))?;
         }
         if let Some(kb) = &opts.kb {
-            skill_index.push(("kb".into(), "the user's knowledge base (their documents and saved pages) - look things up with kb.search".into()));
-            ctx.plugin(tools_plugin("kb", vec![
-                Arc::new(crate::knowledge::KbSearch(Arc::clone(kb))),
-                Arc::new(crate::knowledge::KbRead(Arc::clone(kb))),
-            ]))?;
+            skill_index.push((
+                "kb".into(),
+                "the user's knowledge base (their documents and saved pages) - look things up with kb.search"
+                    .into(),
+            ));
+            ctx.plugin(tools_plugin(
+                "kb",
+                vec![
+                    Arc::new(crate::knowledge::KbSearch(Arc::clone(kb))),
+                    Arc::new(crate::knowledge::KbRead(Arc::clone(kb))),
+                ],
+            ))?;
         }
         if let Some(research) = &opts.research {
             skill_index.push(("research".into(), "scholarly papers (OpenAlex, Crossref) - find sources with research.search, check every citation with research.verify before it goes into a document".into()));
-            ctx.plugin(tools_plugin("research", vec![
-                Arc::new(oa_research::ResearchSearch(Arc::clone(research))),
-                Arc::new(oa_research::ResearchVerify(Arc::clone(research))),
-            ]))?;
+            ctx.plugin(tools_plugin(
+                "research",
+                vec![
+                    Arc::new(oa_research::ResearchSearch(Arc::clone(research))),
+                    Arc::new(oa_research::ResearchVerify(Arc::clone(research))),
+                ],
+            ))?;
         }
         if !opts.mcp.is_empty() {
             for s in &opts.mcp {
-                skill_index.push((format!("mcp:{}", s.name), "MCP server - see its tools with mcp.list, run one with mcp.call".into()));
+                skill_index.push((
+                    format!("mcp:{}", s.name),
+                    "MCP server - see its tools with mcp.list, run one with mcp.call".into(),
+                ));
             }
             let mcp = Arc::new(oa_tools::mcp::McpHub::new(opts.mcp.clone()));
-            ctx.plugin(tools_plugin("mcp", vec![
-                Arc::new(oa_tools::mcp::McpList(Arc::clone(&mcp))),
-                Arc::new(oa_tools::mcp::McpCall(mcp)),
-            ]))?;
+            ctx.plugin(tools_plugin(
+                "mcp",
+                vec![
+                    Arc::new(oa_tools::mcp::McpList(Arc::clone(&mcp))),
+                    Arc::new(oa_tools::mcp::McpCall(mcp)),
+                ],
+            ))?;
         }
         if let Some(diagrams) = &opts.diagrams {
-            ctx.plugin(tools_plugin("diagram", vec![Arc::new(oa_diagram::DiagramRender(Arc::clone(diagrams)))]))?;
+            ctx.plugin(tools_plugin(
+                "diagram",
+                vec![Arc::new(oa_diagram::DiagramRender(Arc::clone(diagrams)))],
+            ))?;
         }
         if let Some(images) = &opts.images {
-            ctx.plugin(tools_plugin("image", vec![Arc::new(oa_image::ImageGenerate(Arc::clone(images)))]))?;
+            ctx.plugin(tools_plugin(
+                "image",
+                vec![Arc::new(oa_image::ImageGenerate(Arc::clone(images)))],
+            ))?;
         }
         let hooks = opts.hooks.is_some();
         if let Some(rules) = opts.hooks {
@@ -365,7 +404,11 @@ impl AgentHost {
         // the window the user watches: offering the batch tool there made it split a paper into
         // twelve chapter "jobs" that never appeared in the visible document (2026-09-26).
         if mode == WorkMode::Background {
-            loaded.push(ctx.plugin(WorkflowPlugin::new(mode, self.concurrency, self.scheduler_deps(mode, office)))?);
+            loaded.push(ctx.plugin(WorkflowPlugin::new(
+                mode,
+                self.concurrency,
+                self.scheduler_deps(mode, office),
+            ))?);
         }
         *self.mode_plugins.borrow_mut() = loaded;
         self.mode.set(mode);
@@ -390,9 +433,14 @@ impl AgentHost {
             let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
             oa_workflow::SchedulerDeps {
                 model: Arc::new(move || {
-                    let cfg = factory_model.lock().map_err(|_| "model settings unavailable".to_owned())?.clone();
+                    let cfg = factory_model
+                        .lock()
+                        .map_err(|_| "model settings unavailable".to_owned())?
+                        .clone();
                     let cfg = cfg.ok_or_else(|| "no model configured".to_owned())?;
-                    oa_llm::client(cfg).map(oa_workflow::scheduler::JobModel::Real).map_err(|e| e.to_string())
+                    oa_llm::client(cfg)
+                        .map(oa_workflow::scheduler::JobModel::Real)
+                        .map_err(|e| e.to_string())
                 }),
                 registry: Arc::new(worker_tools),
                 foreground_office: fg.clone(),
@@ -402,7 +450,12 @@ impl AgentHost {
                 broker: Arc::clone(&broker),
                 agent_config: AgentConfig::default(),
                 session,
-                today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
+                today: format!(
+                    "{:04}-{:02}-{:02}",
+                    today.year(),
+                    u8::from(today.month()),
+                    today.day()
+                ),
                 year: today.year(),
             }
         })
@@ -442,7 +495,10 @@ impl AgentHost {
         let rules = self.kernel.context();
         let mut hooked = ToolRegistry::new();
         for tool in tools.iter() {
-            hooked.register(Arc::new(HookedTool { inner: Arc::clone(tool), rules: rules.clone() }));
+            hooked.register(Arc::new(HookedTool {
+                inner: Arc::clone(tool),
+                rules: rules.clone(),
+            }));
         }
         Arc::new(hooked)
     }
@@ -456,7 +512,12 @@ impl AgentHost {
     /// running tasks wind down; hidden Office instances quit on their own thread.
     pub fn shutdown(self) {
         self.stop();
-        let AgentHost { rt, kernel, mode_plugins, .. } = self;
+        let AgentHost {
+            rt,
+            kernel,
+            mode_plugins,
+            ..
+        } = self;
         rt.shutdown_timeout(std::time::Duration::from_secs(3));
         for handle in mode_plugins.into_inner().into_iter().rev() {
             handle.dispose();
@@ -507,7 +568,10 @@ impl AgentHost {
         // A task is running: it keeps the document it works on, whatever the user docks the
         // panel to (or activates) meanwhile; the switch happens when the task ends.
         if self.busy() {
-            let same = self.doc.get().is_some_and(|d| d.window.as_ref().is_some_and(|w| w.id == window.id));
+            let same = self
+                .doc
+                .get()
+                .is_some_and(|d| d.window.as_ref().is_some_and(|w| w.id == window.id));
             if !same {
                 let label = self.doc.get().map(|d| d.label).unwrap_or_default();
                 *self.pending_attach.borrow_mut() = Some(window.clone());
@@ -523,16 +587,30 @@ impl AgentHost {
             self.doc.set(None);
             return;
         }
-        if self.doc.get().is_some_and(|d| d.window.as_ref().is_some_and(|w| w.id == window.id)) {
+        if self
+            .doc
+            .get()
+            .is_some_and(|d| d.window.as_ref().is_some_and(|w| w.id == window.id))
+        {
             return;
         }
         let (doc, tx, window) = (self.doc.clone(), self.tx.clone(), window.clone());
         self.rt.spawn(async move {
-            let reply = office.submit(OfficeRequest::Attach { window: window.clone() }).await;
+            let reply = office
+                .submit(OfficeRequest::Attach {
+                    window: window.clone(),
+                })
+                .await;
             let msg = match reply {
                 Ok(Ok(OfficeResponse::Attached { session, info })) => {
                     let label = format!("{} · {}", app_label(info.kind), info.name);
-                    doc.set(Some(AttachedDoc { session, app: info.app, kind: info.kind, label: label.clone(), window: Some(window) }));
+                    doc.set(Some(AttachedDoc {
+                        session,
+                        app: info.app,
+                        kind: info.kind,
+                        label: label.clone(),
+                        window: Some(window),
+                    }));
                     Ok(label)
                 }
                 Ok(Ok(other)) => Err(format!("unexpected reply: {other:?}")),
@@ -599,7 +677,11 @@ impl AgentHost {
             let _ = relay.await;
             let _ = tx.send(UiMsg::Ended { task, result });
         });
-        *self.running.borrow_mut() = Some(Running { task, cancel, control });
+        *self.running.borrow_mut() = Some(Running {
+            task,
+            cancel,
+            control,
+        });
         Some(task)
     }
 
@@ -628,7 +710,13 @@ impl AgentHost {
         let Some(office) = self.office() else { return };
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let note = match office.submit(OfficeRequest::Undo { token, snapshot: None }).await {
+            let note = match office
+                .submit(OfficeRequest::Undo {
+                    token,
+                    snapshot: None,
+                })
+                .await
+            {
                 Ok(Ok(_)) => None,
                 Ok(Err(e)) => Some(e.to_string()),
                 Err(_) => Some("the Office driver stopped".into()),
@@ -697,9 +785,15 @@ pub fn research_client(settings: &oa_core::settings::Settings) -> Option<Arc<oa_
 }
 
 /// Diagram rendering when `diagram.enabled` is on. Pictures go to `<data>/diagrams`.
-pub fn diagram_service(settings: &oa_core::settings::Settings, data_dir: &std::path::Path) -> Option<Arc<oa_diagram::Diagrams>> {
+pub fn diagram_service(
+    settings: &oa_core::settings::Settings,
+    data_dir: &std::path::Path,
+) -> Option<Arc<oa_diagram::Diagrams>> {
     settings.diagram.enabled.then(|| {
-        Arc::new(oa_diagram::Diagrams::new(oa_diagram::DiagramConfig { output_dir: data_dir.join("diagrams"), scale: 2.0 }))
+        Arc::new(oa_diagram::Diagrams::new(oa_diagram::DiagramConfig {
+            output_dir: data_dir.join("diagrams"),
+            scale: 2.0,
+        }))
     })
 }
 
@@ -771,7 +865,10 @@ pub fn hook_rules(
 /// The profile tasks run with: `llm.role_mapping.chat`, else `llm.default_profile`, else the first.
 pub fn chat_profile(llm: &LlmSettings) -> Option<&LlmProfile> {
     let wanted = llm.role_mapping.chat.as_deref().unwrap_or(&llm.default_profile);
-    llm.profiles.iter().find(|p| p.id == wanted).or_else(|| llm.profiles.first())
+    llm.profiles
+        .iter()
+        .find(|p| p.id == wanted)
+        .or_else(|| llm.profiles.first())
 }
 
 /// Build the model client config for a profile. `api_key` comes from the OS credential store.
@@ -802,7 +899,11 @@ pub fn model_config(profile: &LlmProfile, llm: &LlmSettings, api_key: Option<Str
 pub fn compat_for(preset: &str) -> oa_llm::Compat {
     match oa_llm::catalog::LOCAL_PRESETS.iter().find(|p| p.id == preset) {
         // A self-hosted runtime is always reached directly (see `Compat::direct`).
-        Some(local) => oa_llm::Compat { thinking_wire: local.thinking_wire, direct: true, ..oa_llm::Compat::default() },
+        Some(local) => oa_llm::Compat {
+            thinking_wire: local.thinking_wire,
+            direct: true,
+            ..oa_llm::Compat::default()
+        },
         None => oa_llm::Compat::for_provider(preset),
     }
 }
@@ -823,7 +924,9 @@ pub fn agent_config(s: &oa_core::settings::AgentSettings, ui_locale: &str) -> Ag
     use oa_core::settings::ApprovalPolicy as P;
     AgentConfig {
         max_steps: s.max_steps,
-        context_budget_bytes: usize::try_from(s.context_budget_kb).unwrap_or(256).saturating_mul(1024),
+        context_budget_bytes: usize::try_from(s.context_budget_kb)
+            .unwrap_or(256)
+            .saturating_mul(1024),
         policy: match s.approval_policy {
             P::EveryStep => ApprovalPolicy::EveryStep,
             P::DangerousOnly => ApprovalPolicy::DangerousOnly,
@@ -881,21 +984,33 @@ mod tests {
             assert_eq!(model_config(&p, &llm, None).provider, want);
         }
         p.preset = "google".into();
-        assert_eq!(compat_for(&p.preset).thinking_wire, oa_llm::ThinkingWire::GeminiThinking);
+        assert_eq!(
+            compat_for(&p.preset).thinking_wire,
+            oa_llm::ThinkingWire::GeminiThinking
+        );
     }
 
     #[test]
     fn self_hosted_presets_connect_directly_and_cloud_ones_do_not() {
-        assert!(compat_for("vllm").direct, "the default local profile (omlx on 2.2.2.2) bypasses proxies");
+        assert!(
+            compat_for("vllm").direct,
+            "the default local profile (omlx on 2.2.2.2) bypasses proxies"
+        );
         assert!(compat_for("ollama").direct);
-        assert!(!compat_for("openai").direct, "cloud providers keep the system proxy");
+        assert!(
+            !compat_for("openai").direct,
+            "cloud providers keep the system proxy"
+        );
         assert!(!compat_for("").direct);
     }
 
     #[test]
     fn scholarly_search_is_off_until_turned_on() {
         let mut settings = oa_core::settings::Settings::default();
-        assert!(research_client(&settings).is_none(), "nothing leaves the computer by default");
+        assert!(
+            research_client(&settings).is_none(),
+            "nothing leaves the computer by default"
+        );
         settings.research.enabled = true;
         settings.research.email = Some("not an address".into());
         assert!(research_client(&settings).is_some());
@@ -914,12 +1029,18 @@ mod tests {
         assert!(image_service(&settings, &dir, None).is_none(), "no key, no tool");
         assert!(image_service(&settings, &dir, Some("k".into())).is_some());
         settings.image.service = oa_core::settings::ImageService::Seedream;
-        assert!(image_service(&settings, &dir, Some("k".into())).is_none(), "Seedream needs a model id");
+        assert!(
+            image_service(&settings, &dir, Some("k".into())).is_none(),
+            "Seedream needs a model id"
+        );
         settings.image.model = Some("ep-123".into());
         assert!(image_service(&settings, &dir, Some("k".into())).is_some());
         settings.hooks.enabled = true;
         settings.hooks.rules_file = Some(dir.join("missing.toml").display().to_string());
-        assert!(hook_rules(&settings, &dir).is_err(), "a missing rules file is reported");
+        assert!(
+            hook_rules(&settings, &dir).is_err(),
+            "a missing rules file is reported"
+        );
     }
 
     struct Echo;
@@ -947,8 +1068,16 @@ mod tests {
             &'a self,
             _: &'a ToolContext,
             _: serde_json::Value,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
-            Box::pin(async { Ok(ToolOutput { content: "done".into(), summary: String::new(), undo: None, snapshot: None }) })
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>
+        {
+            Box::pin(async {
+                Ok(ToolOutput {
+                    content: "done".into(),
+                    summary: String::new(),
+                    undo: None,
+                    snapshot: None,
+                })
+            })
         }
     }
 
@@ -965,8 +1094,12 @@ mod tests {
             action = "ask"
             message = "files need a look"
         "#;
-        ctx.plugin(oa_hooks::RulesPlugin::from_toml("t", rules).unwrap()).unwrap();
-        let tool = HookedTool { inner: Arc::new(Echo), rules: ctx.clone() };
+        ctx.plugin(oa_hooks::RulesPlugin::from_toml("t", rules).unwrap())
+            .unwrap();
+        let tool = HookedTool {
+            inner: Arc::new(Echo),
+            rules: ctx.clone(),
+        };
         let args = serde_json::json!({});
         assert_eq!(tool.risk(&args), Risk::Destructive, "ask = always confirmed");
         assert!(tool.title(&args).contains("files need a look"));
@@ -981,8 +1114,14 @@ mod tests {
 
     #[test]
     fn catalog_presets_pick_their_dialect() {
-        assert_eq!(compat_for("openai").max_tokens_field, oa_llm::MaxTokensField::MaxCompletionTokens);
-        assert_eq!(compat_for("alibaba-cn").thinking_wire, oa_llm::ThinkingWire::EnableThinking);
+        assert_eq!(
+            compat_for("openai").max_tokens_field,
+            oa_llm::MaxTokensField::MaxCompletionTokens
+        );
+        assert_eq!(
+            compat_for("alibaba-cn").thinking_wire,
+            oa_llm::ThinkingWire::EnableThinking
+        );
         assert_eq!(compat_for("").thinking_wire, oa_llm::ThinkingWire::None);
     }
 
@@ -995,7 +1134,11 @@ mod tests {
         llm.role_mapping.chat = Some("second".into());
         assert_eq!(chat_profile(&llm).map(|p| p.id.as_str()), Some("second"));
         llm.role_mapping.chat = Some("missing".into());
-        assert_eq!(chat_profile(&llm).map(|p| p.id.as_str()), Some("local-qwen"), "falls back to the first profile");
+        assert_eq!(
+            chat_profile(&llm).map(|p| p.id.as_str()),
+            Some("local-qwen"),
+            "falls back to the first profile"
+        );
     }
 
     #[test]

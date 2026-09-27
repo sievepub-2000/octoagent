@@ -10,7 +10,9 @@
 //! panel needs today: create a document, attach to one, and describe it.
 
 use oa_core::DocKind;
-use oa_office::{DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveTarget, Target, UndoToken};
+use oa_office::{
+    DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveTarget, Target, UndoToken,
+};
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::session::{Adapter, ApplyCtx, Session};
@@ -51,7 +53,12 @@ impl Adapter for WordAdapter {
     ///
     /// `Visible` is Word's 4th parameter: passing 0 keeps a background document off the screen.
     /// Older Word builds that reject the extra argument are retried without it.
-    fn create(&self, application: &Dispatch, template: Option<&str>, visible: bool) -> Result<(Dispatch, Dispatch), OfficeError> {
+    fn create(
+        &self,
+        application: &Dispatch,
+        template: Option<&str>,
+        visible: bool,
+    ) -> Result<(Dispatch, Dispatch), OfficeError> {
         let documents = application.obj("Documents")?;
         let mut args: Vec<Arg<'_>> = match template {
             Some(path) => vec![Arg::Str(path)],
@@ -81,7 +88,10 @@ impl Adapter for WordAdapter {
         // the text across the whole window, leaves no page to scroll the latest line to the
         // middle, and makes a later save default to "Web page" — the Save As dialog that hung a
         // hidden instance. Documents the agent creates always start in Print Layout.
-        if let Err(e) = window.obj("View").and_then(|v| v.put("Type", Arg::I32(WD_PRINT_VIEW))) {
+        if let Err(e) = window
+            .obj("View")
+            .and_then(|v| v.put("Type", Arg::I32(WD_PRINT_VIEW)))
+        {
             tracing::debug!(error = %e, "could not switch the new document to Print Layout");
         }
         Ok((document, window))
@@ -117,7 +127,11 @@ impl Adapter for WordAdapter {
             ReadQuery::Section { index, max_chars } => section(s, *index, *max_chars),
             ReadQuery::Table { index } => table(s, *index),
             ReadQuery::Review => review(s),
-            ReadQuery::Find { text, match_case, max_hits } => find(s, text, *match_case, *max_hits),
+            ReadQuery::Find {
+                text,
+                match_case,
+                max_hits,
+            } => find(s, text, *match_case, *max_hits),
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -136,7 +150,10 @@ impl Adapter for WordAdapter {
     fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError> {
         // `Document.Close([SaveChanges])`: wdDoNotSaveChanges (0) discards unsaved edits.
         s.document
-            .call("Close", &[Arg::I32(crate::background::word_close_save_changes(save))])
+            .call(
+                "Close",
+                &[Arg::I32(crate::background::word_close_save_changes(save))],
+            )
             .map(|_| ())
     }
 }
@@ -188,14 +205,22 @@ fn outline(doc: &Dispatch) -> Result<Vec<serde_json::Value>, OfficeError> {
         if out.len() >= 200 {
             break;
         }
-        let Ok(paragraph) = paragraphs.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(paragraph) = paragraphs
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
-        let level = paragraph.int("OutlineLevel").unwrap_or(WD_OUTLINE_LEVEL_BODY_TEXT);
+        let level = paragraph
+            .int("OutlineLevel")
+            .unwrap_or(WD_OUTLINE_LEVEL_BODY_TEXT);
         if level >= WD_OUTLINE_LEVEL_BODY_TEXT {
             continue;
         }
-        let text = paragraph.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default();
+        let text = paragraph
+            .obj("Range")
+            .and_then(|r| r.string("Text"))
+            .unwrap_or_default();
         let text = tidy(&text).trim().to_owned();
         if !text.is_empty() {
             out.push(serde_json::json!({ "level": level, "text": text, "paragraph": i }));
@@ -230,10 +255,18 @@ fn paragraphs(s: &Session, from: u32, to: u32, max_chars: u32) -> Result<ReadRes
     let mut chars = 0usize;
     let mut truncated = false;
     for i in first..=last {
-        let Ok(paragraph) = paragraphs.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(paragraph) = paragraphs
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
-        let text = tidy(&paragraph.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default());
+        let text = tidy(
+            &paragraph
+                .obj("Range")
+                .and_then(|r| r.string("Text"))
+                .unwrap_or_default(),
+        );
         chars += text.chars().count();
         if max_chars > 0 && chars > max_chars as usize {
             truncated = true;
@@ -270,7 +303,12 @@ fn section(s: &Session, index: u32, max_chars: u32) -> Result<ReadResult, Office
         .and_then(|h| h["paragraph"].as_i64())
         .and_then(|p| usize::try_from(p).ok())
         .unwrap_or_else(|| usize::try_from(paragraph_count(doc).unwrap_or(0)).unwrap_or(0));
-    let ReadResult { data, truncated } = paragraphs(s, u32::try_from(start).unwrap_or(1), u32::try_from(end.saturating_sub(1)).unwrap_or(u32::MAX), max_chars)?;
+    let ReadResult { data, truncated } = paragraphs(
+        s,
+        u32::try_from(start).unwrap_or(1),
+        u32::try_from(end.saturating_sub(1)).unwrap_or(u32::MAX),
+        max_chars,
+    )?;
     let mut out = data;
     out["index"] = serde_json::json!(index);
     out["heading"] = headings[i]["text"].clone();
@@ -297,7 +335,9 @@ fn table(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
             "table index {index} is out of range; this document has {count} table(s)"
         )));
     }
-    let table = tables.call("Item", &[Arg::I32(i32::try_from(index).unwrap_or(1))])?.object("Item")?;
+    let table = tables
+        .call("Item", &[Arg::I32(i32::try_from(index).unwrap_or(1))])?
+        .object("Item")?;
     let cells = table.obj("Range")?.obj("Cells")?;
     let cell_count = cells.int("Count").unwrap_or(0);
     let mut grid: Vec<Vec<String>> = Vec::new();
@@ -309,12 +349,24 @@ fn table(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
             truncated = true;
             break;
         }
-        let Ok(cell) = cells.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(cell) = cells
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
-        let row = usize::try_from(cell.int("RowIndex").unwrap_or(1)).unwrap_or(1).max(1);
-        let column = usize::try_from(cell.int("ColumnIndex").unwrap_or(1)).unwrap_or(1).max(1);
-        let text = cell_text(&cell.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default());
+        let row = usize::try_from(cell.int("RowIndex").unwrap_or(1))
+            .unwrap_or(1)
+            .max(1);
+        let column = usize::try_from(cell.int("ColumnIndex").unwrap_or(1))
+            .unwrap_or(1)
+            .max(1);
+        let text = cell_text(
+            &cell
+                .obj("Range")
+                .and_then(|r| r.string("Text"))
+                .unwrap_or_default(),
+        );
         if row > rows {
             grid.resize_with(row, Vec::new);
             rows = row;
@@ -360,11 +412,19 @@ fn review(s: &Session) -> Result<ReadResult, OfficeError> {
                 truncated = true;
                 break;
             }
-            let Ok(comment) = collection.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+            let Ok(comment) = collection
+                .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+                .object("Item")
+            else {
                 continue;
             };
             let author = comment.string("Author").unwrap_or_default();
-            let text = tidy(&comment.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default());
+            let text = tidy(
+                &comment
+                    .obj("Range")
+                    .and_then(|r| r.string("Text"))
+                    .unwrap_or_default(),
+            );
             let anchor = comment
                 .obj("Scope")
                 .and_then(|scope| scope.string("Text"))
@@ -385,12 +445,20 @@ fn review(s: &Session) -> Result<ReadResult, OfficeError> {
                 truncated = true;
                 break;
             }
-            let Ok(revision) = collection.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+            let Ok(revision) = collection
+                .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+                .object("Item")
+            else {
                 continue;
             };
             let kind = revision.int("Type").unwrap_or(0);
             let author = revision.string("Author").unwrap_or_default();
-            let text = tidy(&revision.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default());
+            let text = tidy(
+                &revision
+                    .obj("Range")
+                    .and_then(|r| r.string("Text"))
+                    .unwrap_or_default(),
+            );
             let (text, _) = cap(text, REVIEW_REVISION_CHARS as u32);
             revisions.push(serde_json::json!({ "type": kind, "author": author, "text": text }));
         }
@@ -408,12 +476,18 @@ fn review(s: &Session) -> Result<ReadResult, OfficeError> {
 /// per story and would miss the paragraph numbering we want to report anyway).
 fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<ReadResult, OfficeError> {
     if text.is_empty() {
-        return Err(OfficeError::InvalidArgument("find: text must not be empty".into()));
+        return Err(OfficeError::InvalidArgument(
+            "find: text must not be empty".into(),
+        ));
     }
     let cap = find_cap(max_hits);
     let paragraphs = s.document.obj("Paragraphs")?;
     let count = paragraphs.int("Count")?;
-    let needle = if match_case { text.to_owned() } else { text.to_lowercase() };
+    let needle = if match_case {
+        text.to_owned()
+    } else {
+        text.to_lowercase()
+    };
     let mut hits: Vec<serde_json::Value> = Vec::new();
     let mut truncated = false;
     for i in 1..=count {
@@ -421,12 +495,22 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             truncated = true;
             break;
         }
-        let Ok(paragraph) = paragraphs.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(paragraph) = paragraphs
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
-        let raw = paragraph.obj("Range").and_then(|r| r.string("Text")).unwrap_or_default();
+        let raw = paragraph
+            .obj("Range")
+            .and_then(|r| r.string("Text"))
+            .unwrap_or_default();
         let text_of = tidy(&raw);
-        let haystack = if match_case { text_of.clone() } else { text_of.to_lowercase() };
+        let haystack = if match_case {
+            text_of.clone()
+        } else {
+            text_of.to_lowercase()
+        };
         for chars_before in char_matches(&haystack, &needle) {
             hits.push(serde_json::json!({
                 "paragraph": i,
@@ -470,13 +554,20 @@ fn excerpt(text: &str, at_char: usize, radius: usize) -> String {
 
 /// Normalise `max_hits`: 0 → the default, clamped at the ceiling.
 fn find_cap(max_hits: u32) -> usize {
-    let want = if max_hits == 0 { FIND_HITS_DEFAULT } else { max_hits };
+    let want = if max_hits == 0 {
+        FIND_HITS_DEFAULT
+    } else {
+        max_hits
+    };
     usize::try_from(want).unwrap_or(usize::MAX).min(FIND_HITS_MAX)
 }
 
 /// `Document.ComputeStatistics(Statistic)`; `None` when Word refuses (e.g. a document being closed).
 fn statistic(doc: &Dispatch, which: i32) -> Option<i64> {
-    doc.call("ComputeStatistics", &[Arg::I32(which)]).ok()?.value().as_i64()
+    doc.call("ComputeStatistics", &[Arg::I32(which)])
+        .ok()?
+        .value()
+        .as_i64()
 }
 
 /// Native window handle of a Word `Window` (`Window.Hwnd`, Word 2013+).
@@ -498,7 +589,11 @@ mod tests {
     fn cell_text_strips_the_cell_end_marker() {
         assert_eq!(cell_text("hello\r\u{7}"), "hello");
         assert_eq!(cell_text("\r\u{7}"), "", "an empty cell is just its end marker");
-        assert_eq!(cell_text("plain"), "plain", "text without a marker passes through");
+        assert_eq!(
+            cell_text("plain"),
+            "plain",
+            "text without a marker passes through"
+        );
     }
 
     #[test]
@@ -508,7 +603,10 @@ mod tests {
         // `tidy` turns the trailing "\r\u{7}" into "\n "; the marker's remnants are trimmed away,
         // and a bell left mid-cell (a swallowed merge) is dropped rather than kept.
         assert_eq!(cell_text(&raw).trim_end(), "first\nsecond");
-        assert!(!cell_text("a\u{7}b").contains('\u{7}'), "no bell survives anywhere");
+        assert!(
+            !cell_text("a\u{7}b").contains('\u{7}'),
+            "no bell survives anywhere"
+        );
     }
 
     #[test]
@@ -518,25 +616,56 @@ mod tests {
         let got = excerpt(text, 10, 4);
         let chars: Vec<char> = text.chars().collect();
         assert_eq!(got.chars().count(), 8, "4 before + 4 after the hit position");
-        assert_eq!(got.chars().next(), Some(chars[6]), "starts radius chars before the hit");
+        assert_eq!(
+            got.chars().next(),
+            Some(chars[6]),
+            "starts radius chars before the hit"
+        );
         assert!(text.contains(&got), "an excerpt is always a contiguous slice");
     }
 
     #[test]
     fn excerpt_clamps_at_the_edges() {
         let text = "abcdefg";
-        assert_eq!(excerpt(text, 0, 2), "ab", "a hit at the start yields only what follows");
-        assert_eq!(excerpt(text, 6, 2), "efg", "a hit at the end yields only what precedes");
-        assert_eq!(excerpt(text, 3, 100), text, "a radius longer than the text returns it whole");
+        assert_eq!(
+            excerpt(text, 0, 2),
+            "ab",
+            "a hit at the start yields only what follows"
+        );
+        assert_eq!(
+            excerpt(text, 6, 2),
+            "efg",
+            "a hit at the end yields only what precedes"
+        );
+        assert_eq!(
+            excerpt(text, 3, 100),
+            text,
+            "a radius longer than the text returns it whole"
+        );
     }
 
     #[test]
     fn case_insensitive_matching_finds_cjk_and_latin() {
-        assert_eq!(char_matches("Hello World hello", "hello"), vec![12], "the folded haystack holds the lowercase needle once");
-        assert_eq!(char_matches("Hello World Hello", "hello"), Vec::<usize>::new(), "a case-mixed haystack holds no lowercase needle");
+        assert_eq!(
+            char_matches("Hello World hello", "hello"),
+            vec![12],
+            "the folded haystack holds the lowercase needle once"
+        );
+        assert_eq!(
+            char_matches("Hello World Hello", "hello"),
+            Vec::<usize>::new(),
+            "a case-mixed haystack holds no lowercase needle"
+        );
         assert_eq!(char_matches("修订记录修订", "修订").len(), 2);
-        assert!(char_matches("nothing", "").is_empty(), "an empty needle matches nothing");
-        assert_eq!(char_matches("一二三", "二三"), vec![1], "positions count characters, not bytes");
+        assert!(
+            char_matches("nothing", "").is_empty(),
+            "an empty needle matches nothing"
+        );
+        assert_eq!(
+            char_matches("一二三", "二三"),
+            vec![1],
+            "positions count characters, not bytes"
+        );
     }
 
     /// The end paragraph of section `index` (1-based): the paragraph *after* the section's last one,
@@ -554,16 +683,32 @@ mod tests {
         // H1(1) H2(2) body H2(5) H1(7): section 1 (the H2 at 2) ends before paragraph 5.
         let headings = [(1i64, 1i64), (2, 2), (2, 5), (1, 7)];
         assert_eq!(section_end(&headings, 1, 10), 5, "the sibling H2 closes it");
-        assert_eq!(section_end(&headings, 0, 10), 7, "the H1 section runs to the next H1");
-        assert_eq!(section_end(&headings, 3, 10), 11, "the last heading runs past the end");
+        assert_eq!(
+            section_end(&headings, 0, 10),
+            7,
+            "the H1 section runs to the next H1"
+        );
+        assert_eq!(
+            section_end(&headings, 3, 10),
+            11,
+            "the last heading runs past the end"
+        );
     }
 
     #[test]
     fn a_deeper_heading_stays_inside_its_parent_section() {
         // H1(1) H2(3) H3(4): the H1 section does not stop at the H2 or the H3.
         let headings = [(1i64, 1i64), (2, 3), (3, 4)];
-        assert_eq!(section_end(&headings, 0, 6), 7, "no sibling or shallower heading follows");
-        assert_eq!(section_end(&headings, 1, 6), 7, "the deeper H3 is part of the H2 section");
+        assert_eq!(
+            section_end(&headings, 0, 6),
+            7,
+            "no sibling or shallower heading follows"
+        );
+        assert_eq!(
+            section_end(&headings, 1, 6),
+            7,
+            "the deeper H3 is part of the H2 section"
+        );
     }
 
     #[test]

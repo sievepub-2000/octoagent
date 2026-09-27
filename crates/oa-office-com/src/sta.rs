@@ -5,8 +5,12 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+};
 
 use crate::session::StaState;
 
@@ -70,7 +74,10 @@ impl StaWorker {
             unsafe { CoUninitialize() };
             tracing::debug!(thread = %name, "STA worker stopped");
         })?;
-        Ok(Self { tx, handle: Some(handle) })
+        Ok(Self {
+            tx,
+            handle: Some(handle),
+        })
     }
 
     /// Queue a job. Returns false when the worker has stopped.

@@ -12,17 +12,21 @@ use std::time::Duration;
 
 use common::{
     Harness, ScriptedModel, Turn, failing_factory, scripted_config, scripted_factory,
-    scripted_factory_per_job, scripted_factory_selecting, shared_scripted_factory, text, tool,
-    write_empty, write_file,
+    scripted_factory_per_job, scripted_factory_selecting, shared_scripted_factory, text, tool, write_empty,
+    write_file,
 };
 use oa_workflow::types::{
-    Job, JobId, JobOutcome, JobSpec, OutputKind, Workflow, WorkflowEvent, WorkflowId, WorkMode,
+    Job, JobId, JobOutcome, JobSpec, OutputKind, WorkMode, Workflow, WorkflowEvent, WorkflowId,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
 
 fn spec(title: &str, kind: OutputKind) -> JobSpec {
-    JobSpec { title: title.into(), kind, instruction: "写一点内容进去".into() }
+    JobSpec {
+        title: title.into(),
+        kind,
+        instruction: "写一点内容进去".into(),
+    }
 }
 
 fn workflow(
@@ -38,7 +42,10 @@ fn workflow(
         title: "批量任务".into(),
         jobs: titles
             .iter()
-            .map(|t| Job { id: JobId::new(), spec: spec(t, kind) })
+            .map(|t| Job {
+                id: JobId::new(),
+                spec: spec(t, kind),
+            })
             .collect(),
         concurrency,
         output_dir: output_dir.map(|p| p.to_path_buf()),
@@ -57,9 +64,12 @@ async fn run(
     cancel: CancellationToken,
 ) -> Vec<(JobId, JobOutcome)> {
     let wf = workflow(mode, titles, kind, concurrency, dir);
-    tokio::time::timeout(Duration::from_secs(10), h.scheduler.run_with_factory(wf, cancel, factory))
-        .await
-        .expect("the workflow must not hang")
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        h.scheduler.run_with_factory(wf, cancel, factory),
+    )
+    .await
+    .expect("the workflow must not hang")
 }
 
 // ---------------------------------------------------------------------------
@@ -74,9 +84,17 @@ async fn one_background_markdown_job_finishes_verified() {
         write_file("会议纪要.md", "# 会议纪要\n\n结论：通过。"),
         text("写好了会议纪要。"),
     ]);
-    let outcomes =
-        run(&h, WorkMode::Background, &["会议纪要"], OutputKind::Markdown, 2, Some(dir.path()), factory, CancellationToken::new())
-            .await;
+    let outcomes = run(
+        &h,
+        WorkMode::Background,
+        &["会议纪要"],
+        OutputKind::Markdown,
+        2,
+        Some(dir.path()),
+        factory,
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(outcomes.len(), 1);
     let (jid, outcome) = &outcomes[0];
     let JobOutcome::Done { path, verified, .. } = outcome else {
@@ -84,12 +102,19 @@ async fn one_background_markdown_job_finishes_verified() {
     };
     assert!(verified, "the read-back check must have run clean: {outcome:?}");
     let written = std::path::Path::new(path);
-    assert!(written.starts_with(dir.path()), "{path} must stay in the output folder");
+    assert!(
+        written.starts_with(dir.path()),
+        "{path} must stay in the output folder"
+    );
     assert!(written.is_file(), "{path} must exist");
     assert_eq!(written.extension().and_then(|e| e.to_str()), Some("md"));
     // The event stream says the same thing the return value says.
     let events = h.drain();
-    assert!(events.iter().any(|e| matches!(e, WorkflowEvent::JobFinished { job, .. } if job == jid)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, WorkflowEvent::JobFinished { job, .. } if job == jid))
+    );
 }
 
 #[tokio::test]
@@ -108,12 +133,21 @@ async fn three_background_jobs_with_concurrency_two_keep_job_order_and_ids() {
     let factory = scripted_factory_per_job(
         ["甲", "乙", "丙"]
             .iter()
-            .map(|t| vec![write_file(&format!("{t}.md"), &format!("# {t}\n\n内容。")), text(&format!("完成{t}"))])
+            .map(|t| {
+                vec![
+                    write_file(&format!("{t}.md"), &format!("# {t}\n\n内容。")),
+                    text(&format!("完成{t}")),
+                ]
+            })
             .collect(),
     );
-    let outcomes = tokio::time::timeout(Duration::from_secs(10), h.scheduler.run_with_factory(wf, CancellationToken::new(), factory))
-        .await
-        .expect("no hang");
+    let outcomes = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.scheduler
+            .run_with_factory(wf, CancellationToken::new(), factory),
+    )
+    .await
+    .expect("no hang");
     assert_eq!(outcomes.len(), 3);
     // One outcome per job, in job order, ids matching one-to-one.
     assert_eq!(outcomes.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
@@ -146,11 +180,24 @@ async fn background_concurrency_actually_overlaps() {
             Duration::from_millis(120),
         ) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
     };
-    let wf = workflow(WorkMode::Background, &["甲", "乙"], OutputKind::Markdown, 2, Some(dir.path()));
-    let outcomes = tokio::time::timeout(Duration::from_secs(10), h.scheduler.run_with_factory(wf, CancellationToken::new(), Arc::new(factory)))
-        .await
-        .expect("no hang");
-    assert!(outcomes.iter().all(|(_, o)| matches!(o, JobOutcome::Done { .. })), "{outcomes:?}");
+    let wf = workflow(
+        WorkMode::Background,
+        &["甲", "乙"],
+        OutputKind::Markdown,
+        2,
+        Some(dir.path()),
+    );
+    let outcomes = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.scheduler
+            .run_with_factory(wf, CancellationToken::new(), Arc::new(factory)),
+    )
+    .await
+    .expect("no hang");
+    assert!(
+        outcomes.iter().all(|(_, o)| matches!(o, JobOutcome::Done { .. })),
+        "{outcomes:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -173,9 +220,13 @@ async fn foreground_is_serial_even_when_concurrency_is_four() {
         4,
         Some(dir.path()),
     );
-    let outcomes = tokio::time::timeout(Duration::from_secs(10), h.scheduler.run_with_factory(wf, CancellationToken::new(), factory))
-        .await
-        .expect("no hang");
+    let outcomes = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.scheduler
+            .run_with_factory(wf, CancellationToken::new(), factory),
+    )
+    .await
+    .expect("no hang");
     assert_eq!(outcomes.len(), 2);
     // The counter inside the shared model saw at most one sub-agent in flight.
     assert_eq!(model.stats().peak(), 1, "foreground must be strictly serial");
@@ -192,29 +243,60 @@ async fn a_background_office_job_closes_without_saving_and_never_detaches() {
     let driver = common::FakeDriver::word("正文内容，足够长的一段话。");
     let h = Harness::background(Some(driver.clone()));
     let factory = scripted_factory(vec![
-        tool("document.create", serde_json::json!({ "kind": "word", "title": "报告", "save_now": false })),
-        tool("document.save", serde_json::json!({ "where": "as", "path": "报告.docx" })),
+        tool(
+            "document.create",
+            serde_json::json!({ "kind": "word", "title": "报告", "save_now": false }),
+        ),
+        tool(
+            "document.save",
+            serde_json::json!({ "where": "as", "path": "报告.docx" }),
+        ),
         text("写好了报告。"),
     ]);
-    let outcomes =
-        run(&h, WorkMode::Background, &["报告"], OutputKind::Docx, 1, Some(dir.path()), factory, CancellationToken::new())
-            .await;
+    let outcomes = run(
+        &h,
+        WorkMode::Background,
+        &["报告"],
+        OutputKind::Docx,
+        1,
+        Some(dir.path()),
+        factory,
+        CancellationToken::new(),
+    )
+    .await;
     let (_, outcome) = &outcomes[0];
-    assert!(matches!(outcome, JobOutcome::Done { verified: true, .. }), "{outcome:?} / {:?}", driver.seen());
+    assert!(
+        matches!(outcome, JobOutcome::Done { verified: true, .. }),
+        "{outcome:?} / {:?}",
+        driver.seen()
+    );
     if let JobOutcome::Done { path, .. } = outcome {
-        assert!(path.ends_with("报告.docx"), "the result names the file, not its folder: {path}");
+        assert!(
+            path.ends_with("报告.docx"),
+            "the result names the file, not its folder: {path}"
+        );
     }
     let seen = driver.seen();
     assert!(seen.contains(&"create".to_string()), "{seen:?}");
     assert!(seen.contains(&"save".to_string()), "{seen:?}");
-    assert!(seen.contains(&"read".to_string()), "verification reads the document back: {seen:?}");
+    assert!(
+        seen.contains(&"read".to_string()),
+        "verification reads the document back: {seen:?}"
+    );
     assert_eq!(
         seen.iter().filter(|k| k.as_str() == "close").count(),
         1,
         "the hidden document is released exactly once: {seen:?}"
     );
-    assert!(!seen.contains(&"detach".to_string()), "background must never Detach: {seen:?}");
-    assert_eq!(seen.last().map(String::as_str), Some("close"), "close is the last thing: {seen:?}");
+    assert!(
+        !seen.contains(&"detach".to_string()),
+        "background must never Detach: {seen:?}"
+    );
+    assert_eq!(
+        seen.last().map(String::as_str),
+        Some("close"),
+        "close is the last thing: {seen:?}"
+    );
 }
 
 #[tokio::test]
@@ -264,12 +346,20 @@ async fn a_failing_factory_fails_only_its_own_job() {
     )
     .await;
     assert_eq!(outcomes.len(), 3);
-    assert!(matches!(outcomes[0].1, JobOutcome::Done { .. }), "{:?}", outcomes[0].1);
+    assert!(
+        matches!(outcomes[0].1, JobOutcome::Done { .. }),
+        "{:?}",
+        outcomes[0].1
+    );
     match &outcomes[1].1 {
         JobOutcome::Failed { error } => assert!(error.contains("model"), "{error}"),
         other => panic!("expected Failed, got {other:?}"),
     }
-    assert!(matches!(outcomes[2].1, JobOutcome::Done { .. }), "{:?}", outcomes[2].1);
+    assert!(
+        matches!(outcomes[2].1, JobOutcome::Done { .. }),
+        "{:?}",
+        outcomes[2].1
+    );
 }
 
 #[tokio::test]
@@ -287,7 +377,12 @@ async fn every_job_fails_when_the_factory_always_fails() {
         CancellationToken::new(),
     )
     .await;
-    assert!(outcomes.iter().all(|(_, o)| matches!(o, JobOutcome::Failed { .. })), "{outcomes:?}");
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, o)| matches!(o, JobOutcome::Failed { .. })),
+        "{outcomes:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +461,10 @@ async fn a_fix_round_that_repairs_the_file_ends_done_verified() {
     match &outcomes[0].1 {
         JobOutcome::Done { verified, notes, .. } => {
             assert!(verified, "the fix round must have cleared verification");
-            assert!(!notes.is_empty(), "the first round's problem is reported in notes: {notes:?}");
+            assert!(
+                !notes.is_empty(),
+                "the first round's problem is reported in notes: {notes:?}"
+            );
         }
         other => panic!("expected Done, got {other:?}"),
     }
@@ -417,8 +515,9 @@ async fn cancelling_mid_run_returns_within_the_timeout() {
     let h = Harness::background(None);
     let cancel = CancellationToken::new();
     // The model stalls 500 ms per turn; we cancel after 50 ms.
-    let factory = Arc::new(move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
-        Ok(ScriptedModel::with_delay(
+    let factory = Arc::new(
+        move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
+            Ok(ScriptedModel::with_delay(
                 vec![
                     Turn::Tool {
                         name: "file.write".into(),
@@ -426,18 +525,28 @@ async fn cancelling_mid_run_returns_within_the_timeout() {
                     },
                     text("done"),
                 ],
-            Duration::from_millis(500),
-        ) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
-    });
-    let wf = workflow(WorkMode::Background, &["慢"], OutputKind::Markdown, 1, Some(dir.path()));
+                Duration::from_millis(500),
+            ) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
+        },
+    );
+    let wf = workflow(
+        WorkMode::Background,
+        &["慢"],
+        OutputKind::Markdown,
+        1,
+        Some(dir.path()),
+    );
     let cancel2 = cancel.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
         cancel2.cancel();
     });
-    let outcomes = tokio::time::timeout(Duration::from_secs(5), h.scheduler.run_with_factory(wf, cancel, factory))
-        .await
-        .expect("cancellation must end the batch promptly");
+    let outcomes = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.scheduler.run_with_factory(wf, cancel, factory),
+    )
+    .await
+    .expect("cancellation must end the batch promptly");
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].1, JobOutcome::Cancelled, "{:?}", outcomes[0].1);
 }
@@ -449,27 +558,38 @@ async fn ctx_control_cancel_ends_the_batch_within_the_timeout() {
     // A slow model; the batch is cancelled through the scheduler-visible token by the caller,
     // mirroring what `WorkflowSubmit` does when the agent stops the task.
     let cancel = CancellationToken::new();
-    let factory = Arc::new(move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
-        Ok(ScriptedModel::with_delay(
-            vec![
-                Turn::Tool {
-                    name: "file.write".into(),
-                    args: serde_json::json!({ "name": "长跑.md", "content": "内容", "overwrite": false }),
-                },
-                text("done"),
-            ],
-            Duration::from_millis(400),
-        ) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
-    });
-    let wf = workflow(WorkMode::Background, &["长跑"], OutputKind::Markdown, 1, Some(dir.path()));
+    let factory = Arc::new(
+        move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
+            Ok(ScriptedModel::with_delay(
+                vec![
+                    Turn::Tool {
+                        name: "file.write".into(),
+                        args: serde_json::json!({ "name": "长跑.md", "content": "内容", "overwrite": false }),
+                    },
+                    text("done"),
+                ],
+                Duration::from_millis(400),
+            ) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
+        },
+    );
+    let wf = workflow(
+        WorkMode::Background,
+        &["长跑"],
+        OutputKind::Markdown,
+        1,
+        Some(dir.path()),
+    );
     let token = cancel.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(60)).await;
         token.cancel();
     });
-    let outcomes = tokio::time::timeout(Duration::from_secs(5), h.scheduler.run_with_factory(wf, cancel, factory))
-        .await
-        .expect("must not hang");
+    let outcomes = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.scheduler.run_with_factory(wf, cancel, factory),
+    )
+    .await
+    .expect("must not hang");
     assert_eq!(outcomes[0].1, JobOutcome::Cancelled);
 }
 
@@ -492,14 +612,28 @@ async fn the_event_stream_reports_started_job_events_and_finished_in_order() {
     let factory = scripted_factory_per_job(
         ["甲", "乙"]
             .iter()
-            .map(|t| vec![write_file(&format!("{t}.md"), &format!("# {t}
+            .map(|t| {
+                vec![
+                    write_file(
+                        &format!("{t}.md"),
+                        &format!(
+                            "# {t}
 
-正文内容。")), text("done")])
+正文内容。"
+                        ),
+                    ),
+                    text("done"),
+                ]
+            })
             .collect(),
     );
-    let outcomes = tokio::time::timeout(Duration::from_secs(10), h.scheduler.run_with_factory(wf, CancellationToken::new(), factory))
-        .await
-        .expect("no hang");
+    let outcomes = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.scheduler
+            .run_with_factory(wf, CancellationToken::new(), factory),
+    )
+    .await
+    .expect("no hang");
     let events = h.drain();
     // Started first, naming both jobs.
     let started = events
@@ -515,7 +649,9 @@ async fn the_event_stream_reports_started_job_events_and_finished_in_order() {
     assert!(matches!(events.first(), Some(WorkflowEvent::Started { .. })));
     // Each job: JobStarted before JobFinished, both present.
     for id in &ids {
-        let start = events.iter().position(|e| matches!(e, WorkflowEvent::JobStarted { job, .. } if job == id));
+        let start = events
+            .iter()
+            .position(|e| matches!(e, WorkflowEvent::JobStarted { job, .. } if job == id));
         let finish = events
             .iter()
             .position(|e| matches!(e, WorkflowEvent::JobFinished { job, .. } if job == id));
@@ -525,7 +661,12 @@ async fn the_event_stream_reports_started_job_events_and_finished_in_order() {
     // Finished last, with the tally matching the outcomes.
     let last = events.last().expect("events");
     match last {
-        WorkflowEvent::Finished { workflow: _, done, failed, cancelled } => {
+        WorkflowEvent::Finished {
+            workflow: _,
+            done,
+            failed,
+            cancelled,
+        } => {
             assert_eq!(*done, 2);
             assert_eq!(*failed, 0);
             assert_eq!(*cancelled, 0);
@@ -576,17 +717,19 @@ async fn a_panicking_job_reports_failed_without_sinking_the_batch() {
     }
     let factory = {
         let next = Arc::new(AtomicUsize::new(0));
-        Arc::new(move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
-            let i = next.fetch_add(1, Ordering::SeqCst);
-            if i == 0 {
-                Ok(Arc::new(PanickingModel) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
-            } else {
-                Ok(ScriptedModel::new(vec![
-                    write_file("好文件.md", "# 好"),
-                    text("done"),
-                ]) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
-            }
-        })
+        Arc::new(
+            move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i == 0 {
+                    Ok(Arc::new(PanickingModel) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
+                } else {
+                    Ok(
+                        ScriptedModel::new(vec![write_file("好文件.md", "# 好"), text("done")])
+                            as Arc<dyn oa_workflow::scheduler::DynChatModel>,
+                    )
+                }
+            },
+        )
     };
     let outcomes = run(
         &h,
@@ -599,6 +742,14 @@ async fn a_panicking_job_reports_failed_without_sinking_the_batch() {
         CancellationToken::new(),
     )
     .await;
-    assert!(matches!(outcomes[0].1, JobOutcome::Failed { .. }), "{:?}", outcomes[0].1);
-    assert!(matches!(outcomes[1].1, JobOutcome::Done { .. }), "{:?}", outcomes[1].1);
+    assert!(
+        matches!(outcomes[0].1, JobOutcome::Failed { .. }),
+        "{:?}",
+        outcomes[0].1
+    );
+    assert!(
+        matches!(outcomes[1].1, JobOutcome::Done { .. }),
+        "{:?}",
+        outcomes[1].1
+    );
 }

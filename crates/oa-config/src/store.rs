@@ -68,14 +68,23 @@ impl SettingsStore {
     pub fn save(&self, s: &Settings) -> Result<(), ConfigError> {
         let text = toml::to_string_pretty(s).map_err(|e| ConfigError::Serialize(e.to_string()))?;
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io { path: parent.to_path_buf(), source: e })?;
+            std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io {
+                path: parent.to_path_buf(),
+                source: e,
+            })?;
         }
         let tmp = tmp_path(&self.path);
-        std::fs::write(&tmp, text.as_bytes()).map_err(|e| ConfigError::Io { path: tmp.clone(), source: e })?;
+        std::fs::write(&tmp, text.as_bytes()).map_err(|e| ConfigError::Io {
+            path: tmp.clone(),
+            source: e,
+        })?;
         if let Err(e) = std::fs::rename(&tmp, &self.path) {
             // Leave no half-written temp file behind.
             let _ = std::fs::remove_file(&tmp);
-            return Err(ConfigError::Io { path: self.path.clone(), source: e });
+            return Err(ConfigError::Io {
+                path: self.path.clone(),
+                source: e,
+            });
         }
         Ok(())
     }
@@ -88,7 +97,10 @@ impl SettingsStore {
     /// Rename the current file to `settings.corrupt-<unix seconds>.toml`,
     /// appending `.N` on collision. Returns the backup path on success.
     fn quarantine(&self) -> Option<PathBuf> {
-        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let file_name = self.path.file_name()?.to_string_lossy().to_string();
         let stem = file_name.strip_suffix(".toml").unwrap_or(&file_name).to_owned();
         for suffix in suffixes(seconds) {
@@ -97,7 +109,12 @@ impl SettingsStore {
                 match std::fs::rename(&self.path, &candidate) {
                     Ok(()) => return Some(candidate),
                     Err(e) => {
-                        tracing::error!("could not move {} to {}: {}", self.path.display(), candidate.display(), e);
+                        tracing::error!(
+                            "could not move {} to {}: {}",
+                            self.path.display(),
+                            candidate.display(),
+                            e
+                        );
                         return None;
                     }
                 }
@@ -109,7 +126,10 @@ impl SettingsStore {
 
 /// Temp file used for the atomic write: `<name>.tmp` next to the target.
 fn tmp_path(target: &Path) -> PathBuf {
-    let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     target.with_file_name(format!("{name}.tmp"))
 }
 
@@ -120,7 +140,8 @@ fn suffixes(seconds: u64) -> impl Iterator<Item = String> {
 
 /// JSON Schema of the settings model, for the settings page and external tooling.
 pub fn settings_json_schema() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(Settings)).unwrap_or_else(|e| serde_json::Value::String(format!("<schema serialization failed: {e}>")))
+    serde_json::to_value(schemars::schema_for!(Settings))
+        .unwrap_or_else(|e| serde_json::Value::String(format!("<schema serialization failed: {e}>")))
 }
 
 #[cfg(test)]
@@ -197,7 +218,10 @@ mod tests {
     #[test]
     fn schema_contains_properties() {
         let schema = settings_json_schema();
-        assert!(schema.get("properties").is_some_and(serde_json::Value::is_object), "schema lacks properties: {schema}");
+        assert!(
+            schema.get("properties").is_some_and(serde_json::Value::is_object),
+            "schema lacks properties: {schema}"
+        );
         assert!(schema["properties"].get("general").is_some());
     }
 

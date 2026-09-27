@@ -2,8 +2,8 @@
 //! the pending-approval broker the engine awaits on.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::Risk;
 
@@ -102,7 +102,12 @@ impl ApprovalBroker {
 
     /// Register a pending request; returns its id and the receiver the
     /// engine awaits on.
-    pub fn request(&self) -> (u64, tokio::sync::oneshot::Receiver<oa_core::bus::ApprovalDecision>) {
+    pub fn request(
+        &self,
+    ) -> (
+        u64,
+        tokio::sync::oneshot::Receiver<oa_core::bus::ApprovalDecision>,
+    ) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = tokio::sync::oneshot::channel();
         if let Ok(mut map) = self.inner.lock() {
@@ -139,35 +144,65 @@ mod tests {
 
     #[test]
     fn read_is_always_allowed() {
-        for p in [ApprovalPolicy::EveryStep, ApprovalPolicy::DangerousOnly, ApprovalPolicy::FullAuto] {
+        for p in [
+            ApprovalPolicy::EveryStep,
+            ApprovalPolicy::DangerousOnly,
+            ApprovalPolicy::FullAuto,
+        ] {
             assert_eq!(decide(p, Risk::Read, false), Decision::Allow, "policy {p:?}");
         }
     }
 
     #[test]
     fn edit_doc_matrix() {
-        assert_eq!(decide(ApprovalPolicy::EveryStep, Risk::EditDoc, false), Decision::Ask);
-        assert_eq!(decide(ApprovalPolicy::DangerousOnly, Risk::EditDoc, false), Decision::Allow);
-        assert_eq!(decide(ApprovalPolicy::FullAuto, Risk::EditDoc, false), Decision::Allow);
+        assert_eq!(
+            decide(ApprovalPolicy::EveryStep, Risk::EditDoc, false),
+            Decision::Ask
+        );
+        assert_eq!(
+            decide(ApprovalPolicy::DangerousOnly, Risk::EditDoc, false),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide(ApprovalPolicy::FullAuto, Risk::EditDoc, false),
+            Decision::Allow
+        );
     }
 
     #[test]
     fn save_file_matrix() {
-        assert_eq!(decide(ApprovalPolicy::EveryStep, Risk::SaveFile, false), Decision::Ask);
-        assert_eq!(decide(ApprovalPolicy::DangerousOnly, Risk::SaveFile, false), Decision::Ask);
-        assert_eq!(decide(ApprovalPolicy::FullAuto, Risk::SaveFile, false), Decision::Allow);
+        assert_eq!(
+            decide(ApprovalPolicy::EveryStep, Risk::SaveFile, false),
+            Decision::Ask
+        );
+        assert_eq!(
+            decide(ApprovalPolicy::DangerousOnly, Risk::SaveFile, false),
+            Decision::Ask
+        );
+        assert_eq!(
+            decide(ApprovalPolicy::FullAuto, Risk::SaveFile, false),
+            Decision::Allow
+        );
     }
 
     #[test]
     fn file_system_always_asks() {
-        for p in [ApprovalPolicy::EveryStep, ApprovalPolicy::DangerousOnly, ApprovalPolicy::FullAuto] {
+        for p in [
+            ApprovalPolicy::EveryStep,
+            ApprovalPolicy::DangerousOnly,
+            ApprovalPolicy::FullAuto,
+        ] {
             assert_eq!(decide(p, Risk::FileSystem, false), Decision::Ask, "policy {p:?}");
         }
     }
 
     #[test]
     fn network_external_always_asks_without_grant() {
-        for p in [ApprovalPolicy::EveryStep, ApprovalPolicy::DangerousOnly, ApprovalPolicy::FullAuto] {
+        for p in [
+            ApprovalPolicy::EveryStep,
+            ApprovalPolicy::DangerousOnly,
+            ApprovalPolicy::FullAuto,
+        ] {
             assert_eq!(decide(p, Risk::Network, false), Decision::Ask, "policy {p:?}");
             assert_eq!(decide(p, Risk::External, false), Decision::Ask, "policy {p:?}");
         }
@@ -175,9 +210,17 @@ mod tests {
 
     #[test]
     fn destructive_always_asks() {
-        for p in [ApprovalPolicy::EveryStep, ApprovalPolicy::DangerousOnly, ApprovalPolicy::FullAuto] {
+        for p in [
+            ApprovalPolicy::EveryStep,
+            ApprovalPolicy::DangerousOnly,
+            ApprovalPolicy::FullAuto,
+        ] {
             assert_eq!(decide(p, Risk::Destructive, false), Decision::Ask, "policy {p:?}");
-            assert_eq!(decide(p, Risk::Destructive, true), Decision::Ask, "policy {p:?} granted");
+            assert_eq!(
+                decide(p, Risk::Destructive, true),
+                Decision::Ask,
+                "policy {p:?} granted"
+            );
         }
     }
 
@@ -193,7 +236,11 @@ mod tests {
             Risk::Network,
             Risk::External,
         ];
-        for p in [ApprovalPolicy::EveryStep, ApprovalPolicy::DangerousOnly, ApprovalPolicy::FullAuto] {
+        for p in [
+            ApprovalPolicy::EveryStep,
+            ApprovalPolicy::DangerousOnly,
+            ApprovalPolicy::FullAuto,
+        ] {
             for r in risks {
                 assert_eq!(decide(p, r, true), Decision::Allow, "policy {p:?} risk {r:?}");
             }

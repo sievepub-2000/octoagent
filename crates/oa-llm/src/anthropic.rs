@@ -4,16 +4,16 @@
 //! tool_use), `content_block_delta` (`text_delta`, `input_json_delta`,
 //! `thinking_delta`), `message_delta` (stop_reason + usage), `message_stop`.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::sse::SseEvent;
+use crate::LlmError;
 use crate::chat_types::{
     ChatDelta, ChatMessage, ChatModel, ChatRequest, ContentPart, DeltaStream, ModelConfig, Usage,
 };
-use crate::{base64_encode, map_anthropic_stop};
 use crate::http;
-use crate::LlmError;
+use crate::sse::SseEvent;
+use crate::{base64_encode, map_anthropic_stop};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -35,9 +35,8 @@ impl AnthropicModel {
         self: &std::sync::Arc<Self>,
         req: ChatRequest,
         cancel: CancellationToken,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + 'static>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeltaStream, LlmError>> + Send + 'static>>
+    {
         let body = build_request(&self.cfg, &req);
         let mut headers = vec![
             ("x-api-key", self.cfg.api_key.clone().unwrap_or_default()),
@@ -107,8 +106,7 @@ pub(crate) fn build_request(cfg: &ModelConfig, req: &ChatRequest) -> Value {
                 for c in tool_calls {
                     // Anthropic wants parsed input; fall back to empty object
                     // when the model produced broken JSON.
-                    let input: Value =
-                        serde_json::from_str(&c.arguments).unwrap_or_else(|_| json!({}));
+                    let input: Value = serde_json::from_str(&c.arguments).unwrap_or_else(|_| json!({}));
                     content.push(json!({
                         "type": "tool_use", "id": c.id, "name": c.name, "input": input
                     }));
@@ -163,7 +161,11 @@ pub(crate) fn handle_event(ev: &SseEvent) -> Result<Vec<ChatDelta>, LlmError> {
             let block = v.get("content_block").cloned().unwrap_or(Value::Null);
             if block.get("type").and_then(Value::as_str) == Some("tool_use") {
                 let id = block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let name = block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 out.push(ChatDelta::ToolCallStart { index, id, name });
             }
         }
@@ -181,7 +183,10 @@ pub(crate) fn handle_event(ev: &SseEvent) -> Result<Vec<ChatDelta>, LlmError> {
                 "input_json_delta" => {
                     if let Some(t) = delta.get("partial_json").and_then(Value::as_str) {
                         if !t.is_empty() {
-                            out.push(ChatDelta::ToolCallArgs { index, fragment: t.to_string() });
+                            out.push(ChatDelta::ToolCallArgs {
+                                index,
+                                fragment: t.to_string(),
+                            });
                         }
                     }
                 }
@@ -202,21 +207,28 @@ pub(crate) fn handle_event(ev: &SseEvent) -> Result<Vec<ChatDelta>, LlmError> {
                 // usage may ride along on the same event.
                 if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
                     let i = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    let o =
-                        usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    out.push(ChatDelta::Usage(Usage { prompt_tokens: i, completion_tokens: o }));
+                    let o = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    out.push(ChatDelta::Usage(Usage {
+                        prompt_tokens: i,
+                        completion_tokens: o,
+                    }));
                 }
                 out.push(ChatDelta::Done(map_anthropic_stop(sr)));
             }
         }
         "message_start" => {
-            if let Some(usage) =
-                v.get("message").and_then(|m| m.get("usage")).filter(|u| !u.is_null())
+            if let Some(usage) = v
+                .get("message")
+                .and_then(|m| m.get("usage"))
+                .filter(|u| !u.is_null())
             {
                 let i = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
                 let o = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
                 if i > 0 || o > 0 {
-                    out.push(ChatDelta::Usage(Usage { prompt_tokens: i, completion_tokens: o }));
+                    out.push(ChatDelta::Usage(Usage {
+                        prompt_tokens: i,
+                        completion_tokens: o,
+                    }));
                 }
             }
         }
@@ -257,7 +269,10 @@ mod tests {
     }
 
     fn ev(event: &str, data: &str) -> SseEvent {
-        SseEvent { event: event.to_string(), data: data.to_string() }
+        SseEvent {
+            event: event.to_string(),
+            data: data.to_string(),
+        }
     }
 
     #[test]
@@ -277,7 +292,10 @@ mod tests {
                         arguments: "{\"n\":1}".into(),
                     }],
                 },
-                ChatMessage::Tool { call_id: "tu_1".into(), content: "result".into() },
+                ChatMessage::Tool {
+                    call_id: "tu_1".into(),
+                    content: "result".into(),
+                },
             ],
             tools: vec![ToolSpec {
                 name: "word.read".into(),
@@ -347,7 +365,10 @@ mod tests {
         .expect("ok");
         assert_eq!(
             d2,
-            vec![ChatDelta::ToolCallArgs { index: 1, fragment: "{\"range\":\"A1\"}".into() }]
+            vec![ChatDelta::ToolCallArgs {
+                index: 1,
+                fragment: "{\"range\":\"A1\"}".into()
+            }]
         );
     }
 
@@ -361,7 +382,10 @@ mod tests {
         assert_eq!(
             d,
             vec![
-                ChatDelta::Usage(Usage { prompt_tokens: 0, completion_tokens: 21 }),
+                ChatDelta::Usage(Usage {
+                    prompt_tokens: 0,
+                    completion_tokens: 21
+                }),
                 ChatDelta::Done(StopReason::ToolCalls)
             ]
         );
@@ -374,7 +398,13 @@ mod tests {
             r#"{"type":"message_start","message":{"usage":{"input_tokens":7,"output_tokens":0}}}"#,
         ))
         .expect("ok");
-        assert_eq!(d, vec![ChatDelta::Usage(Usage { prompt_tokens: 7, completion_tokens: 0 })]);
+        assert_eq!(
+            d,
+            vec![ChatDelta::Usage(Usage {
+                prompt_tokens: 7,
+                completion_tokens: 0
+            })]
+        );
     }
 
     #[test]
@@ -389,7 +419,11 @@ mod tests {
 
     #[test]
     fn ping_ignored_and_error_event_fails() {
-        assert!(handle_event(&ev("ping", r#"{"type":"ping"}"#)).expect("ok").is_empty());
+        assert!(
+            handle_event(&ev("ping", r#"{"type":"ping"}"#))
+                .expect("ok")
+                .is_empty()
+        );
         let e = handle_event(&ev(
             "error",
             r#"{"type":"error","error":{"type":"overloaded","message":"busy"}}"#,

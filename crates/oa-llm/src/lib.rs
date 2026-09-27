@@ -16,12 +16,12 @@ pub mod openai;
 pub mod responses;
 pub mod sse;
 
-mod error;
-pub(crate) mod http;
 #[path = "types.rs"]
 pub(crate) mod chat_types;
-pub(crate) mod think;
+mod error;
+pub(crate) mod http;
 mod plugin;
+pub(crate) mod think;
 
 pub use compat::{Compat, MaxTokensField, ThinkingLevel, ThinkingWire};
 pub use error::LlmError;
@@ -29,8 +29,8 @@ pub use plugin::{LlmPlugin, ModelProfile};
 
 /// Neutral chat types; re-exported at the crate root (definitions in `types.rs`).
 pub use chat_types::{
-    ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream,
-    ModelConfig, Provider, StopReason, ToolCall, ToolSpec, Usage,
+    ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream, ModelConfig,
+    Provider, StopReason, ToolCall, ToolSpec, Usage,
 };
 pub(crate) use chat_types::{base64_encode, map_anthropic_stop, map_openai_finish};
 
@@ -94,12 +94,8 @@ pub async fn collect(
 /// Build the right client for a config.
 pub fn client(cfg: ModelConfig) -> Result<AnyModel, LlmError> {
     Ok(match cfg.provider {
-        Provider::OpenAiCompatible => {
-            AnyModel::OpenAi(std::sync::Arc::new(openai::OpenAiModel::new(cfg)?))
-        }
-        Provider::Anthropic => {
-            AnyModel::Anthropic(std::sync::Arc::new(anthropic::AnthropicModel::new(cfg)?))
-        }
+        Provider::OpenAiCompatible => AnyModel::OpenAi(std::sync::Arc::new(openai::OpenAiModel::new(cfg)?)),
+        Provider::Anthropic => AnyModel::Anthropic(std::sync::Arc::new(anthropic::AnthropicModel::new(cfg)?)),
         Provider::Gemini => AnyModel::Gemini(std::sync::Arc::new(gemini::GeminiModel::new(cfg)?)),
         Provider::OpenAiResponses => {
             AnyModel::Responses(std::sync::Arc::new(responses::ResponsesModel::new(cfg)?))
@@ -173,7 +169,11 @@ pub async fn probe(model: &AnyModel) -> Result<ProbeResult, LlmError> {
         },
         Err(_) => false,
     };
-    Ok(ProbeResult { latency_ms: start.elapsed().as_millis() as u64, models, tools_ok })
+    Ok(ProbeResult {
+        latency_ms: start.elapsed().as_millis() as u64,
+        models,
+        tools_ok,
+    })
 }
 
 /// Result of [`probe`].
@@ -204,8 +204,7 @@ async fn list_models(cfg: &ModelConfig) -> Result<Vec<String>, LlmError> {
             let body = resp.text().await.unwrap_or_default();
             return Err(LlmError::from_status(status, &body, cfg.api_key.as_deref()));
         }
-        let v: serde_json::Value =
-            resp.json().await.map_err(|e| LlmError::Protocol(e.to_string()))?;
+        let v: serde_json::Value = resp.json().await.map_err(|e| LlmError::Protocol(e.to_string()))?;
         if let Some(arr) = v.get("models").and_then(|d| d.as_array()) {
             return Ok(arr
                 .iter()
@@ -231,8 +230,7 @@ async fn list_models(cfg: &ModelConfig) -> Result<Vec<String>, LlmError> {
             let body = resp.text().await.unwrap_or_default();
             return Err(LlmError::from_status(status, &body, cfg.api_key.as_deref()));
         }
-        let v: serde_json::Value =
-            resp.json().await.map_err(|e| LlmError::Protocol(e.to_string()))?;
+        let v: serde_json::Value = resp.json().await.map_err(|e| LlmError::Protocol(e.to_string()))?;
         if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
             return Ok(arr
                 .iter()
@@ -269,7 +267,10 @@ mod tests {
         assert_eq!(map_anthropic_stop("end_turn"), StopReason::EndTurn);
         assert_eq!(map_anthropic_stop("tool_use"), StopReason::ToolCalls);
         assert_eq!(map_anthropic_stop("max_tokens"), StopReason::MaxTokens);
-        assert_eq!(map_anthropic_stop("pause_turn"), StopReason::Other("pause_turn".into()));
+        assert_eq!(
+            map_anthropic_stop("pause_turn"),
+            StopReason::Other("pause_turn".into())
+        );
     }
 
     #[tokio::test]
@@ -278,7 +279,10 @@ mod tests {
             Ok(ChatDelta::Text("Hel".into())),
             Ok(ChatDelta::Text("lo".into())),
             Ok(ChatDelta::Reasoning("think".into())),
-            Ok(ChatDelta::Usage(Usage { prompt_tokens: 3, completion_tokens: 2 })),
+            Ok(ChatDelta::Usage(Usage {
+                prompt_tokens: 3,
+                completion_tokens: 2,
+            })),
             Ok(ChatDelta::Done(StopReason::EndTurn)),
         ];
         let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
@@ -291,7 +295,13 @@ mod tests {
         .expect("collect ok");
         assert_eq!(resp.text, "Hello");
         assert_eq!(resp.reasoning, "think");
-        assert_eq!(resp.usage, Usage { prompt_tokens: 3, completion_tokens: 2 });
+        assert_eq!(
+            resp.usage,
+            Usage {
+                prompt_tokens: 3,
+                completion_tokens: 2
+            }
+        );
         assert_eq!(resp.stop, Some(StopReason::EndTurn));
         assert!(resp.ttft_ms.is_some());
         assert_eq!(*seen.lock().unwrap_or_else(|e| e.into_inner()), 5);
@@ -300,11 +310,28 @@ mod tests {
     #[tokio::test]
     async fn collect_aggregates_fragmented_tool_calls() {
         let deltas = vec![
-            Ok(ChatDelta::ToolCallStart { index: 0, id: "call_1".into(), name: "word.read".into() }),
-            Ok(ChatDelta::ToolCallArgs { index: 0, fragment: "{\"a\"".into() }),
-            Ok(ChatDelta::ToolCallArgs { index: 0, fragment: ":1}".into() }),
-            Ok(ChatDelta::ToolCallStart { index: 1, id: "call_2".into(), name: "b".into() }),
-            Ok(ChatDelta::ToolCallArgs { index: 1, fragment: "{}".into() }),
+            Ok(ChatDelta::ToolCallStart {
+                index: 0,
+                id: "call_1".into(),
+                name: "word.read".into(),
+            }),
+            Ok(ChatDelta::ToolCallArgs {
+                index: 0,
+                fragment: "{\"a\"".into(),
+            }),
+            Ok(ChatDelta::ToolCallArgs {
+                index: 0,
+                fragment: ":1}".into(),
+            }),
+            Ok(ChatDelta::ToolCallStart {
+                index: 1,
+                id: "call_2".into(),
+                name: "b".into(),
+            }),
+            Ok(ChatDelta::ToolCallArgs {
+                index: 1,
+                fragment: "{}".into(),
+            }),
             Ok(ChatDelta::Done(StopReason::ToolCalls)),
         ];
         let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
@@ -317,7 +344,11 @@ mod tests {
                     name: "word.read".into(),
                     arguments: "{\"a\":1}".into()
                 },
-                ToolCall { id: "call_2".into(), name: "b".into(), arguments: "{}".into() },
+                ToolCall {
+                    id: "call_2".into(),
+                    name: "b".into(),
+                    arguments: "{}".into()
+                },
             ]
         );
         assert_eq!(resp.stop, Some(StopReason::ToolCalls));
@@ -325,8 +356,10 @@ mod tests {
 
     #[tokio::test]
     async fn collect_propagates_error() {
-        let deltas =
-            vec![Ok(ChatDelta::Text("x".into())), Err(LlmError::Protocol("bad".into()))];
+        let deltas = vec![
+            Ok(ChatDelta::Text("x".into())),
+            Err(LlmError::Protocol("bad".into())),
+        ];
         let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
         let e = collect(stream, |_| {}).await.expect_err("should fail");
         assert_eq!(e.code().number, 2);
@@ -351,15 +384,27 @@ mod tests {
         let m = client(cfg.clone()).expect("openai client");
         assert!(matches!(m, AnyModel::OpenAi(_)));
         assert_eq!(m.config().model, "qwen3.8-flash-next");
-        let cfg2 = ModelConfig { provider: Provider::Anthropic, ..cfg.clone() };
-        assert!(matches!(client(cfg2).expect("anthropic client"), AnyModel::Anthropic(_)));
-        let bad = ModelConfig { base_url: String::new(), ..cfg.clone() };
+        let cfg2 = ModelConfig {
+            provider: Provider::Anthropic,
+            ..cfg.clone()
+        };
+        assert!(matches!(
+            client(cfg2).expect("anthropic client"),
+            AnyModel::Anthropic(_)
+        ));
+        let bad = ModelConfig {
+            base_url: String::new(),
+            ..cfg.clone()
+        };
         assert!(client(bad).is_err());
         let cfg3 = ModelConfig {
             provider: Provider::Gemini,
             base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
             ..cfg.clone()
         };
-        assert!(matches!(client(cfg3).expect("gemini client"), AnyModel::Gemini(_)));
+        assert!(matches!(
+            client(cfg3).expect("gemini client"),
+            AnyModel::Gemini(_)
+        ));
     }
 }

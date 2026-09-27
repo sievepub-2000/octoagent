@@ -40,19 +40,29 @@ pub(crate) fn refresh_word(s: &Session) {
 }
 
 fn scroll_to_middle(s: &Session, range: &Dispatch) {
-    let Some(hwnd) = crate::word::window_hwnd(&s.window) else { return };
+    let Some(hwnd) = crate::word::window_hwnd(&s.window) else {
+        return;
+    };
     let Some(pane_rect) = pane_rect(hwnd) else { return };
-    let Ok(point) = range.call("Duplicate", &[]).and_then(|d| d.object("Duplicate")) else { return };
+    let Ok(point) = range.call("Duplicate", &[]).and_then(|d| d.object("Duplicate")) else {
+        return;
+    };
     let _ = point.call("Collapse", &[Arg::I32(0)]); // wdCollapseEnd
     // First make sure it is on screen at all, then fine-tune to the middle.
-    let _ = s.window.call("ScrollIntoView", &[Arg::Obj(&point), Arg::Bool(true)]);
-    let Ok(pane) = s.window.obj("ActivePane") else { return };
+    let _ = s
+        .window
+        .call("ScrollIntoView", &[Arg::Obj(&point), Arg::Bool(true)]);
+    let Ok(pane) = s.window.obj("ActivePane") else {
+        return;
+    };
     let center = (pane_rect.top + pane_rect.bottom) / 2;
     let tolerance = ((pane_rect.bottom - pane_rect.top) / 8).max(12);
 
     let mut px_per_line: Option<i32> = None;
     for _ in 0..4 {
-        let Some(y) = line_y(&s.window, &point) else { return };
+        let Some(y) = line_y(&s.window, &point) else {
+            return;
+        };
         let delta = y - center;
         if delta.abs() <= tolerance {
             return;
@@ -68,7 +78,9 @@ fn scroll_to_middle(s: &Session, range: &Dispatch) {
             return;
         }
         if px_per_line.is_none() {
-            let Some(y2) = line_y(&s.window, &point) else { return };
+            let Some(y2) = line_y(&s.window, &point) else {
+                return;
+            };
             px_per_line = Some((y - y2).abs().max(1));
         }
     }
@@ -80,7 +92,9 @@ pub(crate) fn center_excel(s: &Session, range: &Dispatch) {
     if !s.application.boolean("Visible").unwrap_or(false) {
         return;
     }
-    let (Ok(view), Ok(range_sheet)) = (s.window.obj("VisibleRange"), range.obj("Worksheet")) else { return };
+    let (Ok(view), Ok(range_sheet)) = (s.window.obj("VisibleRange"), range.obj("Worksheet")) else {
+        return;
+    };
     let same_sheet = view
         .obj("Worksheet")
         .and_then(|v| v.string("Name"))
@@ -90,10 +104,17 @@ pub(crate) fn center_excel(s: &Session, range: &Dispatch) {
     if !same_sheet {
         return; // never switch the sheet the user is looking at
     }
-    let (Ok(first), Ok(rows)) = (range.int("Row"), range.obj("Rows").and_then(|r| r.int("Count"))) else { return };
-    let (Ok(view_top), Ok(view_rows)) = (view.int("Row"), view.obj("Rows").and_then(|r| r.int("Count"))) else { return };
+    let (Ok(first), Ok(rows)) = (range.int("Row"), range.obj("Rows").and_then(|r| r.int("Count"))) else {
+        return;
+    };
+    let (Ok(view_top), Ok(view_rows)) = (view.int("Row"), view.obj("Rows").and_then(|r| r.int("Count")))
+    else {
+        return;
+    };
     if let Some(scroll_row) = excel_scroll_row(first + rows - 1, view_top, view_rows) {
-        let _ = s.window.put("ScrollRow", Arg::I32(i32::try_from(scroll_row).unwrap_or(1)));
+        let _ = s
+            .window
+            .put("ScrollRow", Arg::I32(i32::try_from(scroll_row).unwrap_or(1)));
     }
 }
 
@@ -107,7 +128,11 @@ pub(crate) fn center_ppt(s: &Session, index: i64) {
     let Ok(view) = s.window.obj("View") else { return };
     let _ = view.call("GotoSlide", &[Arg::I32(i32::try_from(index).unwrap_or(1))]);
     // In Normal view "zoom to fit" applies to the active pane: make it the slide pane (2) first.
-    if let Ok(pane) = s.window.call("Panes", &[Arg::I32(2)]).and_then(|o| o.object("Panes")) {
+    if let Ok(pane) = s
+        .window
+        .call("Panes", &[Arg::I32(2)])
+        .and_then(|o| o.object("Panes"))
+    {
         let _ = pane.call("Activate", &[]);
     }
     let _ = view.put("ZoomToFit", Arg::I32(-1)); // msoTrue
@@ -122,7 +147,11 @@ fn excel_scroll_row(row: i64, view_top: i64, view_rows: i64) -> Option<i64> {
 
 /// `Pane.SmallScroll(Down, Up, ToRight, ToLeft)`: only one of Down / Up is passed.
 fn small_scroll_args(dir: &str, lines: i32) -> Vec<Arg<'static>> {
-    if dir == "Down" { vec![Arg::I32(lines)] } else { vec![Arg::Missing, Arg::I32(lines)] }
+    if dir == "Down" {
+        vec![Arg::I32(lines)]
+    } else {
+        vec![Arg::Missing, Arg::I32(lines)]
+    }
 }
 
 /// Screen y (pixels) of the top of a collapsed range, via `Window.GetPoint`.
@@ -131,7 +160,13 @@ fn line_y(window: &Dispatch, point: &Dispatch) -> Option<i32> {
     window
         .call(
             "GetPoint",
-            &[Arg::OutI32(&left), Arg::OutI32(&top), Arg::OutI32(&width), Arg::OutI32(&height), Arg::Obj(point)],
+            &[
+                Arg::OutI32(&left),
+                Arg::OutI32(&top),
+                Arg::OutI32(&width),
+                Arg::OutI32(&height),
+                Arg::Obj(point),
+            ],
         )
         .ok()?;
     // A range scrolled out of view reports 0 x 0 at the origin.
@@ -160,7 +195,13 @@ fn pane_rect(top: i64) -> Option<RECT> {
     let top = HWND(top as *mut core::ffi::c_void);
     let mut find = Find { found: None };
     // SAFETY: the callback only uses `find` during this call; stopping early is not an error here.
-    let _ = unsafe { EnumChildWindows(Some(top), Some(find_pane), LPARAM(&mut find as *mut Find as isize)) };
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(top),
+            Some(find_pane),
+            LPARAM(&mut find as *mut Find as isize),
+        )
+    };
     let pane = find.found?;
     let mut r = RECT::default();
     // SAFETY: reads the rectangle of a live child window into our local.
@@ -174,14 +215,29 @@ mod tests {
 
     #[test]
     fn excel_rows_already_mid_view_stay_put() {
-        assert_eq!(excel_scroll_row(20, 1, 40), None, "row 20 of rows 1..40 is in the middle half");
-        assert_eq!(excel_scroll_row(60, 1, 40), Some(40), "below the view: brought to the middle");
-        assert_eq!(excel_scroll_row(3, 50, 40), Some(1), "above: never scrolls past row 1");
+        assert_eq!(
+            excel_scroll_row(20, 1, 40),
+            None,
+            "row 20 of rows 1..40 is in the middle half"
+        );
+        assert_eq!(
+            excel_scroll_row(60, 1, 40),
+            Some(40),
+            "below the view: brought to the middle"
+        );
+        assert_eq!(
+            excel_scroll_row(3, 50, 40),
+            Some(1),
+            "above: never scrolls past row 1"
+        );
     }
 
     #[test]
     fn small_scroll_passes_only_the_direction_asked_for() {
         assert!(matches!(small_scroll_args("Down", 3).as_slice(), [Arg::I32(3)]));
-        assert!(matches!(small_scroll_args("Up", 2).as_slice(), [Arg::Missing, Arg::I32(2)]));
+        assert!(matches!(
+            small_scroll_args("Up", 2).as_slice(),
+            [Arg::Missing, Arg::I32(2)]
+        ));
     }
 }

@@ -44,16 +44,35 @@ fn setup() -> (FakeWindows, FakeTracker, Dock, Rc<RefCell<Vec<DockEvent>>>) {
 #[test]
 fn dock_right_places_panel_beside_target() {
     let (windows, _t, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
-    assert_eq!(dock.state(), DockState::Docked { target: windows_wref(&windows, TARGET), side: DockSide::Right });
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(
+        dock.state(),
+        DockState::Docked {
+            target: windows_wref(&windows, TARGET),
+            side: DockSide::Right
+        }
+    );
     let last = windows.last_frame(PANEL).expect("panel frame");
     assert_eq!(last, r(900, 100, 360, 700));
     // Owner set for z-order following.
-    assert_eq!(windows.owners().last().copied(), Some((WindowId(PANEL), Some(WindowId(TARGET)))));
+    assert_eq!(
+        windows.owners().last().copied(),
+        Some((WindowId(PANEL), Some(WindowId(TARGET))))
+    );
     // Placement uses the follow flags (no activate, keep z-order); then the panel is raised above
     // the document without ever taking the focus.
-    let panel_calls: Vec<_> = windows.frames().into_iter().filter(|f| f.id == WindowId(PANEL)).collect();
-    assert!(panel_calls.iter().any(|c| c.flags.no_activate && c.flags.keep_z_order), "placement");
+    let panel_calls: Vec<_> = windows
+        .frames()
+        .into_iter()
+        .filter(|f| f.id == WindowId(PANEL))
+        .collect();
+    assert!(
+        panel_calls
+            .iter()
+            .any(|c| c.flags.no_activate && c.flags.keep_z_order),
+        "placement"
+    );
     assert!(panel_calls.iter().all(|c| c.flags.no_activate), "never activates");
 }
 
@@ -66,10 +85,17 @@ fn windows_wref(w: &FakeWindows, id: u64) -> oa_core::WindowRef {
 fn dock_flips_to_left_when_no_room_on_right() {
     let (windows, _t, dock, _e) = setup();
     windows.move_window(TARGET, r(1620, 100, 300, 700)); // hugs the right edge
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     let last = windows.last_frame(PANEL).expect("panel frame");
     assert_eq!(last, r(1260, 100, 360, 700)); // flipped to the left
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Left, .. }));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Left,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -77,7 +103,8 @@ fn dock_overlays_when_neither_side_fits() {
     let (windows, _t, dock, _e) = setup();
     // Maximized-like target filling the work area.
     windows.move_window(TARGET, r(0, 0, 1920, 1080));
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     let last = windows.last_frame(PANEL).expect("panel frame");
     assert_eq!(last, r(1560, 0, 360, 1080)); // inside, flush with the right edge
 }
@@ -85,12 +112,18 @@ fn dock_overlays_when_neither_side_fits() {
 #[test]
 fn follow_repositions_on_target_move() {
     let (windows, tracker, dock, events) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     windows.move_window(TARGET, r(200, 150, 800, 700));
     tracker.deliver(WindowEvent::Moved(r(200, 150, 800, 700)));
     let last = windows.last_frame(PANEL).expect("panel frame");
     assert_eq!(last, r(1000, 150, 360, 700));
-    assert!(events.borrow().iter().any(|e| matches!(e, DockEvent::Followed { .. })));
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, DockEvent::Followed { .. }))
+    );
     let lat = dock.latency();
     assert_eq!(lat.samples, 1);
 }
@@ -98,12 +131,19 @@ fn follow_repositions_on_target_move() {
 #[test]
 fn minimize_hides_and_restore_redocks() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     tracker.deliver(WindowEvent::Minimized);
     assert!(matches!(dock.state(), DockState::TargetHidden { .. }));
     assert!(!windows.is_visible(PANEL));
     tracker.deliver(WindowEvent::Restored(r(100, 100, 800, 700)));
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Right,
+            ..
+        }
+    ));
     assert!(windows.is_visible(PANEL));
     let last = windows.last_frame(PANEL).expect("panel frame");
     assert_eq!(last, r(900, 100, 360, 700));
@@ -112,7 +152,8 @@ fn minimize_hides_and_restore_redocks() {
 #[test]
 fn fullscreen_hides_when_configured() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     // Target enters borderless fullscreen covering the work area.
     windows.move_window(TARGET, r(0, 0, 1920, 1080));
     tracker.deliver(WindowEvent::Moved(r(0, 0, 1920, 1080)));
@@ -123,10 +164,16 @@ fn fullscreen_hides_when_configured() {
 #[test]
 fn destroy_target_yields_lost_and_clears_owner() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     let before = windows.last_frame(PANEL);
     tracker.deliver(WindowEvent::Destroyed);
-    assert_eq!(dock.state(), DockState::Lost { reason: "target_closed".into() });
+    assert_eq!(
+        dock.state(),
+        DockState::Lost {
+            reason: "target_closed".into()
+        }
+    );
     // Panel stays in place, owner cleared.
     assert_eq!(windows.last_frame(PANEL), before);
     assert_eq!(windows.owners().last().copied(), Some((WindowId(PANEL), None)));
@@ -137,7 +184,8 @@ fn destroy_target_yields_lost_and_clears_owner() {
 #[test]
 fn dragging_a_docked_panel_takes_the_target_along() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     let target_before = windows.rect_of(TARGET).expect("target rect");
     // The user drags the panel 120 right and 40 down: the target follows by the same offset, so
     // the two keep their relative position and stay docked (§7.4 "drag as one").
@@ -146,31 +194,52 @@ fn dragging_a_docked_panel_takes_the_target_along() {
     tracker.deliver_own(OwnMoveEvent::Moving(r(1020, 140, 360, 700)));
     assert_eq!(
         windows.rect_of(TARGET),
-        Some(r(target_before.x + 120, target_before.y + 40, target_before.w, target_before.h)),
+        Some(r(
+            target_before.x + 120,
+            target_before.y + 40,
+            target_before.w,
+            target_before.h
+        )),
         "the target moved by the panel's offset"
     );
     tracker.deliver_own(OwnMoveEvent::Ended(r(1020, 140, 360, 700)));
-    assert!(matches!(dock.state(), DockState::Docked { .. }), "dragging never separates the pair");
-    assert_eq!(windows.last_frame(PANEL), Some(r(1020, 140, 360, 700)), "the panel stays flush");
+    assert!(
+        matches!(dock.state(), DockState::Docked { .. }),
+        "dragging never separates the pair"
+    );
+    assert_eq!(
+        windows.last_frame(PANEL),
+        Some(r(1020, 140, 360, 700)),
+        "the panel stays flush"
+    );
 }
 
 #[test]
 fn resizing_a_docked_panel_leaves_the_target_alone() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     let target_before = windows.last_frame(TARGET);
     tracker.deliver_own(OwnMoveEvent::Started);
     // Dragging the panel's left edge changes x *and* width: a resize, not a move.
     windows.move_window(PANEL, r(860, 100, 400, 700));
     tracker.deliver_own(OwnMoveEvent::Moving(r(860, 100, 400, 700)));
-    assert_eq!(windows.last_frame(TARGET), target_before, "a resize must not move the document window");
+    assert_eq!(
+        windows.last_frame(TARGET),
+        target_before,
+        "a resize must not move the document window"
+    );
 }
 
 #[test]
 fn drag_away_undocks_only_when_that_behaviour_is_enabled() {
     let (windows, tracker, dock, _e) = setup();
-    dock.set_config(DockConfig { undock_by_drag: true, ..DockConfig::default() });
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.set_config(DockConfig {
+        undock_by_drag: true,
+        ..DockConfig::default()
+    });
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     // Small drag (20px <= 48): snaps back, stays docked.
     windows.move_window(PANEL, r(920, 100, 360, 700));
     tracker.deliver_own(OwnMoveEvent::Started);
@@ -194,7 +263,13 @@ fn magnetic_snap_picks_nearest_edge() {
     // Panel at x=810: 10px from A.right (800) -> snap Right to A.
     windows.move_window(PANEL, r(810, 100, 360, 600));
     assert!(dock.try_snap_after_drag());
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Right,
+            ..
+        }
+    ));
     // Top-aligned with the target, height capped to the target's height.
     assert_eq!(windows.last_frame(PANEL), Some(r(800, 0, 360, 600)));
 }
@@ -203,14 +278,21 @@ fn magnetic_snap_picks_nearest_edge() {
 fn memory_remembers_side_per_process() {
     let (windows, _t, dock, _e) = setup();
     // First dock on the left; the process key is lowercased.
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Left)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Left))
+        .expect("dock");
     let mem = dock.memory();
     assert_eq!(mem.side_by_app.get("winword.exe"), Some(&DockSide::Left));
     assert_eq!(mem.width_by_app.get("winword.exe"), Some(&360));
     // A fresh dock with side=None must reuse the remembered side.
     dock.undock();
     dock.dock_to(WindowId(TARGET), None).expect("re-dock");
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Left, .. }));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Left,
+            ..
+        }
+    ));
     let last = windows.last_frame(PANEL).expect("frame");
     assert_eq!(last, r(40, 100, 360, 700));
 }
@@ -229,11 +311,15 @@ fn squeeze_narrows_target_and_restore_on_undock() {
         WindowId(PANEL),
         Rc::new(windows.clone()),
         Rc::new(tracker),
-        DockConfig { maximized: MaximizedBehavior::Squeeze, ..Default::default() },
+        DockConfig {
+            maximized: MaximizedBehavior::Squeeze,
+            ..Default::default()
+        },
         Box::new(|_| {}),
     )
     .expect("test dock");
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     // Target squeezed to 1920-360 = 1560 wide; panel flush at its right edge.
     assert_eq!(windows.last_frame(TARGET), Some(r(0, 0, 1560, 1080)));
     assert_eq!(windows.last_frame(PANEL), Some(r(1560, 0, 360, 1080)));
@@ -254,20 +340,30 @@ fn squeeze_restore_on_target_destroy() {
         WindowId(PANEL),
         Rc::new(windows.clone()),
         Rc::new(tracker.clone()),
-        DockConfig { maximized: MaximizedBehavior::Squeeze, ..Default::default() },
+        DockConfig {
+            maximized: MaximizedBehavior::Squeeze,
+            ..Default::default()
+        },
         Box::new(|_| {}),
     )
     .expect("test dock");
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     tracker.deliver(WindowEvent::Destroyed);
-    assert_eq!(dock.state(), DockState::Lost { reason: "target_closed".into() });
+    assert_eq!(
+        dock.state(),
+        DockState::Lost {
+            reason: "target_closed".into()
+        }
+    );
     assert_eq!(windows.last_frame(TARGET), Some(r(0, 0, 1920, 1080)));
 }
 
 #[test]
 fn set_panel_width_repositions_and_clamps() {
     let (windows, _t, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     dock.set_panel_width(400).expect("width");
     assert_eq!(windows.last_frame(PANEL), Some(r(900, 100, 400, 700)));
     assert_eq!(dock.memory().width_by_app.get("winword.exe"), Some(&400));
@@ -281,9 +377,16 @@ fn set_panel_width_repositions_and_clamps() {
 #[test]
 fn swap_side_flips_and_dock_to_foreground_works() {
     let (windows, _t, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     dock.swap_side().expect("swap");
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Left, .. }));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Left,
+            ..
+        }
+    ));
     assert_eq!(windows.last_frame(PANEL), Some(r(40, 100, 360, 700)));
     // Foreground docking.
     dock.undock();
@@ -296,7 +399,8 @@ fn swap_side_flips_and_dock_to_foreground_works() {
 fn dpi_scaling_converts_thresholds_and_width() {
     let (windows, _t, dock, _e) = setup();
     windows.set_scale(1.5); // 144 dpi
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     // 360 dip -> 540 physical at 1.5x.
     assert_eq!(windows.last_frame(PANEL), Some(r(900, 100, 540, 700)));
 }
@@ -338,7 +442,8 @@ fn dock_config_defaults_match_spec() {
 #[test]
 fn latency_percentiles_over_follow_samples() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     for i in 0..20 {
         windows.move_window(TARGET, r(100 + i * 4, 100, 800, 700));
         tracker.deliver(WindowEvent::Moved(r(100 + i * 4, 100, 800, 700)));
@@ -363,10 +468,21 @@ fn dropping_the_panel_next_to_a_non_document_window_never_docks() {
     windows.move_window(PANEL, r(810, 100, 360, 600));
     tracker.deliver_own(OwnMoveEvent::Moving(r(810, 100, 360, 600)));
     tracker.deliver_own(OwnMoveEvent::Ended(r(810, 100, 360, 600)));
-    assert_eq!(dock.state(), DockState::Floating, "a plain drag stays a plain drag");
-    assert!(windows.owners().is_empty(), "no owner relationship with the chat app");
+    assert_eq!(
+        dock.state(),
+        DockState::Floating,
+        "a plain drag stays a plain drag"
+    );
+    assert!(
+        windows.owners().is_empty(),
+        "no owner relationship with the chat app"
+    );
     assert_eq!(windows.rect_of(CHAT), chat_before, "the other app is never moved");
-    assert_eq!(windows.rect_of(PANEL), Some(r(810, 100, 360, 600)), "the panel stays where it was dropped");
+    assert_eq!(
+        windows.rect_of(PANEL),
+        Some(r(810, 100, 360, 600)),
+        "the panel stays where it was dropped"
+    );
 }
 
 #[test]
@@ -404,8 +520,18 @@ fn moving_a_floating_panel_next_to_a_document_snaps() {
     tracker.deliver_own(OwnMoveEvent::Started);
     windows.move_window(PANEL, r(910, 120, 360, 600));
     tracker.deliver_own(OwnMoveEvent::Ended(r(910, 120, 360, 600)));
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }));
-    assert_eq!(windows.last_frame(PANEL), Some(r(900, 100, 360, 700)), "flush and as tall as Word");
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Right,
+            ..
+        }
+    ));
+    assert_eq!(
+        windows.last_frame(PANEL),
+        Some(r(900, 100, 360, 700)),
+        "flush and as tall as Word"
+    );
 }
 
 #[test]
@@ -416,11 +542,21 @@ fn a_panel_snapped_by_dragging_follows_the_document_window() {
     tracker.deliver_own(OwnMoveEvent::Started);
     windows.move_window(PANEL, r(910, 120, 360, 600));
     tracker.deliver_own(OwnMoveEvent::Ended(r(910, 120, 360, 600)));
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Right,
+            ..
+        }
+    ));
     // The user drags Word 150 right, 80 down.
     windows.move_window(TARGET, r(550, 180, 500, 700));
     tracker.deliver(WindowEvent::Moved(r(550, 180, 500, 700)));
-    assert_eq!(windows.last_frame(PANEL), Some(r(1050, 180, 360, 700)), "the panel followed");
+    assert_eq!(
+        windows.last_frame(PANEL),
+        Some(r(1050, 180, 360, 700)),
+        "the panel followed"
+    );
 }
 
 // ---- maximized documents (2026-09-25) ----
@@ -428,20 +564,30 @@ fn a_panel_snapped_by_dragging_follows_the_document_window() {
 #[test]
 fn maximizing_the_document_keeps_the_panel_visible() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     // Maximized: exactly the work area — not full screen.
     windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
     windows.move_window(TARGET, r(0, 0, 1920, 1080));
     tracker.deliver(WindowEvent::Moved(r(0, 0, 1920, 1080)));
-    assert!(matches!(dock.state(), DockState::Docked { .. }), "{:?}", dock.state());
+    assert!(
+        matches!(dock.state(), DockState::Docked { .. }),
+        "{:?}",
+        dock.state()
+    );
     assert!(windows.is_visible(PANEL));
-    assert_eq!(windows.last_frame(PANEL), Some(r(1560, 0, 360, 1080)), "overlaid inside the right edge");
+    assert_eq!(
+        windows.last_frame(PANEL),
+        Some(r(1560, 0, 360, 1080)),
+        "overlaid inside the right edge"
+    );
 }
 
 #[test]
 fn a_real_full_screen_still_hides_the_panel() {
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     windows.set_window_state(TARGET, oa_platform::WindowState::FullScreen);
     tracker.deliver(WindowEvent::Moved(r(0, 0, 1920, 1080)));
     assert!(matches!(dock.state(), DockState::TargetHidden { .. }));
@@ -455,7 +601,17 @@ fn dropping_the_panel_at_a_maximized_windows_edge_docks_it() {
     tracker.deliver_own(OwnMoveEvent::Started);
     windows.move_window(PANEL, r(1550, 100, 360, 600)); // right edge 10 px inside the screen edge
     tracker.deliver_own(OwnMoveEvent::Ended(r(1550, 100, 360, 600)));
-    assert!(matches!(dock.state(), DockState::Docked { side: DockSide::Right, .. }), "{:?}", dock.state());
+    assert!(
+        matches!(
+            dock.state(),
+            DockState::Docked {
+                side: DockSide::Right,
+                ..
+            }
+        ),
+        "{:?}",
+        dock.state()
+    );
     assert_eq!(windows.last_frame(PANEL), Some(r(1560, 0, 360, 1080)));
 }
 
@@ -464,11 +620,16 @@ fn dragging_the_panel_off_a_maximized_window_never_moves_it_and_detaches() {
     let (windows, tracker, dock, _e) = setup();
     windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
     windows.move_window(TARGET, r(0, 0, 1920, 1080));
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     tracker.deliver_own(OwnMoveEvent::Started);
     windows.move_window(PANEL, r(1000, 80, 360, 1080));
     tracker.deliver_own(OwnMoveEvent::Moving(r(1000, 80, 360, 1080)));
-    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1920, 1080)), "a maximized window stays put");
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(0, 0, 1920, 1080)),
+        "a maximized window stays put"
+    );
     tracker.deliver_own(OwnMoveEvent::Ended(r(1000, 80, 360, 1080)));
     assert_eq!(dock.state(), DockState::Floating, "pulled clearly away: detached");
 }
@@ -478,7 +639,8 @@ fn a_small_nudge_off_a_maximized_window_snaps_back() {
     let (windows, tracker, dock, _e) = setup();
     windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
     windows.move_window(TARGET, r(0, 0, 1920, 1080));
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     tracker.deliver_own(OwnMoveEvent::Started);
     windows.move_window(PANEL, r(1545, 10, 360, 1080));
     tracker.deliver_own(OwnMoveEvent::Ended(r(1545, 10, 360, 1080)));
@@ -492,17 +654,26 @@ fn inner_edge_snap_never_fires_far_from_the_edges() {
     // Panel in the middle of a big window: no snap.
     assert_eq!(snap_side(r(700, 100, 360, 600), r(0, 0, 1920, 1080), 24), None);
     // Outer edge still wins where both apply.
-    assert_eq!(snap_side(r(810, 100, 360, 600), r(0, 0, 800, 900), 24), Some(DockSide::Right));
+    assert_eq!(
+        snap_side(r(810, 100, 360, 600), r(0, 0, 800, 900), 24),
+        Some(DockSide::Right)
+    );
 }
 
 #[test]
 fn activating_the_document_raises_the_panel_without_taking_focus() {
     // 2026-09-26: the owner link did not keep the panel above a maximized Excel.
     let (windows, tracker, dock, _e) = setup();
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right)).expect("dock");
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
     let before = windows.frames().len();
     tracker.deliver(WindowEvent::Foreground(true));
-    let raise = windows.frames().into_iter().skip(before).find(|f| f.id == WindowId(PANEL)).expect("a raise");
+    let raise = windows
+        .frames()
+        .into_iter()
+        .skip(before)
+        .find(|f| f.id == WindowId(PANEL))
+        .expect("a raise");
     assert!(raise.flags.no_activate, "the document keeps the focus");
     assert!(!raise.flags.keep_z_order, "the panel is re-stacked on top");
     assert_eq!(raise.rect, r(900, 100, 360, 700), "and stays where it is");

@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::compat::ThinkingWire;
 use crate::LlmError;
+use crate::compat::ThinkingWire;
 
 /// models.dev endpoint with the full live catalog.
 pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
@@ -129,8 +129,8 @@ impl Catalog {
     /// Parse catalog JSON; a non-object document is a [`LlmError::Protocol`].
     /// Individual broken models are skipped with a warning.
     pub fn from_json(s: &str) -> Result<Catalog, LlmError> {
-        let raw: BTreeMap<String, RawProvider> = serde_json::from_str(s)
-            .map_err(|e| LlmError::Protocol(format!("catalog json: {e}")))?;
+        let raw: BTreeMap<String, RawProvider> =
+            serde_json::from_str(s).map_err(|e| LlmError::Protocol(format!("catalog json: {e}")))?;
         let mut providers = Vec::with_capacity(raw.len());
         // BTreeMap gives deterministic (alphabetical) order; models.dev is
         // alphabetical anyway.
@@ -298,27 +298,27 @@ pub fn base_url_for(p: &ProviderInfo) -> Option<String> {
         ("fireworks-ai", "https://api.fireworks.ai/inference/v1"),
         ("cerebras", "https://api.cerebras.ai/v1"),
     ];
-    table.iter().find(|(id, _)| *id == p.id).map(|(_, u)| (*u).to_string())
+    table
+        .iter()
+        .find(|(id, _)| *id == p.id)
+        .map(|(_, u)| (*u).to_string())
 }
 
 /// Fetch the live catalog JSON (or `url`) so the caller can cache it.
-pub async fn fetch_online(
-    url: &str,
-    proxy: Option<&str>,
-    timeout: Duration,
-) -> Result<String, LlmError> {
+pub async fn fetch_online(url: &str, proxy: Option<&str>, timeout: Duration) -> Result<String, LlmError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout);
     match proxy {
         Some(p) => {
-            let px = reqwest::Proxy::all(p)
-                .map_err(|e| LlmError::Protocol(format!("invalid proxy: {e}")))?;
+            let px = reqwest::Proxy::all(p).map_err(|e| LlmError::Protocol(format!("invalid proxy: {e}")))?;
             builder = builder.proxy(px);
         }
         None => builder = builder.no_proxy(),
     }
-    let client = builder.build().map_err(|e| LlmError::Network(format!("http client: {e}")))?;
+    let client = builder
+        .build()
+        .map_err(|e| LlmError::Network(format!("http client: {e}")))?;
     let resp = client
         .get(url)
         .send()
@@ -526,7 +526,11 @@ mod tests {
     #[test]
     fn bundled_has_many_providers() {
         let c = Catalog::bundled();
-        assert!(c.providers().len() >= 20, "only {} providers", c.providers().len());
+        assert!(
+            c.providers().len() >= 20,
+            "only {} providers",
+            c.providers().len()
+        );
     }
 
     #[test]
@@ -655,15 +659,24 @@ mod tests {
         let c = Catalog::from_json(json).expect("ok");
         let p = c.provider("p").expect("p");
         assert_eq!(
-            p.models.iter().find(|m| m.id == "a").and_then(|m| m.interleaved_field.as_deref()),
+            p.models
+                .iter()
+                .find(|m| m.id == "a")
+                .and_then(|m| m.interleaved_field.as_deref()),
             Some("reasoning_content")
         );
         assert_eq!(
-            p.models.iter().find(|m| m.id == "b").and_then(|m| m.interleaved_field.as_deref()),
+            p.models
+                .iter()
+                .find(|m| m.id == "b")
+                .and_then(|m| m.interleaved_field.as_deref()),
             Some("reasoning")
         );
         assert_eq!(
-            p.models.iter().find(|m| m.id == "c").and_then(|m| m.interleaved_field.as_deref()),
+            p.models
+                .iter()
+                .find(|m| m.id == "c")
+                .and_then(|m| m.interleaved_field.as_deref()),
             None
         );
     }
@@ -687,8 +700,13 @@ mod tests {
             m.reasoning_options,
             vec![
                 ReasoningOption::Toggle,
-                ReasoningOption::Effort { values: vec!["low".into(), "max".into()] },
-                ReasoningOption::Budget { min: Some(1024), max: Some(32768) },
+                ReasoningOption::Effort {
+                    values: vec!["low".into(), "max".into()]
+                },
+                ReasoningOption::Budget {
+                    min: Some(1024),
+                    max: Some(32768)
+                },
             ]
         );
         assert_eq!(m.effort_values(), &["low".to_string(), "max".to_string()]);
@@ -729,7 +747,13 @@ mod tests {
             }}
         }"#;
         let c = Catalog::from_json(json).expect("ok");
-        let ids: Vec<&str> = c.provider("p").expect("p").models.iter().map(|m| m.id.as_str()).collect();
+        let ids: Vec<&str> = c
+            .provider("p")
+            .expect("p")
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
         assert_eq!(ids, vec!["new", "old", "nodate"]);
     }
 
@@ -766,7 +790,10 @@ mod tests {
         // b keeps its position (index 1); c appended.
         assert_eq!(ids, vec!["a", "b", "c"]);
         assert_eq!(c.provider("a").expect("a").name, "New");
-        assert_eq!(c.provider("a").expect("a").api.as_deref(), Some("https://new.example/v1"));
+        assert_eq!(
+            c.provider("a").expect("a").api.as_deref(),
+            Some("https://new.example/v1")
+        );
         assert!(c.provider("a").expect("a").models.is_empty());
         assert_eq!(c.provider("b").expect("b").name, "OnlyOld");
     }
@@ -789,10 +816,7 @@ mod tests {
 
     #[test]
     fn load_cache_bad_json_is_none() {
-        let path = std::env::temp_dir().join(format!(
-            "oa-llm-catalog-cache-{}-bad.json",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("oa-llm-catalog-cache-{}-bad.json", std::process::id()));
         std::fs::write(&path, "{oops").expect("write");
         assert!(Catalog::load_cache(&path).is_none());
         let _ = std::fs::remove_file(&path);

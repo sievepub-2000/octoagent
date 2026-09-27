@@ -26,8 +26,7 @@ const VBEXT_CT_STD_MODULE: i32 = 1;
 pub(crate) const MAX_MACRO_ARGS: usize = 10;
 
 /// The Trust Center instruction shown when `VBProject` cannot be read (trust setting off).
-pub(crate) const TRUST_CENTER_MESSAGE: &str =
-    "需要在 Office 信任中心开启\u{201c}信任对 VBA 工程对象模型的访问\u{201d}\u{2014}\u{2014}这是安全设置，请用户自己打开";
+pub(crate) const TRUST_CENTER_MESSAGE: &str = "需要在 Office 信任中心开启\u{201c}信任对 VBA 工程对象模型的访问\u{201d}\u{2014}\u{2014}这是安全设置，请用户自己打开";
 
 /// Validate a macro call before it reaches Office: a name, and at most [`MAX_MACRO_ARGS`] arguments.
 ///
@@ -54,7 +53,10 @@ pub(crate) fn run(s: &Session, name: &str, args: &[serde_json::Value]) -> Result
     let com_args: Vec<Arg<'_>> = args.iter().map(Arg::Json).collect();
     let result = s
         .application
-        .call("Run", &[Arg::Str(name)].into_iter().chain(com_args).collect::<Vec<_>>())?
+        .call(
+            "Run",
+            &[Arg::Str(name)].into_iter().chain(com_args).collect::<Vec<_>>(),
+        )?
         .value();
     Ok(describe_return(name, &result))
 }
@@ -101,8 +103,13 @@ pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Resul
     // file they opened while the agent works. The module lives in the agent's own document, so
     // `ThisDocument` / `ThisWorkbook` always mean that one.
     let code = bind_to_own_document(code);
-    added.obj("CodeModule")?.call("AddFromString", &[Arg::Str(&code)])?;
-    Ok(format!("added the VBA module \u{201c}{module}\u{201d} ({} lines)", code.lines().count()))
+    added
+        .obj("CodeModule")?
+        .call("AddFromString", &[Arg::Str(&code)])?;
+    Ok(format!(
+        "added the VBA module \u{201c}{module}\u{201d} ({} lines)",
+        code.lines().count()
+    ))
 }
 
 /// Compile errors that can be seen without VBA itself (2026-09-26: a Sub assigned a result to its
@@ -124,14 +131,25 @@ fn structure_problem(code: &str) -> Option<String> {
         match words.get(i).copied() {
             Some("sub") | Some("function") if !lower.starts_with("exit ") => {
                 let kind = if words[i] == "sub" { "Sub" } else { "Function" };
-                let name = line.split_whitespace().nth(i + 1).unwrap_or("").split('(').next().unwrap_or("").to_owned();
+                let name = line
+                    .split_whitespace()
+                    .nth(i + 1)
+                    .unwrap_or("")
+                    .split('(')
+                    .next()
+                    .unwrap_or("")
+                    .to_owned();
                 open.push((kind, name));
                 continue;
             }
             _ => {}
         }
         if lower.starts_with("end sub") || lower.starts_with("end function") {
-            let want = if lower.starts_with("end sub") { "Sub" } else { "Function" };
+            let want = if lower.starts_with("end sub") {
+                "Sub"
+            } else {
+                "Function"
+            };
             match open.pop() {
                 Some((kind, _)) if kind == want => {}
                 Some((kind, name)) => return Some(format!("{kind} {name} is closed with End {want}")),
@@ -150,7 +168,8 @@ fn structure_problem(code: &str) -> Option<String> {
             }
         }
     }
-    open.pop().map(|(kind, name)| format!("{kind} {name} has no End {kind}"))
+    open.pop()
+        .map(|(kind, name)| format!("{kind} {name} has no End {kind}"))
 }
 
 /// Rewrite `ActiveDocument` → `ThisDocument` and `ActiveWorkbook` → `ThisWorkbook` (whole words,
@@ -174,10 +193,14 @@ fn bind_to_own_document(code: &str) -> String {
                 break;
             }
             let rest = &line[i..];
-            let word_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.');
+            let word_start = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.');
             let mut replaced = false;
             if !in_str && word_start {
-                for (from, to) in [("activedocument", "ThisDocument"), ("activeworkbook", "ThisWorkbook")] {
+                for (from, to) in [
+                    ("activedocument", "ThisDocument"),
+                    ("activeworkbook", "ThisWorkbook"),
+                ] {
                     if rest.len() >= from.len() && rest[..from.len()].eq_ignore_ascii_case(from) {
                         let after = rest.as_bytes().get(from.len()).copied();
                         if after.is_none_or(|a| !(a.is_ascii_alphanumeric() || a == b'_')) {
@@ -219,7 +242,11 @@ fn interactive_call(code: &str) -> Option<&'static str> {
                 outside.push(c);
             }
         }
-        for (needle, name) in [("msgbox", "MsgBox"), ("inputbox", "InputBox"), ("dialogs(", "Application.Dialogs")] {
+        for (needle, name) in [
+            ("msgbox", "MsgBox"),
+            ("inputbox", "InputBox"),
+            ("dialogs(", "Application.Dialogs"),
+        ] {
             if let Some(i) = outside.find(needle) {
                 let before = outside[..i].chars().next_back();
                 if before.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_')) {
@@ -250,8 +277,14 @@ mod tests {
 
     #[test]
     fn macro_ops_are_the_two_the_card_defines() {
-        assert!(is_macro_op(&EditOp::RunMacro { name: "Module1.Format".into(), args: vec![] }));
-        assert!(is_macro_op(&EditOp::AddMacroModule { module: "M".into(), code: "Sub X(): End Sub".into() }));
+        assert!(is_macro_op(&EditOp::RunMacro {
+            name: "Module1.Format".into(),
+            args: vec![]
+        }));
+        assert!(is_macro_op(&EditOp::AddMacroModule {
+            module: "M".into(),
+            code: "Sub X(): End Sub".into()
+        }));
     }
 
     #[test]
@@ -266,7 +299,8 @@ mod tests {
 
     #[test]
     fn compile_errors_visible_in_the_text_are_found() {
-        let sub_returns = "Public Sub FormatReport()\n  Dim n As Long\n  FormatReport = n & \" done\"\nEnd Sub";
+        let sub_returns =
+            "Public Sub FormatReport()\n  Dim n As Long\n  FormatReport = n & \" done\"\nEnd Sub";
         assert!(structure_problem(sub_returns).is_some_and(|p| p.contains("Function FormatReport")));
         assert!(structure_problem("Sub A()\n  x = 1\n").is_some_and(|p| p.contains("no End Sub")));
         assert!(structure_problem("Function F()\nEnd Sub").is_some());
@@ -276,12 +310,27 @@ mod tests {
 
     #[test]
     fn macros_that_open_boxes_are_found() {
-        assert_eq!(interactive_call("Sub A()\n  MsgBox \"done\"\nEnd Sub"), Some("MsgBox"));
+        assert_eq!(
+            interactive_call("Sub A()\n  MsgBox \"done\"\nEnd Sub"),
+            Some("MsgBox")
+        );
         assert_eq!(interactive_call("x = InputBox(\"n?\")"), Some("InputBox"));
-        assert_eq!(interactive_call("Application.Dialogs(wdDialogFileOpen).Show"), Some("Application.Dialogs"));
-        assert_eq!(interactive_call("' MsgBox in a comment\nr = \"MsgBox in a string\""), None);
-        assert_eq!(interactive_call("Sub ShowMsgBoxLike(): myMsgBoxCount = 1: End Sub"), None);
-        assert_eq!(interactive_call("Function F() As Long: F = 34: End Function"), None);
+        assert_eq!(
+            interactive_call("Application.Dialogs(wdDialogFileOpen).Show"),
+            Some("Application.Dialogs")
+        );
+        assert_eq!(
+            interactive_call("' MsgBox in a comment\nr = \"MsgBox in a string\""),
+            None
+        );
+        assert_eq!(
+            interactive_call("Sub ShowMsgBoxLike(): myMsgBoxCount = 1: End Sub"),
+            None
+        );
+        assert_eq!(
+            interactive_call("Function F() As Long: F = 34: End Function"),
+            None
+        );
         assert!(!is_macro_op(&EditOp::WriteText {
             target: oa_office::Target::Document,
             at: oa_office::InsertAt::End,
@@ -308,12 +357,18 @@ mod tests {
     #[test]
     fn an_empty_macro_name_is_rejected() {
         assert!(check_run("  ", &[]).is_err());
-        assert!(check_run("'Book1.xlsm'!Foo", &[]).is_ok(), "workbook prefixes pass through");
+        assert!(
+            check_run("'Book1.xlsm'!Foo", &[]).is_ok(),
+            "workbook prefixes pass through"
+        );
     }
 
     #[test]
     fn a_return_value_is_reported_and_a_null_is_not() {
-        assert_eq!(describe_return("Foo", &serde_json::json!(null)), "ran the macro Foo");
+        assert_eq!(
+            describe_return("Foo", &serde_json::json!(null)),
+            "ran the macro Foo"
+        );
         let with = describe_return("Foo", &serde_json::json!(42));
         assert!(with.contains("ran the macro Foo"), "{with}");
         assert!(with.contains("42"), "{with}");
@@ -326,7 +381,10 @@ mod tests {
         assert!(TRUST_CENTER_MESSAGE.contains("信任中心"));
         assert!(TRUST_CENTER_MESSAGE.contains("信任对 VBA 工程对象模型的访问"));
         assert!(TRUST_CENTER_MESSAGE.contains("请用户自己打开"));
-        assert!(!TRUST_CENTER_MESSAGE.contains("请 agent 修改"), "the driver must never offer to change it itself");
+        assert!(
+            !TRUST_CENTER_MESSAGE.contains("请 agent 修改"),
+            "the driver must never offer to change it itself"
+        );
     }
 
     #[test]

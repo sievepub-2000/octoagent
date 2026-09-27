@@ -82,7 +82,10 @@ mod tests {
 
     #[test]
     fn placeholders_are_replaced() {
-        assert_eq!(format("Docked: {0} · {1}", &[("0", "Word"), ("1", "a.docx")]), "Docked: Word · a.docx");
+        assert_eq!(
+            format("Docked: {0} · {1}", &[("0", "Word"), ("1", "a.docx")]),
+            "Docked: Word · a.docx"
+        );
         assert_eq!(format("{n} pages", &[("n", "3")]), "3 pages");
         assert_eq!(format("no placeholder", &[("0", "x")]), "no placeholder");
     }

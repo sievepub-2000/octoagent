@@ -14,13 +14,14 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE, WaitForInputIdle,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_RETURN,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
+    VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
-    GetWindowThreadProcessId, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_KEYDOWN,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
 };
 
 use crate::windows_sys::{WinWindows, hwnd_of};
@@ -72,11 +73,14 @@ fn settle_after_activation(target: WindowId) {
     if pid != 0 {
         // SAFETY: opening the target process for the two rights WaitForInputIdle needs; a failure
         // just means we fall back to the fixed delay below.
-        if let Ok(handle) = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) } {
+        let opened = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) };
+        if let Ok(handle) = opened {
             // SAFETY: `handle` is a live process handle; the call is bounded by the timeout.
             unsafe { WaitForInputIdle(handle, 200) };
             // SAFETY: closing the handle we just opened.
-            unsafe { let _ = CloseHandle(handle); };
+            unsafe {
+                let _ = CloseHandle(handle);
+            };
         }
     }
     std::thread::sleep(ACTIVATION_SETTLE);
@@ -148,11 +152,18 @@ impl Input for WinInput {
         if sent as usize == inputs.len() {
             Ok(())
         } else {
-            Err(PlatformError::Os(format!("SendInput sent {sent}/{} events", inputs.len())))
+            Err(PlatformError::Os(format!(
+                "SendInput sent {sent}/{} events",
+                inputs.len()
+            )))
         }
     }
 
-    fn monitor_user(&self, target_pid: u32, sink: Box<dyn Fn(UserActivity) + Send + Sync>) -> PResult<WatchHandle> {
+    fn monitor_user(
+        &self,
+        target_pid: u32,
+        sink: Box<dyn Fn(UserActivity) + Send + Sync>,
+    ) -> PResult<WatchHandle> {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<u32>();
         let sink: Arc<dyn Fn(UserActivity) + Send + Sync> = Arc::from(sink);
@@ -162,11 +173,17 @@ impl Input for WinInput {
             .spawn(move || hook_thread(target_pid, sink, &thread_stop, &tx))
             .map_err(|e| PlatformError::Os(format!("spawn hook thread: {e}")))?;
         let thread_id = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(0);
-        Ok(WatchHandle(Box::new(HookGuard { stop, thread_id, thread: Some(thread) })))
+        Ok(WatchHandle(Box::new(HookGuard {
+            stop,
+            thread_id,
+            thread: Some(thread),
+        })))
     }
 
     fn ime_composing(&self) -> bool {
-        use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext};
+        use windows::Win32::UI::Input::Ime::{
+            GCS_COMPSTR, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+        };
         // SAFETY: the IMM context is released right after the query; a null context is handled.
         unsafe {
             let hwnd = GetForegroundWindow();
@@ -205,7 +222,9 @@ fn report(kind: UserActivity) {
             }
             let mut pid = 0u32;
             // SAFETY: writes one u32 into our local.
-            unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&raw mut pid))
+            };
             if pid == state.pid {
                 (state.sink)(kind);
             }
@@ -228,7 +247,10 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let msg = wparam.0 as u32;
-        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL) {
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL
+        ) {
             // SAFETY: for `code >= 0` the OS guarantees `lparam` points at a MSLLHOOKSTRUCT.
             let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
             if info.flags & LLMHF_INJECTED == 0 {
@@ -241,7 +263,12 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 /// Owns the two hooks and pumps messages until the guard is dropped.
-fn hook_thread(pid: u32, sink: Arc<dyn Fn(UserActivity) + Send + Sync>, stop: &AtomicBool, tx: &std::sync::mpsc::Sender<u32>) {
+fn hook_thread(
+    pid: u32,
+    sink: Arc<dyn Fn(UserActivity) + Send + Sync>,
+    stop: &AtomicBool,
+    tx: &std::sync::mpsc::Sender<u32>,
+) {
     HOOK_STATE.with(|s| *s.borrow_mut() = Some(HookState { pid, sink }));
     // SAFETY: installing WH_*_LL hooks requires a null module handle and thread id 0
     // (system-wide, delivered to this thread because it owns a message loop).
@@ -334,7 +361,9 @@ mod tests {
     #[test]
     #[ignore = "installs system-wide hooks"]
     fn monitor_starts_and_stops() {
-        let handle = WinInput.monitor_user(std::process::id(), Box::new(|_| {})).expect("monitor");
+        let handle = WinInput
+            .monitor_user(std::process::id(), Box::new(|_| {}))
+            .expect("monitor");
         std::thread::sleep(std::time::Duration::from_millis(200));
         drop(handle);
     }

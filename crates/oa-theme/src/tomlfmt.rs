@@ -152,41 +152,201 @@ fn base_defaults(id: &str, name: &str, dark: bool, is_glass: bool) -> ResolvedTh
         name: name.to_string(),
         dark,
         is_glass,
-        surface_glass: Rgba { r: 0x0f, g: 0x15, b: 0x22, a: 0xb3 },
-        surface_card: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0x0f },
-        surface_card_hover: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0x1a },
-        surface_overlay: Rgba { r: 0x0b, g: 0x0f, b: 0x18, a: 0xe6 },
-        surface_sidebar: Rgba { r: 0x11, g: 0x17, b: 0x24, a: 0xff },
-        border_subtle: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0x24 },
-        border_strong: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0x40 },
-        text_primary: Rgba { r: 0xf2, g: 0xf4, b: 0xf8, a: 0xff },
-        text_secondary: Rgba { r: 0xa7, g: 0xb0, b: 0xc2, a: 0xff },
-        text_muted: Rgba { r: 0x6e, g: 0x78, b: 0x90, a: 0xff },
-        text_on_accent: Rgba { r: 0x1a, g: 0x12, b: 0x04, a: 0xff },
-        accent: Rgba { r: 0xf5, g: 0xa6, b: 0x23, a: 0xff },
-        accent_hover: Rgba { r: 0xff, g: 0xb8, b: 0x40, a: 0xff },
-        accent_pressed: Rgba { r: 0xd9, g: 0x8e, b: 0x12, a: 0xff },
-        accent_focus: Rgba { r: 0xff, g: 0xc8, b: 0x61, a: 0xff },
-        status_success: Rgba { r: 0x3d, g: 0xd6, b: 0x8c, a: 0xff },
-        status_warning: Rgba { r: 0xf5, g: 0xc0, b: 0x4a, a: 0xff },
-        status_danger: Rgba { r: 0xff, g: 0x6b, b: 0x6b, a: 0xff },
-        status_info: Rgba { r: 0x5a, g: 0xb0, b: 0xff, a: 0xff },
-        chat_bubble_user: Rgba { r: 0xf5, g: 0xa6, b: 0x23, a: 0x2e },
-        chat_bubble_agent: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0x12 },
-        input_bg: Rgba { r: 0x00, g: 0x00, b: 0x00, a: 0x4d },
-        input_border: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0x24 },
-        rail_icon: Rgba { r: 0x8f, g: 0x9a, b: 0xb0, a: 0xff },
-        rail_icon_active: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0xff },
-        rail_active_bg: Rgba { r: 0xf5, g: 0xa6, b: 0x23, a: 0x29 },
-        tile_word: Rgba { r: 0x3b, g: 0x82, b: 0xf6, a: 0xff },
-        tile_excel: Rgba { r: 0x22, g: 0xa0, b: 0x6b, a: 0xff },
-        tile_ppt: Rgba { r: 0xf0, g: 0x66, b: 0x2e, a: 0xff },
-        tile_pdf: Rgba { r: 0xe5, g: 0x48, b: 0x4d, a: 0xff },
-        tile_ocr: Rgba { r: 0x8b, g: 0x5c, b: 0xf6, a: 0xff },
+        surface_glass: Rgba {
+            r: 0x0f,
+            g: 0x15,
+            b: 0x22,
+            a: 0xb3,
+        },
+        surface_card: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0x0f,
+        },
+        surface_card_hover: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0x1a,
+        },
+        surface_overlay: Rgba {
+            r: 0x0b,
+            g: 0x0f,
+            b: 0x18,
+            a: 0xe6,
+        },
+        surface_sidebar: Rgba {
+            r: 0x11,
+            g: 0x17,
+            b: 0x24,
+            a: 0xff,
+        },
+        border_subtle: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0x24,
+        },
+        border_strong: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0x40,
+        },
+        text_primary: Rgba {
+            r: 0xf2,
+            g: 0xf4,
+            b: 0xf8,
+            a: 0xff,
+        },
+        text_secondary: Rgba {
+            r: 0xa7,
+            g: 0xb0,
+            b: 0xc2,
+            a: 0xff,
+        },
+        text_muted: Rgba {
+            r: 0x6e,
+            g: 0x78,
+            b: 0x90,
+            a: 0xff,
+        },
+        text_on_accent: Rgba {
+            r: 0x1a,
+            g: 0x12,
+            b: 0x04,
+            a: 0xff,
+        },
+        accent: Rgba {
+            r: 0xf5,
+            g: 0xa6,
+            b: 0x23,
+            a: 0xff,
+        },
+        accent_hover: Rgba {
+            r: 0xff,
+            g: 0xb8,
+            b: 0x40,
+            a: 0xff,
+        },
+        accent_pressed: Rgba {
+            r: 0xd9,
+            g: 0x8e,
+            b: 0x12,
+            a: 0xff,
+        },
+        accent_focus: Rgba {
+            r: 0xff,
+            g: 0xc8,
+            b: 0x61,
+            a: 0xff,
+        },
+        status_success: Rgba {
+            r: 0x3d,
+            g: 0xd6,
+            b: 0x8c,
+            a: 0xff,
+        },
+        status_warning: Rgba {
+            r: 0xf5,
+            g: 0xc0,
+            b: 0x4a,
+            a: 0xff,
+        },
+        status_danger: Rgba {
+            r: 0xff,
+            g: 0x6b,
+            b: 0x6b,
+            a: 0xff,
+        },
+        status_info: Rgba {
+            r: 0x5a,
+            g: 0xb0,
+            b: 0xff,
+            a: 0xff,
+        },
+        chat_bubble_user: Rgba {
+            r: 0xf5,
+            g: 0xa6,
+            b: 0x23,
+            a: 0x2e,
+        },
+        chat_bubble_agent: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0x12,
+        },
+        input_bg: Rgba {
+            r: 0x00,
+            g: 0x00,
+            b: 0x00,
+            a: 0x4d,
+        },
+        input_border: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0x24,
+        },
+        rail_icon: Rgba {
+            r: 0x8f,
+            g: 0x9a,
+            b: 0xb0,
+            a: 0xff,
+        },
+        rail_icon_active: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0xff,
+        },
+        rail_active_bg: Rgba {
+            r: 0xf5,
+            g: 0xa6,
+            b: 0x23,
+            a: 0x29,
+        },
+        tile_word: Rgba {
+            r: 0x3b,
+            g: 0x82,
+            b: 0xf6,
+            a: 0xff,
+        },
+        tile_excel: Rgba {
+            r: 0x22,
+            g: 0xa0,
+            b: 0x6b,
+            a: 0xff,
+        },
+        tile_ppt: Rgba {
+            r: 0xf0,
+            g: 0x66,
+            b: 0x2e,
+            a: 0xff,
+        },
+        tile_pdf: Rgba {
+            r: 0xe5,
+            g: 0x48,
+            b: 0x4d,
+            a: 0xff,
+        },
+        tile_ocr: Rgba {
+            r: 0x8b,
+            g: 0x5c,
+            b: 0xf6,
+            a: 0xff,
+        },
         backdrop: BackdropKind::Auto,
         glass_opacity: 0.7,
         noise_opacity: 0.025,
-        highlight: Rgba { r: 0xff, g: 0xff, b: 0xff, a: 0x14 },
+        highlight: Rgba {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+            a: 0x14,
+        },
         radius_window: 14.0,
         radius_card: 12.0,
         radius_control: 10.0,
@@ -221,7 +381,11 @@ impl ThemeFile {
             .as_ref()
             .ok_or_else(|| ThemeError::Parse("missing [meta] section".to_string()))?;
         let id = meta.id.clone();
-        let name = if meta.name.is_empty() { id.clone() } else { meta.name.clone() };
+        let name = if meta.name.is_empty() {
+            id.clone()
+        } else {
+            meta.name.clone()
+        };
         let mut theme = base_defaults(&id, &name, meta.dark, meta.is_glass);
         self.apply_colors_into(&mut theme)?;
         if let Some(e) = &self.effect {
@@ -267,9 +431,8 @@ impl ThemeFile {
     /// Apply only the `[color]` overrides of this file onto a resolved theme.
     pub fn apply_colors_into(&self, theme: &mut ResolvedTheme) -> Result<(), ThemeError> {
         for (key, hex) in &self.color {
-            let setter = color_field(key).ok_or_else(|| {
-                ThemeError::Parse(format!("unknown color token '{key}'"))
-            })?;
+            let setter =
+                color_field(key).ok_or_else(|| ThemeError::Parse(format!("unknown color token '{key}'")))?;
             let value = Rgba::parse(hex)?;
             setter(theme, value);
         }
@@ -332,7 +495,11 @@ impl ThemeFile {
         match self.meta.as_ref() {
             Some(m) => ThemeMeta {
                 id: m.id.clone(),
-                name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() },
+                name: if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name.clone()
+                },
                 author: m.author.clone(),
                 version: m.version.clone(),
                 builtin: false,

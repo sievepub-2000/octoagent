@@ -25,7 +25,12 @@ impl HostServices for NoHost {
     fn clipboard_text(&self) -> Option<String> {
         None
     }
-    fn ask_user(&self, _task: oa_core::TaskId, _question: &str, _options: &[String]) -> Result<String, String> {
+    fn ask_user(
+        &self,
+        _task: oa_core::TaskId,
+        _question: &str,
+        _options: &[String],
+    ) -> Result<String, String> {
         Err("no ui here".into())
     }
     fn dock_to(&self, _window: &oa_core::WindowRef) -> Result<(), String> {
@@ -141,7 +146,10 @@ async fn a_quoted_comma_is_one_csv_field() {
 async fn office_and_unknown_extensions_are_rejected_with_a_hint() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = bg_ctx(out.path());
-    let e = FileWrite.run(&h, args("report.docx", "x")).await.expect_err("docx is not text");
+    let e = FileWrite
+        .run(&h, args("report.docx", "x"))
+        .await
+        .expect_err("docx is not text");
     match e {
         ToolError::InvalidArgs(m) => {
             assert!(m.contains("document.create"), "{m}");
@@ -150,14 +158,20 @@ async fn office_and_unknown_extensions_are_rejected_with_a_hint() {
         other => panic!("expected invalid args, got {other:?}"),
     }
     assert!(FileWrite.run(&h, args("notes.exe", "x")).await.is_err());
-    assert!(out.path().read_dir().expect("dir").next().is_none(), "nothing was written");
+    assert!(
+        out.path().read_dir().expect("dir").next().is_none(),
+        "nothing was written"
+    );
 }
 
 #[tokio::test]
 async fn a_name_without_an_extension_is_rejected() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = bg_ctx(out.path());
-    let e = FileWrite.run(&h, args("notes", "x")).await.expect_err("no extension");
+    let e = FileWrite
+        .run(&h, args("notes", "x"))
+        .await
+        .expect_err("no extension");
     assert!(matches!(e, ToolError::InvalidArgs(_)), "{e:?}");
 }
 
@@ -165,7 +179,10 @@ async fn a_name_without_an_extension_is_rejected() {
 async fn invalid_json_is_rejected_before_the_write() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = bg_ctx(out.path());
-    let e = FileWrite.run(&h, args("data.json", "{\"a\": }")).await.expect_err("bad json");
+    let e = FileWrite
+        .run(&h, args("data.json", "{\"a\": }"))
+        .await
+        .expect_err("bad json");
     match e {
         ToolError::InvalidArgs(m) => assert!(m.contains("json"), "{m}"),
         other => panic!("expected invalid args, got {other:?}"),
@@ -177,7 +194,10 @@ async fn invalid_json_is_rejected_before_the_write() {
 async fn ragged_csv_rows_are_rejected_naming_the_row() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = bg_ctx(out.path());
-    let e = FileWrite.run(&h, args("t.csv", "a,b\n1,2\n3,4,5\n")).await.expect_err("ragged");
+    let e = FileWrite
+        .run(&h, args("t.csv", "a,b\n1,2\n3,4,5\n"))
+        .await
+        .expect_err("ragged");
     match e {
         ToolError::InvalidArgs(m) => {
             assert!(m.contains("row 3"), "{m}");
@@ -218,16 +238,22 @@ async fn overwrite_replaces_the_existing_file() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = bg_ctx(out.path());
     let first = content_path(&ok(FileWrite.run(&h, args("note.md", "one")).await));
-    let second = content_path(
-        &ok(FileWrite.run(&h, serde_json::json!({ "name": "note.md", "content": "two", "overwrite": true })).await),
-    );
+    let second = content_path(&ok(FileWrite
+        .run(
+            &h,
+            serde_json::json!({ "name": "note.md", "content": "two", "overwrite": true }),
+        )
+        .await));
     assert_eq!(first, second, "overwrite keeps the name");
     assert_eq!(std::fs::read_to_string(&second).expect("read"), "two");
 }
 
 #[test]
 fn overwrite_is_destructive_a_new_file_is_a_save() {
-    assert_eq!(FileWrite.risk(&serde_json::json!({ "name": "a.md", "content": "x", "overwrite": true })), Risk::Destructive);
+    assert_eq!(
+        FileWrite.risk(&serde_json::json!({ "name": "a.md", "content": "x", "overwrite": true })),
+        Risk::Destructive
+    );
     assert_eq!(FileWrite.risk(&args("a.md", "x")), Risk::SaveFile);
     // Unparseable arguments still describe a write, never a silent read.
     assert_eq!(FileWrite.risk(&serde_json::json!({})), Risk::SaveFile);
@@ -240,9 +266,10 @@ fn titles_and_meta_name_the_file() {
     assert_eq!(FileWrite.apps(), AppMask::ALWAYS);
     assert_eq!(FileWrite.name(), "file.write");
     assert_eq!(FileWrite.schema()["type"], serde_json::json!("object"));
-    let example: FileWriteArgs =
-        serde_json::from_str(r#"{"name":"sales.csv","content":"city,amount\nBeijing,120\n","overwrite":false}"#)
-            .expect("the description's example parses");
+    let example: FileWriteArgs = serde_json::from_str(
+        r#"{"name":"sales.csv","content":"city,amount\nBeijing,120\n","overwrite":false}"#,
+    )
+    .expect("the description's example parses");
     assert_eq!(example.name, "sales.csv");
     assert!(!example.overwrite);
 }
@@ -252,7 +279,10 @@ async fn foreground_context_still_needs_no_document_and_targets_the_desktop() {
     // A bare name in the foreground resolves to the Desktop; we only check the resolved parent
     // through a rejected extension so no real Desktop file is ever created.
     let h = fg_ctx();
-    let e = FileWrite.run(&h, args("x.docx", "y")).await.expect_err("docx is not text");
+    let e = FileWrite
+        .run(&h, args("x.docx", "y"))
+        .await
+        .expect_err("docx is not text");
     assert!(matches!(e, ToolError::InvalidArgs(_)), "{e:?}");
 }
 
@@ -272,7 +302,11 @@ fn excel_error_literals_are_found_deep_in_the_tree() {
     assert!(!v.ok);
     assert_eq!(v.problems.len(), 2, "{:?}", v.problems);
     assert!(v.problems.iter().any(|p| p.contains("#REF!")), "{:?}", v.problems);
-    assert!(v.problems.iter().any(|p| p.contains("Sheet2!B7")), "{:?}", v.problems);
+    assert!(
+        v.problems.iter().any(|p| p.contains("Sheet2!B7")),
+        "{:?}",
+        v.problems
+    );
 }
 
 #[test]
@@ -295,7 +329,13 @@ fn an_empty_word_body_is_a_problem() {
 
 #[test]
 fn a_word_summary_without_a_text_field_falls_back_to_non_empty() {
-    assert!(verify_summary(DocKind::Word, &serde_json::json!({ "paragraphs": [{ "i": 1, "text": "hi" }] })).ok);
+    assert!(
+        verify_summary(
+            DocKind::Word,
+            &serde_json::json!({ "paragraphs": [{ "i": 1, "text": "hi" }] })
+        )
+        .ok
+    );
     assert!(!verify_summary(DocKind::Word, &serde_json::json!({ "paragraphs": [] })).ok);
 }
 
@@ -303,10 +343,12 @@ fn a_word_summary_without_a_text_field_falls_back_to_non_empty() {
 fn zero_slides_or_all_blank_slides_fail_ppt() {
     let none = serde_json::json!({ "slides": [] });
     assert!(!verify_summary(DocKind::PowerPoint, &none).ok);
-    let blank = serde_json::json!({ "slides": [{ "index": 1, "shapes": [{ "type": "text", "text": "  " }] }] });
+    let blank =
+        serde_json::json!({ "slides": [{ "index": 1, "shapes": [{ "type": "text", "text": "  " }] }] });
     let v = verify_summary(DocKind::PowerPoint, &blank);
     assert!(!v.ok, "{:?}", v.problems);
-    let good = serde_json::json!({ "slides": [{ "index": 1, "shapes": [{ "type": "text", "text": "开场" }] }] });
+    let good =
+        serde_json::json!({ "slides": [{ "index": 1, "shapes": [{ "type": "text", "text": "开场" }] }] });
     assert!(verify_summary(DocKind::PowerPoint, &good).ok);
     // A loose shape with only a count is still understood.
     assert!(!verify_summary(DocKind::PowerPoint, &serde_json::json!({ "slide_count": 0 })).ok);

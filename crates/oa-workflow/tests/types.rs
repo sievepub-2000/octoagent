@@ -2,9 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use oa_core::DocKind;
-use oa_workflow::types::{
-    Job, JobId, JobOutcome, JobSpec, OutputKind, Workflow, WorkflowId, WorkMode,
-};
+use oa_workflow::types::{Job, JobId, JobOutcome, JobSpec, OutputKind, WorkMode, Workflow, WorkflowId};
 
 fn all_kinds() -> Vec<OutputKind> {
     vec![
@@ -139,7 +137,10 @@ fn workflow_and_job_construct_and_clone() {
         kind: OutputKind::Markdown,
         instruction: "议题与结论".into(),
     };
-    let job = Job { id: JobId::new(), spec: spec.clone() };
+    let job = Job {
+        id: JobId::new(),
+        spec: spec.clone(),
+    };
     let wf = Workflow {
         id: WorkflowId::new(),
         mode: WorkMode::Background,

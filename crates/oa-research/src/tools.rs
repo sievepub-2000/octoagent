@@ -49,7 +49,11 @@ fn arg<'a>(args: &'a serde_json::Value, key: &str) -> &'a str {
 fn clip(s: &str, max: usize) -> String {
     let mut chars = s.chars();
     let head: String = chars.by_ref().take(max).collect();
-    if chars.next().is_some() { format!("{head}…") } else { head }
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 /// `research.search`
@@ -79,7 +83,11 @@ impl Tool for ResearchSearch {
     fn title(&self, args: &serde_json::Value) -> String {
         format!("学术检索：{}", clip(arg(args, "query"), 40))
     }
-    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = parse::<SearchArgs>(args)?;
             let query = args.query.trim();
@@ -129,7 +137,11 @@ impl Tool for ResearchVerify {
     fn title(&self, args: &serde_json::Value) -> String {
         format!("核验引文：{}", clip(arg(args, "citation"), 40))
     }
-    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = parse::<VerifyArgs>(args)?;
             if args.citation.trim().is_empty() {
@@ -143,7 +155,12 @@ impl Tool for ResearchVerify {
                 Verdict::NotFound => "未找到，可能是编造的",
             };
             let content = serde_json::to_string(&v).map_err(|e| ToolError::Fatal(e.to_string()))?;
-            Ok(ToolOutput { content, summary: summary.into(), undo: None, snapshot: None })
+            Ok(ToolOutput {
+                content,
+                summary: summary.into(),
+                undo: None,
+                snapshot: None,
+            })
         })
     }
 }

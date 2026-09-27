@@ -15,21 +15,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oa_agent::engine::{AgentConfig, Conversation, TaskDeps, TaskInput};
-use oa_agent::policy::{ApprovalPolicy, ApprovalBroker, SessionGrants};
+use oa_agent::policy::{ApprovalBroker, ApprovalPolicy, SessionGrants};
 use oa_agent::registry::ToolRegistry;
 use oa_agent::{AgentEvent, DocSlot, HostServices, ToolContext};
 use oa_core::{DocKind, SessionId, TaskId};
 use oa_llm::AnyModel;
-use oa_office::{
-    DocSession, OfficeDriver, OfficeRequest, OfficeResponse, ReadQuery, RunControl, WriteMode,
-};
+use oa_office::{DocSession, OfficeDriver, OfficeRequest, OfficeResponse, ReadQuery, RunControl, WriteMode};
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::types::{
-    Job, JobId, JobOutcome, OutputKind, Workflow, WorkflowEvent, WorkMode,
-};
+use crate::types::{Job, JobId, JobOutcome, OutputKind, WorkMode, Workflow, WorkflowEvent};
 
 /// Extra turns a sub-agent gets to fix what verification flagged (§11.3: at most 2).
 const MAX_FIX_ROUNDS: usize = 2;
@@ -49,7 +45,9 @@ pub trait DynChatModel: Send + Sync {
         &self,
         req: oa_llm::ChatRequest,
         cancel: CancellationToken,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<oa_llm::DeltaStream, oa_llm::LlmError>> + Send + '_>>;
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<oa_llm::DeltaStream, oa_llm::LlmError>> + Send + '_>,
+    >;
 }
 
 /// A model the scheduler hands to one sub-agent: the app's real client, or a scripted one.
@@ -226,7 +224,9 @@ impl Scheduler {
                     // A job that never started must not start at all.
                     return (job.id, JobOutcome::Cancelled);
                 }
-                scheduler.run_job(&wf, &job, cancel, model_override.as_ref()).await
+                scheduler
+                    .run_job(&wf, &job, cancel, model_override.as_ref())
+                    .await
             }));
         }
 
@@ -238,7 +238,12 @@ impl Scheduler {
                     // A panicking job must not take the batch down (§11.2: jobs are independent),
                     // and its outcome still belongs to its own job.
                     warn!(error = %join, "workflow job task failed to join");
-                    (id, JobOutcome::Failed { error: "job task panicked".into() })
+                    (
+                        id,
+                        JobOutcome::Failed {
+                            error: "job task panicked".into(),
+                        },
+                    )
                 }
             };
             outcomes.push(outcome);
@@ -255,7 +260,12 @@ impl Scheduler {
             }
         }
         info!(workflow = %wf.id, done, failed, cancelled, "workflow finished");
-        self.emit(WorkflowEvent::Finished { workflow: wf.id, done, failed, cancelled });
+        self.emit(WorkflowEvent::Finished {
+            workflow: wf.id,
+            done,
+            failed,
+            cancelled,
+        });
         outcomes
     }
 
@@ -267,7 +277,10 @@ impl Scheduler {
         cancel: CancellationToken,
         factory_override: Option<&ScriptedFactory>,
     ) -> (JobId, JobOutcome) {
-        self.emit(WorkflowEvent::JobStarted { workflow: wf.id, job: job.id });
+        self.emit(WorkflowEvent::JobStarted {
+            workflow: wf.id,
+            job: job.id,
+        });
         let outcome = self.produce_artefact(wf, job, &cancel, factory_override).await;
         info!(
             workflow = %wf.id,
@@ -276,7 +289,11 @@ impl Scheduler {
             outcome = ?outcome,
             "job finished"
         );
-        self.emit(WorkflowEvent::JobFinished { workflow: wf.id, job: job.id, outcome: outcome.clone() });
+        self.emit(WorkflowEvent::JobFinished {
+            workflow: wf.id,
+            job: job.id,
+            outcome: outcome.clone(),
+        });
         (job.id, outcome)
     }
 
@@ -289,7 +306,9 @@ impl Scheduler {
         factory_override: Option<&ScriptedFactory>,
     ) -> JobOutcome {
         if let Err(e) = create_output_dir(wf) {
-            return JobOutcome::Failed { error: format!("{e:#}") };
+            return JobOutcome::Failed {
+                error: format!("{e:#}"),
+            };
         }
         let office = match wf.mode {
             WorkMode::Foreground => self.deps.foreground_office.clone(),
@@ -306,11 +325,19 @@ impl Scheduler {
         let model: JobModel = match factory_override {
             Some(f) => match f() {
                 Ok(m) => JobModel::Scripted(m),
-                Err(e) => return JobOutcome::Failed { error: format!("could not create the model: {e}") },
+                Err(e) => {
+                    return JobOutcome::Failed {
+                        error: format!("could not create the model: {e}"),
+                    };
+                }
             },
             None => match (self.deps.model)() {
                 Ok(m) => m,
-                Err(e) => return JobOutcome::Failed { error: format!("could not create the model: {e}") },
+                Err(e) => {
+                    return JobOutcome::Failed {
+                        error: format!("could not create the model: {e}"),
+                    };
+                }
             },
         };
 
@@ -342,9 +369,7 @@ impl Scheduler {
             write_mode: WriteMode::Instant,
             control: control.clone(),
             progress: Arc::new(|_p| {}),
-            allowed_dirs: Arc::new(
-                wf.output_dir.iter().cloned().collect::<Vec<_>>(),
-            ),
+            allowed_dirs: Arc::new(wf.output_dir.iter().cloned().collect::<Vec<_>>()),
             services: Arc::clone(&self.deps.services),
         };
         let registry = Arc::clone(&self.deps.registry);
@@ -359,9 +384,17 @@ impl Scheduler {
         let pump = tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 if let AgentEvent::ToolStarted { title, .. } = &event {
-                    let _ = events.send(WorkflowEvent::JobStep { workflow: wid, job: jid, title: title.clone() });
+                    let _ = events.send(WorkflowEvent::JobStep {
+                        workflow: wid,
+                        job: jid,
+                        title: title.clone(),
+                    });
                 }
-                let _ = events.send(WorkflowEvent::Agent { workflow: wid, job: jid, event });
+                let _ = events.send(WorkflowEvent::Agent {
+                    workflow: wid,
+                    job: jid,
+                    event,
+                });
             }
         });
 
@@ -369,15 +402,23 @@ impl Scheduler {
         // One client per job: the factory is called once here, and the same client serves the
         // job's fix turns (the transcript continues, so the model must stay the same too).
         let mut outcome = self
-            .drive(&mut conv, &model, &registry, &grants, &broker, &tool_ctx, job, wf.mode, cancel, &tx)
+            .drive(
+                &mut conv, &model, &registry, &grants, &broker, &tool_ctx, job, wf.mode, cancel, &tx,
+            )
             .await;
 
         // Verification and fix rounds (§11.3): the artefact must survive a read-back before the
         // job may claim success.
         for round in 0..=MAX_FIX_ROUNDS {
             match outcome {
-                JobOutcome::Done { ref path, ref mut verified, ref mut notes } => {
-                    let problems = self.verify_artefact(job, &doc, path, office.as_ref(), cancel).await;
+                JobOutcome::Done {
+                    ref path,
+                    ref mut verified,
+                    ref mut notes,
+                } => {
+                    let problems = self
+                        .verify_artefact(job, &doc, path, office.as_ref(), cancel)
+                        .await;
                     match problems {
                         Ok(issues) if issues.is_empty() => {
                             *verified = true;
@@ -402,7 +443,10 @@ impl Scheduler {
                             // What was found (and then fixed) stays on the record of the final outcome.
                             let earlier = std::mem::take(notes);
                             outcome = self
-                                .drive_fix(&mut conv, &model, &registry, &grants, &broker, &tool_ctx, job, wf.mode, &fix, cancel, &tx)
+                                .drive_fix(
+                                    &mut conv, &model, &registry, &grants, &broker, &tool_ctx, job, wf.mode,
+                                    &fix, cancel, &tx,
+                                )
                                 .await;
                             if let JobOutcome::Done { ref mut notes, .. } = outcome {
                                 let later = std::mem::replace(notes, earlier);
@@ -452,8 +496,10 @@ impl Scheduler {
         tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> JobOutcome {
         let text = job_prompt(job, mode);
-        self.run_turn(conv, model, registry, grants, broker, tool_ctx, &text, job, cancel, tx)
-            .await
+        self.run_turn(
+            conv, model, registry, grants, broker, tool_ctx, &text, job, cancel, tx,
+        )
+        .await
     }
 
     /// A fix turn on the same conversation (§11.3).
@@ -473,8 +519,10 @@ impl Scheduler {
         tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> JobOutcome {
         let _ = mode;
-        self.run_turn(conv, model, registry, grants, broker, tool_ctx, text, job, cancel, tx)
-            .await
+        self.run_turn(
+            conv, model, registry, grants, broker, tool_ctx, text, job, cancel, tx,
+        )
+        .await
     }
 
     /// Runs one sub-agent turn with either the real client (`model`) or the test override.
@@ -492,8 +540,10 @@ impl Scheduler {
         cancel: &CancellationToken,
         tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> JobOutcome {
-        self.run_turn_generic(conv, model, registry, grants, broker, tool_ctx, text, job, cancel, tx)
-            .await
+        self.run_turn_generic(
+            conv, model, registry, grants, broker, tool_ctx, text, job, cancel, tx,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -521,7 +571,12 @@ impl Scheduler {
             text: text.to_string(),
             images_png: Vec::new(),
             app: app_for(job.spec.kind),
-            doc_label: Some(format!("{} · {}.{}", kind_label(job.spec.kind), job.spec.title, job.spec.kind.extension())),
+            doc_label: Some(format!(
+                "{} · {}.{}",
+                kind_label(job.spec.kind),
+                job.spec.title,
+                job.spec.kind.extension()
+            )),
             doc_summary: None,
             scope: format!("workflow:{}", job.id),
             today: self.deps.today.clone(),
@@ -541,7 +596,11 @@ impl Scheduler {
             };
         }
         match locate_artefact(job, tool_ctx, &tool_ctx.doc).await {
-            Some(path) => JobOutcome::Done { path, verified: false, notes: Vec::new() },
+            Some(path) => JobOutcome::Done {
+                path,
+                verified: false,
+                notes: Vec::new(),
+            },
             None => JobOutcome::Failed {
                 error: if job.spec.kind.is_office() {
                     "the document was never saved".into()
@@ -576,14 +635,15 @@ impl Scheduler {
                     .ok_or_else(|| "the document was never created".to_string())?;
                 let driver = office.ok_or_else(|| "no Office driver".to_string())?;
                 let reply = driver
-                    .submit(OfficeRequest::Read { session, query: ReadQuery::Summary })
+                    .submit(OfficeRequest::Read {
+                        session,
+                        query: ReadQuery::Summary,
+                    })
                     .await
                     .map_err(|_| "the Office driver stopped responding".to_string())?
                     .map_err(|e| format!("read failed: {e}"))?;
                 match reply {
-                    OfficeResponse::Read(r) => {
-                        oa_tools::verify::verify_summary(kind, &r.data).problems
-                    }
+                    OfficeResponse::Read(r) => oa_tools::verify::verify_summary(kind, &r.data).problems,
                     _ => return Err("unexpected driver reply".into()),
                 }
             }
@@ -647,7 +707,12 @@ async fn locate_artefact(job: &Job, ctx: &ToolContext, doc: &DocSlot) -> Option<
         Some(_kind) => {
             let attached = doc.get()?;
             let driver = ctx.office.as_ref()?;
-            let reply = driver.submit(OfficeRequest::Info { session: attached.session }).await.ok()?;
+            let reply = driver
+                .submit(OfficeRequest::Info {
+                    session: attached.session,
+                })
+                .await
+                .ok()?;
             match reply.ok()? {
                 // `DocInfo.path` is Office's `Path`: the folder only. The file is folder + name.
                 OfficeResponse::Info(info) => info
@@ -721,14 +786,23 @@ fn newest_match(dir: &Path, stem: &str, ext: &str) -> Option<String> {
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
         if !path.is_file() || !name.starts_with(stem) {
             continue;
         }
-        if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case(ext)) != Some(true) {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case(ext))
+            != Some(true)
+        {
             continue;
         }
-        let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) else { continue };
+        let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
         if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
             best = Some((mtime, path));
         }
@@ -740,12 +814,18 @@ fn newest_match(dir: &Path, stem: &str, ext: &str) -> Option<String> {
 pub fn job_prompt(job: &Job, mode: WorkMode) -> String {
     let file = format!("{}.{}", safe_stem(&job.spec.title), job.spec.kind.extension());
     let mut p = String::new();
-    p.push_str("You are producing exactly ONE file for a batch job. Do not produce, edit or \
-mention any other file, and do not ask questions: everything you need is below.\n");
+    p.push_str(
+        "You are producing exactly ONE file for a batch job. Do not produce, edit or \
+mention any other file, and do not ask questions: everything you need is below.\n",
+    );
     p.push_str(&format!(
         "File: {file} (format: {}, mode: {})\n",
         kind_label(job.spec.kind),
-        if mode == WorkMode::Background { "background" } else { "foreground" }
+        if mode == WorkMode::Background {
+            "background"
+        } else {
+            "foreground"
+        }
     ));
     p.push_str("Requirements for this file:\n");
     p.push_str(&job.spec.instruction);
@@ -770,4 +850,3 @@ then call document.save so the file is written to disk.\n",
     p.push_str("Finish with one short sentence saying what you wrote.");
     p
 }
-

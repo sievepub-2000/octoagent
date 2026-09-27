@@ -5,12 +5,16 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::sse::{SseEvent, SseParser};
-use crate::chat_types::{ChatDelta, DeltaStream, ModelConfig};
 use crate::LlmError;
+use crate::chat_types::{ChatDelta, DeltaStream, ModelConfig};
+use crate::sse::{SseEvent, SseParser};
 
 /// Backoff delays between retries (task card: 0.5s, 2s, 5s).
-const BACKOFF: [Duration; 3] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(5)];
+const BACKOFF: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
 
 /// First-byte (response headers) deadline.
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,7 +31,10 @@ pub(crate) fn build_client(cfg: &ModelConfig) -> Result<reqwest::Client, LlmErro
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     if cfg.compat.direct && cfg.proxy.is_none() {
         // Self-hosted runtime: never through the system / env proxy.
-        return builder.no_proxy().build().map_err(|e| LlmError::Network(format!("http client: {e}")));
+        return builder
+            .no_proxy()
+            .build()
+            .map_err(|e| LlmError::Network(format!("http client: {e}")));
     }
     match &cfg.proxy {
         Some(p) => {
@@ -52,7 +59,9 @@ pub(crate) fn build_client(cfg: &ModelConfig) -> Result<reqwest::Client, LlmErro
             builder = builder.proxy(proxy);
         }
     }
-    builder.build().map_err(|e| LlmError::Network(format!("http client: {e}")))
+    builder
+        .build()
+        .map_err(|e| LlmError::Network(format!("http client: {e}")))
 }
 
 /// System/env proxy for the current process (if any), resolved once.
@@ -121,10 +130,7 @@ pub(crate) fn no_proxy_match(host: &str, list: &str) -> bool {
             return true;
         }
         if let Some((net, bits)) = item.split_once('/') {
-            if let (Ok(n), Ok(b)) = (
-                net.parse::<std::net::Ipv4Addr>(),
-                bits.parse::<u32>(),
-            ) {
+            if let (Ok(n), Ok(b)) = (net.parse::<std::net::Ipv4Addr>(), bits.parse::<u32>()) {
                 if b <= 32 {
                     if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
                         let mask: u32 = if b == 0 { 0 } else { u32::MAX << (32 - b) };
@@ -155,7 +161,10 @@ pub(crate) fn map_reqwest_error(e: &reqwest::Error) -> LlmError {
         if status == 401 || status == 403 {
             LlmError::Unauthorized
         } else {
-            LlmError::Http { status, body: truncate(&e.to_string(), ERROR_BODY_CAP) }
+            LlmError::Http {
+                status,
+                body: truncate(&e.to_string(), ERROR_BODY_CAP),
+            }
         }
     } else {
         LlmError::Network(truncate(&e.to_string(), ERROR_BODY_CAP))
@@ -190,8 +199,8 @@ where
     let secret = cfg.api_key.clone();
     let client = build_client(&cfg)?;
     let deadline = tokio::time::Instant::now() + cfg.timeout;
-    let body_text = serde_json::to_string(&body)
-        .map_err(|e| LlmError::Protocol(format!("serialize request: {e}")))?;
+    let body_text =
+        serde_json::to_string(&body).map_err(|e| LlmError::Protocol(format!("serialize request: {e}")))?;
 
     let mut attempt = 0u32;
     let resp = loop {
@@ -228,9 +237,10 @@ where
         finished: false,
         handle,
     };
-    Ok(Box::pin(futures_util::stream::unfold(pump, |mut st| async move {
-        st.next_delta().await.map(|r| (r, st))
-    })))
+    Ok(Box::pin(futures_util::stream::unfold(
+        pump,
+        |mut st| async move { st.next_delta().await.map(|r| (r, st)) },
+    )))
 }
 
 /// State carried between stream polls.
@@ -332,7 +342,9 @@ where
         if self.cancel.is_cancelled() {
             return Err(LlmError::Cancelled);
         }
-        let remaining = self.deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = self
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(LlmError::Timeout);
         }
@@ -464,7 +476,10 @@ mod tests {
     fn stream_deltas_needs_valid_base() {
         // A bogus url must fail fast (protocol error) without touching the
         // network.
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("rt");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
         let r = rt.block_on(stream_deltas(
             cfg_with(None),
             "not-a-url".to_string(),
@@ -528,7 +543,11 @@ mod tests {
         assert_eq!(take_utf8(&mut buf), "山文化");
         assert!(buf.is_empty());
         let mut bad = vec![b'a', 0xFF, b'b'];
-        assert_eq!(take_utf8(&mut bad), "a\u{FFFD}b", "garbage is replaced, not fatal");
+        assert_eq!(
+            take_utf8(&mut bad),
+            "a\u{FFFD}b",
+            "garbage is replaced, not fatal"
+        );
     }
 
     #[test]

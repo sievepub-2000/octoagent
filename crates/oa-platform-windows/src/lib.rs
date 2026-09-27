@@ -5,14 +5,16 @@
 //! with `IsWindow` before use, and every buffer passed to an API is owned by the caller.
 #![allow(unsafe_code)]
 
-pub mod classify;
 #[cfg(windows)]
 pub mod autostart;
 #[cfg(windows)]
 pub mod backdrop;
-pub mod identity;
+pub mod classify;
+#[cfg(windows)]
+pub mod dialogs;
 #[cfg(windows)]
 pub mod frame;
+pub mod identity;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
@@ -22,17 +24,15 @@ pub mod reader;
 pub mod stubs;
 #[cfg(windows)]
 pub mod windows_sys;
-#[cfg(windows)]
-pub mod dialogs;
 
-pub use classify::{classify_app, is_dockable};
 #[cfg(windows)]
 pub use autostart::WinAutostart;
 #[cfg(windows)]
 pub use backdrop::WinBackdrop;
-pub use identity::WinIdentity;
+pub use classify::{classify_app, is_dockable};
 #[cfg(windows)]
 pub use frame::{install_frameless, remove_frameless, set_caption_band, set_locked_edges, set_min_size};
+pub use identity::WinIdentity;
 #[cfg(windows)]
 pub use input::WinInput;
 #[cfg(windows)]

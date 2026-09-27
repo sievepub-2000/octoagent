@@ -19,7 +19,11 @@ pub struct ThemeIssue {
 pub fn relative_luminance(c: Rgba) -> f64 {
     fn lin(v: u8) -> f64 {
         let s = f64::from(v) / 255.0;
-        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
     }
     0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
 }
@@ -65,8 +69,24 @@ const REQUIRED_MUTED: f64 = 3.0;
 pub fn validate(theme: &crate::ResolvedTheme) -> Vec<ThemeIssue> {
     let mut issues = Vec::new();
     let backdrops = [
-        ("#000000", Rgba { r: 0, g: 0, b: 0, a: 255 }),
-        ("#ffffff", Rgba { r: 255, g: 255, b: 255, a: 255 }),
+        (
+            "#000000",
+            Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        ),
+        (
+            "#ffffff",
+            Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            },
+        ),
     ];
     let checks = [
         ("text.primary", theme.text_primary, REQUIRED_PRIMARY),

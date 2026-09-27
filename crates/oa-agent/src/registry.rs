@@ -15,9 +15,7 @@ pub fn mask_for(app: Option<oa_core::AppKind>) -> AppMask {
     match app {
         Some(oa_core::AppKind::Word) | Some(oa_core::AppKind::WpsWriter) => AppMask::WORD,
         Some(oa_core::AppKind::Excel) | Some(oa_core::AppKind::WpsSheets) => AppMask::EXCEL,
-        Some(oa_core::AppKind::PowerPoint) | Some(oa_core::AppKind::WpsPresentation) => {
-            AppMask::PPT
-        }
+        Some(oa_core::AppKind::PowerPoint) | Some(oa_core::AppKind::WpsPresentation) => AppMask::PPT,
         _ => AppMask::OTHER,
     }
 }
@@ -39,7 +37,10 @@ impl ToolRegistry {
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.name();
         if let Some(existing) = self.tools.iter().position(|t| t.name() == name) {
-            tracing::warn!(tool = name, "tool name collision: replacing previous registration");
+            tracing::warn!(
+                tool = name,
+                "tool name collision: replacing previous registration"
+            );
             self.tools[existing] = tool;
         } else {
             self.tools.push(tool);
@@ -135,9 +136,7 @@ mod tests {
             &'a self,
             _ctx: &'a ToolContext,
             _args: serde_json::Value,
-        ) -> Pin<
-            Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>,
-        > {
+        ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
             Box::pin(async {
                 Ok(ToolOutput {
                     content: "ok".into(),
@@ -208,7 +207,10 @@ mod tests {
             ("word.alpha", AppMask::WORD),
             ("word.mid", AppMask::WORD),
         ]);
-        assert_eq!(r.names(Some(oa_core::AppKind::Word)), vec!["word.alpha", "word.mid", "word.zeta"]);
+        assert_eq!(
+            r.names(Some(oa_core::AppKind::Word)),
+            vec!["word.alpha", "word.mid", "word.zeta"]
+        );
     }
 
     #[test]
@@ -219,7 +221,10 @@ mod tests {
         assert_eq!(r.available(Some(oa_core::AppKind::Word)).len(), 1);
         // The later registration wins: now visible for Excel too.
         assert_eq!(r.available(Some(oa_core::AppKind::Excel)).len(), 1);
-        assert_eq!(r.get("word.write_text").expect("present").apps(), AppMask::WORD.or(AppMask::EXCEL));
+        assert_eq!(
+            r.get("word.write_text").expect("present").apps(),
+            AppMask::WORD.or(AppMask::EXCEL)
+        );
     }
 
     #[test]
@@ -238,6 +243,9 @@ mod tests {
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].name, "word.write_text");
         assert_eq!(specs[0].description, "fake tool for tests");
-        assert_eq!(specs[0].parameters, serde_json::json!({"type": "object", "properties": {}}));
+        assert_eq!(
+            specs[0].parameters,
+            serde_json::json!({"type": "object", "properties": {}})
+        );
     }
 }

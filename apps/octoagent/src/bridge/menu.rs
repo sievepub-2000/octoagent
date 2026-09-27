@@ -7,15 +7,30 @@ use oa_ui::MenuEntry;
 pub const TRANSPARENCY_ID: &str = "theme:transparency";
 
 fn entry(id: &str, label: String, kind: &str) -> MenuEntry {
-    MenuEntry { id: id.into(), label: label.into(), kind: kind.into(), enabled: true, ..Default::default() }
+    MenuEntry {
+        id: id.into(),
+        label: label.into(),
+        kind: kind.into(),
+        enabled: true,
+        ..Default::default()
+    }
 }
 
 fn header(label: String) -> MenuEntry {
-    MenuEntry { label: label.into(), kind: "header".into(), enabled: false, ..Default::default() }
+    MenuEntry {
+        label: label.into(),
+        kind: "header".into(),
+        enabled: false,
+        ..Default::default()
+    }
 }
 
 fn separator() -> MenuEntry {
-    MenuEntry { kind: "separator".into(), enabled: true, ..Default::default() }
+    MenuEntry {
+        kind: "separator".into(),
+        enabled: true,
+        ..Default::default()
+    }
 }
 
 /// A radio-style row: the active theme carries the check mark.
@@ -90,7 +105,10 @@ mod tests {
     }
 
     fn themes() -> Vec<(String, String)> {
-        vec![("glass-dark".into(), "Glass · Dark".into()), ("solid-light".into(), "Solid · Light".into())]
+        vec![
+            ("glass-dark".into(), "Glass · Dark".into()),
+            ("solid-light".into(), "Solid · Light".into()),
+        ]
     }
 
     #[test]
@@ -98,8 +116,7 @@ mod tests {
         let mut s = Settings::default();
         s.theme.id = "solid-light".into();
         let menu = main_menu(&s, &themes(), &Id);
-        let checked: Vec<&str> =
-            menu.iter().filter(|e| e.checked).map(|e| e.id.as_str()).collect();
+        let checked: Vec<&str> = menu.iter().filter(|e| e.checked).map(|e| e.id.as_str()).collect();
         assert_eq!(checked, ["theme:solid-light"]);
     }
 
@@ -119,6 +136,9 @@ mod tests {
         s.theme.glass_opacity_follow_theme = true;
         let menu = main_menu(&s, &themes(), &Id);
         let slider = menu.iter().find(|e| e.id == TRANSPARENCY_ID).expect("slider row");
-        assert!(!slider.enabled, "the theme supplies the value, so the slider cannot change it");
+        assert!(
+            !slider.enabled,
+            "the theme supplies the value, so the slider cannot change it"
+        );
     }
 }

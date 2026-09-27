@@ -50,7 +50,10 @@ pub(crate) fn relay(
             if is_hung(hwnd) {
                 let since = *hung_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= HUNG_FOR {
-                    tracing::warn!(hwnd, "office window not responding; giving up on the pending request");
+                    tracing::warn!(
+                        hwnd,
+                        "office window not responding; giving up on the pending request"
+                    );
                     let _ = to.send(Err(OfficeError::NotResponding));
                     return;
                 }

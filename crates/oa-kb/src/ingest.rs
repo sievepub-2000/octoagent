@@ -9,7 +9,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::convert::{Converters, SourceHint};
 use crate::error::KbError;
-use crate::vault::{RawMeta, Vault, now_rfc3339, normalize_url, sha256_hex};
+use crate::vault::{RawMeta, Vault, normalize_url, now_rfc3339, sha256_hex};
 
 /// What the user submitted.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,10 +104,13 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
 /// SSRF guard: resolve the host and reject loopback/private/link-local/
 /// unspecified/multicast addresses unless the host is explicitly allowed.
 pub async fn check_url_allowed(url: &str, policy: &FetchPolicy) -> Result<(), KbError> {
-    let parsed = url::Url::parse(url.trim())
-        .map_err(|e| KbError::Invalid(format!("bad URL {url:?}: {e}")))?;
+    let parsed =
+        url::Url::parse(url.trim()).map_err(|e| KbError::Invalid(format!("bad URL {url:?}: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(KbError::Blocked(format!("scheme {:?} is not http/https", parsed.scheme())));
+        return Err(KbError::Blocked(format!(
+            "scheme {:?} is not http/https",
+            parsed.scheme()
+        )));
     }
     let host = parsed
         .host_str()
@@ -195,8 +198,7 @@ fn img_re() -> &'static regex::Regex {
     IMG_RE.get_or_init(|| {
         // Infallible: the pattern is a compile-time constant.
         #[allow(clippy::expect_used)]
-        regex::Regex::new(r#"!\[([^\]]*)\]\((<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\)"#)
-            .expect("valid image regex")
+        regex::Regex::new(r#"!\[([^\]]*)\]\((<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\)"#).expect("valid image regex")
     })
 }
 
@@ -251,8 +253,14 @@ async fn rewrite_images(
             let mime = dc.get(1).map(|m| m.as_str()).unwrap_or("png");
             let b64 = dc.get(2).map(|m| m.as_str()).unwrap_or("");
             if let Ok(bytes) = base64_decode(b64) {
-                let name = format!("img-{}.{}", &sha256_hex(&bytes)[..12], ext_for_mime(&format!("image/{mime}")));
-                if std::fs::create_dir_all(&att_dir).is_ok() && std::fs::write(att_dir.join(&name), &bytes).is_ok() {
+                let name = format!(
+                    "img-{}.{}",
+                    &sha256_hex(&bytes)[..12],
+                    ext_for_mime(&format!("image/{mime}"))
+                );
+                if std::fs::create_dir_all(&att_dir).is_ok()
+                    && std::fs::write(att_dir.join(&name), &bytes).is_ok()
+                {
                     out.push_str(&format!("![{alt}](attachments/{name})"));
                     replaced = true;
                 }
@@ -359,9 +367,7 @@ pub async fn ingest(
     let result = run_ingest(vault, conv, &src, policy, http, progress).await;
     match &result {
         Ok(status) => progress(status.clone()),
-        Err(e) => progress(IngestStatus::Failed {
-            error: e.to_string(),
-        }),
+        Err(e) => progress(IngestStatus::Failed { error: e.to_string() }),
     }
     result
 }
@@ -417,7 +423,20 @@ async fn run_ingest(
                 attachments: Vec::new(),
             };
             let sha = sha256_hex(markdown.as_bytes());
-            return finish(vault, conv, doc, sha, origin.clone(), "text", "clipboard", None, policy, http, "text-passthrough").await;
+            return finish(
+                vault,
+                conv,
+                doc,
+                sha,
+                origin.clone(),
+                "text",
+                "clipboard",
+                None,
+                policy,
+                http,
+                "text-passthrough",
+            )
+            .await;
         }
     };
 

@@ -29,9 +29,16 @@ pub struct DocSession(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UndoToken {
     /// Word `UndoRecord` / PowerPoint `StartNewUndoEntry` group: undo `count` entries.
-    UndoGroup { session: DocSession, label: String, count: u32 },
+    UndoGroup {
+        session: DocSession,
+        label: String,
+        count: u32,
+    },
     /// Excel snapshot stored by the caller (oa-store) under this id.
-    Snapshot { session: DocSession, snapshot_id: String },
+    Snapshot {
+        session: DocSession,
+        snapshot_id: String,
+    },
     /// Nothing to undo (read-only step).
     None,
 }
@@ -93,10 +100,14 @@ impl RunControl {
         Self(Arc::new(AtomicU8::new(Self::RUN)))
     }
     pub fn pause(&self) {
-        let _ = self.0.compare_exchange(Self::RUN, Self::PAUSE, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = self
+            .0
+            .compare_exchange(Self::RUN, Self::PAUSE, Ordering::SeqCst, Ordering::SeqCst);
     }
     pub fn resume(&self) {
-        let _ = self.0.compare_exchange(Self::PAUSE, Self::RUN, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = self
+            .0
+            .compare_exchange(Self::PAUSE, Self::RUN, Ordering::SeqCst, Ordering::SeqCst);
     }
     pub fn cancel(&self) {
         self.0.store(Self::CANCEL, Ordering::SeqCst);
@@ -182,30 +193,75 @@ pub enum SaveTarget {
 
 /// Requests handled by a driver.
 pub enum OfficeRequest {
-    Attach { window: WindowRef },
-    Create { kind: DocKind, template: Option<String>, visible: bool },
-    Detach { session: DocSession },
-    Info { session: DocSession },
-    Read { session: DocSession, query: ReadQuery },
-    Apply { session: DocSession, ops: Vec<EditOp>, mode: WriteMode, label: String, control: RunControl, progress: ProgressSink },
-    Invoke { session: DocSession, call: OmCall },
-    Describe { session: DocSession, type_name: String },
-    Undo { token: UndoToken, snapshot: Option<Vec<u8>> },
-    Select { session: DocSession, target: Target },
-    Save { session: DocSession, target: SaveTarget },
+    Attach {
+        window: WindowRef,
+    },
+    Create {
+        kind: DocKind,
+        template: Option<String>,
+        visible: bool,
+    },
+    Detach {
+        session: DocSession,
+    },
+    Info {
+        session: DocSession,
+    },
+    Read {
+        session: DocSession,
+        query: ReadQuery,
+    },
+    Apply {
+        session: DocSession,
+        ops: Vec<EditOp>,
+        mode: WriteMode,
+        label: String,
+        control: RunControl,
+        progress: ProgressSink,
+    },
+    Invoke {
+        session: DocSession,
+        call: OmCall,
+    },
+    Describe {
+        session: DocSession,
+        type_name: String,
+    },
+    Undo {
+        token: UndoToken,
+        snapshot: Option<Vec<u8>>,
+    },
+    Select {
+        session: DocSession,
+        target: Target,
+    },
+    Save {
+        session: DocSession,
+        target: SaveTarget,
+    },
     /// Close the document and drop it from the driver's session table.
     ///
     /// `save == false` closes without saving (Word `wdDoNotSaveChanges`, Excel
     /// `Close(SaveChanges:=False)`); PowerPoint has no "close without saving" flag, so the
     /// document is saved first only when `save == true`.
-    Close { session: DocSession, save: bool },
+    Close {
+        session: DocSession,
+        save: bool,
+    },
 }
 
 /// Replies, one variant per request kind.
 #[derive(Debug)]
 pub enum OfficeResponse {
-    Attached { session: DocSession, info: DocInfo },
-    Created { session: DocSession, info: DocInfo, window: Option<WindowRef> },
+    Attached {
+        session: DocSession,
+        info: DocInfo,
+    },
+    Created {
+        session: DocSession,
+        info: DocInfo,
+        window: Option<WindowRef>,
+    },
     Detached,
     Info(DocInfo),
     Read(ReadResult),
@@ -257,7 +313,11 @@ impl OfficeError {
     pub fn is_rejection(&self) -> bool {
         matches!(
             self,
-            Self::Com(_) | Self::InvalidArgument(_) | Self::Unsupported(_) | Self::UnknownMember(_) | Self::Blocked(_)
+            Self::Com(_)
+                | Self::InvalidArgument(_)
+                | Self::Unsupported(_)
+                | Self::UnknownMember(_)
+                | Self::Blocked(_)
         )
     }
 
@@ -314,7 +374,10 @@ mod tests {
 
     #[test]
     fn close_request_and_closed_reply_construct_and_match() {
-        let req = OfficeRequest::Close { session: DocSession(7), save: false };
+        let req = OfficeRequest::Close {
+            session: DocSession(7),
+            save: false,
+        };
         match req {
             OfficeRequest::Close { session, save } => {
                 assert_eq!(session, DocSession(7));
@@ -322,7 +385,10 @@ mod tests {
             }
             _ => panic!("expected Close"),
         }
-        let req = OfficeRequest::Close { session: DocSession(7), save: true };
+        let req = OfficeRequest::Close {
+            session: DocSession(7),
+            save: true,
+        };
         assert!(matches!(req, OfficeRequest::Close { save: true, .. }));
         assert!(matches!(OfficeResponse::Closed, OfficeResponse::Closed));
     }
@@ -331,7 +397,10 @@ mod tests {
     fn close_carries_the_same_error_codes_as_the_rest_of_the_contract() {
         use oa_core::error::HasErrorCode;
         let e = OfficeError::Unsupported("background mode has no windows to attach".into());
-        assert_eq!(e.code(), oa_core::ErrorCode::new(oa_core::error::ErrorDomain::Office, 11));
+        assert_eq!(
+            e.code(),
+            oa_core::ErrorCode::new(oa_core::error::ErrorDomain::Office, 11)
+        );
         assert!(e.to_string().contains("background mode"));
     }
 }

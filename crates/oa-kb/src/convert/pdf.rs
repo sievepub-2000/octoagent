@@ -19,10 +19,7 @@ impl Converter for PdfConverter {
     fn convert(&self, bytes: &[u8], hint: &SourceHint) -> Result<ConvertedDoc, KbError> {
         let pages = pdf_extract::extract_text_from_mem_by_pages(bytes)
             .map_err(|e| KbError::Convert(format!("pdf text extraction failed: {e}")))?;
-        let non_empty: Vec<&String> = pages
-            .iter()
-            .filter(|p| !p.trim().is_empty())
-            .collect();
+        let non_empty: Vec<&String> = pages.iter().filter(|p| !p.trim().is_empty()).collect();
         if non_empty.is_empty() {
             return Err(KbError::Unsupported("scanned pdf needs OCR".into()));
         }

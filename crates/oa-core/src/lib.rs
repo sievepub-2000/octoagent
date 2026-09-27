@@ -13,7 +13,9 @@ pub use error::{ErrorCode, OaError};
 pub use ids::{DocKey, SessionId, StepId, TaskId, WindowId};
 
 /// Office-like application a window or document belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AppKind {
     Word,
@@ -45,7 +47,12 @@ impl AppKind {
     pub fn has_object_model(self) -> bool {
         matches!(
             self,
-            Self::Word | Self::Excel | Self::PowerPoint | Self::WpsWriter | Self::WpsSheets | Self::WpsPresentation
+            Self::Word
+                | Self::Excel
+                | Self::PowerPoint
+                | Self::WpsWriter
+                | Self::WpsSheets
+                | Self::WpsPresentation
         )
     }
 
@@ -139,7 +146,9 @@ impl AppIdentity {
 }
 
 /// Document family.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DocKind {
     Word,

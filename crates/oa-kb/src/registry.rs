@@ -23,9 +23,7 @@ pub struct KbEntry {
 }
 
 fn canonical(dir: &Path) -> Result<PathBuf, KbError> {
-    std::fs::canonicalize(dir).map_err(|e| {
-        KbError::Invalid(format!("cannot resolve {}: {e}", dir.display()))
-    })
+    std::fs::canonicalize(dir).map_err(|e| KbError::Invalid(format!("cannot resolve {}: {e}", dir.display())))
 }
 
 fn id_for(path: &Path) -> String {
@@ -66,9 +64,8 @@ impl KbRegistry {
     pub fn load(file: &Path) -> Result<KbRegistry, KbError> {
         let entries = match std::fs::read_to_string(file) {
             Ok(text) => {
-                let parsed: RegistryFile = toml::from_str(&text).map_err(|e| {
-                    KbError::Invalid(format!("bad registry file {}: {e}", file.display()))
-                })?;
+                let parsed: RegistryFile = toml::from_str(&text)
+                    .map_err(|e| KbError::Invalid(format!("bad registry file {}: {e}", file.display())))?;
                 parsed.kbs
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -175,10 +172,7 @@ impl KbRegistry {
                 // old file once and retry.
                 let _ = std::fs::remove_file(&self.file);
                 std::fs::rename(&tmp, &self.file).map_err(|e| {
-                    KbError::Invalid(format!(
-                        "cannot write registry {}: {e}",
-                        self.file.display()
-                    ))
+                    KbError::Invalid(format!("cannot write registry {}: {e}", self.file.display()))
                 })?;
                 Ok(())
             }

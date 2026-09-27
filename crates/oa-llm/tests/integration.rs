@@ -4,8 +4,7 @@
 use std::time::Duration;
 
 use oa_llm::{
-    ChatMessage, ChatModel, ChatRequest, ContentPart, ModelConfig, Provider, ToolSpec, client,
-    collect,
+    ChatMessage, ChatModel, ChatRequest, ContentPart, ModelConfig, Provider, ToolSpec, client, collect,
 };
 
 #[tokio::test]
@@ -19,8 +18,7 @@ async fn real_tool_calling_conversation() {
         provider: Provider::OpenAiCompatible,
         base_url: std::env::var("OA_LLM_BASE_URL")
             .unwrap_or_else(|_| "http://192.168.10.2:8080/v1".to_string()),
-        model: std::env::var("OA_LLM_MODEL")
-            .unwrap_or_else(|_| "qwen3.8-flash-next".to_string()),
+        model: std::env::var("OA_LLM_MODEL").unwrap_or_else(|_| "qwen3.8-flash-next".to_string()),
         api_key: std::env::var("OA_LLM_KEY").ok(),
         context_tokens: 131072,
         max_output_tokens: 512,
@@ -51,8 +49,16 @@ async fn real_tool_calling_conversation() {
         temperature: Some(0.0),
         max_tokens: Some(128),
     };
-    let stream = model.stream(req, tokio_util::sync::CancellationToken::new()).await.expect("stream");
-    let resp = collect(stream, |d| tracing::debug!("delta: {d:?}")).await.expect("collect");
-    assert!(!resp.text.is_empty() || !resp.tool_calls.is_empty(), "empty response");
+    let stream = model
+        .stream(req, tokio_util::sync::CancellationToken::new())
+        .await
+        .expect("stream");
+    let resp = collect(stream, |d| tracing::debug!("delta: {d:?}"))
+        .await
+        .expect("collect");
+    assert!(
+        !resp.text.is_empty() || !resp.tool_calls.is_empty(),
+        "empty response"
+    );
     assert!(resp.usage.prompt_tokens > 0, "no usage reported");
 }

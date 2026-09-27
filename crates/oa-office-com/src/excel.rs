@@ -8,7 +8,9 @@
 //! *is* documented is `Window.ActiveSheet.Parent` — a worksheet's parent is its workbook.
 
 use oa_core::DocKind;
-use oa_office::{DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveTarget, Target, UndoToken};
+use oa_office::{
+    DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveTarget, Target, UndoToken,
+};
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::session::{Adapter, ApplyCtx, Session};
@@ -49,14 +51,22 @@ impl Adapter for ExcelAdapter {
 
     /// `Workbooks.Add([Template])`. A new workbook inherits the application's visibility, so
     /// background mode needs nothing extra here (the driver has already set `Visible = False`).
-    fn create(&self, application: &Dispatch, template: Option<&str>, _visible: bool) -> Result<(Dispatch, Dispatch), OfficeError> {
+    fn create(
+        &self,
+        application: &Dispatch,
+        template: Option<&str>,
+        _visible: bool,
+    ) -> Result<(Dispatch, Dispatch), OfficeError> {
         let workbooks = application.obj("Workbooks")?;
         let workbook = match template {
             Some(path) => workbooks.call("Add", &[Arg::Str(path)])?.object("Add")?,
             None => workbooks.call("Add", &[])?.object("Add")?,
         };
         // A workbook always has at least one window; index 1 is the one Excel just showed.
-        let window = workbook.obj("Windows")?.call("Item", &[Arg::I32(1)])?.object("Item")?;
+        let window = workbook
+            .obj("Windows")?
+            .call("Item", &[Arg::I32(1)])?
+            .object("Item")?;
         Ok((workbook, window))
     }
 
@@ -72,7 +82,8 @@ impl Adapter for ExcelAdapter {
             saved: book.boolean("Saved").unwrap_or(false),
             read_only: book.boolean("ReadOnly").unwrap_or(false),
             protected_view: false,
-            units: u32::try_from(book.obj("Worksheets").and_then(|w| w.int("Count")).unwrap_or(0)).unwrap_or(0),
+            units: u32::try_from(book.obj("Worksheets").and_then(|w| w.int("Count")).unwrap_or(0))
+                .unwrap_or(0),
             size_hint: u64::try_from(used_cells(book).unwrap_or(0)).unwrap_or(0),
         })
     }
@@ -80,9 +91,18 @@ impl Adapter for ExcelAdapter {
     fn read(&self, s: &Session, q: &ReadQuery) -> Result<ReadResult, OfficeError> {
         match q {
             ReadQuery::Summary | ReadQuery::Sheets => summary(s),
-            ReadQuery::Range { sheet, address, formulas, max_cells } => range_query(s, sheet.as_deref(), address, *formulas, *max_cells),
+            ReadQuery::Range {
+                sheet,
+                address,
+                formulas,
+                max_cells,
+            } => range_query(s, sheet.as_deref(), address, *formulas, *max_cells),
             ReadQuery::Selection => selection(s),
-            ReadQuery::Find { text, match_case, max_hits } => find(s, text, *match_case, *max_hits),
+            ReadQuery::Find {
+                text,
+                match_case,
+                max_hits,
+            } => find(s, text, *match_case, *max_hits),
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -107,7 +127,14 @@ impl Adapter for ExcelAdapter {
 
 /// Cells in the active sheet's used range; `None` when Excel will not answer.
 fn used_cells(book: &Dispatch) -> Option<i64> {
-    book.obj("ActiveSheet").ok()?.obj("UsedRange").ok()?.obj("Cells").ok()?.int("Count").ok()
+    book.obj("ActiveSheet")
+        .ok()?
+        .obj("UsedRange")
+        .ok()?
+        .obj("Cells")
+        .ok()?
+        .int("Count")
+        .ok()
 }
 
 /// Every sheet with its used range, plus a text rendering of the first sheet's cells.
@@ -119,13 +146,23 @@ fn summary(s: &Session) -> Result<ReadResult, OfficeError> {
     let mut text = String::new();
     let mut truncated = false;
     for i in 1..=count {
-        let Ok(sheet) = sheets.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(sheet) = sheets
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
         let name = sheet.string("Name").unwrap_or_default();
         let used = sheet.obj("UsedRange").ok();
-        let address = used.as_ref().and_then(|u| u.string("Address").ok()).unwrap_or_default();
-        let cells = used.as_ref().and_then(|u| u.obj("Cells").ok()).and_then(|c| c.int("Count").ok()).unwrap_or(0);
+        let address = used
+            .as_ref()
+            .and_then(|u| u.string("Address").ok())
+            .unwrap_or_default();
+        let cells = used
+            .as_ref()
+            .and_then(|u| u.obj("Cells").ok())
+            .and_then(|c| c.int("Count").ok())
+            .unwrap_or(0);
         list.push(serde_json::json!({ "name": name, "used_range": address, "cells": cells }));
         // Only the first sheet is rendered as text: the rest are named so the model can ask.
         if i == 1 {
@@ -161,7 +198,10 @@ fn sheet_by_name(book: &Dispatch, name: Option<&str>) -> Result<Dispatch, Office
             // The original COM rejection goes into the log; the model gets the actionable message:
             // the name it got wrong plus every name that does exist.
             tracing::debug!(error = %e, "excel: Worksheets.Item rejected the sheet name");
-            Err(OfficeError::InvalidArgument(format!("no sheet named {name}; sheets: {}", sheet_list(&sheet_names(&sheets).unwrap_or_default()))))
+            Err(OfficeError::InvalidArgument(format!(
+                "no sheet named {name}; sheets: {}",
+                sheet_list(&sheet_names(&sheets).unwrap_or_default())
+            )))
         }
     }
 }
@@ -171,7 +211,10 @@ fn sheet_names(sheets: &Dispatch) -> Result<Vec<String>, OfficeError> {
     let count = sheets.int("Count")?;
     let mut names = Vec::new();
     for i in 1..=count {
-        if let Ok(sheet) = sheets.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") {
+        if let Ok(sheet) = sheets
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        {
             names.push(sheet.string("Name").unwrap_or_default());
         }
     }
@@ -232,11 +275,22 @@ fn read_rows(range: &Dispatch, formulas: bool, budget: i64) -> (Vec<Vec<String>>
             }
             // `Range.Cells(row, column)` is the documented indexed access, same route as `render`.
             let cell = range
-                .call("Cells", &[Arg::I32(i32::try_from(row).unwrap_or(1)), Arg::I32(i32::try_from(column).unwrap_or(1))])
+                .call(
+                    "Cells",
+                    &[
+                        Arg::I32(i32::try_from(row).unwrap_or(1)),
+                        Arg::I32(i32::try_from(column).unwrap_or(1)),
+                    ],
+                )
                 .ok()
                 .and_then(|out| out.object("Cells").ok());
             let value = match cell {
-                Some(c) => if formulas { c.string("Formula") } else { c.string("Text") }.unwrap_or_default(),
+                Some(c) => if formulas {
+                    c.string("Formula")
+                } else {
+                    c.string("Text")
+                }
+                .unwrap_or_default(),
                 None => String::new(),
             };
             line.push(value);
@@ -258,12 +312,22 @@ fn range_json(range: &Dispatch, sheet_name: &str, formulas: bool, budget: i64) -
 }
 
 /// `ReadQuery::Range`: one sheet's `Range(address)` as rows of text or formulas.
-fn range_query(s: &Session, sheet: Option<&str>, address: &str, formulas: bool, max_cells: u32) -> Result<ReadResult, OfficeError> {
+fn range_query(
+    s: &Session,
+    sheet: Option<&str>,
+    address: &str,
+    formulas: bool,
+    max_cells: u32,
+) -> Result<ReadResult, OfficeError> {
     let ws = sheet_by_name(&s.document, sheet)?;
     let name = ws.string("Name").unwrap_or_default();
     let rng = match ws.call("Range", &[Arg::Str(address)])?.object("Range") {
         Ok(r) => r,
-        Err(e) => return Err(OfficeError::InvalidArgument(format!("invalid range address {address}: {e}"))),
+        Err(e) => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "invalid range address {address}: {e}"
+            )));
+        }
     };
     let (data, truncated) = range_json(&rng, &name, formulas, cell_cap(max_cells));
     Ok(ReadResult { data, truncated })
@@ -275,16 +339,26 @@ fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
     // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
     let Ok(selection) = s.window.obj("Selection") else {
         tracing::debug!("excel: no Selection (a background instance has no window)");
-        return Ok(ReadResult { data: serde_json::json!({ "kind": "none" }), truncated: false });
+        return Ok(ReadResult {
+            data: serde_json::json!({ "kind": "none" }),
+            truncated: false,
+        });
     };
     // A cell selection answers `Address`; a chart or a shape does not, and is reported as an object.
     let Ok(address) = selection.string("Address") else {
-        return Ok(ReadResult { data: serde_json::json!({ "kind": "object" }), truncated: false });
+        return Ok(ReadResult {
+            data: serde_json::json!({ "kind": "object" }),
+            truncated: false,
+        });
     };
     let sheet = selection
         .obj("Worksheet")
         .and_then(|w| w.string("Name"))
-        .or_else(|_| selection.obj("Parent").and_then(|p| p.obj("Worksheet").and_then(|w| w.string("Name"))))
+        .or_else(|_| {
+            selection
+                .obj("Parent")
+                .and_then(|p| p.obj("Worksheet").and_then(|w| w.string("Name")))
+        })
         .unwrap_or_default();
     let (mut data, truncated) = range_json(&selection, &sheet, false, SELECTION_CELLS);
     data["kind"] = serde_json::json!("range");
@@ -299,7 +373,9 @@ fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
 /// full cycle without an infinite loop on a needle that matches everywhere.
 fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<ReadResult, OfficeError> {
     if text.is_empty() {
-        return Err(OfficeError::InvalidArgument("find: text must not be empty".into()));
+        return Err(OfficeError::InvalidArgument(
+            "find: text must not be empty".into(),
+        ));
     }
     let cap = find_cap(max_hits);
     let book = &s.document;
@@ -312,7 +388,10 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             truncated = true;
             break;
         }
-        let Ok(ws) = sheets.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item") else {
+        let Ok(ws) = sheets
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")
+        else {
             continue;
         };
         let name = ws.string("Name").unwrap_or_default();
@@ -322,7 +401,13 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
         // `After` is omitted by position (a short argument list skips the optional argument that
         // sits between `What` and `LookIn`); Excel then starts at the top-left cell of the range,
         // which is where a fresh search belongs. `MatchCase` is passed last, in its documented slot.
-        let find_args: [Arg<'_>; 5] = [Arg::Str(text), Arg::I32(XL_VALUES), Arg::I32(XL_PART), Arg::I32(XL_BY_ROWS), Arg::Bool(match_case)];
+        let find_args: [Arg<'_>; 5] = [
+            Arg::Str(text),
+            Arg::I32(XL_VALUES),
+            Arg::I32(XL_PART),
+            Arg::I32(XL_BY_ROWS),
+            Arg::Bool(match_case),
+        ];
         let Ok(first) = used.call("Find", &find_args) else {
             continue;
         };
@@ -344,7 +429,11 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             let cell_text = found.string("Text").unwrap_or_default();
             // Belt and braces: Excel's `MatchCase` was passed, but a build that ignored it would
             // report case-insensitive hits, so the case-sensitive ask is re-checked here.
-            let matched = if match_case { cell_text.contains(text) } else { true };
+            let matched = if match_case {
+                cell_text.contains(text)
+            } else {
+                true
+            };
             if matched {
                 hits.push(serde_json::json!({ "sheet": name, "address": address, "text": cell_text }));
             }
@@ -362,7 +451,10 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             found = next;
         }
     }
-    Ok(ReadResult { data: serde_json::json!({ "hits": hits }), truncated })
+    Ok(ReadResult {
+        data: serde_json::json!({ "hits": hits }),
+        truncated,
+    })
 }
 
 /// Render a range as tab-separated rows, stopping after `budget` cells.
@@ -384,7 +476,13 @@ fn render(range: &Dispatch, budget: i64) -> (String, bool) {
             // `Range.Cells(row, column).Text` is the displayed value: formatted the way the user
             // sees it, which is what a summary should carry (`Value2` is the raw number).
             let cell = range
-                .call("Cells", &[Arg::I32(i32::try_from(row).unwrap_or(1)), Arg::I32(i32::try_from(column).unwrap_or(1))])
+                .call(
+                    "Cells",
+                    &[
+                        Arg::I32(i32::try_from(row).unwrap_or(1)),
+                        Arg::I32(i32::try_from(column).unwrap_or(1)),
+                    ],
+                )
                 .ok()
                 .and_then(|out| out.object("Cells").ok());
             let value = cell.and_then(|c| c.string("Text").ok()).unwrap_or_default();
@@ -408,7 +506,11 @@ mod tests {
 
     #[test]
     fn cell_cap_turns_zero_into_the_default() {
-        assert_eq!(cell_cap(0), 2_000, "0 means 'no preference': the default budget applies");
+        assert_eq!(
+            cell_cap(0),
+            2_000,
+            "0 means 'no preference': the default budget applies"
+        );
     }
 
     #[test]
@@ -420,7 +522,11 @@ mod tests {
     #[test]
     fn cell_cap_clamps_a_huge_request() {
         assert_eq!(cell_cap(10_000), 10_000, "the ceiling itself is reachable");
-        assert_eq!(cell_cap(1_000_000), 10_000, "a whole sheet must not be read at once");
+        assert_eq!(
+            cell_cap(1_000_000),
+            10_000,
+            "a whole sheet must not be read at once"
+        );
         assert_eq!(cell_cap(u32::MAX), 10_000, "no overflow at the top of u32");
     }
 
@@ -437,7 +543,11 @@ mod tests {
     fn sheet_list_joins_names_and_marks_an_empty_workbook() {
         let names: Vec<String> = vec!["Sheet1".into(), "数据".into(), "Chart 1".into()];
         assert_eq!(sheet_list(&names), "Sheet1, 数据, Chart 1");
-        assert_eq!(sheet_list(&[]), "(none)", "an empty list must still say something");
+        assert_eq!(
+            sheet_list(&[]),
+            "(none)",
+            "an empty list must still say something"
+        );
     }
 
     #[test]
@@ -453,8 +563,14 @@ mod tests {
     fn selection_budget_is_the_smallest_read_and_respects_the_ceiling() {
         // A selection is read live from a possibly busy UI; its budget must stay modest.
         let selection = SELECTION_CELLS;
-        assert!(selection <= RANGE_CELLS_MAX, "selection must not out-read the ceiling");
+        assert!(
+            selection <= RANGE_CELLS_MAX,
+            "selection must not out-read the ceiling"
+        );
         assert!(selection <= cell_cap(0), "a selection is the smaller read");
-        assert!(cell_cap(u32::MAX) <= RANGE_CELLS_MAX, "no request may pass the ceiling");
+        assert!(
+            cell_cap(u32::MAX) <= RANGE_CELLS_MAX,
+            "no request may pass the ceiling"
+        );
     }
 }

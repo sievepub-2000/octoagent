@@ -36,14 +36,26 @@ impl ConversationLog {
     /// Open (or create) the database at `path`. Without one the panel still works; nothing is kept.
     pub fn open(path: &Path) -> ConversationLog {
         let store = Store::open(path)
-            .map_err(|e| tracing::warn!(error = %e, path = %path.display(), "conversation history unavailable"))
+            .map_err(
+                |e| tracing::warn!(error = %e, path = %path.display(), "conversation history unavailable"),
+            )
             .ok();
-        ConversationLog { store, current: None, agent_text: String::new(), steps: HashMap::new() }
+        ConversationLog {
+            store,
+            current: None,
+            agent_text: String::new(),
+            steps: HashMap::new(),
+        }
     }
 
     /// An in-memory log (tests).
     pub fn in_memory() -> ConversationLog {
-        ConversationLog { store: Store::open_in_memory().ok(), current: None, agent_text: String::new(), steps: HashMap::new() }
+        ConversationLog {
+            store: Store::open_in_memory().ok(),
+            current: None,
+            agent_text: String::new(),
+            steps: HashMap::new(),
+        }
     }
 
     /// The conversation being shown, once it has been saved.
@@ -52,7 +64,9 @@ impl ConversationLog {
     }
 
     fn append(&mut self, role: Role, content: &str, meta: Option<&str>) {
-        let (Some(store), Some(id)) = (self.store.as_ref(), self.current) else { return };
+        let (Some(store), Some(id)) = (self.store.as_ref(), self.current) else {
+            return;
+        };
         if let Err(e) = store.append_message(id, role, content, meta) {
             tracing::warn!(error = %e, "saving a conversation message failed");
         }
@@ -89,13 +103,21 @@ impl ConversationLog {
     /// A step card opened: the agent bubble before it is complete.
     pub fn step_started(&mut self, id: &str, title: &str, tool: &str) {
         self.flush_agent();
-        self.steps.insert(id.to_owned(), (title.to_owned(), tool.to_owned()));
+        self.steps
+            .insert(id.to_owned(), (title.to_owned(), tool.to_owned()));
     }
 
     /// A step card closed with `status` ("done" / "failed").
     pub fn step_finished(&mut self, id: &str, status: &str, summary: &str) {
-        let Some((title, tool)) = self.steps.remove(id) else { return };
-        let record = StepRecord { title: title.clone(), tool, status: status.to_owned(), summary: summary.to_owned() };
+        let Some((title, tool)) = self.steps.remove(id) else {
+            return;
+        };
+        let record = StepRecord {
+            title: title.clone(),
+            tool,
+            status: status.to_owned(),
+            summary: summary.to_owned(),
+        };
         let meta = serde_json::to_string(&record).ok();
         self.append(Role::Tool, &title, meta.as_deref());
     }
@@ -120,21 +142,33 @@ impl ConversationLog {
 
     /// Saved conversations, most recent first.
     pub fn sessions(&self, limit: u32) -> Vec<SessionRow> {
-        self.store.as_ref().and_then(|s| s.list_sessions(limit, false).ok()).unwrap_or_default()
+        self.store
+            .as_ref()
+            .and_then(|s| s.list_sessions(limit, false).ok())
+            .unwrap_or_default()
     }
 
     /// Full-text search over every saved message: (session, title, snippet, time), one hit per
     /// conversation, best first.
     pub fn search(&self, query: &str, limit: u32) -> Vec<(SessionId, String, String, i64)> {
-        let Some(store) = self.store.as_ref() else { return Vec::new() };
-        let Ok(hits) = store.search(query.trim(), limit.saturating_mul(4)) else { return Vec::new() };
+        let Some(store) = self.store.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(hits) = store.search(query.trim(), limit.saturating_mul(4)) else {
+            return Vec::new();
+        };
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for h in hits {
             if !seen.insert(h.session_id) {
                 continue;
             }
-            let title = store.get_session(h.session_id).ok().flatten().map(|s| s.title).unwrap_or_default();
+            let title = store
+                .get_session(h.session_id)
+                .ok()
+                .flatten()
+                .map(|s| s.title)
+                .unwrap_or_default();
             out.push((h.session_id, title, h.snippet, h.created_at));
             if out.len() >= limit as usize {
                 break;
@@ -191,7 +225,10 @@ pub fn agent_messages(rows: &[MessageRow]) -> Vec<oa_llm::ChatMessage> {
                     text.push_str("\n\n");
                     text.push_str(&r.content);
                 } else {
-                    out.push(ChatMessage::Assistant { text: r.content.clone(), tool_calls: Vec::new() });
+                    out.push(ChatMessage::Assistant {
+                        text: r.content.clone(),
+                        tool_calls: Vec::new(),
+                    });
                 }
             }
             Role::Tool | Role::System => {}
@@ -203,8 +240,10 @@ pub fn agent_messages(rows: &[MessageRow]) -> Vec<oa_llm::ChatMessage> {
 /// "HH:MM" for today, "MM-DD" before today, "YYYY-MM-DD" in another year.
 pub fn when(unix: i64, now_unix: i64) -> String {
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
-    let (Ok(t), Ok(now)) = (time::OffsetDateTime::from_unix_timestamp(unix), time::OffsetDateTime::from_unix_timestamp(now_unix))
-    else {
+    let (Ok(t), Ok(now)) = (
+        time::OffsetDateTime::from_unix_timestamp(unix),
+        time::OffsetDateTime::from_unix_timestamp(now_unix),
+    ) else {
         return String::new();
     };
     let (t, now) = (t.to_offset(offset), now.to_offset(offset));
@@ -247,13 +286,16 @@ mod tests {
                 (Role::Assistant, "写完了。"),
             ]
         );
-        let step: StepRecord = serde_json::from_str(rows[2].meta_json.as_deref().expect("meta")).expect("json");
+        let step: StepRecord =
+            serde_json::from_str(rows[2].meta_json.as_deref().expect("meta")).expect("json");
         assert_eq!(step.status, "done");
 
         // The agent gets the two turns back, the split reply joined.
         let msgs = agent_messages(&rows);
         assert_eq!(msgs.len(), 2);
-        assert!(matches!(&msgs[1], oa_llm::ChatMessage::Assistant { text, .. } if text == "好的，开始写。\n\n写完了。"));
+        assert!(
+            matches!(&msgs[1], oa_llm::ChatMessage::Assistant { text, .. } if text == "好的，开始写。\n\n写完了。")
+        );
     }
 
     #[test]

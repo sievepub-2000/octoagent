@@ -7,8 +7,14 @@ use crate::{Research, ResearchError, Work, WorkSource, normalize_doi};
 const SERVICE: &str = "OpenAlex";
 
 pub(crate) async fn search(r: &Research, query: &str, limit: usize) -> Result<Vec<Work>, ResearchError> {
-    let mut url = url::Url::parse(&format!("{}/works", r.config().openalex_base.trim_end_matches('/')))
-        .map_err(|e| ResearchError::Parse { service: SERVICE, detail: e.to_string() })?;
+    let mut url = url::Url::parse(&format!(
+        "{}/works",
+        r.config().openalex_base.trim_end_matches('/')
+    ))
+    .map_err(|e| ResearchError::Parse {
+        service: SERVICE,
+        detail: e.to_string(),
+    })?;
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("search", query);
@@ -27,12 +33,20 @@ pub(crate) fn parse_results(body: &Value) -> Result<Vec<Work>, ResearchError> {
     let results = body
         .get("results")
         .and_then(Value::as_array)
-        .ok_or_else(|| ResearchError::Parse { service: SERVICE, detail: "no `results` array".into() })?;
+        .ok_or_else(|| ResearchError::Parse {
+            service: SERVICE,
+            detail: "no `results` array".into(),
+        })?;
     Ok(results.iter().filter_map(parse_work).collect())
 }
 
 fn parse_work(v: &Value) -> Option<Work> {
-    let title = v.get("display_name").or_else(|| v.get("title")).and_then(Value::as_str)?.trim().to_string();
+    let title = v
+        .get("display_name")
+        .or_else(|| v.get("title"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_string();
     if title.is_empty() {
         return None;
     }
@@ -46,7 +60,10 @@ fn parse_work(v: &Value) -> Option<Work> {
                 .collect()
         })
         .unwrap_or_default();
-    let year = v.get("publication_year").and_then(Value::as_i64).and_then(|y| i32::try_from(y).ok());
+    let year = v
+        .get("publication_year")
+        .and_then(Value::as_i64)
+        .and_then(|y| i32::try_from(y).ok());
     let venue = v
         .pointer("/primary_location/source/display_name")
         .and_then(Value::as_str)
@@ -64,7 +81,18 @@ fn parse_work(v: &Value) -> Option<Work> {
         .map(str::to_string);
     let cited_by = v.get("cited_by_count").and_then(Value::as_u64);
     let abstract_text = v.get("abstract_inverted_index").and_then(rebuild_abstract);
-    Some(Work { title, authors, year, venue, doi, url, oa_url, cited_by, abstract_text, source: WorkSource::OpenAlex })
+    Some(Work {
+        title,
+        authors,
+        year,
+        venue,
+        doi,
+        url,
+        oa_url,
+        cited_by,
+        abstract_text,
+        source: WorkSource::OpenAlex,
+    })
 }
 
 /// OpenAlex ships abstracts as `{word: [positions]}`; put the words back in order.
@@ -116,7 +144,10 @@ mod tests {
         assert_eq!(w.doi.as_deref(), Some("10.1038/nature14539"));
         assert_eq!(w.oa_url, None);
         assert_eq!(w.cited_by, Some(70000));
-        assert_eq!(w.abstract_text.as_deref(), Some("Deep learning allows models learning"));
+        assert_eq!(
+            w.abstract_text.as_deref(),
+            Some("Deep learning allows models learning")
+        );
     }
 
     #[test]

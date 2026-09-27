@@ -91,7 +91,11 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
     record.end();
 
     Ok(EditReport {
-        undo: UndoToken::UndoGroup { session: s.id, label: ctx.label.to_owned(), count: 1 },
+        undo: UndoToken::UndoGroup {
+            session: s.id,
+            label: ctx.label.to_owned(),
+            count: 1,
+        },
         summary: summarize(ops, chars),
         chars_written: chars,
         cancelled,
@@ -122,7 +126,9 @@ impl UndoRecord {
     /// versions have no undo record at all; there the batch becomes several undo steps. A record
     /// someone else already opened (a running macro) is left alone rather than nested.
     pub(crate) fn start(application: &Dispatch, label: &str) -> UndoRecord {
-        let Ok(record) = application.obj("UndoRecord") else { return UndoRecord { record: None } };
+        let Ok(record) = application.obj("UndoRecord") else {
+            return UndoRecord { record: None };
+        };
         if record.boolean("IsRecordingCustomRecord").unwrap_or(false) {
             return UndoRecord { record: None };
         }
@@ -166,16 +172,30 @@ struct Outcome {
 
 impl Outcome {
     fn none() -> Outcome {
-        Outcome { chars: 0, cancelled: false, affected: None }
+        Outcome {
+            chars: 0,
+            cancelled: false,
+            affected: None,
+        }
     }
     fn at(where_: impl Into<String>) -> Outcome {
-        Outcome { chars: 0, cancelled: false, affected: Some(where_.into()) }
+        Outcome {
+            chars: 0,
+            cancelled: false,
+            affected: Some(where_.into()),
+        }
     }
 }
 
 fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeError> {
     match op {
-        EditOp::WriteText { target, at, text, style, format } => write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx),
+        EditOp::WriteText {
+            target,
+            at,
+            text,
+            style,
+            format,
+        } => write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx),
         EditOp::Delete { target } => {
             let range = range_of(s, target)?;
             // Word refuses `Range.Delete` over a table of contents (0x800A1710 "cannot edit Range",
@@ -203,15 +223,32 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             list_format(&range_of(s, target)?, *numbered)?;
             Ok(Outcome::at(describe(target)))
         }
-        EditOp::FindReplace { find, replace, match_case, whole_word, all } => {
+        EditOp::FindReplace {
+            find,
+            replace,
+            match_case,
+            whole_word,
+            all,
+        } => {
             let n = find_replace(s, find, replace, *match_case, *whole_word, *all)?;
             Ok(Outcome::at(format!("replaced “{find}” ×{n}")))
         }
-        EditOp::InsertTable { target, at, rows, header, style } => {
+        EditOp::InsertTable {
+            target,
+            at,
+            rows,
+            header,
+            style,
+        } => {
             insert_table(s, target, *at, rows, *header, style.as_deref())?;
             Ok(Outcome::at(describe(target)))
         }
-        EditOp::InsertImage { target, at, path, width_pt } => {
+        EditOp::InsertImage {
+            target,
+            at,
+            path,
+            width_pt,
+        } => {
             insert_image(s, target, *at, path, *width_pt)?;
             Ok(Outcome::at(describe(target)))
         }
@@ -229,17 +266,27 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             insert_toc(s, target, *levels)?;
             Ok(Outcome::at("table of contents"))
         }
-        EditOp::HeaderFooter { header, footer, page_numbers } => {
+        EditOp::HeaderFooter {
+            header,
+            footer,
+            page_numbers,
+        } => {
             header_footer(s, header.as_deref(), footer.as_deref(), *page_numbers)?;
             Ok(Outcome::at("header / footer"))
         }
-        EditOp::PageSetup { orientation, paper, margins_cm } => {
+        EditOp::PageSetup {
+            orientation,
+            paper,
+            margins_cm,
+        } => {
             page_setup(s, orientation.as_deref(), paper.as_deref(), margins_cm.as_ref())?;
             Ok(Outcome::at("page setup"))
         }
         EditOp::Comment { target, text } => {
             let range = range_of(s, target)?;
-            s.document.obj("Comments")?.call("Add", &[Arg::Obj(&range), Arg::Str(text)])?;
+            s.document
+                .obj("Comments")?
+                .call("Add", &[Arg::Obj(&range), Arg::Str(text)])?;
             Ok(Outcome::at(describe(target)))
         }
         EditOp::TrackChanges { on } => {
@@ -247,8 +294,14 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             Ok(Outcome::none())
         }
         EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
-        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(&s.document, module, code)?)),
-        other => Err(OfficeError::Unsupported(format!("Word cannot do this operation: {other:?}"))),
+        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(
+            &s.document,
+            module,
+            code,
+        )?)),
+        other => Err(OfficeError::Unsupported(format!(
+            "Word cannot do this operation: {other:?}"
+        ))),
     }
 }
 
@@ -285,7 +338,11 @@ impl Pins {
             if matches!(target, Target::Paragraphs { .. }) {
                 let range = range_of(s, target)?;
                 let had_text = range.int("End")? > range.int("Start")?;
-                pins.push(Pin { target: std::ptr::from_ref(target), range, had_text });
+                pins.push(Pin {
+                    target: std::ptr::from_ref(target),
+                    range,
+                    had_text,
+                });
             }
         }
         PINNED.with(|p| *p.borrow_mut() = pins);
@@ -342,11 +399,19 @@ fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
                 .obj("Range")?
                 .int("End")?;
             s.document
-                .call("Range", &[Arg::I32(i32::try_from(start).unwrap_or(0)), Arg::I32(i32::try_from(end).unwrap_or(0))])?
+                .call(
+                    "Range",
+                    &[
+                        Arg::I32(i32::try_from(start).unwrap_or(0)),
+                        Arg::I32(i32::try_from(end).unwrap_or(0)),
+                    ],
+                )?
                 .object("Range")
         }
         Target::Find { text, occurrence } => find_range(s, text, *occurrence),
-        other => Err(OfficeError::Unsupported(format!("Word has no such location: {other:?}"))),
+        other => Err(OfficeError::Unsupported(format!(
+            "Word has no such location: {other:?}"
+        ))),
     }
 }
 
@@ -377,7 +442,9 @@ fn find_range(s: &Session, text: &str, occurrence: u32) -> Result<Dispatch, Offi
     for _ in 0..occurrence.max(1) {
         let found = find.call("Execute", &[])?.value();
         if found.as_bool() != Some(true) {
-            return Err(OfficeError::InvalidArgument(format!("“{text}” is not in the document")));
+            return Err(OfficeError::InvalidArgument(format!(
+                "“{text}” is not in the document"
+            )));
         }
     }
     // After a successful Execute the range *is* the match.
@@ -431,7 +498,14 @@ fn write_text(
         range.call("Delete", &[])?;
     } else {
         let collapse = matches!(at, InsertAt::Before | InsertAt::Start);
-        range.call("Collapse", &[Arg::I32(if collapse { WD_COLLAPSE_START } else { WD_COLLAPSE_END })])?;
+        range.call(
+            "Collapse",
+            &[Arg::I32(if collapse {
+                WD_COLLAPSE_START
+            } else {
+                WD_COLLAPSE_END
+            })],
+        )?;
     }
     // Word paragraphs end with \r; \n alone does not start a new paragraph.
     let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
@@ -466,24 +540,37 @@ fn write_text(
     let start = range.int("End").unwrap_or(0);
 
     let chunks = std::cell::Cell::new(0u32);
-    let typed = crate::typing::run(&text, ctx.mode, ctx.control, ctx.progress, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
-        range.call("InsertAfter", &[Arg::Str(chunk)])?;
-        // InsertAfter extends the range; collapse so the next chunk appends rather than replaces.
-        range.call("Collapse", &[Arg::I32(WD_COLLAPSE_END)])?;
-        // About once a second keep the text being written on screen and painted.
-        chunks.set(chunks.get() + 1);
-        if chunks.get() % 10 == 0 && s.application.boolean("Visible").unwrap_or(false) {
-            crate::view::center_word(s, &range);
-        }
-        Ok(())
-    })?;
+    let typed = crate::typing::run(
+        &text,
+        ctx.mode,
+        ctx.control,
+        ctx.progress,
+        oa_office::pace::WORD_PAGE_CHARS_PER_SEC,
+        |chunk| {
+            range.call("InsertAfter", &[Arg::Str(chunk)])?;
+            // InsertAfter extends the range; collapse so the next chunk appends rather than replaces.
+            range.call("Collapse", &[Arg::I32(WD_COLLAPSE_END)])?;
+            // About once a second keep the text being written on screen and painted.
+            chunks.set(chunks.get() + 1);
+            if chunks.get() % 10 == 0 && s.application.boolean("Visible").unwrap_or(false) {
+                crate::view::center_word(s, &range);
+            }
+            Ok(())
+        },
+    )?;
 
     // Style and format apply to everything just written.
     let end = range.int("End").unwrap_or(start);
     if end > start {
         let written = s
             .document
-            .call("Range", &[Arg::I32(i32::try_from(start).unwrap_or(0)), Arg::I32(i32::try_from(end).unwrap_or(0))])?
+            .call(
+                "Range",
+                &[
+                    Arg::I32(i32::try_from(start).unwrap_or(0)),
+                    Arg::I32(i32::try_from(end).unwrap_or(0)),
+                ],
+            )?
             .object("Range")?;
         match style {
             Some(style) => set_style(&written, style)?,
@@ -502,7 +589,11 @@ fn write_text(
             format_text(&written, format)?;
         }
     }
-    Ok(Outcome { chars: typed.chars, cancelled: typed.cancelled, affected: Some(describe(target)) })
+    Ok(Outcome {
+        chars: typed.chars,
+        cancelled: typed.cancelled,
+        affected: Some(describe(target)),
+    })
 }
 
 /// Heading level (1..=3) of each paragraph of `text` (paragraphs split on `\r`) that is written as
@@ -569,8 +660,14 @@ fn apply_bold_spans(s: &Session, start: i64, end: i64, spans: &[(i64, i64)]) {
         if b <= a {
             continue;
         }
-        let (Ok(a), Ok(b)) = (i32::try_from(a), i32::try_from(b)) else { continue };
-        if let Ok(r) = s.document.call("Range", &[Arg::I32(a), Arg::I32(b)]).and_then(|o| o.object("Range")) {
+        let (Ok(a), Ok(b)) = (i32::try_from(a), i32::try_from(b)) else {
+            continue;
+        };
+        if let Ok(r) = s
+            .document
+            .call("Range", &[Arg::I32(a), Arg::I32(b)])
+            .and_then(|o| o.object("Range"))
+        {
             if let Ok(font) = r.obj("Font") {
                 let _ = font.put("Bold", Arg::I32(-1));
             }
@@ -583,13 +680,18 @@ fn apply_heading_levels(written: &Dispatch, levels: &[u8]) {
     if !levels.iter().any(|l| *l > 0) {
         return;
     }
-    let Ok(paragraphs) = written.obj("Paragraphs") else { return };
+    let Ok(paragraphs) = written.obj("Paragraphs") else {
+        return;
+    };
     for (i, level) in levels.iter().enumerate() {
         if *level == 0 {
             continue;
         }
         let Ok(index) = i32::try_from(i + 1) else { return };
-        if let Ok(p) = paragraphs.call("Item", &[Arg::I32(index)]).and_then(|o| o.object("Item")) {
+        if let Ok(p) = paragraphs
+            .call("Item", &[Arg::I32(index)])
+            .and_then(|o| o.object("Item"))
+        {
             // wdStyleHeading1 = -2, Heading2 = -3, Heading3 = -4.
             let _ = p.put("Style", Arg::I32(-1 - i32::from(*level)));
         }
@@ -609,7 +711,9 @@ fn inherits_display_style(document: &Dispatch, written: &Dispatch) -> bool {
     else {
         return false;
     };
-    let Ok(styles) = document.obj("Styles") else { return false };
+    let Ok(styles) = document.obj("Styles") else {
+        return false;
+    };
     // Title, Subtitle, Heading 1..9 (WdBuiltinStyle).
     [-63, -75, -2, -3, -4, -5, -6, -7, -8, -9, -10].iter().any(|id| {
         styles
@@ -636,7 +740,12 @@ fn char_at(s: &Session, pos: i64) -> Option<String> {
     if a < 0 {
         return None;
     }
-    let r = s.document.call("Range", &[Arg::I32(a), Arg::I32(b)]).ok()?.object("Range").ok()?;
+    let r = s
+        .document
+        .call("Range", &[Arg::I32(a), Arg::I32(b)])
+        .ok()?
+        .object("Range")
+        .ok()?;
     r.string("Text").ok().filter(|t| !t.is_empty())
 }
 
@@ -652,7 +761,9 @@ fn set_style(range: &Dispatch, style: &str) -> Result<(), OfficeError> {
         range.put("Style", Arg::I32(id))?;
         return Ok(());
     }
-    Err(OfficeError::InvalidArgument(format!("no style called “{style}” in this document")))
+    Err(OfficeError::InvalidArgument(format!(
+        "no style called “{style}” in this document"
+    )))
 }
 
 /// `WdBuiltinStyle` ids for the styles an agent asks for by their English names.
@@ -702,7 +813,10 @@ fn format_text(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError>
     if let Some(color) = &format.color {
         if let Some(bgr) = bgr_of(color) {
             // Word's Color property is BGR, not RGB — the byte order is reversed on purpose.
-            font.obj("Color").map_or_else(|_| font.put("Color", Arg::I32(bgr)), |_| font.put("Color", Arg::I32(bgr)))?;
+            font.obj("Color").map_or_else(
+                |_| font.put("Color", Arg::I32(bgr)),
+                |_| font.put("Color", Arg::I32(bgr)),
+            )?;
         }
     }
     if let Some(highlight) = &format.highlight {
@@ -802,7 +916,9 @@ const STRUCTURAL_REPLACE_LIMIT: u32 = 50;
 
 /// Word's special search codes that stand for structure rather than text.
 fn is_structural(pattern: &str) -> bool {
-    ["^p", "^13", "^m", "^12", "^b", "^n", "^14", "^l", "^11", "^w"].iter().any(|code| pattern.contains(code))
+    ["^p", "^13", "^m", "^12", "^b", "^n", "^14", "^l", "^11", "^w"]
+        .iter()
+        .any(|code| pattern.contains(code))
 }
 
 /// Replace `find_text` (the first match, or every match) and return how many were replaced.
@@ -819,9 +935,15 @@ fn find_replace(
     }
     // `^c` pastes whatever the user last copied — never what the model meant.
     if replace.contains("^c") {
-        return Err(OfficeError::InvalidArgument("“^c” (the clipboard) cannot be used in a replacement; write the text instead".into()));
+        return Err(OfficeError::InvalidArgument(
+            "“^c” (the clipboard) cannot be used in a replacement; write the text instead".into(),
+        ));
     }
-    let limit = if is_structural(find_text) || is_structural(replace) { STRUCTURAL_REPLACE_LIMIT } else { REPLACE_ALL_LIMIT };
+    let limit = if is_structural(find_text) || is_structural(replace) {
+        STRUCTURAL_REPLACE_LIMIT
+    } else {
+        REPLACE_ALL_LIMIT
+    };
     // Each search runs on a fresh document-wide range: `Find` narrows the range it runs on to the
     // match, so reusing one range would search only what the previous call found.
     let prepare = |range: &Dispatch| -> Result<Dispatch, OfficeError> {
@@ -844,7 +966,9 @@ fn find_replace(
         matches += 1;
     }
     if matches == 0 {
-        return Err(OfficeError::InvalidArgument(format!("“{find_text}” is not in the document")));
+        return Err(OfficeError::InvalidArgument(format!(
+            "“{find_text}” is not in the document"
+        )));
     }
     if all && matches > limit {
         return Err(OfficeError::InvalidArgument(format!(
@@ -858,7 +982,19 @@ fn find_replace(
     let missing = || Arg::Missing;
     find.call(
         "Execute",
-        &[missing(), missing(), missing(), missing(), missing(), missing(), missing(), missing(), missing(), missing(), Arg::I32(mode)],
+        &[
+            missing(),
+            missing(),
+            missing(),
+            missing(),
+            missing(),
+            missing(),
+            missing(),
+            missing(),
+            missing(),
+            missing(),
+            Arg::I32(mode),
+        ],
     )?;
     Ok(if all { matches } else { 1 })
 }
@@ -873,7 +1009,9 @@ fn insert_table(
     style: Option<&str>,
 ) -> Result<(), OfficeError> {
     if rows.is_empty() {
-        return Err(OfficeError::InvalidArgument("a table needs at least one row".into()));
+        return Err(OfficeError::InvalidArgument(
+            "a table needs at least one row".into(),
+        ));
     }
     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let range = collapsed(s, target, at)?;
@@ -895,16 +1033,28 @@ fn insert_table(
                 continue;
             }
             let cell = table
-                .call("Cell", &[Arg::I32(i32::try_from(r + 1).unwrap_or(1)), Arg::I32(i32::try_from(c + 1).unwrap_or(1))])?
+                .call(
+                    "Cell",
+                    &[
+                        Arg::I32(i32::try_from(r + 1).unwrap_or(1)),
+                        Arg::I32(i32::try_from(c + 1).unwrap_or(1)),
+                    ],
+                )?
                 .object("Cell")?;
             cell.obj("Range")?.put("Text", Arg::Str(value))?;
         }
     }
     if header {
         // `Rows(1).HeadingFormat` repeats the row on every page — what a header row means in Word.
-        if let Ok(first) = table.obj("Rows").and_then(|r| r.call("Item", &[Arg::I32(1)])?.object("Item")) {
+        if let Ok(first) = table
+            .obj("Rows")
+            .and_then(|r| r.call("Item", &[Arg::I32(1)])?.object("Item"))
+        {
             let _ = first.put("HeadingFormat", Arg::Bool(true));
-            let _ = first.obj("Range").and_then(|r| r.obj("Font")).and_then(|f| f.put("Bold", Arg::I32(1)));
+            let _ = first
+                .obj("Range")
+                .and_then(|r| r.obj("Font"))
+                .and_then(|f| f.put("Bold", Arg::I32(1)));
         }
     }
     if let Some(style) = style {
@@ -917,12 +1067,26 @@ fn insert_table(
     Ok(())
 }
 
-fn insert_image(s: &Session, target: &Target, at: InsertAt, path: &str, width_pt: Option<f32>) -> Result<(), OfficeError> {
+fn insert_image(
+    s: &Session,
+    target: &Target,
+    at: InsertAt,
+    path: &str,
+    width_pt: Option<f32>,
+) -> Result<(), OfficeError> {
     let range = collapsed(s, target, at)?;
     let shape = s
         .document
         .obj("InlineShapes")?
-        .call("AddPicture", &[Arg::Str(path), Arg::Bool(false), Arg::Bool(true), Arg::Obj(&range)])?
+        .call(
+            "AddPicture",
+            &[
+                Arg::Str(path),
+                Arg::Bool(false),
+                Arg::Bool(true),
+                Arg::Obj(&range),
+            ],
+        )?
         .object("AddPicture")?;
     if let Some(width) = width_pt {
         // Lock the aspect ratio first, so setting the width scales the height with it.
@@ -974,7 +1138,9 @@ fn delete_tocs_within(s: &Session, range: &Dispatch) -> Result<(), OfficeError> 
     let tocs = s.document.obj("TablesOfContents")?;
     // Backwards, so deleting one does not shift the indices still to visit.
     for i in (1..=tocs.int("Count")?).rev() {
-        let toc = tocs.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item")?;
+        let toc = tocs
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")?;
         let r = toc.obj("Range")?;
         if r.int("Start")? < end && r.int("End")? > start {
             toc.call("Delete", &[])?;
@@ -984,11 +1150,18 @@ fn delete_tocs_within(s: &Session, range: &Dispatch) -> Result<(), OfficeError> 
 }
 
 /// Primary header / footer text, and page numbers in the footer.
-fn header_footer(s: &Session, header: Option<&str>, footer: Option<&str>, page_numbers: bool) -> Result<(), OfficeError> {
+fn header_footer(
+    s: &Session,
+    header: Option<&str>,
+    footer: Option<&str>,
+    page_numbers: bool,
+) -> Result<(), OfficeError> {
     let sections = s.document.obj("Sections")?;
     let count = sections.int("Count")?;
     for i in 1..=count {
-        let section = sections.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?.object("Item")?;
+        let section = sections
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")?;
         if let Some(text) = header {
             let range = section
                 .obj("Headers")?
@@ -998,7 +1171,10 @@ fn header_footer(s: &Session, header: Option<&str>, footer: Option<&str>, page_n
             range.put("Text", Arg::Str(text))?;
         }
         if footer.is_some() || page_numbers {
-            let primary = section.obj("Footers")?.call("Item", &[Arg::I32(WD_HEADER_FOOTER_PRIMARY)])?.object("Item")?;
+            let primary = section
+                .obj("Footers")?
+                .call("Item", &[Arg::I32(WD_HEADER_FOOTER_PRIMARY)])?
+                .object("Item")?;
             let range = primary.obj("Range")?;
             range.put("Text", Arg::Str(footer.unwrap_or("")))?;
             if page_numbers {
@@ -1007,7 +1183,9 @@ fn header_footer(s: &Session, header: Option<&str>, footer: Option<&str>, page_n
                 s.document
                     .obj("Fields")?
                     .call("Add", &[Arg::Obj(&range), Arg::I32(WD_FIELD_PAGE)])?;
-                let _ = range.obj("ParagraphFormat").and_then(|p| p.put("Alignment", Arg::I32(WD_ALIGN_CENTER)));
+                let _ = range
+                    .obj("ParagraphFormat")
+                    .and_then(|p| p.put("Alignment", Arg::I32(WD_ALIGN_CENTER)));
             }
         }
     }
@@ -1121,7 +1299,8 @@ mod tests {
 
     #[test]
     fn markdown_headings_become_levels_and_lose_their_markers() {
-        let (plain, levels) = markdown_headings("# 年度总结\r正文一段\r## 工作回顾\r### 细节 ###\r#不是标题\r#### 太深");
+        let (plain, levels) =
+            markdown_headings("# 年度总结\r正文一段\r## 工作回顾\r### 细节 ###\r#不是标题\r#### 太深");
         assert_eq!(plain, "年度总结\r正文一段\r工作回顾\r细节\r#不是标题\r#### 太深");
         assert_eq!(levels, vec![1, 0, 2, 3, 0, 0]);
     }
@@ -1150,7 +1329,11 @@ mod tests {
         assert_eq!(builtin_style_id("H2"), Some(-3));
         assert_eq!(builtin_style_id("Title"), Some(-63));
         assert_eq!(builtin_style_id("Normal"), Some(-1));
-        assert_eq!(builtin_style_id("我的自定义样式"), None, "an unknown name falls through to Word");
+        assert_eq!(
+            builtin_style_id("我的自定义样式"),
+            None,
+            "an unknown name falls through to Word"
+        );
     }
 
     #[test]
@@ -1175,7 +1358,13 @@ mod tests {
         assert_eq!(describe(&Target::Paragraphs { from: 3, to: 3 }), "paragraph 3");
         assert_eq!(describe(&Target::Paragraphs { from: 1, to: 4 }), "paragraphs 1–4");
         assert_eq!(describe(&Target::Document), "the whole document");
-        assert_eq!(describe(&Target::Find { text: "abc".into(), occurrence: 1 }), "“abc”");
+        assert_eq!(
+            describe(&Target::Find {
+                text: "abc".into(),
+                occurrence: 1
+            }),
+            "“abc”"
+        );
     }
 
     #[test]
@@ -1188,14 +1377,24 @@ mod tests {
             format: None,
         };
         assert_eq!(summarize(std::slice::from_ref(&write), 12), "wrote 12 characters");
-        let toc = EditOp::InsertToc { target: Target::Document, levels: 3 };
+        let toc = EditOp::InsertToc {
+            target: Target::Document,
+            levels: 3,
+        };
         assert_eq!(summarize(&[toc], 0), "inserted a table of contents (3 levels)");
-        assert_eq!(summarize(&[write.clone(), write], 5), "2 changes, 5 characters written");
+        assert_eq!(
+            summarize(&[write.clone(), write], 5),
+            "2 changes, 5 characters written"
+        );
     }
 
     #[test]
     fn centimetres_convert_to_points() {
         // 2.54 cm is one inch, which is 72 points.
-        assert!((2.54 * POINTS_PER_CM - 72.0).abs() < 0.01, "{}", 2.54 * POINTS_PER_CM);
+        assert!(
+            (2.54 * POINTS_PER_CM - 72.0).abs() < 0.01,
+            "{}",
+            2.54 * POINTS_PER_CM
+        );
     }
 }

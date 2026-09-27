@@ -34,11 +34,8 @@ impl TestServer {
                 if *shut2.lock().unwrap() {
                     break;
                 }
-                let accepted = tokio::time::timeout(
-                    std::time::Duration::from_millis(100),
-                    listener.accept(),
-                )
-                .await;
+                let accepted =
+                    tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await;
                 let Ok(Ok((mut sock, _))) = accepted else {
                     continue;
                 };
@@ -142,11 +139,7 @@ pub fn make_pdf(pages: &[&str]) -> Vec<u8> {
         } else {
             format!("BT /F1 12 Tf 72 700 Td ({text}) Tj ET")
         };
-        let content = format!(
-            "<< /Length {} >>\nstream\n{}\nendstream",
-            stream.len(),
-            stream
-        );
+        let content = format!("<< /Length {} >>\nstream\n{}\nendstream", stream.len(), stream);
         offsets.push(out.len());
         out.extend_from_slice(&pdf_obj(id + 1, &content));
     }

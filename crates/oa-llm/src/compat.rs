@@ -5,7 +5,7 @@
 //! model wraps its chain-of-thought in `<think>` tags inside `content`) live in
 //! [`Compat`] so that the adapters never branch on a provider id.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// What the user picked in the UI; `Default` sends nothing (provider default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -99,8 +99,8 @@ impl Compat {
                 max_tokens_field: MaxTokensField::MaxCompletionTokens,
                 ..Compat::default()
             },
-            "xai" | "groq" | "perplexity" | "mistral" | "fireworks-ai" | "togetherai"
-            | "deepinfra" | "cerebras" | "openrouter" => Compat {
+            "xai" | "groq" | "perplexity" | "mistral" | "fireworks-ai" | "togetherai" | "deepinfra"
+            | "cerebras" | "openrouter" => Compat {
                 thinking_wire: ThinkingWire::ReasoningEffort,
                 ..Compat::default()
             },
@@ -124,8 +124,7 @@ impl Compat {
 
 /// Canonical effort ordering used to snap a requested level onto the values
 /// a model actually advertises.
-const EFFORT_ORDER: [&str; 7] =
-    ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_ORDER: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Adds the thinking fields for `level` to an OpenAI chat-completions body.
 /// `model` (optional) narrows effort values.
@@ -168,16 +167,25 @@ pub fn apply_thinking(
             obj.insert("reasoning_effort".to_string(), json!(effort));
         }
         ThinkingWire::EnableThinking => {
-            obj.insert("enable_thinking".to_string(), json!(!matches!(level, ThinkingLevel::Off)));
+            obj.insert(
+                "enable_thinking".to_string(),
+                json!(!matches!(level, ThinkingLevel::Off)),
+            );
         }
         ThinkingWire::ThinkingType => {
-            let t = if matches!(level, ThinkingLevel::Off) { "disabled" } else { "enabled" };
+            let t = if matches!(level, ThinkingLevel::Off) {
+                "disabled"
+            } else {
+                "enabled"
+            };
             obj.insert("thinking".to_string(), json!({"type": t}));
         }
         ThinkingWire::GeminiThinking => {
             // Gemini native wire: thinking lives inside `generationConfig`;
             // merge into an existing object instead of overwriting it.
-            let gen_cfg = obj.entry("generationConfig".to_string()).or_insert_with(|| json!({}));
+            let gen_cfg = obj
+                .entry("generationConfig".to_string())
+                .or_insert_with(|| json!({}));
             if !gen_cfg.is_object() {
                 *gen_cfg = json!({});
             }
@@ -266,7 +274,8 @@ pub(crate) fn nearest_effort(values: &[String], target: &str) -> String {
             }
         }
     }
-    best.map(|(_, v)| v.to_string()).unwrap_or_else(|| target.to_string())
+    best.map(|(_, v)| v.to_string())
+        .unwrap_or_else(|| target.to_string())
 }
 
 #[cfg(test)]
@@ -342,14 +351,24 @@ mod tests {
         apply_thinking(&mut b, ThinkingWire::ChatTemplateKwargs, ThinkingLevel::Off, None);
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
         let mut b = body();
-        apply_thinking(&mut b, ThinkingWire::ChatTemplateKwargs, ThinkingLevel::Medium, None);
+        apply_thinking(
+            &mut b,
+            ThinkingWire::ChatTemplateKwargs,
+            ThinkingLevel::Medium,
+            None,
+        );
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
     }
 
     #[test]
     fn chat_template_kwargs_merges_existing_object() {
         let mut b = json!({"chat_template_kwargs": {"use_audio_in_video": true}});
-        apply_thinking(&mut b, ThinkingWire::ChatTemplateKwargs, ThinkingLevel::High, None);
+        apply_thinking(
+            &mut b,
+            ThinkingWire::ChatTemplateKwargs,
+            ThinkingLevel::High,
+            None,
+        );
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
         assert_eq!(b["chat_template_kwargs"]["use_audio_in_video"], true);
     }
@@ -363,7 +382,12 @@ mod tests {
             ..crate::catalog::test_model("m")
         };
         let mut b = body();
-        apply_thinking(&mut b, ThinkingWire::ReasoningEffort, ThinkingLevel::Max, Some(&m_max));
+        apply_thinking(
+            &mut b,
+            ThinkingWire::ReasoningEffort,
+            ThinkingLevel::Max,
+            Some(&m_max),
+        );
         assert_eq!(b["reasoning_effort"], "max");
 
         let m_xhigh = ModelInfo {
@@ -373,7 +397,12 @@ mod tests {
             ..crate::catalog::test_model("m")
         };
         let mut b = body();
-        apply_thinking(&mut b, ThinkingWire::ReasoningEffort, ThinkingLevel::Max, Some(&m_xhigh));
+        apply_thinking(
+            &mut b,
+            ThinkingWire::ReasoningEffort,
+            ThinkingLevel::Max,
+            Some(&m_xhigh),
+        );
         assert_eq!(b["reasoning_effort"], "xhigh");
     }
 
@@ -387,7 +416,12 @@ mod tests {
             ..crate::catalog::test_model("m")
         };
         let mut b = body();
-        apply_thinking(&mut b, ThinkingWire::ReasoningEffort, ThinkingLevel::Max, Some(&m));
+        apply_thinking(
+            &mut b,
+            ThinkingWire::ReasoningEffort,
+            ThinkingLevel::Max,
+            Some(&m),
+        );
         assert_eq!(b["reasoning_effort"], "low");
         assert_eq!(nearest_effort(&["low".into(), "high".into()], "medium"), "low");
         assert_eq!(nearest_effort(&["xhigh".into()], "high"), "xhigh");
@@ -398,7 +432,10 @@ mod tests {
     fn gemini_thinking_wire() {
         let mut b = body();
         apply_thinking(&mut b, ThinkingWire::GeminiThinking, ThinkingLevel::Off, None);
-        assert_eq!(b["generationConfig"]["thinkingConfig"], json!({"thinkingBudget": 0}));
+        assert_eq!(
+            b["generationConfig"]["thinkingConfig"],
+            json!({"thinkingBudget": 0})
+        );
         let mut b = body();
         apply_thinking(&mut b, ThinkingWire::GeminiThinking, ThinkingLevel::Low, None);
         assert_eq!(
@@ -426,23 +463,50 @@ mod tests {
 
     #[test]
     fn for_provider_table_rows() {
-        assert_eq!(Compat::for_provider("openai").thinking_wire, ThinkingWire::ReasoningEffort);
+        assert_eq!(
+            Compat::for_provider("openai").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
         assert_eq!(
             Compat::for_provider("openai").max_tokens_field,
             MaxTokensField::MaxCompletionTokens
         );
-        assert_eq!(Compat::for_provider("xai").thinking_wire, ThinkingWire::ReasoningEffort);
-        assert_eq!(Compat::for_provider("groq").thinking_wire, ThinkingWire::ReasoningEffort);
-        assert_eq!(Compat::for_provider("perplexity").thinking_wire, ThinkingWire::ReasoningEffort);
-        assert_eq!(Compat::for_provider("mistral").thinking_wire, ThinkingWire::ReasoningEffort);
+        assert_eq!(
+            Compat::for_provider("xai").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
+        assert_eq!(
+            Compat::for_provider("groq").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
+        assert_eq!(
+            Compat::for_provider("perplexity").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
+        assert_eq!(
+            Compat::for_provider("mistral").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
         assert_eq!(
             Compat::for_provider("fireworks-ai").thinking_wire,
             ThinkingWire::ReasoningEffort
         );
-        assert_eq!(Compat::for_provider("togetherai").thinking_wire, ThinkingWire::ReasoningEffort);
-        assert_eq!(Compat::for_provider("deepinfra").thinking_wire, ThinkingWire::ReasoningEffort);
-        assert_eq!(Compat::for_provider("cerebras").thinking_wire, ThinkingWire::ReasoningEffort);
-        assert_eq!(Compat::for_provider("openrouter").thinking_wire, ThinkingWire::ReasoningEffort);
+        assert_eq!(
+            Compat::for_provider("togetherai").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
+        assert_eq!(
+            Compat::for_provider("deepinfra").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
+        assert_eq!(
+            Compat::for_provider("cerebras").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
+        assert_eq!(
+            Compat::for_provider("openrouter").thinking_wire,
+            ThinkingWire::ReasoningEffort
+        );
         assert_eq!(
             Compat::for_provider("alibaba-cn").thinking_wire,
             ThinkingWire::EnableThinking
@@ -451,11 +515,26 @@ mod tests {
             Compat::for_provider("siliconflow-cn").thinking_wire,
             ThinkingWire::EnableThinking
         );
-        assert_eq!(Compat::for_provider("modelscope").thinking_wire, ThinkingWire::EnableThinking);
-        assert_eq!(Compat::for_provider("zhipuai").thinking_wire, ThinkingWire::ThinkingType);
-        assert_eq!(Compat::for_provider("volcengine").thinking_wire, ThinkingWire::ThinkingType);
-        assert_eq!(Compat::for_provider("deepseek").thinking_wire, ThinkingWire::ThinkingType);
-        assert_eq!(Compat::for_provider("google").thinking_wire, ThinkingWire::GeminiThinking);
+        assert_eq!(
+            Compat::for_provider("modelscope").thinking_wire,
+            ThinkingWire::EnableThinking
+        );
+        assert_eq!(
+            Compat::for_provider("zhipuai").thinking_wire,
+            ThinkingWire::ThinkingType
+        );
+        assert_eq!(
+            Compat::for_provider("volcengine").thinking_wire,
+            ThinkingWire::ThinkingType
+        );
+        assert_eq!(
+            Compat::for_provider("deepseek").thinking_wire,
+            ThinkingWire::ThinkingType
+        );
+        assert_eq!(
+            Compat::for_provider("google").thinking_wire,
+            ThinkingWire::GeminiThinking
+        );
         assert!(!Compat::for_provider("google").think_tags);
         let d = Compat::for_provider("some-random-shop");
         assert_eq!(d.thinking_wire, ThinkingWire::None);
@@ -466,7 +545,10 @@ mod tests {
 
     #[test]
     fn thinking_level_serde_snake_case() {
-        assert_eq!(serde_json::from_str::<ThinkingLevel>("\"off\"").expect("ok"), ThinkingLevel::Off);
+        assert_eq!(
+            serde_json::from_str::<ThinkingLevel>("\"off\"").expect("ok"),
+            ThinkingLevel::Off
+        );
         assert_eq!(
             serde_json::from_str::<ThinkingLevel>("\"medium\"").expect("ok"),
             ThinkingLevel::Medium

@@ -53,7 +53,11 @@ fn native_om(hwnd: HWND) -> Option<IDispatch> {
     // SAFETY: out-pointer is a local; on success it holds an AddRef'ed IDispatch that `from_raw` takes over.
     unsafe {
         AccessibleObjectFromWindow(hwnd, OBJID_NATIVEOM, &IDispatch::IID, &mut raw).ok()?;
-        if raw.is_null() { None } else { Some(IDispatch::from_raw(raw)) }
+        if raw.is_null() {
+            None
+        } else {
+            Some(IDispatch::from_raw(raw))
+        }
     }
 }
 
@@ -145,10 +149,17 @@ pub(crate) fn new_instance(prog_id: &str) -> Result<Dispatch, OfficeError> {
 /// Returns the Office `Window` object (Word/Excel) or `DocumentWindow` (PowerPoint) of `top`.
 pub(crate) fn window_object(top: isize, app: AppKind) -> Result<Dispatch, OfficeError> {
     let top = HWND(top as *mut core::ffi::c_void);
-    let mut search = Search { wanted: candidate_classes(app), found: Vec::new() };
+    let mut search = Search {
+        wanted: candidate_classes(app),
+        found: Vec::new(),
+    };
     // SAFETY: `collect` only dereferences lparam as the Search that lives on this stack frame during the call.
     unsafe {
-        let _ = EnumChildWindows(Some(top), Some(collect), LPARAM(std::ptr::from_mut(&mut search) as isize));
+        let _ = EnumChildWindows(
+            Some(top),
+            Some(collect),
+            LPARAM(std::ptr::from_mut(&mut search) as isize),
+        );
     }
     search.found.sort_by_key(|(rank, _)| *rank);
     for (_, child) in search.found.iter().chain(std::iter::once(&(usize::MAX, top))) {
@@ -166,9 +177,16 @@ mod start_tests {
     #[test]
     fn only_not_yet_failures_are_retried() {
         #[allow(clippy::cast_possible_wrap)]
-        let (exec_failure, retry_later, class_not_reg) = (0x8008_0005_u32 as i32, 0x8001_010A_u32 as i32, 0x8004_0154_u32 as i32);
+        let (exec_failure, retry_later, class_not_reg) = (
+            0x8008_0005_u32 as i32,
+            0x8001_010A_u32 as i32,
+            0x8004_0154_u32 as i32,
+        );
         assert!(slow_start(exec_failure));
         assert!(slow_start(retry_later));
-        assert!(!slow_start(class_not_reg), "an Office that is not installed is not retried");
+        assert!(
+            !slow_start(class_not_reg),
+            "an Office that is not installed is not retried"
+        );
     }
 }

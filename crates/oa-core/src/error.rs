@@ -80,7 +80,10 @@ pub struct OaError {
 impl OaError {
     /// Wrap any coded error.
     pub fn from_coded(e: &(impl HasErrorCode + std::fmt::Display)) -> Self {
-        Self { code: e.code(), message: e.to_string() }
+        Self {
+            code: e.code(),
+            message: e.to_string(),
+        }
     }
 }
 
@@ -90,7 +93,10 @@ mod tests {
 
     #[test]
     fn display_pads_number() {
-        assert_eq!(ErrorCode::new(ErrorDomain::Office, 3).to_string(), "OA-OFFICE-0003");
+        assert_eq!(
+            ErrorCode::new(ErrorDomain::Office, 3).to_string(),
+            "OA-OFFICE-0003"
+        );
         assert_eq!(ErrorCode::new(ErrorDomain::I18n, 12).to_string(), "OA-I18N-0012");
     }
 }

@@ -14,7 +14,10 @@ fn store() -> Store {
 
 fn session(store: &Store, title: &str) -> SessionId {
     // Same expect rationale as above.
-    store.create_session(title, None, None, None).expect("create session").id
+    store
+        .create_session(title, None, None, None)
+        .expect("create session")
+        .id
 }
 
 #[test]
@@ -46,7 +49,9 @@ fn open_file_and_reopen_keeps_data() {
 #[test]
 fn session_crud_and_pinned_ordering() {
     let s = store();
-    let a = s.create_session("A", Some("doc:a"), Some("word"), Some("fast")).expect("a");
+    let a = s
+        .create_session("A", Some("doc:a"), Some("word"), Some("fast"))
+        .expect("a");
     let b = session(&s, "B");
     let c = session(&s, "C");
 
@@ -60,10 +65,16 @@ fn session_crud_and_pinned_ordering() {
     assert_eq!(list[0].id, c, "pinned first");
 
     s.rename_session(b, "B-renamed").expect("rename");
-    assert_eq!(s.get_session(b).expect("get").expect("present").title, "B-renamed");
+    assert_eq!(
+        s.get_session(b).expect("get").expect("present").title,
+        "B-renamed"
+    );
 
     // Unknown ids report NotFound.
-    assert!(matches!(s.set_pinned(SessionId::new(), true), Err(StoreError::NotFound)));
+    assert!(matches!(
+        s.set_pinned(SessionId::new(), true),
+        Err(StoreError::NotFound)
+    ));
     assert!(s.get_session(SessionId::new()).expect("get").is_none());
 
     s.delete_session(b).expect("delete");
@@ -87,7 +98,9 @@ fn message_seq_increments_and_touches_session() {
     let s = store();
     let id = session(&s, "seq");
     let before = s.get_session(id).expect("get").expect("present").updated_at;
-    let m1 = s.append_message(id, Role::User, "one", Some("{\"k\":1}")).expect("m1");
+    let m1 = s
+        .append_message(id, Role::User, "one", Some("{\"k\":1}"))
+        .expect("m1");
     let m2 = s.append_message(id, Role::Assistant, "two", None).expect("m2");
     assert_eq!(m1.seq, 1);
     assert_eq!(m2.seq, 2);
@@ -114,12 +127,18 @@ fn delete_session_cascades() {
     let sid = session(&s, "cascade");
     let msg = s.append_message(sid, Role::User, "hi", None).expect("msg");
     let step = StepId::new();
-    s.insert_tool_call(&running_call(step, msg.id)).expect("insert call");
-    s.put_snapshot(step, "doc", "dk", b"payload", 60).expect("snapshot");
+    s.insert_tool_call(&running_call(step, msg.id))
+        .expect("insert call");
+    s.put_snapshot(step, "doc", "dk", b"payload", 60)
+        .expect("snapshot");
 
     s.delete_session(sid).expect("delete");
     assert!(s.tool_calls_for_message(msg.id).expect("calls").is_empty());
-    assert_eq!(s.purge_expired(now_unix() + 1000).expect("purge"), 0, "snapshot cascaded");
+    assert_eq!(
+        s.purge_expired(now_unix() + 1000).expect("purge"),
+        0,
+        "snapshot cascaded"
+    );
 }
 
 fn running_call(step: StepId, message_id: uuid::Uuid) -> ToolCallRow {
@@ -141,7 +160,9 @@ fn running_call(step: StepId, message_id: uuid::Uuid) -> ToolCallRow {
 fn tool_call_insert_and_finish() {
     let s = store();
     let sid = session(&s, "tools");
-    let msg = s.append_message(sid, Role::Assistant, "working", None).expect("msg");
+    let msg = s
+        .append_message(sid, Role::Assistant, "working", None)
+        .expect("msg");
     let step = StepId::new();
     s.insert_tool_call(&running_call(step, msg.id)).expect("insert");
 
@@ -150,7 +171,8 @@ fn tool_call_insert_and_finish() {
     assert_eq!(calls[0].status, "running");
     assert_eq!(calls[0].finished_at, None);
 
-    s.finish_tool_call(step, "done", Some("{\"ok\":true}"), Some("undo-1")).expect("finish");
+    s.finish_tool_call(step, "done", Some("{\"ok\":true}"), Some("undo-1"))
+        .expect("finish");
     let calls = s.tool_calls_for_message(msg.id).expect("calls");
     assert_eq!(calls[0].status, "done");
     assert_eq!(calls[0].result_json.as_deref(), Some("{\"ok\":true}"));
@@ -171,8 +193,13 @@ fn snapshot_put_get_and_purge() {
     let step = StepId::new();
     s.insert_tool_call(&running_call(step, msg.id)).expect("call");
 
-    let id = s.put_snapshot(step, "docx", "dk", b"zstd-bytes", 60).expect("put");
-    assert_eq!(s.get_snapshot(id).expect("get").as_deref(), Some(&b"zstd-bytes"[..]));
+    let id = s
+        .put_snapshot(step, "docx", "dk", b"zstd-bytes", 60)
+        .expect("put");
+    assert_eq!(
+        s.get_snapshot(id).expect("get").as_deref(),
+        Some(&b"zstd-bytes"[..])
+    );
     assert!(s.get_snapshot(uuid::Uuid::new_v4()).expect("get").is_none());
 
     // Nothing expired yet.
@@ -212,8 +239,10 @@ fn latest_session_for_doc() {
 fn chinese_substring_search_hits() {
     let s = store();
     let sid = session(&s, "报告");
-    s.append_message(sid, Role::User, "季度销售报告已经生成", None).expect("msg");
-    s.append_message(sid, Role::Assistant, "好的，已保存。", None).expect("msg");
+    s.append_message(sid, Role::User, "季度销售报告已经生成", None)
+        .expect("msg");
+    s.append_message(sid, Role::Assistant, "好的，已保存。", None)
+        .expect("msg");
 
     let hits = s.search("销售", 10).expect("search");
     assert_eq!(hits.len(), 1);
@@ -232,7 +261,8 @@ fn chinese_substring_search_hits() {
 fn two_char_query_uses_like_fallback() {
     let s = store();
     let sid = session(&s, "like");
-    s.append_message(sid, Role::User, "abracadabra", None).expect("msg");
+    s.append_message(sid, Role::User, "abracadabra", None)
+        .expect("msg");
     // "ca" is 2 chars -> LIKE path.
     let hits = s.search("ca", 10).expect("search");
     assert_eq!(hits.len(), 1);
@@ -252,7 +282,11 @@ fn usage_totals_aggregate_and_filter_by_profile() {
     assert_eq!(all.requests, 3);
     assert_eq!(all.prompt_tokens, 1150);
     assert_eq!(all.completion_tokens, 230);
-    assert!((all.avg_ttft_ms - (1300.0 / 3.0)).abs() < 1e-6, "avg {}", all.avg_ttft_ms);
+    assert!(
+        (all.avg_ttft_ms - (1300.0 / 3.0)).abs() < 1e-6,
+        "avg {}",
+        all.avg_ttft_ms
+    );
 
     let fast = s.usage_totals(Some("fast"), 0).expect("totals");
     assert_eq!(fast.requests, 2);
@@ -268,7 +302,9 @@ fn usage_totals_aggregate_and_filter_by_profile() {
 fn clear_all_empties_everything() {
     let s = store();
     let sid = session(&s, "wipe");
-    let msg = s.append_message(sid, Role::User, "季度销售报告", None).expect("msg");
+    let msg = s
+        .append_message(sid, Role::User, "季度销售报告", None)
+        .expect("msg");
     let step = StepId::new();
     s.insert_tool_call(&running_call(step, msg.id)).expect("call");
     s.put_snapshot(step, "docx", "dk", b"x", 60).expect("snapshot");
@@ -289,7 +325,13 @@ fn clear_all_empties_everything() {
 fn error_codes_are_stable() {
     use oa_core::error::HasErrorCode;
     assert_eq!(StoreError::Sqlite("x".into()).code().to_string(), "OA-STORE-0001");
-    assert_eq!(StoreError::Migration("x".into()).code().to_string(), "OA-STORE-0002");
+    assert_eq!(
+        StoreError::Migration("x".into()).code().to_string(),
+        "OA-STORE-0002"
+    );
     assert_eq!(StoreError::NotFound.code().to_string(), "OA-STORE-0003");
-    assert_eq!(StoreError::Corrupt("x".into()).code().to_string(), "OA-STORE-0004");
+    assert_eq!(
+        StoreError::Corrupt("x".into()).code().to_string(),
+        "OA-STORE-0004"
+    );
 }

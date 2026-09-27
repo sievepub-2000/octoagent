@@ -25,9 +25,20 @@ fn word_typed_write_roundtrip() {
     let text = on_sta(|| {
         let app = crate::attach::application("Word.Application").expect("word");
         let docs = app.obj("Documents").expect("Documents");
-        let doc = docs.call("Add", &[]).expect("Add").object("Document").expect("doc");
+        let doc = docs
+            .call("Add", &[])
+            .expect("Add")
+            .object("Document")
+            .expect("doc");
         let selection = app.obj("Selection").expect("Selection");
-        let profile = TypingProfile { cps: 400, jitter: 0.2, chunk: TypingChunk::Word, instant_threshold: 10_000, pause_on_user_input: false, show_status: false };
+        let profile = TypingProfile {
+            cps: 400,
+            jitter: 0.2,
+            chunk: TypingChunk::Word,
+            instant_threshold: 10_000,
+            pause_on_user_input: false,
+            show_status: false,
+        };
         let progress_seen = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let seen = progress_seen.clone();
         let sink: oa_office::ProgressSink = Arc::new(move |p| {
@@ -35,15 +46,28 @@ fn word_typed_write_roundtrip() {
                 seen.store(done_chars, std::sync::atomic::Ordering::Relaxed);
             }
         });
-        let typed = crate::typing::run("你好，OctoAgent！Hello world.", &WriteMode::Typed(profile), &RunControl::new(), &sink, oa_office::pace::WORD_PAGE_CHARS_PER_SEC, |chunk| {
-            selection.call("TypeText", &[Arg::Str(chunk)]).map(|_| ())
-        })
+        let typed = crate::typing::run(
+            "你好，OctoAgent！Hello world.",
+            &WriteMode::Typed(profile),
+            &RunControl::new(),
+            &sink,
+            oa_office::pace::WORD_PAGE_CHARS_PER_SEC,
+            |chunk| selection.call("TypeText", &[Arg::Str(chunk)]).map(|_| ()),
+        )
         .expect("typed");
         let content = doc.obj("Content").expect("Content").string("Text").expect("Text");
         let _ = doc.call("Close", &[Arg::Bool(false)]);
-        (content, typed.chars, progress_seen.load(std::sync::atomic::Ordering::Relaxed))
+        (
+            content,
+            typed.chars,
+            progress_seen.load(std::sync::atomic::Ordering::Relaxed),
+        )
     });
-    assert!(text.0.starts_with("你好，OctoAgent！Hello world."), "got {:?}", text.0);
+    assert!(
+        text.0.starts_with("你好，OctoAgent！Hello world."),
+        "got {:?}",
+        text.0
+    );
     assert_eq!(text.1, 25);
     assert_eq!(text.2, 25);
 }
@@ -53,13 +77,27 @@ fn word_typed_write_roundtrip() {
 fn excel_value2_array_roundtrip() {
     let (read, err_cell) = on_sta(|| {
         let app = crate::attach::application("Excel.Application").expect("excel");
-        let wb = app.obj("Workbooks").expect("Workbooks").call("Add", &[]).expect("Add").object("wb").expect("wb");
+        let wb = app
+            .obj("Workbooks")
+            .expect("Workbooks")
+            .call("Add", &[])
+            .expect("Add")
+            .object("wb")
+            .expect("wb");
         let sheet = wb.obj("ActiveSheet").expect("sheet");
-        let range = sheet.get("Range", &[Arg::Str("A1:C2")]).expect("range").object("Range").expect("r");
+        let range = sheet
+            .get("Range", &[Arg::Str("A1:C2")])
+            .expect("range")
+            .object("Range")
+            .expect("r");
         let data = json!([["名称", 1, 2.5], [true, "x", null]]);
         range.put("Value2", Arg::Json(&data)).expect("put Value2");
         let back = range.val("Value2").expect("get Value2");
-        let e = sheet.get("Range", &[Arg::Str("D1")]).expect("D1").object("D1").expect("D1");
+        let e = sheet
+            .get("Range", &[Arg::Str("D1")])
+            .expect("D1")
+            .object("D1")
+            .expect("D1");
         e.put("Formula", Arg::Str("=1/0")).expect("formula");
         let err = e.val("Value2").expect("err value");
         let _ = wb.call("Close", &[Arg::Bool(false)]);
@@ -72,8 +110,16 @@ fn excel_value2_array_roundtrip() {
 #[test]
 #[ignore = "needs Microsoft Word"]
 fn policy_blocks_before_reaching_office() {
-    let call = oa_office::OmCall { path: "VBProject".into(), member: "Name".into(), kind: oa_office::OmCallKind::Get, args: vec![] };
-    assert!(matches!(crate::policy::check(&call), Err(oa_office::OfficeError::Blocked(_))));
+    let call = oa_office::OmCall {
+        path: "VBProject".into(),
+        member: "Name".into(),
+        kind: oa_office::OmCallKind::Get,
+        args: vec![],
+    };
+    assert!(matches!(
+        crate::policy::check(&call),
+        Err(oa_office::OfficeError::Blocked(_))
+    ));
 }
 
 #[test]
@@ -82,7 +128,13 @@ fn word_batch_is_one_undo_step() {
     // A hidden instance of our own: the user's Word is never touched.
     let (before, after) = on_sta(|| {
         let app = crate::attach::new_instance("Word.Application").expect("word");
-        let doc = app.obj("Documents").expect("Documents").call("Add", &[]).expect("Add").object("Document").expect("doc");
+        let doc = app
+            .obj("Documents")
+            .expect("Documents")
+            .call("Add", &[])
+            .expect("Add")
+            .object("Document")
+            .expect("doc");
         let content = || doc.obj("Content").expect("Content");
         let record = crate::word_edit::UndoRecord::start(&app, "OA batch");
         for piece in ["one ", "two ", "three"] {
@@ -106,7 +158,11 @@ fn hidden_word_session(paragraphs: &[&str]) -> crate::session::Session {
     let app = crate::attach::new_instance("Word.Application").expect("word");
     let (document, window) = crate::word::WORD.create(&app, None, false).expect("create");
     let text = paragraphs.join("\r");
-    document.obj("Content").expect("Content").call("InsertAfter", &[Arg::Str(&text)]).expect("fill");
+    document
+        .obj("Content")
+        .expect("Content")
+        .call("InsertAfter", &[Arg::Str(&text)])
+        .expect("fill");
     crate::session::Session {
         id: oa_office::DocSession(1),
         app: oa_core::AppKind::Word,
@@ -118,8 +174,16 @@ fn hidden_word_session(paragraphs: &[&str]) -> crate::session::Session {
 }
 
 fn paragraph_texts(s: &crate::session::Session) -> Vec<String> {
-    let text = s.document.obj("Content").expect("Content").string("Text").expect("Text");
-    text.split('\r').map(str::to_owned).filter(|p| !p.is_empty()).collect()
+    let text = s
+        .document
+        .obj("Content")
+        .expect("Content")
+        .string("Text")
+        .expect("Text");
+    text.split('\r')
+        .map(str::to_owned)
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 fn close(s: &crate::session::Session) {
@@ -127,11 +191,19 @@ fn close(s: &crate::session::Session) {
     let _ = s.application.call("Quit", &[]);
 }
 
-fn apply_ops(s: &crate::session::Session, ops: serde_json::Value) -> Result<oa_office::EditReport, oa_office::OfficeError> {
+fn apply_ops(
+    s: &crate::session::Session,
+    ops: serde_json::Value,
+) -> Result<oa_office::EditReport, oa_office::OfficeError> {
     let ops: Vec<oa_office::EditOp> = serde_json::from_value(ops).expect("ops");
     let (mode, control) = (WriteMode::Instant, RunControl::new());
     let progress: oa_office::ProgressSink = Arc::new(|_| {});
-    let ctx = crate::session::ApplyCtx { mode: &mode, control: &control, progress: &progress, label: "OA test" };
+    let ctx = crate::session::ApplyCtx {
+        mode: &mode,
+        control: &control,
+        progress: &progress,
+        label: "OA test",
+    };
     crate::word_edit::apply(s, &ops, &ctx)
 }
 
@@ -184,7 +256,6 @@ fn word_failed_batch_is_rolled_back() {
     assert!(message.contains("undone"), "{message}");
 }
 
-
 #[test]
 #[ignore = "needs Microsoft Word"]
 fn word_replace_all_is_counted_and_bounded() {
@@ -197,16 +268,31 @@ fn word_replace_all_is_counted_and_bounded() {
         let after = paragraph_texts(&s);
         // Merging 60 paragraphs by replacing the paragraph mark is refused and changes nothing.
         let before = paragraph_texts(&s);
-        let merge = apply_ops(&s, json!([{ "op": "find_replace", "find": "^p", "replace": "", "match_case": false, "whole_word": false, "all": true }]));
+        let merge = apply_ops(
+            &s,
+            json!([{ "op": "find_replace", "find": "^p", "replace": "", "match_case": false, "whole_word": false, "all": true }]),
+        );
         let unchanged = before == paragraph_texts(&s);
-        let missing = apply_ops(&s, json!([{ "op": "find_replace", "find": "不存在", "replace": "x", "match_case": false, "whole_word": false, "all": true }]));
+        let missing = apply_ops(
+            &s,
+            json!([{ "op": "find_replace", "find": "不存在", "replace": "x", "match_case": false, "whole_word": false, "all": true }]),
+        );
         close(&s);
-        (report.affected, after, merge.is_err(), unchanged, missing.map(|_| ()).map_err(|e| e.to_string()))
+        (
+            report.affected,
+            after,
+            merge.is_err(),
+            unchanged,
+            missing.map(|_| ()).map_err(|e| e.to_string()),
+        )
     });
     assert_eq!(replaced, ["replaced “旧词” ×60"]);
     assert_eq!(after.len(), 60);
     assert!(after.iter().all(|p| p.ends_with("新词")), "{after:?}");
-    assert!(merge_refused, "a structural replace over more than the limit must be refused");
+    assert!(
+        merge_refused,
+        "a structural replace over more than the limit must be refused"
+    );
     assert!(unchanged);
     assert!(missing.is_err_and(|e| e.contains("not in the document")));
 }

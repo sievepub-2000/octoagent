@@ -31,26 +31,42 @@ fn main() -> anyhow::Result<()> {
     let background = std::env::var("OA_SMOKE_MODE").is_ok_and(|m| m == "background");
     let timeout_ms = settings.office.com_timeout_s * 1000;
     let (mode, driver) = if background {
-        (oa_agent::WorkMode::Background, Arc::new(oa_office_com::ComDriver::background(timeout_ms)))
+        (
+            oa_agent::WorkMode::Background,
+            Arc::new(oa_office_com::ComDriver::background(timeout_ms)),
+        )
     } else {
-        (oa_agent::WorkMode::Foreground, Arc::new(oa_office_com::ComDriver::new(timeout_ms, false)))
+        (
+            oa_agent::WorkMode::Foreground,
+            Arc::new(oa_office_com::ComDriver::new(timeout_ms, false)),
+        )
     };
     // The driver is released here (quit below), not by the plugin, so nothing outlives the process.
     let quit = Arc::clone(&driver);
-    let office_mode = if background { OfficeMode::Background } else { OfficeMode::Foreground };
+    let office_mode = if background {
+        OfficeMode::Background
+    } else {
+        OfficeMode::Foreground
+    };
     let startup_model = chat_profile(&settings.llm).map(|p| {
-        let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&p.id)).ok().flatten();
+        let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&p.id))
+            .ok()
+            .flatten();
         model_config(p, &settings.llm, key)
     });
-    let output_dir = std::env::var_os("OA_SMOKE_OUT")
-        .map_or_else(|| std::env::temp_dir().join("octoagent-smoke"), std::path::PathBuf::from);
+    let output_dir = std::env::var_os("OA_SMOKE_OUT").map_or_else(
+        || std::env::temp_dir().join("octoagent-smoke"),
+        std::path::PathBuf::from,
+    );
     println!("mode={mode:?} output_dir={}", output_dir.display());
     let host = AgentHost::new(HostOptions {
         mode,
         office: Some(Arc::new(move |_| {
             let driver = Arc::clone(&driver);
             OfficeDriverPlugin::new(office_mode, move || {
-                Ok(OpenedDriver::new(Arc::clone(&driver) as Arc<dyn oa_office::OfficeDriver>))
+                Ok(OpenedDriver::new(
+                    Arc::clone(&driver) as Arc<dyn oa_office::OfficeDriver>
+                ))
             })
         })),
         output_dir,
@@ -83,10 +99,16 @@ fn main() -> anyhow::Result<()> {
             doc_label: doc.as_ref().map(|d| d.label.clone()),
             doc_summary: None,
             scope: doc.as_ref().map_or_else(|| "smoke".into(), |d| d.label.clone()),
-            today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
+            today: format!(
+                "{:04}-{:02}-{:02}",
+                today.year(),
+                u8::from(today.month()),
+                today.day()
+            ),
             year: today.year(),
         };
-        host.send(model, agent_config(&settings.agent, "zh-CN"), input).ok_or_else(|| anyhow::anyhow!("busy"))?;
+        host.send(model, agent_config(&settings.agent, "zh-CN"), input)
+            .ok_or_else(|| anyhow::anyhow!("busy"))?;
         run_until_ended(&host)?;
     }
     host.shutdown();
@@ -100,16 +122,37 @@ fn run_until_ended(host: &AgentHost) -> anyhow::Result<()> {
     loop {
         while let Some(msg) = host.try_recv() {
             match msg {
-                UiMsg::Agent { event: oa_agent::AgentEvent::Text(t), .. } => print!("{t}"),
-                UiMsg::Agent { event: oa_agent::AgentEvent::Usage { .. } | oa_agent::AgentEvent::Finished { .. }, .. } => {}
-                UiMsg::Agent { event: oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, .. }, .. } => {
+                UiMsg::Agent {
+                    event: oa_agent::AgentEvent::Text(t),
+                    ..
+                } => print!("{t}"),
+                UiMsg::Agent {
+                    event: oa_agent::AgentEvent::Usage { .. } | oa_agent::AgentEvent::Finished { .. },
+                    ..
+                } => {}
+                UiMsg::Agent {
+                    event:
+                        oa_agent::AgentEvent::ApprovalNeeded {
+                            request_id,
+                            title,
+                            detail,
+                            ..
+                        },
+                    ..
+                } => {
                     println!("\n[approval #{request_id}] {title} :: {detail} -> allow once");
                     host.resolve_approval(request_id, oa_core::bus::ApprovalDecision::AllowOnce);
                 }
-                UiMsg::Agent { event: oa_agent::AgentEvent::ToolStarted { tool, title, .. }, .. } => {
+                UiMsg::Agent {
+                    event: oa_agent::AgentEvent::ToolStarted { tool, title, .. },
+                    ..
+                } => {
                     println!("\n[tool] {tool} · {title}");
                 }
-                UiMsg::Agent { event: oa_agent::AgentEvent::ToolFinished { ok, summary, .. }, .. } => {
+                UiMsg::Agent {
+                    event: oa_agent::AgentEvent::ToolFinished { ok, summary, .. },
+                    ..
+                } => {
                     println!("[{}] {summary}", if ok { "ok" } else { "FAIL" });
                 }
                 UiMsg::Agent { event, .. } => println!("\n[event] {event:?}"),
@@ -129,15 +172,32 @@ fn run_until_ended(host: &AgentHost) -> anyhow::Result<()> {
                     match ev {
                         E::Started { title, jobs, .. } => println!("\n[batch] {title}: {} jobs", jobs.len()),
                         E::JobStep { title, .. } => println!("  [job step] {title}"),
-                        E::Agent { event: oa_agent::AgentEvent::ApprovalNeeded { request_id, title, detail, .. }, .. } => {
+                        E::Agent {
+                            event:
+                                oa_agent::AgentEvent::ApprovalNeeded {
+                                    request_id,
+                                    title,
+                                    detail,
+                                    ..
+                                },
+                            ..
+                        } => {
                             println!("  [job approval #{request_id}] {title} :: {detail} -> allow once");
                             host.resolve_approval(request_id, oa_core::bus::ApprovalDecision::AllowOnce);
                         }
-                        E::Agent { event: oa_agent::AgentEvent::ToolFinished { ok, summary, .. }, .. } => {
+                        E::Agent {
+                            event: oa_agent::AgentEvent::ToolFinished { ok, summary, .. },
+                            ..
+                        } => {
                             println!("  [job {}] {summary}", if ok { "ok" } else { "FAIL" });
                         }
                         E::JobFinished { outcome, .. } => println!("  [job] {outcome:?}"),
-                        E::Finished { done, failed, cancelled, .. } => {
+                        E::Finished {
+                            done,
+                            failed,
+                            cancelled,
+                            ..
+                        } => {
                             println!("[batch done] done={done} failed={failed} cancelled={cancelled}");
                         }
                         E::JobStarted { .. } | E::Agent { .. } => {}

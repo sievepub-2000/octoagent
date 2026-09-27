@@ -23,7 +23,9 @@ fn empty() -> MdBlock {
 }
 
 fn strings(v: Vec<String>) -> ModelRc<SharedString> {
-    ModelRc::from(Rc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>())))
+    ModelRc::from(Rc::new(VecModel::from(
+        v.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+    )))
 }
 
 /// Markdown source of a paragraph / list / quote → styled text (plain text if it does not parse).
@@ -37,7 +39,9 @@ fn link_wiki_pages(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
     while let Some(start) = rest.find("[[") {
-        let Some(end) = rest[start + 2..].find("]]") else { break };
+        let Some(end) = rest[start + 2..].find("]]") else {
+            break;
+        };
         let name = &rest[start + 2..start + 2 + end];
         out.push_str(&rest[..start]);
         // `[[page|alias]]` and `[[page#section]]` keep their display text.
@@ -103,7 +107,9 @@ pub fn to_blocks(md: &str) -> Vec<MdBlock> {
                             kind = Some("code");
                             start = range.start;
                             lang = match info {
-                                pulldown_cmark::CodeBlockKind::Fenced(l) => l.split_whitespace().next().unwrap_or("").to_owned(),
+                                pulldown_cmark::CodeBlockKind::Fenced(l) => {
+                                    l.split_whitespace().next().unwrap_or("").to_owned()
+                                }
                                 pulldown_cmark::CodeBlockKind::Indented => String::new(),
                             };
                         }
@@ -136,9 +142,17 @@ pub fn to_blocks(md: &str) -> Vec<MdBlock> {
                     }
                 }
             }
-            Event::Rule if depth == 0 => blocks.push(MdBlock { kind: "hr".into(), ..empty() }),
+            Event::Rule if depth == 0 => blocks.push(MdBlock {
+                kind: "hr".into(),
+                ..empty()
+            }),
             Event::Html(html) if depth == 0 => {
-                blocks.push(MdBlock { kind: "para".into(), styled: StyledText::from_plain_text(html.trim()), text: html.trim().into(), ..empty() });
+                blocks.push(MdBlock {
+                    kind: "para".into(),
+                    styled: StyledText::from_plain_text(html.trim()),
+                    text: html.trim().into(),
+                    ..empty()
+                });
             }
             _ => {}
         }
@@ -162,12 +176,26 @@ pub fn to_blocks(md: &str) -> Vec<MdBlock> {
 fn build(kind: &str, source: &str, lang: &str, cells: &[String], cols: usize) -> MdBlock {
     match kind {
         "para" | "quote" => {
-            let body = if kind == "quote" { strip_quote_markers(source) } else { source.to_owned() };
-            MdBlock { kind: kind.into(), styled: styled(&body), text: body.as_str().into(), ..empty() }
+            let body = if kind == "quote" {
+                strip_quote_markers(source)
+            } else {
+                source.to_owned()
+            };
+            MdBlock {
+                kind: kind.into(),
+                styled: styled(&body),
+                text: body.as_str().into(),
+                ..empty()
+            }
         }
         "code" => {
             let body = strip_fence(source);
-            MdBlock { kind: "code".into(), text: body.as_str().into(), lang: lang.into(), ..empty() }
+            MdBlock {
+                kind: "code".into(),
+                text: body.as_str().into(),
+                lang: lang.into(),
+                ..empty()
+            }
         }
         "table" => MdBlock {
             kind: "table".into(),
@@ -175,7 +203,11 @@ fn build(kind: &str, source: &str, lang: &str, cells: &[String], cols: usize) ->
             cols: i32::try_from(cols).unwrap_or(0),
             ..empty()
         },
-        heading => MdBlock { kind: heading.into(), text: plain(source).as_str().into(), ..empty() },
+        heading => MdBlock {
+            kind: heading.into(),
+            text: plain(source).as_str().into(),
+            ..empty()
+        },
     }
 }
 
@@ -183,7 +215,11 @@ fn build(kind: &str, source: &str, lang: &str, cells: &[String], cols: usize) ->
 fn strip_quote_markers(source: &str) -> String {
     source
         .lines()
-        .map(|l| l.trim_start().strip_prefix('>').map_or(l, |r| r.strip_prefix(' ').unwrap_or(r)))
+        .map(|l| {
+            l.trim_start()
+                .strip_prefix('>')
+                .map_or(l, |r| r.strip_prefix(' ').unwrap_or(r))
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -207,7 +243,11 @@ fn strip_fence(source: &str) -> String {
         return lines.join("\n");
     }
     // Indented block: drop the four-space indent.
-    lines.iter().map(|l| l.strip_prefix("    ").unwrap_or(l)).collect::<Vec<_>>().join("\n")
+    lines
+        .iter()
+        .map(|l| l.strip_prefix("    ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -240,10 +280,19 @@ mod tests {
 
     #[test]
     fn wiki_links_become_kb_links_but_not_inside_code() {
-        assert_eq!(link_wiki_pages("see [[Gong Wen]] now"), "see [Gong Wen](kb:Gong Wen) now");
-        assert_eq!(link_wiki_pages("[[a|b]] and [[c#d]]"), "[b](kb:a) and [c#d](kb:c)");
+        assert_eq!(
+            link_wiki_pages("see [[Gong Wen]] now"),
+            "see [Gong Wen](kb:Gong Wen) now"
+        );
+        assert_eq!(
+            link_wiki_pages("[[a|b]] and [[c#d]]"),
+            "[b](kb:a) and [c#d](kb:c)"
+        );
         let blocks = to_blocks("```\n[[not a link]]\n```\n");
-        assert_eq!(blocks[0].text, "[[not a link]]", "code blocks keep their text verbatim");
+        assert_eq!(
+            blocks[0].text, "[[not a link]]",
+            "code blocks keep their text verbatim"
+        );
     }
 
     #[test]

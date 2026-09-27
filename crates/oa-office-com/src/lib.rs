@@ -3,7 +3,8 @@
 //! `ComDriver` implements [`oa_office::OfficeDriver`]. Each Office process gets one STA worker
 //! thread; requests are routed to the worker that owns the target session and answered through a
 //! oneshot channel. COM pointers never leave their worker thread.
-#![cfg_attr(windows, allow(unsafe_code))] // COM/FFI layer: every unsafe block carries a SAFETY comment
+#![cfg_attr(windows, allow(unsafe_code))]
+// COM/FFI layer: every unsafe block carries a SAFETY comment
 // Temporary: helpers below are consumed by the Word/Excel/PowerPoint adapters (task cards v1-B3..B5).
 // Remove this allow when the adapters land (tracked in the M3 review checklist).
 #![cfg_attr(windows, allow(dead_code))]
@@ -19,22 +20,20 @@ mod excel;
 #[cfg(windows)]
 mod filter;
 #[cfg(windows)]
+mod hang;
+#[cfg(windows)]
 mod hresult;
-mod path;
 #[cfg(windows)]
 mod macro_ops;
+mod path;
 #[cfg(windows)]
 mod policy;
 #[cfg(windows)]
 mod ppt;
 #[cfg(windows)]
+pub mod save;
+#[cfg(windows)]
 mod session;
-#[cfg(windows)]
-mod view;
-#[cfg(windows)]
-mod hang;
-#[cfg(windows)]
-mod watchdog;
 #[cfg(windows)]
 mod sta;
 #[cfg(windows)]
@@ -42,19 +41,21 @@ mod typing;
 #[cfg(windows)]
 mod variant;
 #[cfg(windows)]
-pub mod save;
+mod view;
+#[cfg(windows)]
+mod watchdog;
 
+#[cfg(windows)]
+mod excel_edit;
 pub mod plugin;
+#[cfg(windows)]
+mod ppt_edit;
 #[cfg(all(test, windows))]
 mod smoke_tests;
 #[cfg(windows)]
 mod word;
 #[cfg(windows)]
 mod word_edit;
-#[cfg(windows)]
-mod excel_edit;
-#[cfg(windows)]
-mod ppt_edit;
 
 #[cfg(windows)]
 pub use driver::ComDriver;
@@ -66,7 +67,9 @@ mod driver {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use oa_core::{AppKind, DocKind};
-    use oa_office::{DocSession, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, OmCallKind, Reply};
+    use oa_office::{
+        DocSession, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, OmCallKind, Reply,
+    };
     use parking_lot::Mutex;
 
     use crate::background::{Acquisition, ArgSpec};
@@ -125,10 +128,7 @@ mod driver {
             DocKind::Word => app.call("Quit", &[Arg::I32(crate::background::WORD_QUIT_SAVE_CHANGES)]),
             DocKind::Excel => app.call("Quit", &[]),
             // PowerPoint: only when it holds nothing of the user's (see `may_quit_background_app`).
-            DocKind::PowerPoint => match app
-                .obj("Presentations")
-                .and_then(|p| p.int("Count"))
-            {
+            DocKind::PowerPoint => match app.obj("Presentations").and_then(|p| p.int("Count")) {
                 Ok(count) if crate::background::may_quit_background_app(kind, count) => app.call("Quit", &[]),
                 Ok(count) => {
                     tracing::info!(count, "PowerPoint still holds presentations; leaving it running");
@@ -173,7 +173,10 @@ mod driver {
                     Some(pid) => {
                         pids.lock().insert(key, pid);
                     }
-                    None => tracing::warn!(?kind, "process of the hidden instance unknown; a hung call cannot be recovered"),
+                    None => tracing::warn!(
+                        ?kind,
+                        "process of the hidden instance unknown; a hung call cannot be recovered"
+                    ),
                 }
                 st.background_apps.insert(key, app.clone());
                 Ok(app)
@@ -267,7 +270,9 @@ mod driver {
             for key in keys {
                 let worker = self.inner.workers.lock().get(&key).cloned();
                 let Some(worker) = worker else { continue };
-                let Some(kind) = kind_of_launcher_key(key) else { continue };
+                let Some(kind) = kind_of_launcher_key(key) else {
+                    continue;
+                };
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                 let pids = std::sync::Arc::clone(&self.inner.pids);
                 let ok = worker.run(Box::new(move |st| {
@@ -288,7 +293,8 @@ mod driver {
                 }
                 // The STA thread pumps its own queue; waiting here keeps shutdown ordered. A
                 // hidden instance stuck in a dialog never answers: end it, which frees the worker.
-                let limit = crate::watchdog::deadline(self.inner.com_timeout_ms).min(std::time::Duration::from_secs(30));
+                let limit = crate::watchdog::deadline(self.inner.com_timeout_ms)
+                    .min(std::time::Duration::from_secs(30));
                 if rx.recv_timeout(limit).is_err() {
                     let pid = self.inner.pids.lock().remove(&key);
                     match (pid, crate::watchdog::killable_exe(kind)) {
@@ -304,7 +310,10 @@ mod driver {
                             }
                         }
                         _ => {
-                            tracing::error!(key, "hidden instance did not quit and cannot be ended; leaving it");
+                            tracing::error!(
+                                key,
+                                "hidden instance did not quit and cannot be ended; leaving it"
+                            );
                             self.inner.workers.lock().remove(&key);
                             std::mem::forget(worker);
                             continue;
@@ -343,14 +352,31 @@ mod driver {
         }
 
         fn key_of(&self, s: DocSession) -> Result<u32, OfficeError> {
-            self.inner.sessions.lock().get(&s).copied().ok_or(OfficeError::UnknownSession)
+            self.inner
+                .sessions
+                .lock()
+                .get(&s)
+                .copied()
+                .ok_or(OfficeError::UnknownSession)
         }
 
-        fn dispatch_job(&self, key: u32, reply: tokio::sync::oneshot::Sender<Result<OfficeResponse, OfficeError>>, f: impl FnOnce(&mut StaState) -> Result<OfficeResponse, OfficeError> + Send + 'static) {
+        fn dispatch_job(
+            &self,
+            key: u32,
+            reply: tokio::sync::oneshot::Sender<Result<OfficeResponse, OfficeError>>,
+            f: impl FnOnce(&mut StaState) -> Result<OfficeResponse, OfficeError> + Send + 'static,
+        ) {
             // Background: every call into our hidden instance is watched (see `watchdog`).
-            let watched = if self.inner.background { kind_of_launcher_key(key) } else { None };
+            let watched = if self.inner.background {
+                kind_of_launcher_key(key)
+            } else {
+                None
+            };
             let limit = crate::watchdog::deadline(self.inner.com_timeout_ms);
-            let (pids, inner) = (std::sync::Arc::clone(&self.inner.pids), std::sync::Arc::clone(&self.inner));
+            let (pids, inner) = (
+                std::sync::Arc::clone(&self.inner.pids),
+                std::sync::Arc::clone(&self.inner),
+            );
             match self.worker(key) {
                 Ok(w) => {
                     let ok = w.run(Box::new(move |st| {
@@ -389,7 +415,14 @@ mod driver {
 
     impl OfficeDriver for ComDriver {
         fn supported_apps(&self) -> Vec<AppKind> {
-            vec![AppKind::Word, AppKind::Excel, AppKind::PowerPoint, AppKind::WpsWriter, AppKind::WpsSheets, AppKind::WpsPresentation]
+            vec![
+                AppKind::Word,
+                AppKind::Excel,
+                AppKind::PowerPoint,
+                AppKind::WpsWriter,
+                AppKind::WpsSheets,
+                AppKind::WpsPresentation,
+            ]
         }
 
         fn submit(&self, req: OfficeRequest) -> Reply {
@@ -400,7 +433,9 @@ mod driver {
                     if self.inner.background {
                         // Background mode has no windows to look at, and attaching would mean reading
                         // — or worse, editing — a document the user is working in.
-                        let _ = tx.send(Err(OfficeError::Unsupported("background mode has no windows to attach".into())));
+                        let _ = tx.send(Err(OfficeError::Unsupported(
+                            "background mode has no windows to attach".into(),
+                        )));
                         return rx;
                     }
                     let Some(kind) = window.app.family() else {
@@ -414,13 +449,24 @@ mod driver {
                         let win = crate::attach::window_object(window.id.0 as isize, window.app)?;
                         let a = adapter(kind);
                         let (application, document) = a.open(&win)?;
-                        let s = Session { id, app: window.app, kind, application, document, window: win };
+                        let s = Session {
+                            id,
+                            app: window.app,
+                            kind,
+                            application,
+                            document,
+                            window: win,
+                        };
                         let info = a.info(&s)?;
                         st.sessions.insert(id, s);
                         Ok(OfficeResponse::Attached { session: id, info })
                     });
                 }
-                OfficeRequest::Create { kind, template, visible } => {
+                OfficeRequest::Create {
+                    kind,
+                    template,
+                    visible,
+                } => {
                     let id = DocSession(self.inner.next.fetch_add(1, Ordering::Relaxed));
                     let key = launcher_key(kind);
                     self.inner.sessions.lock().insert(id, key);
@@ -441,15 +487,30 @@ mod driver {
                         let a = adapter(kind);
                         let (document, window) = a.create(&application, template.as_deref(), visible)?;
                         let app = if prog.starts_with('K') {
-                            match kind { DocKind::Word => AppKind::WpsWriter, DocKind::Excel => AppKind::WpsSheets, DocKind::PowerPoint => AppKind::WpsPresentation }
+                            match kind {
+                                DocKind::Word => AppKind::WpsWriter,
+                                DocKind::Excel => AppKind::WpsSheets,
+                                DocKind::PowerPoint => AppKind::WpsPresentation,
+                            }
                         } else {
-                            match kind { DocKind::Word => AppKind::Word, DocKind::Excel => AppKind::Excel, DocKind::PowerPoint => AppKind::PowerPoint }
+                            match kind {
+                                DocKind::Word => AppKind::Word,
+                                DocKind::Excel => AppKind::Excel,
+                                DocKind::PowerPoint => AppKind::PowerPoint,
+                            }
                         };
                         // The panel docks to the document it just created, so report its window.
                         // `Window.Hwnd` exists from Office 2013 on; older versions report nothing
                         // and the caller falls back to finding the new top-level window itself.
                         let handle = crate::word::window_hwnd(&window);
-                        let s = Session { id, app, kind, application, document, window };
+                        let s = Session {
+                            id,
+                            app,
+                            kind,
+                            application,
+                            document,
+                            window,
+                        };
                         let info = a.info(&s)?;
                         let window_ref = handle.map(|h| oa_core::WindowRef {
                             id: oa_core::WindowId(h as u64),
@@ -495,13 +556,16 @@ mod driver {
                         | OfficeRequest::Save { session, .. }
                         | OfficeRequest::Close { session, .. } => *session,
                         OfficeRequest::Undo { token, .. } => match token {
-                            oa_office::UndoToken::UndoGroup { session, .. } | oa_office::UndoToken::Snapshot { session, .. } => *session,
+                            oa_office::UndoToken::UndoGroup { session, .. }
+                            | oa_office::UndoToken::Snapshot { session, .. } => *session,
                             oa_office::UndoToken::None => {
                                 let _ = tx.send(Ok(OfficeResponse::Undone));
                                 return rx;
                             }
                         },
-                        OfficeRequest::Attach { .. } | OfficeRequest::Create { .. } | OfficeRequest::Detach { .. } => unreachable_route(),
+                        OfficeRequest::Attach { .. }
+                        | OfficeRequest::Create { .. }
+                        | OfficeRequest::Detach { .. } => unreachable_route(),
                     };
                     match this.key_of(session) {
                         Ok(key) => {
@@ -539,14 +603,30 @@ mod driver {
         panic!("attach/create/detach are routed before this point")
     }
 
-    fn handle(st: &mut StaState, session: DocSession, req: OfficeRequest) -> Result<OfficeResponse, OfficeError> {
+    fn handle(
+        st: &mut StaState,
+        session: DocSession,
+        req: OfficeRequest,
+    ) -> Result<OfficeResponse, OfficeError> {
         let s = st.session(session)?;
         let a = adapter(s.kind);
         match req {
             OfficeRequest::Info { .. } => Ok(OfficeResponse::Info(a.info(s)?)),
             OfficeRequest::Read { query, .. } => Ok(OfficeResponse::Read(a.read(s, &query)?)),
-            OfficeRequest::Apply { ops, mode, label, control, progress, .. } => {
-                let ctx = ApplyCtx { mode: &mode, control: &control, progress: &progress, label: &label };
+            OfficeRequest::Apply {
+                ops,
+                mode,
+                label,
+                control,
+                progress,
+                ..
+            } => {
+                let ctx = ApplyCtx {
+                    mode: &mode,
+                    control: &control,
+                    progress: &progress,
+                    label: &label,
+                };
                 Ok(OfficeResponse::Applied(a.apply(s, &ops, &ctx)?))
             }
             OfficeRequest::Invoke { call, .. } => {
@@ -557,14 +637,19 @@ mod driver {
                     OmCallKind::Get => target.get(&call.member, &args)?.value(),
                     OmCallKind::Call => target.call(&call.member, &args)?.value(),
                     OmCallKind::Put => {
-                        let v = call.args.first().ok_or_else(|| OfficeError::InvalidArgument("put needs one argument".into()))?;
+                        let v = call
+                            .args
+                            .first()
+                            .ok_or_else(|| OfficeError::InvalidArgument("put needs one argument".into()))?;
                         target.put(&call.member, Arg::Json(v))?;
                         serde_json::Value::Null
                     }
                 };
                 Ok(OfficeResponse::Invoked(out))
             }
-            OfficeRequest::Describe { type_name, .. } => Err(OfficeError::Unsupported(format!("describe {type_name}: type-library reflection lands in M3"))),
+            OfficeRequest::Describe { type_name, .. } => Err(OfficeError::Unsupported(format!(
+                "describe {type_name}: type-library reflection lands in M3"
+            ))),
             OfficeRequest::Undo { token, snapshot } => {
                 a.undo(s, &token, snapshot.as_deref())?;
                 Ok(OfficeResponse::Undone)
@@ -583,7 +668,9 @@ mod driver {
                 st.sessions.remove(&session);
                 Ok(OfficeResponse::Closed)
             }
-            OfficeRequest::Attach { .. } | OfficeRequest::Create { .. } | OfficeRequest::Detach { .. } => Err(OfficeError::InvalidArgument("misrouted request".into())),
+            OfficeRequest::Attach { .. } | OfficeRequest::Create { .. } | OfficeRequest::Detach { .. } => {
+                Err(OfficeError::InvalidArgument("misrouted request".into()))
+            }
         }
     }
 
@@ -610,8 +697,13 @@ mod driver {
             // Rejected in `submit`, before the request reaches any STA worker, so no Office is
             // started and no window is opened: this test is safe on a machine without Office.
             let driver = ComDriver::background(1_000);
-            let reply = driver.submit(OfficeRequest::Attach { window: window_ref(AppKind::Word) });
-            let err = reply.await.expect("reply").expect_err("background attach is refused");
+            let reply = driver.submit(OfficeRequest::Attach {
+                window: window_ref(AppKind::Word),
+            });
+            let err = reply
+                .await
+                .expect("reply")
+                .expect_err("background attach is refused");
             assert!(
                 matches!(&err, OfficeError::Unsupported(m) if m.contains("background mode has no windows to attach")),
                 "{err}"
@@ -621,8 +713,14 @@ mod driver {
         #[tokio::test]
         async fn background_close_of_an_unknown_session_is_reported_and_not_routed() {
             let driver = ComDriver::background(1_000);
-            let reply = driver.submit(OfficeRequest::Close { session: DocSession(9_999), save: false });
-            assert!(matches!(reply.await.expect("reply"), Err(OfficeError::UnknownSession)));
+            let reply = driver.submit(OfficeRequest::Close {
+                session: DocSession(9_999),
+                save: false,
+            });
+            assert!(matches!(
+                reply.await.expect("reply"),
+                Err(OfficeError::UnknownSession)
+            ));
         }
 
         #[tokio::test]
@@ -631,7 +729,9 @@ mod driver {
             // up front" without Office is the error kind — a refused attach is `Unsupported`, a
             // routed one fails inside the worker with `NotAttachable`.
             let driver = ComDriver::new(1_000, false);
-            let reply = driver.submit(OfficeRequest::Attach { window: window_ref(AppKind::Word) });
+            let reply = driver.submit(OfficeRequest::Attach {
+                window: window_ref(AppKind::Word),
+            });
             let err = reply.await.expect("reply").expect_err("no such window");
             assert!(matches!(err, OfficeError::NotAttachable), "{err}");
         }
@@ -639,8 +739,14 @@ mod driver {
         #[tokio::test]
         async fn foreground_select_of_an_unknown_session_is_unknown_session() {
             let driver = ComDriver::new(1_000, false);
-            let reply = driver.submit(OfficeRequest::Select { session: DocSession(42), target: Target::Selection });
-            assert!(matches!(reply.await.expect("reply"), Err(OfficeError::UnknownSession)));
+            let reply = driver.submit(OfficeRequest::Select {
+                session: DocSession(42),
+                target: Target::Selection,
+            });
+            assert!(matches!(
+                reply.await.expect("reply"),
+                Err(OfficeError::UnknownSession)
+            ));
         }
 
         #[tokio::test]

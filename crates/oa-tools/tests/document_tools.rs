@@ -10,17 +10,16 @@ use std::sync::{Arc, Mutex};
 
 use oa_agent::registry::ToolRegistry;
 use oa_agent::{
-    AppMask, AttachedDoc, DocSlot, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput,
-    WorkMode,
+    AppMask, AttachedDoc, DocSlot, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode,
 };
 use oa_core::{AppKind, DocKind, WindowId, WindowRef};
 use oa_office::{
-    DocInfo, DocSession, EditReport, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse,
-    ReadQuery, ReadResult, Reply, RunControl, Target, UndoToken, WriteMode,
+    DocInfo, DocSession, EditReport, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadQuery,
+    ReadResult, Reply, RunControl, Target, UndoToken, WriteMode,
 };
 use oa_tools::document::{
-    CreateArgs, DocumentCreate, DocumentEdit, DocumentLocate, DocumentRead, DocumentSave,
-    EditArgs, LocateArgs, ReadArgs, SaveArgs, SaveWhere, register_all,
+    CreateArgs, DocumentCreate, DocumentEdit, DocumentLocate, DocumentRead, DocumentSave, EditArgs,
+    LocateArgs, ReadArgs, SaveArgs, SaveWhere, register_all,
 };
 
 // ---------------------------------------------------------------------------
@@ -70,12 +69,11 @@ impl OfficeDriver for FakeDriver {
             self.visible.lock().expect("lock").push(*visible);
         }
         self.seen.lock().expect("lock").push(kind.to_string());
-        let reply = self
-            .replies
-            .lock()
-            .expect("lock")
-            .pop_front()
-            .unwrap_or_else(|| Err(OfficeError::Unsupported("the fake driver has no reply left".into())));
+        let reply = self.replies.lock().expect("lock").pop_front().unwrap_or_else(|| {
+            Err(OfficeError::Unsupported(
+                "the fake driver has no reply left".into(),
+            ))
+        });
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = tx.send(reply);
         rx
@@ -94,11 +92,17 @@ struct FakeHost {
 
 impl FakeHost {
     fn new() -> Arc<Self> {
-        Arc::new(Self { docks: Arc::new(Mutex::new(Vec::new())), fail_dock: false })
+        Arc::new(Self {
+            docks: Arc::new(Mutex::new(Vec::new())),
+            fail_dock: false,
+        })
     }
 
     fn failing() -> Arc<Self> {
-        Arc::new(Self { docks: Arc::new(Mutex::new(Vec::new())), fail_dock: true })
+        Arc::new(Self {
+            docks: Arc::new(Mutex::new(Vec::new())),
+            fail_dock: true,
+        })
     }
 
     #[allow(dead_code)]
@@ -114,7 +118,12 @@ impl HostServices for FakeHost {
     fn clipboard_text(&self) -> Option<String> {
         None
     }
-    fn ask_user(&self, _task: oa_core::TaskId, _question: &str, _options: &[String]) -> Result<String, String> {
+    fn ask_user(
+        &self,
+        _task: oa_core::TaskId,
+        _question: &str,
+        _options: &[String],
+    ) -> Result<String, String> {
         Err("no ui here".into())
     }
     fn dock_to(&self, window: &WindowRef) -> Result<(), String> {
@@ -147,7 +156,14 @@ fn doc_info(app: AppKind, name: &str, path: Option<&str>) -> DocInfo {
 }
 
 fn window_ref(app: AppKind, title: &str) -> WindowRef {
-    WindowRef { id: WindowId(1), pid: 4242, app, title: title.into(), process: "WINWORD.EXE".into(), class: "OpusApp".into() }
+    WindowRef {
+        id: WindowId(1),
+        pid: 4242,
+        app,
+        title: title.into(),
+        process: "WINWORD.EXE".into(),
+        class: "OpusApp".into(),
+    }
 }
 
 fn attached_doc(app: AppKind, name: &str) -> AttachedDoc {
@@ -179,7 +195,11 @@ struct Harness {
 impl Harness {
     /// A context with a Word document attached and a driver that answers `replies` in order.
     fn with_doc(replies: Vec<Result<OfficeResponse, OfficeError>>) -> Self {
-        Self::build(Some(attached_doc(AppKind::Word, "报告.docx")), replies, FakeHost::new())
+        Self::build(
+            Some(attached_doc(AppKind::Word, "报告.docx")),
+            replies,
+            FakeHost::new(),
+        )
     }
 
     /// A context with no document attached.
@@ -190,12 +210,20 @@ impl Harness {
     /// A context whose host refuses to dock.
     #[allow(dead_code)]
     fn with_failing_host(replies: Vec<Result<OfficeResponse, OfficeError>>) -> Self {
-        Self::build(Some(attached_doc(AppKind::Word, "报告.docx")), replies, FakeHost::failing())
+        Self::build(
+            Some(attached_doc(AppKind::Word, "报告.docx")),
+            replies,
+            FakeHost::failing(),
+        )
     }
 
     /// A context with no driver at all (`office == None`).
     fn no_driver() -> Self {
-        let mut h = Self::build(Some(attached_doc(AppKind::Word, "报告.docx")), Vec::new(), FakeHost::new());
+        let mut h = Self::build(
+            Some(attached_doc(AppKind::Word, "报告.docx")),
+            Vec::new(),
+            FakeHost::new(),
+        );
         h.ctx.office = None;
         h
     }
@@ -231,7 +259,12 @@ impl Harness {
             allowed_dirs: Arc::new(Vec::new()),
             services: host,
         };
-        Self { ctx, seen, host_docks, seen_visible }
+        Self {
+            ctx,
+            seen,
+            host_docks,
+            seen_visible,
+        }
     }
 
     /// The `visible` flags of every Create request, in order.
@@ -261,7 +294,11 @@ fn read_reply(data: serde_json::Value, truncated: bool) -> Result<OfficeResponse
 
 fn applied(cancelled: bool) -> Result<OfficeResponse, OfficeError> {
     Ok(OfficeResponse::Applied(EditReport {
-        undo: UndoToken::UndoGroup { session: DocSession(7), label: "写入开头".into(), count: 1 },
+        undo: UndoToken::UndoGroup {
+            session: DocSession(7),
+            label: "写入开头".into(),
+            count: 1,
+        },
         summary: "wrote 12 chars".into(),
         chars_written: 12,
         cancelled,
@@ -274,7 +311,11 @@ fn created(app: AppKind, name: &str, with_window: bool) -> Result<OfficeResponse
     Ok(OfficeResponse::Created {
         session: DocSession(9),
         info: doc_info(app, name, None),
-        window: if with_window { Some(window_ref(app, name)) } else { None },
+        window: if with_window {
+            Some(window_ref(app, name))
+        } else {
+            None
+        },
     })
 }
 
@@ -308,35 +349,59 @@ fn write_text_op(text: &str) -> serde_json::Value {
 #[tokio::test]
 async fn read_without_a_document_tells_the_model_how_to_get_one() {
     let h = Harness::empty(vec![]);
-    let e = DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await.expect_err("no doc");
+    let e = DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await
+        .expect_err("no doc");
     match e {
         ToolError::Retryable(m) => {
             assert!(m.contains("document.create"), "{m}");
         }
         other => panic!("expected retryable, got {other:?}"),
     }
-    assert!(h.seen().is_empty(), "nothing reaches the driver without a session");
+    assert!(
+        h.seen().is_empty(),
+        "nothing reaches the driver without a session"
+    );
 }
 
 #[tokio::test]
 async fn edit_without_a_document_is_retryable() {
     let h = Harness::empty(vec![]);
-    let e = DocumentEdit.run(&h.ctx, write_text_op("hi")).await.expect_err("no doc");
-    assert!(matches!(&e, ToolError::Retryable(m) if m.contains("document.create")), "{e:?}");
+    let e = DocumentEdit
+        .run(&h.ctx, write_text_op("hi"))
+        .await
+        .expect_err("no doc");
+    assert!(
+        matches!(&e, ToolError::Retryable(m) if m.contains("document.create")),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]
 async fn save_without_a_document_is_retryable() {
     let h = Harness::empty(vec![]);
-    let e = DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place" })).await.expect_err("no doc");
-    assert!(matches!(&e, ToolError::Retryable(m) if m.contains("document.create")), "{e:?}");
+    let e = DocumentSave
+        .run(&h.ctx, serde_json::json!({ "where": "in_place" }))
+        .await
+        .expect_err("no doc");
+    assert!(
+        matches!(&e, ToolError::Retryable(m) if m.contains("document.create")),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]
 async fn locate_without_a_document_is_retryable() {
     let h = Harness::empty(vec![]);
-    let e = DocumentLocate.run(&h.ctx, serde_json::json!({ "target": { "target": "selection" } })).await.expect_err("no doc");
-    assert!(matches!(&e, ToolError::Retryable(m) if m.contains("document.create")), "{e:?}");
+    let e = DocumentLocate
+        .run(&h.ctx, serde_json::json!({ "target": { "target": "selection" } }))
+        .await
+        .expect_err("no doc");
+    assert!(
+        matches!(&e, ToolError::Retryable(m) if m.contains("document.create")),
+        "{e:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -346,7 +411,9 @@ async fn locate_without_a_document_is_retryable() {
 #[tokio::test]
 async fn read_returns_valid_json_carrying_the_truncation_flag() {
     let h = Harness::with_doc(vec![read_reply(serde_json::json!({ "text": "正文" }), false)]);
-    let out = ok(DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await);
+    let out = ok(DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await);
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     assert_eq!(v["truncated"], serde_json::json!(false));
     assert_eq!(v["data"]["text"], serde_json::json!("正文"));
@@ -358,14 +425,19 @@ async fn read_returns_valid_json_carrying_the_truncation_flag() {
 #[tokio::test]
 async fn a_truncated_read_tells_the_model_to_narrow_the_query() {
     let h = Harness::with_doc(vec![read_reply(serde_json::json!([]), true)]);
-    let out = ok(DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await);
+    let out = ok(DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await);
     assert!(out.summary.contains("截断"), "{}", out.summary);
 }
 
 #[tokio::test]
 async fn read_titles_name_the_query_in_chinese() {
     let t = |args: serde_json::Value| DocumentRead.title(&args);
-    assert_eq!(t(serde_json::json!({ "query": { "query": "summary" } })), "读取文档：结构与正文");
+    assert_eq!(
+        t(serde_json::json!({ "query": { "query": "summary" } })),
+        "读取文档：结构与正文"
+    );
     assert_eq!(
         t(serde_json::json!({ "query": { "query": "paragraphs", "from": 2, "to": 5, "max_chars": 4000 } })),
         "读取文档：第 2–5 段"
@@ -375,14 +447,21 @@ async fn read_titles_name_the_query_in_chinese() {
         "读取文档：第 4 张幻灯片"
     );
     assert_eq!(
-        t(serde_json::json!({ "query": { "query": "find", "text": "预算", "match_case": false, "max_hits": 5 } })),
+        t(
+            serde_json::json!({ "query": { "query": "find", "text": "预算", "match_case": false, "max_hits": 5 } })
+        ),
         "读取文档：查找「预算」"
     );
     assert_eq!(
-        t(serde_json::json!({ "query": { "query": "range", "sheet": null, "address": "A1:B2", "formulas": false, "max_cells": 100 } })),
+        t(
+            serde_json::json!({ "query": { "query": "range", "sheet": null, "address": "A1:B2", "formulas": false, "max_cells": 100 } })
+        ),
         "读取文档：区域 A1:B2"
     );
-    assert_eq!(t(serde_json::json!({ "query": { "query": "review" } })), "读取文档：内容");
+    assert_eq!(
+        t(serde_json::json!({ "query": { "query": "review" } })),
+        "读取文档：内容"
+    );
     // Arguments that do not parse still produce a usable card title.
     assert_eq!(t(serde_json::json!({})), "读取文档");
 }
@@ -405,7 +484,10 @@ fn deleting_a_sheet_or_slide_is_destructive() {
 fn an_ordinary_edit_is_edit_doc() {
     assert_eq!(DocumentEdit.risk(&write_text_op("hi")), Risk::EditDoc);
     // Unparseable arguments are still an edit, never a silent read.
-    assert_eq!(DocumentEdit.risk(&serde_json::json!({ "ops": "nope" })), Risk::EditDoc);
+    assert_eq!(
+        DocumentEdit.risk(&serde_json::json!({ "ops": "nope" })),
+        Risk::EditDoc
+    );
 }
 
 #[test]
@@ -418,15 +500,27 @@ fn the_edit_title_prefers_the_label() {
 #[tokio::test]
 async fn an_empty_batch_is_rejected_before_the_driver_sees_it() {
     let h = Harness::with_doc(vec![]);
-    let e = DocumentEdit.run(&h.ctx, serde_json::json!({ "ops": [], "label": "空" })).await.expect_err("empty");
-    assert!(matches!(&e, ToolError::InvalidArgs(m) if m.contains("at least one operation")), "{e:?}");
+    let e = DocumentEdit
+        .run(&h.ctx, serde_json::json!({ "ops": [], "label": "空" }))
+        .await
+        .expect_err("empty");
+    assert!(
+        matches!(&e, ToolError::InvalidArgs(m) if m.contains("at least one operation")),
+        "{e:?}"
+    );
     assert!(h.seen().is_empty());
 }
 
 #[tokio::test]
 async fn bad_edit_arguments_are_invalid_args() {
     let h = Harness::with_doc(vec![]);
-    let e = DocumentEdit.run(&h.ctx, serde_json::json!({ "ops": [{ "op": "no_such_op" }], "label": "x" })).await.expect_err("bad");
+    let e = DocumentEdit
+        .run(
+            &h.ctx,
+            serde_json::json!({ "ops": [{ "op": "no_such_op" }], "label": "x" }),
+        )
+        .await
+        .expect_err("bad");
     assert!(matches!(e, ToolError::InvalidArgs(_)), "{e:?}");
     assert!(h.seen().is_empty());
 }
@@ -434,7 +528,10 @@ async fn bad_edit_arguments_are_invalid_args() {
 #[tokio::test]
 async fn a_cancelled_apply_reports_cancelled() {
     let h = Harness::with_doc(vec![applied(true)]);
-    let e = DocumentEdit.run(&h.ctx, write_text_op("hi")).await.expect_err("cancelled");
+    let e = DocumentEdit
+        .run(&h.ctx, write_text_op("hi"))
+        .await
+        .expect_err("cancelled");
     assert!(matches!(e, ToolError::Cancelled), "{e:?}");
     assert_eq!(h.seen(), vec!["apply"]);
 }
@@ -457,8 +554,14 @@ async fn a_successful_edit_hands_back_an_undo_handle() {
 #[tokio::test]
 async fn a_scratch_document_is_not_saved() {
     let h = Harness::empty(vec![created(AppKind::Word, "文档1", false)]);
-    let out = ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "save_now": false })).await);
-    assert_eq!(h.seen(), vec!["create"], "no title, so nothing to name a file after");
+    let out = ok(DocumentCreate
+        .run(&h.ctx, serde_json::json!({ "kind": "word", "save_now": false }))
+        .await);
+    assert_eq!(
+        h.seen(),
+        vec!["create"],
+        "no title, so nothing to name a file after"
+    );
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     assert_eq!(v["path"], serde_json::Value::Null);
     assert_eq!(v["docked"], serde_json::json!(false));
@@ -468,7 +571,12 @@ async fn a_scratch_document_is_not_saved() {
 #[tokio::test]
 async fn a_titled_document_is_created_then_saved_to_the_desktop() {
     let h = Harness::empty(vec![created(AppKind::Word, "文档1", true), saved()]);
-    let out = ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "title": "历史漫谈", "save_now": true })).await);
+    let out = ok(DocumentCreate
+        .run(
+            &h.ctx,
+            serde_json::json!({ "kind": "word", "title": "历史漫谈", "save_now": true }),
+        )
+        .await);
     assert_eq!(h.seen(), vec!["create", "save"]);
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     let path = v["path"].as_str().expect("a saved path");
@@ -477,13 +585,19 @@ async fn a_titled_document_is_created_then_saved_to_the_desktop() {
     assert_eq!(v["docked"], serde_json::json!(true));
     assert_eq!(h.docks(), vec!["文档1"], "the panel docks to the new window once");
     // "历史漫谈 (2).docx" when the Desktop already has one: de-duplication is part of the contract.
-    assert!(out.summary.starts_with("已新建 历史漫谈") && out.summary.ends_with(".docx"), "{}", out.summary);
+    assert!(
+        out.summary.starts_with("已新建 历史漫谈") && out.summary.ends_with(".docx"),
+        "{}",
+        out.summary
+    );
 }
 
 #[tokio::test]
 async fn create_switches_the_task_to_the_new_document() {
     let h = Harness::empty(vec![created(AppKind::Excel, "工作簿1", false)]);
-    ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "excel", "save_now": false })).await);
+    ok(DocumentCreate
+        .run(&h.ctx, serde_json::json!({ "kind": "excel", "save_now": false }))
+        .await);
     let doc = h.ctx.doc.get().expect("the slot now holds the new document");
     assert_eq!(doc.session, DocSession(9));
     assert_eq!(doc.kind, DocKind::Excel);
@@ -492,8 +606,14 @@ async fn create_switches_the_task_to_the_new_document() {
 
 #[tokio::test]
 async fn a_panel_that_refuses_to_dock_does_not_fail_the_creation() {
-    let h = Harness::build(None, vec![created(AppKind::Word, "文档1", true)], FakeHost::failing());
-    let out = ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "save_now": false })).await);
+    let h = Harness::build(
+        None,
+        vec![created(AppKind::Word, "文档1", true)],
+        FakeHost::failing(),
+    );
+    let out = ok(DocumentCreate
+        .run(&h.ctx, serde_json::json!({ "kind": "word", "save_now": false }))
+        .await);
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     assert_eq!(v["docked"], serde_json::json!(false));
     assert_eq!(h.docks().len(), 1, "the attempt was made once");
@@ -501,17 +621,35 @@ async fn a_panel_that_refuses_to_dock_does_not_fail_the_creation() {
 
 #[test]
 fn create_risk_depends_on_writing_a_named_file() {
-    assert_eq!(DocumentCreate.risk(&serde_json::json!({ "kind": "word", "title": "x", "save_now": true })), Risk::SaveFile);
-    assert_eq!(DocumentCreate.risk(&serde_json::json!({ "kind": "word", "save_now": true })), Risk::EditDoc);
-    assert_eq!(DocumentCreate.risk(&serde_json::json!({ "kind": "word", "title": "x", "save_now": false })), Risk::EditDoc);
+    assert_eq!(
+        DocumentCreate.risk(&serde_json::json!({ "kind": "word", "title": "x", "save_now": true })),
+        Risk::SaveFile
+    );
+    assert_eq!(
+        DocumentCreate.risk(&serde_json::json!({ "kind": "word", "save_now": true })),
+        Risk::EditDoc
+    );
+    assert_eq!(
+        DocumentCreate.risk(&serde_json::json!({ "kind": "word", "title": "x", "save_now": false })),
+        Risk::EditDoc
+    );
 }
 
 #[test]
 fn create_titles_name_the_kind_and_the_title() {
-    assert_eq!(DocumentCreate.title(&serde_json::json!({ "kind": "word", "title": "历史漫谈" })), "新建 Word 文档「历史漫谈」");
-    assert_eq!(DocumentCreate.title(&serde_json::json!({ "kind": "powerpoint", "title": "季度汇报" })), "新建 PowerPoint 文档「季度汇报」");
+    assert_eq!(
+        DocumentCreate.title(&serde_json::json!({ "kind": "word", "title": "历史漫谈" })),
+        "新建 Word 文档「历史漫谈」"
+    );
+    assert_eq!(
+        DocumentCreate.title(&serde_json::json!({ "kind": "powerpoint", "title": "季度汇报" })),
+        "新建 PowerPoint 文档「季度汇报」"
+    );
     // A scratch document has no title; the card still names the kind it was given.
-    assert_eq!(DocumentCreate.title(&serde_json::json!({ "kind": "excel" })), "新建 Excel 文档");
+    assert_eq!(
+        DocumentCreate.title(&serde_json::json!({ "kind": "excel" })),
+        "新建 Excel 文档"
+    );
     // Garbage arguments still get a card title rather than a blank one.
     assert_eq!(DocumentCreate.title(&serde_json::json!({})), "新建文档");
 }
@@ -523,8 +661,14 @@ fn create_titles_name_the_kind_and_the_title() {
 #[tokio::test]
 async fn an_in_place_save_of_a_saved_file_saves_in_place() {
     let h = Harness::with_doc(vec![info_reply(Some(r"C:\docs\报告.docx")), saved()]);
-    let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place" })).await);
-    assert_eq!(h.seen(), vec!["info", "save"], "one info request: it already has a file");
+    let out = ok(DocumentSave
+        .run(&h.ctx, serde_json::json!({ "where": "in_place" }))
+        .await);
+    assert_eq!(
+        h.seen(),
+        vec!["info", "save"],
+        "one info request: it already has a file"
+    );
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     assert_eq!(v["target"], serde_json::json!("in_place"));
     assert_eq!(v["backup"], serde_json::Value::Null);
@@ -535,13 +679,29 @@ async fn an_in_place_save_of_a_saved_file_saves_in_place() {
 async fn keeping_the_original_of_an_unsaved_document_is_not_an_error() {
     let h = Harness::with_doc(vec![
         info_reply(None),
-        read_reply(serde_json::json!({ "paragraphs": [{ "index": 1, "text": "季度报告" }] }), false),
+        read_reply(
+            serde_json::json!({ "paragraphs": [{ "index": 1, "text": "季度报告" }] }),
+            false,
+        ),
         saved(),
     ]);
-    let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place", "keep_original": true })).await);
-    assert_eq!(h.seen(), vec!["info", "read", "save"], "one info request serves backup and naming");
+    let out = ok(DocumentSave
+        .run(
+            &h.ctx,
+            serde_json::json!({ "where": "in_place", "keep_original": true }),
+        )
+        .await);
+    assert_eq!(
+        h.seen(),
+        vec!["info", "read", "save"],
+        "one info request serves backup and naming"
+    );
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
-    assert_eq!(v["backup"], serde_json::Value::Null, "a document with no path has nothing to back up");
+    assert_eq!(
+        v["backup"],
+        serde_json::Value::Null,
+        "a document with no path has nothing to back up"
+    );
 }
 
 #[tokio::test]
@@ -549,10 +709,15 @@ async fn saving_a_never_saved_document_in_place_names_it_after_its_first_line() 
     // 2026-09-26: "save" on a new document failed and the model needed a second turn.
     let h = Harness::with_doc(vec![
         info_reply(None),
-        read_reply(serde_json::json!({ "paragraphs": [{ "index": 1, "text": "" }, { "index": 2, "text": "年度总结" }] }), false),
+        read_reply(
+            serde_json::json!({ "paragraphs": [{ "index": 1, "text": "" }, { "index": 2, "text": "年度总结" }] }),
+            false,
+        ),
         saved(),
     ]);
-    let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place" })).await);
+    let out = ok(DocumentSave
+        .run(&h.ctx, serde_json::json!({ "where": "in_place" }))
+        .await);
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     let target = v["target"].as_str().expect("a target label");
     assert!(target.contains("年度总结"), "saved under its title: {target}");
@@ -564,26 +729,55 @@ async fn keeping_the_original_of_a_saved_file_copies_it_first() {
     let file = dir.path().join("报告.docx");
     std::fs::write(&file, b"original bytes").expect("write");
     let h = Harness::with_doc(vec![info_reply(Some(&file.display().to_string())), saved()]);
-    let out = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "in_place", "keep_original": true })).await);
-    assert_eq!(h.seen(), vec!["info", "save"], "one info request for backup and the saved-file check");
+    let out = ok(DocumentSave
+        .run(
+            &h.ctx,
+            serde_json::json!({ "where": "in_place", "keep_original": true }),
+        )
+        .await);
+    assert_eq!(
+        h.seen(),
+        vec!["info", "save"],
+        "one info request for backup and the saved-file check"
+    );
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
-    let backup = v["backup"].as_str().expect("a backup path on Windows-capable hosts");
+    let backup = v["backup"]
+        .as_str()
+        .expect("a backup path on Windows-capable hosts");
     assert!(backup.contains("备份"), "{backup}");
     assert_eq!(std::fs::read(backup).expect("read backup"), b"original bytes");
 }
 
 #[test]
 fn save_titles_follow_the_target() {
-    assert_eq!(DocumentSave.title(&serde_json::json!({ "where": "in_place" })), "保存文档");
-    assert_eq!(DocumentSave.title(&serde_json::json!({ "where": "as", "path": "副本.docx" })), "另存为 副本.docx");
-    assert_eq!(DocumentSave.title(&serde_json::json!({ "where": "pdf", "path": "演示稿.pdf" })), "导出 PDF 演示稿.pdf");
+    assert_eq!(
+        DocumentSave.title(&serde_json::json!({ "where": "in_place" })),
+        "保存文档"
+    );
+    assert_eq!(
+        DocumentSave.title(&serde_json::json!({ "where": "as", "path": "副本.docx" })),
+        "另存为 副本.docx"
+    );
+    assert_eq!(
+        DocumentSave.title(&serde_json::json!({ "where": "pdf", "path": "演示稿.pdf" })),
+        "导出 PDF 演示稿.pdf"
+    );
 }
 
 #[test]
 fn every_save_writes_a_file() {
-    assert_eq!(DocumentSave.risk(&serde_json::json!({ "where": "in_place" })), Risk::SaveFile);
-    assert_eq!(DocumentSave.risk(&serde_json::json!({ "where": "as", "path": "x.docx" })), Risk::SaveFile);
-    assert_eq!(DocumentSave.risk(&serde_json::json!({ "where": "pdf", "path": "x.pdf" })), Risk::SaveFile);
+    assert_eq!(
+        DocumentSave.risk(&serde_json::json!({ "where": "in_place" })),
+        Risk::SaveFile
+    );
+    assert_eq!(
+        DocumentSave.risk(&serde_json::json!({ "where": "as", "path": "x.docx" })),
+        Risk::SaveFile
+    );
+    assert_eq!(
+        DocumentSave.risk(&serde_json::json!({ "where": "pdf", "path": "x.pdf" })),
+        Risk::SaveFile
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -593,15 +787,26 @@ fn every_save_writes_a_file() {
 #[tokio::test]
 async fn locate_selects_the_target() {
     let h = Harness::with_doc(vec![selected()]);
-    let out = ok(DocumentLocate.run(&h.ctx, serde_json::json!({ "target": { "target": "paragraphs", "from": 3, "to": 3 } })).await);
+    let out = ok(DocumentLocate
+        .run(
+            &h.ctx,
+            serde_json::json!({ "target": { "target": "paragraphs", "from": 3, "to": 3 } }),
+        )
+        .await);
     assert_eq!(h.seen(), vec!["select"]);
     assert_eq!(out.content, "{\"selected\":true}");
-    assert_eq!(DocumentLocate.title(&serde_json::json!({ "target": { "target": "selection" } })), "定位到修改位置");
+    assert_eq!(
+        DocumentLocate.title(&serde_json::json!({ "target": { "target": "selection" } })),
+        "定位到修改位置"
+    );
 }
 
 #[test]
 fn locate_is_a_read_because_it_moves_the_cursor() {
-    assert_eq!(DocumentLocate.risk(&serde_json::json!({ "target": { "target": "selection" } })), Risk::Read);
+    assert_eq!(
+        DocumentLocate.risk(&serde_json::json!({ "target": { "target": "selection" } })),
+        Risk::Read
+    );
     assert!(
         DocumentLocate.description().contains("cursor"),
         "the description must warn that this moves the user's cursor"
@@ -614,7 +819,10 @@ fn locate_is_a_read_because_it_moves_the_cursor() {
 
 async fn read_error(e: OfficeError) -> ToolError {
     let h = Harness::with_doc(vec![err(e)]);
-    DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await.expect_err("the driver failed")
+    DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await
+        .expect_err("the driver failed")
 }
 
 #[tokio::test]
@@ -633,8 +841,14 @@ async fn driver_complaints_the_model_can_answer_are_retryable() {
     for (e, needle) in [
         (OfficeError::InvalidArgument("bad range".into()), "bad range"),
         (OfficeError::UnknownMember("Charts.Add2".into()), "Charts.Add2"),
-        (OfficeError::Unsupported("this editor has no object model".into()), "object model"),
-        (OfficeError::Com("Word cannot open the file".into()), "cannot open"),
+        (
+            OfficeError::Unsupported("this editor has no object model".into()),
+            "object model",
+        ),
+        (
+            OfficeError::Com("Word cannot open the file".into()),
+            "cannot open",
+        ),
     ] {
         match read_error(e).await {
             ToolError::Retryable(m) => assert!(m.contains(needle), "{m}"),
@@ -645,7 +859,10 @@ async fn driver_complaints_the_model_can_answer_are_retryable() {
 
 #[tokio::test]
 async fn a_read_only_document_is_fatal_until_the_user_acts() {
-    for e in [OfficeError::ReadOnly("locked by another user".into()), OfficeError::ProtectedView] {
+    for e in [
+        OfficeError::ReadOnly("locked by another user".into()),
+        OfficeError::ProtectedView,
+    ] {
         match read_error(e).await {
             ToolError::Fatal(m) => {
                 assert!(m.contains("read-only"), "{m}");
@@ -666,7 +883,11 @@ async fn a_blocked_action_is_fatal_with_the_policy_text() {
 
 #[tokio::test]
 async fn a_lost_window_is_fatal_once() {
-    for e in [OfficeError::Disconnected, OfficeError::UnknownSession, OfficeError::NotAttachable] {
+    for e in [
+        OfficeError::Disconnected,
+        OfficeError::UnknownSession,
+        OfficeError::NotAttachable,
+    ] {
         match read_error(e).await {
             ToolError::Fatal(m) => assert!(m.contains("closed or is no longer reachable"), "{m}"),
             other => panic!("expected fatal, got {other:?}"),
@@ -677,8 +898,14 @@ async fn a_lost_window_is_fatal_once() {
 #[tokio::test]
 async fn no_driver_on_this_machine_is_fatal() {
     let h = Harness::no_driver();
-    let e = DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await.expect_err("no driver");
-    assert!(matches!(&e, ToolError::Fatal(m) if m.contains("not available")), "{e:?}");
+    let e = DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await
+        .expect_err("no driver");
+    assert!(
+        matches!(&e, ToolError::Fatal(m) if m.contains("not available")),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]
@@ -697,14 +924,23 @@ async fn a_dropped_reply_is_fatal() {
     }
     let mut h = Harness::with_doc(Vec::new());
     h.ctx.office = Some(Arc::new(SilentDriver(Mutex::new(Some(rx)))));
-    let e = DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await.expect_err("dropped");
-    assert!(matches!(&e, ToolError::Fatal(m) if m.contains("stopped responding")), "{e:?}");
+    let e = DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await
+        .expect_err("dropped");
+    assert!(
+        matches!(&e, ToolError::Fatal(m) if m.contains("stopped responding")),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]
 async fn an_unexpected_reply_variant_is_fatal_not_a_panic() {
     let h = Harness::with_doc(vec![saved()]); // save, where a read was asked for
-    let e = DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await.expect_err("wrong reply");
+    let e = DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await
+        .expect_err("wrong reply");
     assert!(matches!(e, ToolError::Fatal(_)), "{e:?}");
 }
 
@@ -761,9 +997,22 @@ fn every_schema_is_an_object() {
 fn descriptions_are_short_enough_and_carry_an_example() {
     for t in tools() {
         let d = t.description();
-        assert!(d.chars().count() <= 400, "{}: {} chars", t.name(), d.chars().count());
-        assert!(d.contains("Example"), "{}: an example keeps a small model on track", t.name());
-        assert!(d.is_ascii(), "{}: descriptions for the model are English", t.name());
+        assert!(
+            d.chars().count() <= 400,
+            "{}: {} chars",
+            t.name(),
+            d.chars().count()
+        );
+        assert!(
+            d.contains("Example"),
+            "{}: an example keeps a small model on track",
+            t.name()
+        );
+        assert!(
+            d.is_ascii(),
+            "{}: descriptions for the model are English",
+            t.name()
+        );
     }
 }
 
@@ -776,11 +1025,14 @@ fn each_description_example_deserializes_into_its_args_type() {
     )
     .expect("edit example");
     assert_eq!(edit.ops.len(), 1);
-    let save: SaveArgs = serde_json::from_str(r#"{"where":"in_place","keep_original":false}"#).expect("save example");
+    let save: SaveArgs =
+        serde_json::from_str(r#"{"where":"in_place","keep_original":false}"#).expect("save example");
     assert_eq!(save.target, SaveWhere::InPlace);
-    let create: CreateArgs = serde_json::from_str(r#"{"kind":"word","title":"历史漫谈","save_now":true}"#).expect("create example");
+    let create: CreateArgs = serde_json::from_str(r#"{"kind":"word","title":"历史漫谈","save_now":true}"#)
+        .expect("create example");
     assert_eq!(create.kind, DocKind::Word);
-    let locate: LocateArgs = serde_json::from_str(r#"{"target":{"target":"paragraphs","from":3,"to":3}}"#).expect("locate example");
+    let locate: LocateArgs = serde_json::from_str(r#"{"target":{"target":"paragraphs","from":3,"to":3}}"#)
+        .expect("locate example");
     assert_eq!(locate.target, Target::Paragraphs { from: 3, to: 3 });
 }
 
@@ -788,7 +1040,10 @@ fn each_description_example_deserializes_into_its_args_type() {
 async fn a_read_reply_of_the_wrong_shape_does_not_stop_the_loop() {
     // The engine feeds this text back to the model; it must be a string, not a panic.
     let h = Harness::with_doc(vec![Ok(OfficeResponse::Selected)]);
-    let e = DocumentRead.run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } })).await.expect_err("wrong reply");
+    let e = DocumentRead
+        .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
+        .await
+        .expect_err("wrong reply");
     assert!(!e.to_string().is_empty());
     let _: &str = &e.to_string();
 }
@@ -797,7 +1052,8 @@ async fn a_read_reply_of_the_wrong_shape_does_not_stop_the_loop() {
 async fn a_tool_output_survives_a_round_trip_through_json() {
     let h = Harness::with_doc(vec![applied(false)]);
     let out: ToolOutput = ok(DocumentEdit.run(&h.ctx, write_text_op("hi")).await);
-    let back: ToolOutput = serde_json::from_str(&serde_json::to_string(&out).expect("serialize")).expect("deserialize");
+    let back: ToolOutput =
+        serde_json::from_str(&serde_json::to_string(&out).expect("serialize")).expect("deserialize");
     assert_eq!(back, out);
 }
 
@@ -809,15 +1065,24 @@ async fn a_tool_output_survives_a_round_trip_through_json() {
 async fn background_create_is_invisible_and_never_docks() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(out.path(), vec![created(AppKind::Word, "文档1", true), saved()]);
-    let res = DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "title": "历史漫谈" })).await;
+    let res = DocumentCreate
+        .run(&h.ctx, serde_json::json!({ "kind": "word", "title": "历史漫谈" }))
+        .await;
     let o = ok(res);
-    assert_eq!(h.visible(), vec![false], "background documents are created hidden");
+    assert_eq!(
+        h.visible(),
+        vec![false],
+        "background documents are created hidden"
+    );
     assert!(h.docks().is_empty(), "background never docks the panel");
     let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
     assert_eq!(v["docked"], serde_json::json!(false));
     assert_eq!(v["mode"], serde_json::json!("background"));
     let path = v["path"].as_str().expect("a saved path");
-    assert!(std::path::Path::new(path).starts_with(out.path()), "{path} must stay in the output folder");
+    assert!(
+        std::path::Path::new(path).starts_with(out.path()),
+        "{path} must stay in the output folder"
+    );
     assert!(path.ends_with("历史漫谈.docx"), "{path}");
 }
 
@@ -825,8 +1090,14 @@ async fn background_create_is_invisible_and_never_docks() {
 async fn background_create_without_a_title_still_saves_as_unnamed() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(out.path(), vec![created(AppKind::Word, "文档1", false), saved()]);
-    let o = ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "save_now": false })).await);
-    assert_eq!(h.seen(), vec!["create", "save"], "a background artefact is always a file");
+    let o = ok(DocumentCreate
+        .run(&h.ctx, serde_json::json!({ "kind": "word", "save_now": false }))
+        .await);
+    assert_eq!(
+        h.seen(),
+        vec!["create", "save"],
+        "a background artefact is always a file"
+    );
     let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
     let path = v["path"].as_str().expect("a saved path");
     assert!(std::path::Path::new(path).starts_with(out.path()), "{path}");
@@ -844,10 +1115,18 @@ async fn background_save_as_is_forced_back_into_the_output_dir() {
     let mut doc = attached_doc(AppKind::Word, "报告.docx");
     doc.kind = DocKind::Word;
     h.ctx.doc.set(Some(doc));
-    let o = ok(DocumentSave.run(&h.ctx, serde_json::json!({ "where": "as", "path": asked.display().to_string() })).await);
+    let o = ok(DocumentSave
+        .run(
+            &h.ctx,
+            serde_json::json!({ "where": "as", "path": asked.display().to_string() }),
+        )
+        .await);
     let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
     let target = v["target"].as_str().expect("a target path");
-    assert!(std::path::Path::new(target).starts_with(out.path()), "{target} must be pulled back into the output folder");
+    assert!(
+        std::path::Path::new(target).starts_with(out.path()),
+        "{target} must be pulled back into the output folder"
+    );
     assert!(target.ends_with("escape.docx"), "{target}");
 }
 
@@ -856,7 +1135,10 @@ async fn background_locate_is_retryable_and_reaches_no_driver() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(out.path(), vec![]);
     h.ctx.doc.set(Some(attached_doc(AppKind::Word, "报告.docx")));
-    let e = DocumentLocate.run(&h.ctx, serde_json::json!({ "target": { "target": "selection" } })).await.expect_err("no windows in background");
+    let e = DocumentLocate
+        .run(&h.ctx, serde_json::json!({ "target": { "target": "selection" } }))
+        .await
+        .expect_err("no windows in background");
     match e {
         ToolError::Retryable(m) => assert!(m.contains("foreground mode"), "{m}"),
         other => panic!("expected retryable, got {other:?}"),
@@ -868,7 +1150,12 @@ async fn background_locate_is_retryable_and_reaches_no_driver() {
 async fn foreground_create_still_docks_and_shows_the_window() {
     // The old behaviour must not drift: visible create, one dock, Desktop path.
     let h = Harness::empty(vec![created(AppKind::Word, "文档1", true), saved()]);
-    let o = ok(DocumentCreate.run(&h.ctx, serde_json::json!({ "kind": "word", "title": "历史漫谈 4c8f" })).await);
+    let o = ok(DocumentCreate
+        .run(
+            &h.ctx,
+            serde_json::json!({ "kind": "word", "title": "历史漫谈 4c8f" }),
+        )
+        .await);
     assert_eq!(h.visible(), vec![true]);
     assert_eq!(h.docks(), vec!["文档1"]);
     let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");

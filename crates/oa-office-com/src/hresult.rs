@@ -22,11 +22,17 @@ pub(crate) const VBA_E_IGNORE: i32 = 0x800A_C472_u32 as i32;
 pub(crate) fn classify(hr: i32, member: &str, detail: Option<String>) -> OfficeError {
     match hr {
         RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER | VBA_E_IGNORE => OfficeError::Busy(0),
-        RPC_E_DISCONNECTED | RPC_S_SERVER_UNAVAILABLE | RPC_E_SERVER_DIED | RPC_E_SERVER_DIED_DNE
+        RPC_E_DISCONNECTED
+        | RPC_S_SERVER_UNAVAILABLE
+        | RPC_E_SERVER_DIED
+        | RPC_E_SERVER_DIED_DNE
         | CO_E_OBJNOTCONNECTED => OfficeError::Disconnected,
         DISP_E_UNKNOWNNAME | DISP_E_MEMBERNOTFOUND => OfficeError::UnknownMember(member.to_owned()),
         DISP_E_TYPEMISMATCH | DISP_E_BADPARAMCOUNT | DISP_E_PARAMNOTFOUND => {
-            OfficeError::InvalidArgument(format!("{member}: {}", detail.unwrap_or_else(|| format!("0x{:08X}", hr as u32))))
+            OfficeError::InvalidArgument(format!(
+                "{member}: {}",
+                detail.unwrap_or_else(|| format!("0x{:08X}", hr as u32))
+            ))
         }
         _ => OfficeError::Com(format!(
             "{member}: {} (0x{:08X})",
@@ -42,15 +48,30 @@ mod tests {
 
     #[test]
     fn busy_and_disconnect_are_recognised() {
-        assert!(matches!(classify(RPC_E_CALL_REJECTED, "x", None), OfficeError::Busy(_)));
-        assert!(matches!(classify(VBA_E_IGNORE, "Value2", None), OfficeError::Busy(_)), "cell edit mode is busy, not an error");
-        assert!(matches!(classify(RPC_E_DISCONNECTED, "x", None), OfficeError::Disconnected));
-        assert!(matches!(classify(DISP_E_UNKNOWNNAME, "Foo", None), OfficeError::UnknownMember(m) if m == "Foo"));
+        assert!(matches!(
+            classify(RPC_E_CALL_REJECTED, "x", None),
+            OfficeError::Busy(_)
+        ));
+        assert!(
+            matches!(classify(VBA_E_IGNORE, "Value2", None), OfficeError::Busy(_)),
+            "cell edit mode is busy, not an error"
+        );
+        assert!(matches!(
+            classify(RPC_E_DISCONNECTED, "x", None),
+            OfficeError::Disconnected
+        ));
+        assert!(
+            matches!(classify(DISP_E_UNKNOWNNAME, "Foo", None), OfficeError::UnknownMember(m) if m == "Foo")
+        );
     }
 
     #[test]
     fn excel_generic_error_keeps_description() {
-        let e = classify(0x800A_03EC_u32 as i32, "Range", Some("Unable to set the Value property".into()));
+        let e = classify(
+            0x800A_03EC_u32 as i32,
+            "Range",
+            Some("Unable to set the Value property".into()),
+        );
         assert!(e.to_string().contains("Unable to set the Value property"));
         assert!(e.to_string().contains("800A03EC"));
     }

@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 
 use oa_core::{AppKind, DocKind};
-use oa_office::{DocInfo, DocSession, EditOp, EditReport, OfficeError, ProgressSink, ReadQuery, ReadResult, RunControl, SaveTarget, Target, UndoToken, WriteMode};
+use oa_office::{
+    DocInfo, DocSession, EditOp, EditReport, OfficeError, ProgressSink, ReadQuery, ReadResult, RunControl,
+    SaveTarget, Target, UndoToken, WriteMode,
+};
 
 use crate::dispatch::Dispatch;
 
@@ -55,7 +58,12 @@ pub(crate) trait Adapter: Sync {
     /// PowerPoint gets `Presentations.Add(WithWindow:=msoFalse)` (and therefore has no
     /// `DocumentWindow`, so the returned window is the presentation itself as a placeholder), and
     /// Excel's new workbook simply inherits the invisible application.
-    fn create(&self, application: &Dispatch, template: Option<&str>, visible: bool) -> Result<(Dispatch, Dispatch), OfficeError>;
+    fn create(
+        &self,
+        application: &Dispatch,
+        template: Option<&str>,
+        visible: bool,
+    ) -> Result<(Dispatch, Dispatch), OfficeError>;
     fn info(&self, s: &Session) -> Result<DocInfo, OfficeError>;
     fn read(&self, s: &Session, q: &ReadQuery) -> Result<ReadResult, OfficeError>;
     /// Apply a batch inside one undo group (Word `UndoRecord`, PowerPoint `StartNewUndoEntry`) or,

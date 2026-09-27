@@ -52,13 +52,7 @@ fn csv_to_markdown(text: &str) -> String {
     let mut out = String::new();
     let header = split_csv_line(lines[0]);
     out.push_str("| ");
-    out.push_str(
-        &header
-            .iter()
-            .map(|h| csv_cell(h))
-            .collect::<Vec<_>>()
-            .join(" | "),
-    );
+    out.push_str(&header.iter().map(|h| csv_cell(h)).collect::<Vec<_>>().join(" | "));
     out.push_str(" |\n|");
     for _ in &header {
         out.push_str(" --- |");
@@ -67,13 +61,7 @@ fn csv_to_markdown(text: &str) -> String {
     for line in &lines[1..limit] {
         let fields = split_csv_line(line);
         out.push_str("| ");
-        out.push_str(
-            &fields
-                .iter()
-                .map(|f| csv_cell(f))
-                .collect::<Vec<_>>()
-                .join(" | "),
-        );
+        out.push_str(&fields.iter().map(|f| csv_cell(f)).collect::<Vec<_>>().join(" | "));
         out.push_str(" |\n");
     }
     if lines.len() > limit {
@@ -99,10 +87,8 @@ impl Converter for TextConverter {
     }
 
     fn accepts(&self, mime: &str, ext: &str) -> bool {
-        matches!(
-            ext,
-            "txt" | "md" | "markdown" | "csv" | "json" | "log" | "text"
-        ) || mime == "application/json"
+        matches!(ext, "txt" | "md" | "markdown" | "csv" | "json" | "log" | "text")
+            || mime == "application/json"
             || mime.starts_with("text/")
     }
 

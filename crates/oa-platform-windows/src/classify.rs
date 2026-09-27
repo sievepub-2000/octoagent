@@ -24,11 +24,14 @@ pub fn classify_app(process: &str, class: &str) -> AppKind {
         },
         "et.exe" => AppKind::WpsSheets,
         "wpp.exe" => AppKind::WpsPresentation,
-        "acrord32.exe" | "acrobat.exe" | "sumatrapdf.exe" | "foxitreader.exe" | "pdfgear.exe" => AppKind::PdfViewer,
+        "acrord32.exe" | "acrobat.exe" | "sumatrapdf.exe" | "foxitreader.exe" | "pdfgear.exe" => {
+            AppKind::PdfViewer
+        }
         "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" => AppKind::Browser,
         // Plain-text and Markdown editors the panel may dock to (§7.6).
-        "notepad.exe" | "notepad++.exe" | "wordpad.exe" | "write.exe" | "code.exe" | "sublime_text.exe" | "typora.exe"
-        | "obsidian.exe" | "marktext.exe" | "zettlr.exe" | "joplin.exe" | "notable.exe" | "ghostwriter.exe" => AppKind::TextEditor,
+        "notepad.exe" | "notepad++.exe" | "wordpad.exe" | "write.exe" | "code.exe" | "sublime_text.exe"
+        | "typora.exe" | "obsidian.exe" | "marktext.exe" | "zettlr.exe" | "joplin.exe" | "notable.exe"
+        | "ghostwriter.exe" => AppKind::TextEditor,
         _ => AppKind::Other,
     }
 }
@@ -70,13 +73,22 @@ mod tests {
 
     #[test]
     fn markdown_and_plain_text_editors_are_dockable() {
-        for exe in ["notepad.exe", "wordpad.exe", "typora.exe", "obsidian.exe", "marktext.exe"] {
+        for exe in [
+            "notepad.exe",
+            "wordpad.exe",
+            "typora.exe",
+            "obsidian.exe",
+            "marktext.exe",
+        ] {
             assert_eq!(classify_app(exe, ""), AppKind::TextEditor, "{exe}");
             assert!(is_dockable(classify_app(exe, "")), "{exe} should be dockable");
         }
         assert!(is_dockable(classify_app("AcroRd32.exe", "")));
         assert!(is_dockable(classify_app("winword.exe", "OpusApp")));
-        assert!(!is_dockable(classify_app("chrome.exe", "")), "browsers need an explicit entry");
+        assert!(
+            !is_dockable(classify_app("chrome.exe", "")),
+            "browsers need an explicit entry"
+        );
     }
 
     #[test]
@@ -96,7 +108,12 @@ mod tests {
 
     #[test]
     fn reserved_plugin_apps_have_no_object_model_or_family() {
-        for app in [AppKind::Visio, AppKind::OneNote, AppKind::Publisher, AppKind::SharePointDesigner] {
+        for app in [
+            AppKind::Visio,
+            AppKind::OneNote,
+            AppKind::Publisher,
+            AppKind::SharePointDesigner,
+        ] {
             assert!(!app.has_object_model(), "{app:?} must not be driven in 1.0");
             assert_eq!(app.family(), None, "{app:?} has no tool family");
         }

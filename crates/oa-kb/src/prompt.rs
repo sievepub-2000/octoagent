@@ -37,10 +37,7 @@ pub fn persona_prompt(profiles: &[&KbProfile], max_chars: usize) -> String {
             desc = p.description
         );
         let rules_head = "\n\n### 回答规则\n";
-        let fixed = head.chars().count()
-            + rules_head.chars().count()
-            + tail.chars().count()
-            + 1; // trailing newline after persona/rules
+        let fixed = head.chars().count() + rules_head.chars().count() + tail.chars().count() + 1; // trailing newline after persona/rules
         let (persona, answer_rules) = match budget {
             None => (p.persona.clone(), p.answer_rules.clone()),
             Some(b) => {
@@ -51,9 +48,7 @@ pub fn persona_prompt(profiles: &[&KbProfile], max_chars: usize) -> String {
                 } else {
                     // Split the allowance proportionally, keep 1 char each
                     // for the ellipsis.
-                    let share = |n: usize| -> usize {
-                        allowed.checked_mul(n).map_or(0, |x| x / var.max(1))
-                    };
+                    let share = |n: usize| -> usize { allowed.checked_mul(n).map_or(0, |x| x / var.max(1)) };
                     let pc = share(p.persona.chars().count());
                     let ac = share(p.answer_rules.chars().count());
                     (truncate(&p.persona, pc), truncate(&p.answer_rules, ac))
