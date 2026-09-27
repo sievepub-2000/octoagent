@@ -196,6 +196,22 @@ impl Tool for HookedTool {
     }
 }
 
+/// `tools`, each checked against the user's rules when there are rules (`rules` is the kernel
+/// context the rules plugin is loaded in).
+fn guarded(tools: impl IntoIterator<Item = Arc<dyn Tool>>, rules: Option<&Context>) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    for tool in tools {
+        match rules {
+            Some(rules) => registry.register(Arc::new(HookedTool {
+                inner: tool,
+                rules: rules.clone(),
+            })),
+            None => registry.register(tool),
+        }
+    }
+    registry
+}
+
 /// Contributes a fixed set of tools to the hub.
 fn tools_plugin(name: &'static str, tools: Vec<Arc<dyn Tool>>) -> impl oa_kernel::Plugin {
     FnPlugin::new(name, move |ctx| {
@@ -444,13 +460,16 @@ impl AgentHost {
         let job_model = Arc::clone(&self.job_model);
         let services = Arc::clone(&self.services) as Arc<dyn HostServices>;
         let (grants, broker, session) = (Arc::clone(&self.grants), Arc::clone(&self.broker), self.session);
+        // Batch workers follow the user's tool rules like the chat does.
+        let rules = self.hooks.then(|| self.kernel.context());
         let (fg, bg) = match mode {
             WorkMode::Foreground => (office, None),
             WorkMode::Background => (None, office),
         };
         Arc::new(move |_profile_model, _hub_tools| {
-            let mut worker_tools = ToolRegistry::new();
-            oa_tools::register_all(&mut worker_tools);
+            let mut document_tools = ToolRegistry::new();
+            oa_tools::register_all(&mut document_tools);
+            let worker_tools = guarded(document_tools.iter().cloned(), rules.as_ref());
             let factory_model = Arc::clone(&job_model);
             let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
             oa_workflow::SchedulerDeps {
@@ -560,14 +579,7 @@ impl AgentHost {
             return Arc::new(tools);
         }
         let rules = self.kernel.context();
-        let mut hooked = ToolRegistry::new();
-        for tool in tools.iter() {
-            hooked.register(Arc::new(HookedTool {
-                inner: Arc::clone(tool),
-                rules: rules.clone(),
-            }));
-        }
-        Arc::new(hooked)
+        Arc::new(guarded(tools.iter().cloned(), Some(&rules)))
     }
 
     /// The mode this agent runs in.
@@ -1206,6 +1218,29 @@ mod tests {
         let args = serde_json::json!({});
         assert_eq!(tool.risk(&args), Risk::Destructive, "ask = always confirmed");
         assert!(tool.title(&args).contains("files need a look"));
+    }
+
+    #[test]
+    fn guarded_registries_apply_the_rules_to_every_tool_and_only_when_there_are_rules() {
+        let kernel = Kernel::new();
+        let ctx = kernel.context();
+        let rules = r#"
+            schema_version = 1
+            [[rules]]
+            name = "files"
+            event = "before_tool"
+            tools = ["file.*"]
+            action = "ask"
+            message = "files need a look"
+        "#;
+        ctx.plugin(oa_hooks::RulesPlugin::from_toml("t", rules).unwrap())
+            .unwrap();
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(Echo)];
+        let args = serde_json::json!({});
+        let checked = guarded(tools.clone(), Some(&ctx));
+        assert!(checked.iter().all(|t| t.risk(&args) == Risk::Destructive));
+        let plain = guarded(tools, None);
+        assert!(plain.iter().all(|t| t.risk(&args) != Risk::Destructive));
     }
 
     #[test]
