@@ -1059,6 +1059,13 @@ pub const SPECS: &[Spec] = &[
         "Notes it learns on its own wait in the inbox until you confirm them",
         Kind::Toggle
     ),
+    row!(
+        "memory.manage",
+        "agent",
+        "Remembered notes",
+        "See, change or forget what it remembers",
+        Kind::Button("Manage…")
+    ),
     // ── agent tools that are off until turned on ──
     row!(
         "diagram.enabled",

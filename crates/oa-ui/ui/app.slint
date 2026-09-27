@@ -9,11 +9,11 @@ import { Icons, Icon } from "icons.slint";
 import {
     MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
-    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
+    SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
 } from "types.slint";
 import {
     Nav, ShellVM, MenuVM, DockVM, TilesVM, ChatVM, ComposerVM, SettingsVM, QuickVM, KbVM,
-    HistoryVM, InboxVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
+    HistoryVM, InboxVM, MemoryVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
 } from "vm.slint";
 import { TitleBar } from "shell/titlebar.slint";
 import { DockStrip } from "shell/dockstrip.slint";
@@ -32,6 +32,7 @@ import { SettingsView } from "views/settings.slint";
 import { QuickSettings } from "views/quick.slint";
 import { DocInfoOverlay } from "views/docinfo.slint";
 import { KbView } from "views/kb.slint";
+import { MemoryView } from "views/memory.slint";
 import { HistoryView } from "views/history.slint";
 import { InboxView } from "views/inbox.slint";
 import { ManageView } from "views/manage.slint";
@@ -44,10 +45,10 @@ import { MobileView } from "views/mobile.slint";
 // Re-export everything Rust needs (generated types live in the crate root).
 export {
     Theme, I18n, Icons, Nav, ShellVM, MenuVM, DockVM, TilesVM, ChatVM, ComposerVM, SettingsVM, QuickVM, KbVM,
-    HistoryVM, InboxVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
+    HistoryVM, InboxVM, MemoryVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
     MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
-    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
+    SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
 }
 
 export component AppWindow inherits Window {
@@ -137,6 +138,7 @@ export component AppWindow inherits Window {
                     if Nav.page == "chat": ChatView { width: 100%; height: 100%; }
                     if Nav.page == "settings": SettingsView { width: 100%; height: 100%; }
                     if Nav.page == "kb": KbView { width: 100%; height: 100%; }
+                    if Nav.page == "memory": MemoryView { width: 100%; height: 100%; }
                     if Nav.page == "history": HistoryView { width: 100%; height: 100%; }
                     if Nav.page == "inbox": InboxView { width: 100%; height: 100%; }
                     if Nav.page == "manage": ManageView { width: 100%; height: 100%; }

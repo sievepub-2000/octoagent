@@ -920,6 +920,75 @@ msgstr "自己了解到的先等我确认"
 msgid "Notes it learns on its own wait in the inbox until you confirm them"
 msgstr "它自己从对话中了解到的记忆会先放在收件箱，确认后才生效"
 
+msgid "Remembered notes"
+msgstr "已记住的内容"
+
+msgid "See, change or forget what it remembers"
+msgstr "查看、修改或删除它记住的内容"
+
+msgid "Manage…"
+msgstr "管理…"
+
+msgid "Forget everything"
+msgstr "全部忘记"
+
+msgid "Long-term memory is off"
+msgstr "长期记忆已关闭"
+
+msgid "Turn it on in Settings → Agent."
+msgstr "可在 设置 → Agent 中开启。"
+
+msgid "Remembered"
+msgstr "已记住"
+
+msgid "To confirm"
+msgstr "待确认"
+
+msgid "What the agent remembers about you. Click a note to change it."
+msgstr "Agent 记住的关于你的内容。点击一条可以修改。"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Nothing remembered yet"
+msgstr "还没有记住任何内容"
+
+msgid "Say \"记住……\" in a conversation and it is kept here."
+msgstr "在对话中说\"记住……\"，内容就会保存在这里。"
+
+msgid "Notes the agent learned from your conversations. They are used only after you keep them."
+msgstr "Agent 从对话中了解到的内容，你保留后才会使用。"
+
+msgid "Nothing to confirm"
+msgstr "没有待确认的内容"
+
+msgid "Learned notes appear here when \"What is remembered\" includes what it learns."
+msgstr "当\"记住哪些内容\"包括它从对话中了解到的内容时，会出现在这里。"
+
+msgid "Forget everything?"
+msgstr "全部忘记？"
+
+msgid "Every remembered note is deleted, and the same things will not be learned again on their own."
+msgstr "所有已记住的内容都会删除，而且以后不会再自动学到同样的内容。"
+
+msgid "Learned from a conversation — keep it?"
+msgstr "从对话中了解到的——要保留吗？"
+
+msgid "About you"
+msgstr "关于你"
+
+msgid "Preference"
+msgstr "偏好"
+
+msgid "Fact"
+msgstr "事实"
+
+msgid "Ongoing task"
+msgstr "进行中的任务"
+
+msgid "Interest"
+msgstr "关注的主题"
+
 msgid "Diagrams and charts"
 msgstr "图表与架构图"
 

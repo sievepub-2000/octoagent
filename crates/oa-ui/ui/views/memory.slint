@@ -1,0 +1,114 @@
+// Memory page (settings → 长期记忆 → 管理, or a pending note in the inbox): what the agent
+// remembers about the user. Remembered notes can be edited or forgotten; notes it learned on
+// its own wait under "To confirm" until the user keeps or drops them.
+
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { Nav, MemoryVM } from "../vm.slint";
+import { Button, EmptyState, PageHeader, TextArea } from "../components/basics.slint";
+import { WrapTabs } from "../components/tabs.slint";
+import { ListRow, ScrollList, Intro } from "../components/page.slint";
+
+export component MemoryView inherits Rectangle {
+    pure function kind-icon(kind: string) -> string {
+        return kind == "profile" ? "user" : (kind == "preference" ? "gear" : (kind == "task" ? "check" : (kind == "interest" ? "target" : "book")));
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-m;
+        PageHeader {
+            title: I18n.tr("Long-term memory", I18n.rev);
+            back => { Nav.back(); }
+            if MemoryVM.active.length > 0: Button {
+                icon: "trash";
+                text: I18n.tr("Forget everything", I18n.rev);
+                variant: "ghost";
+                clicked => { MemoryVM.clear-all(); }
+            }
+        }
+        if !MemoryVM.enabled: EmptyState {
+            icon: "book";
+            title: I18n.tr("Long-term memory is off", I18n.rev);
+            body: I18n.tr("Turn it on in Settings → Agent.", I18n.rev);
+        }
+        if MemoryVM.enabled: WrapTabs {
+            items: [
+                { id: "active", title: I18n.tr("Remembered", I18n.rev) + " · " + MemoryVM.active.length, icon: "book" },
+                { id: "pending", title: I18n.tr("To confirm", I18n.rev) + " · " + MemoryVM.pending.length, icon: "inbox" },
+            ];
+            selected: MemoryVM.tab;
+            picked(id) => { MemoryVM.tab = id; MemoryVM.editing = ""; }
+        }
+
+        // ── remembered ─────────────────────────────────────────────────
+        if MemoryVM.enabled && MemoryVM.tab == "active": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Intro { text: I18n.tr("What the agent remembers about you. Click a note to change it.", I18n.rev); }
+            if MemoryVM.editing != "": VerticalLayout {
+                spacing: 6px;
+                TextArea { text <=> MemoryVM.edit-text; min-h: 56px; max-h: 140px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 6px;
+                    Button { text: I18n.tr("Cancel", I18n.rev); variant: "ghost"; clicked => { MemoryVM.editing = ""; } }
+                    Button {
+                        icon: "check";
+                        text: I18n.tr("Save", I18n.rev);
+                        variant: "primary";
+                        enabled: MemoryVM.edit-text != "";
+                        clicked => { MemoryVM.save(MemoryVM.editing, MemoryVM.edit-text); }
+                    }
+                }
+            }
+            if MemoryVM.active.length == 0: EmptyState {
+                icon: "book";
+                title: I18n.tr("Nothing remembered yet", I18n.rev);
+                body: I18n.tr("Say \"记住……\" in a conversation and it is kept here.", I18n.rev);
+            }
+            ScrollList {
+                for r in MemoryVM.active: ListRow {
+                    icon: kind-icon(r.kind);
+                    title: r.content;
+                    detail: r.topic == "" ? r.kind-label : r.kind-label + " · " + r.topic;
+                    note: r.time;
+                    highlight: MemoryVM.editing == r.id;
+                    clickable: true;
+                    clicked => { MemoryVM.edit(r.id); }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { MemoryVM.forget(r.id); } }
+                    }
+                }
+            }
+        }
+
+        // ── to confirm ─────────────────────────────────────────────────
+        if MemoryVM.enabled && MemoryVM.tab == "pending": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Intro { text: I18n.tr("Notes the agent learned from your conversations. They are used only after you keep them.", I18n.rev); }
+            if MemoryVM.pending.length == 0: EmptyState {
+                icon: "inbox";
+                title: I18n.tr("Nothing to confirm", I18n.rev);
+                body: I18n.tr("Learned notes appear here when \"What is remembered\" includes what it learns.", I18n.rev);
+            }
+            ScrollList {
+                for r in MemoryVM.pending: ListRow {
+                    icon: kind-icon(r.kind);
+                    title: r.content;
+                    detail: r.topic == "" ? r.kind-label : r.kind-label + " · " + r.topic;
+                    note: r.time;
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Button { icon: "check"; variant: "ghost"; clicked => { MemoryVM.confirm(r.id); } }
+                            Button { icon: "close"; variant: "ghost"; clicked => { MemoryVM.reject(r.id); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

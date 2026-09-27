@@ -268,6 +268,20 @@ fn new_agent_host(
     }
 }
 
+/// Inbox ids of notes waiting for confirmation.
+const MEMORY_INBOX_PREFIX: &str = "memory:";
+
+/// English label of a memory kind (translated where shown).
+fn memory_kind_label(kind: oa_memory::MemoryKind) -> &'static str {
+    match kind {
+        oa_memory::MemoryKind::Profile => "About you",
+        oa_memory::MemoryKind::Preference => "Preference",
+        oa_memory::MemoryKind::Fact => "Fact",
+        oa_memory::MemoryKind::Task => "Ongoing task",
+        oa_memory::MemoryKind::Interest => "Interest",
+    }
+}
+
 /// Options of the settings rows whose choices are model profiles. The page and edits use the
 /// same lists, so a choice index means the same profile in both.
 fn setting_choices(settings: &Settings) -> settings_ui::Extras {
@@ -1395,6 +1409,9 @@ impl Controller {
             if let (true, Some(id)) = (ok, token.strip_prefix("delete-session:")) {
                 this.delete_session(id);
             }
+            if ok && token == "clear-memory" {
+                this.memory_action("", "clear");
+            }
             if let (true, Some(id)) = (ok, token.strip_prefix("delete-template:")) {
                 this.delete_template(id);
             }
@@ -1591,6 +1608,7 @@ impl Controller {
         let tr = Tr(Arc::clone(&self.i18n));
         let mut changed = false;
         let mut history_changed = false;
+        let mut memory_changed = false;
         while let Some(msg) = agent.try_recv() {
             changed = true;
             match msg {
@@ -1725,12 +1743,22 @@ impl Controller {
                     self.log.borrow_mut().system(&text);
                 }
                 UiMsg::Workflow(ev) => self.workflow_event(ev),
+                UiMsg::MemoryChanged(result) => {
+                    if let Err(why) = result {
+                        tracing::warn!(%why, "memory edit failed");
+                    }
+                    memory_changed = true;
+                }
             }
         }
         if changed {
             self.chat.borrow_mut().flush();
         }
         drop(agent_ref);
+        if memory_changed || history_changed {
+            // A finished task may have kept a note ("记住……") or queued learned ones.
+            self.refresh_memory();
+        }
         if history_changed {
             // The finished conversation moves to the top of the list.
             self.refresh_history();
@@ -2397,6 +2425,14 @@ impl Controller {
         // Inbox
         let this = Rc::clone(self);
         app.global::<oa_ui::InboxVM>().on_open(move |id| {
+            // A note waiting for confirmation opens the memory page on that list.
+            if id.starts_with(MEMORY_INBOX_PREFIX) {
+                if let Some(app) = this.window.upgrade() {
+                    app.global::<oa_ui::MemoryVM>().set_tab("pending".into());
+                    app.global::<Nav>().invoke_go("memory".into());
+                }
+                return;
+            }
             if let Some(row) = this
                 .inbox
                 .borrow_mut()
@@ -2412,6 +2448,10 @@ impl Controller {
         });
         let this = Rc::clone(self);
         app.global::<oa_ui::InboxVM>().on_action(move |id, action| {
+            if let (Some(memory_id), "dismiss") = (id.strip_prefix(MEMORY_INBOX_PREFIX), action.as_str()) {
+                this.memory_action(memory_id, "reject");
+                return;
+            }
             if action.as_str() == "dismiss" {
                 this.inbox.borrow_mut().retain(|r| r.id.as_str() != id.as_str());
                 this.refresh_inbox();
@@ -2423,6 +2463,58 @@ impl Controller {
                 r.unread = false;
             }
             this.refresh_inbox();
+        });
+        // Long-term memory page
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>().on_edit(move |id| {
+            let Some(app) = this.window.upgrade() else { return };
+            let vm = app.global::<oa_ui::MemoryVM>();
+            use slint::Model as _;
+            if let Some(row) = vm.get_active().iter().find(|r| r.id == id) {
+                vm.set_edit_text(row.content);
+                vm.set_editing(id);
+            }
+        });
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>().on_save(move |id, text| {
+            if let Some(agent) = this.agent.borrow().as_ref()
+                && let Some(memory) = agent.memory()
+            {
+                let importance = memory
+                    .list(Some(oa_memory::MemoryStatus::Active), 1000, 0)
+                    .ok()
+                    .and_then(|(items, _)| items.into_iter().find(|i| i.id == id.as_str()))
+                    .map_or(4, |i| i.importance);
+                agent.update_memory(id.to_string(), text.to_string(), importance);
+            }
+            if let Some(app) = this.window.upgrade() {
+                app.global::<oa_ui::MemoryVM>().set_editing("".into());
+            }
+        });
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>()
+            .on_forget(move |id| this.memory_action(&id, "forget"));
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>()
+            .on_confirm(move |id| this.memory_action(&id, "confirm"));
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>()
+            .on_reject(move |id| this.memory_action(&id, "reject"));
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>().on_clear_all(move || {
+            let Some(app) = this.window.upgrade() else { return };
+            app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
+                visible: true,
+                title: this.i18n.tr("Forget everything?").into(),
+                body: this
+                    .i18n
+                    .tr("Every remembered note is deleted, and the same things will not be learned again on their own.")
+                    .into(),
+                ok: this.i18n.tr("Forget everything").into(),
+                cancel: SharedString::new(),
+                danger: true,
+                token: "clear-memory".into(),
+            });
         });
         // About
         let this = Rc::clone(self);
@@ -2611,9 +2703,92 @@ impl Controller {
         self.refresh_inbox();
     }
 
+    /// Notes waiting for confirmation, shown at the top of the inbox.
+    fn memory_inbox_rows(&self) -> Vec<oa_ui::InboxRow> {
+        let Some(memory) = self
+            .agent
+            .borrow()
+            .as_ref()
+            .and_then(crate::agent_host::AgentHost::memory)
+        else {
+            return Vec::new();
+        };
+        let now = oa_store::now_unix();
+        memory
+            .inbox()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| oa_ui::InboxRow {
+                id: format!("{MEMORY_INBOX_PREFIX}{}", item.id).into(),
+                kind: "memory".into(),
+                title: item.content.into(),
+                detail: self.i18n.tr("Learned from a conversation — keep it?").into(),
+                time: crate::history::when(item.created_at / 1000, now).into(),
+                unread: true,
+            })
+            .collect()
+    }
+
+    /// Fill the memory page from the agent's memory (off when memory is off).
+    fn refresh_memory(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<oa_ui::MemoryVM>();
+        let memory = self
+            .agent
+            .borrow()
+            .as_ref()
+            .and_then(crate::agent_host::AgentHost::memory);
+        vm.set_enabled(memory.is_some());
+        let Some(memory) = memory else {
+            vm.set_active(ModelRc::default());
+            vm.set_pending(ModelRc::default());
+            return;
+        };
+        let now = oa_store::now_unix();
+        let row = |item: oa_memory::MemoryItem| oa_ui::MemoryRow {
+            id: item.id.into(),
+            kind: item.kind.as_str().into(),
+            kind_label: self.i18n.tr(memory_kind_label(item.kind)).into(),
+            content: item.content.into(),
+            topic: item.topic.into(),
+            time: crate::history::when(item.updated_at / 1000, now).into(),
+        };
+        let active: Vec<oa_ui::MemoryRow> = memory
+            .list(Some(oa_memory::MemoryStatus::Active), 1000, 0)
+            .map(|(items, _)| items.into_iter().map(row).collect())
+            .unwrap_or_default();
+        let pending: Vec<oa_ui::MemoryRow> =
+            memory.inbox().unwrap_or_default().into_iter().map(row).collect();
+        vm.set_active(ModelRc::from(Rc::new(VecModel::from(active))));
+        vm.set_pending(ModelRc::from(Rc::new(VecModel::from(pending))));
+        self.refresh_inbox();
+    }
+
+    /// forget / confirm / reject one note, or clear them all; then refresh the page and inbox.
+    fn memory_action(&self, id: &str, action: &str) {
+        let memory = self
+            .agent
+            .borrow()
+            .as_ref()
+            .and_then(crate::agent_host::AgentHost::memory);
+        let Some(memory) = memory else { return };
+        let result = match action {
+            "forget" => memory.forget(id),
+            "confirm" => memory.confirm(id).map(|_| ()),
+            "reject" => memory.reject(id),
+            "clear" => memory.clear().map(|_| ()),
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
+            tracing::warn!(error = %e, action, "memory action failed");
+        }
+        self.refresh_memory();
+    }
+
     fn refresh_inbox(&self) {
         let Some(app) = self.window.upgrade() else { return };
-        let rows = self.inbox.borrow().clone();
+        let mut rows = self.memory_inbox_rows();
+        rows.extend(self.inbox.borrow().iter().cloned());
         let unread = i32::try_from(rows.iter().filter(|r| r.unread).count()).unwrap_or(0);
         app.global::<oa_ui::InboxVM>()
             .set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -4043,6 +4218,12 @@ impl Controller {
     fn settings_action(self: &Rc<Self>, key: &str) {
         match key {
             "data.open_folder" => open_path(&self.paths.data_dir),
+            "memory.manage" => {
+                if let Some(app) = self.window.upgrade() {
+                    app.global::<oa_ui::MemoryVM>().set_tab("active".into());
+                    app.global::<Nav>().invoke_go("memory".into());
+                }
+            }
             "advanced.open_logs" => open_path(&self.paths.logs_dir),
             other => tracing::info!(key = other, "settings action is not implemented yet"),
         }
@@ -4074,6 +4255,7 @@ impl Controller {
             "settings" => self.refresh_settings(&app),
             "files" => self.refresh_files(&app),
             "kb" => self.refresh_kb(&app),
+            "memory" => self.refresh_memory(),
             "about" => self.fill_about(&app),
             "inbox" => self.refresh_inbox(),
             _ => {}

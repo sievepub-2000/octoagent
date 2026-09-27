@@ -41,6 +41,8 @@ pub enum UiMsg {
     Notice(String),
     /// Progress of a batch submitted through `workflow.submit` (§11.2).
     Workflow(oa_workflow::WorkflowEvent),
+    /// A memory edit from the memory page finished (or failed, with why).
+    MemoryChanged(Result<(), String>),
 }
 
 /// Builds the Office driver plugin of a work mode (visible driver in the foreground, hidden
@@ -494,6 +496,21 @@ impl AgentHost {
     /// Long-term memory, when it is on and loaded.
     pub fn memory(&self) -> Option<Arc<oa_memory::Memory>> {
         self.kernel.context().get::<oa_memory::Memory>()
+    }
+
+    /// Rewrite a remembered note (the memory page); it is re-embedded off the UI thread and
+    /// [`UiMsg::MemoryChanged`] reports the outcome.
+    pub fn update_memory(&self, id: String, content: String, importance: u8) {
+        let Some(memory) = self.memory() else { return };
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let result = memory
+                .update(&id, &content, importance)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiMsg::MemoryChanged(result));
+        });
     }
 
     /// The saved conversation the next tasks belong to (`None` for an unsaved chat).

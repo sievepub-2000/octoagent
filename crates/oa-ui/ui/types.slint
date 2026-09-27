@@ -122,6 +122,8 @@ export struct KbProfileView { name: string, description: string, persona: string
 
 // ── history / inbox / manage / search / files / skills ────────────────
 export struct SessionRow { id: string, title: string, doc: string, app: string, time: string, group: string, pinned: bool }
+// ── long-term memory (W1) ─────────────────────────────────────────────
+export struct MemoryRow { id: string, kind: string /* "profile" | "preference" | "fact" | "task" | "interest" */, kind-label: string, content: string, topic: string, time: string }
 export struct InboxRow { id: string, kind: string /* "approval" | "done" | "failed" | "file" */, title: string, detail: string, time: string, unread: bool }
 export struct TaskRow { id: string, title: string, status: string, progress: float, panel: string }
 export struct ConnRow { id: string, kind: string /* "office" | "model" | "panel" */, title: string, detail: string, health: string }

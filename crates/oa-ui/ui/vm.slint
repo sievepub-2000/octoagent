@@ -7,7 +7,7 @@
 import {
     ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView, MdBlock,
-    SessionRow, InboxRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
+    SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
 } from "types.slint";
 
 // Page routing inside the main (glass) area.
@@ -263,6 +263,22 @@ export global HistoryVM {
     callback search(q: string);
     callback open(id: string);
     callback row-menu(id: string, x: length, y: length);   // 置顶 / 重命名 / 删除 / 导出
+}
+
+// Memory page (settings → 长期记忆 → 管理, or a pending note in the inbox).
+export global MemoryVM {
+    in property <bool> enabled: true;
+    in-out property <string> tab: "active";                 // "active" | "pending"
+    in property <[MemoryRow]> active;
+    in property <[MemoryRow]> pending;
+    in-out property <string> editing: "";                   // id of the row being edited
+    in-out property <string> edit-text: "";
+    callback edit(id: string);
+    callback save(id: string, text: string);
+    callback forget(id: string);
+    callback confirm(id: string);
+    callback reject(id: string);
+    callback clear-all();
 }
 
 export global InboxVM {
