@@ -1756,3 +1756,44 @@ msgstr "网页链接，每行一个"
 
 msgid "Yesterday"
 msgstr "昨天"
+
+# ── settings: units and brand names (G3) ─────────────────────────────
+msgid "chars"
+msgstr "字"
+
+msgid "chars/s"
+msgstr "字/秒"
+
+msgid "cells"
+msgstr "个单元格"
+
+msgid "days"
+msgstr "天"
+
+msgid "s"
+msgstr "秒"
+
+msgid "OpenAI"
+msgstr "OpenAI"
+
+# ── approval cards: what the risk means (G3) ─────────────────────────
+msgid "Only reads"
+msgstr "只读"
+
+msgid "Changes the document"
+msgstr "修改文档"
+
+msgid "Saves a file"
+msgstr "保存文件"
+
+msgid "Works with files on this computer"
+msgstr "操作本机文件"
+
+msgid "Goes on the internet"
+msgstr "访问网络"
+
+msgid "Acts in another program or service"
+msgstr "操作其他程序或服务"
+
+msgid "High risk: confirmed every time"
+msgstr "高风险操作，每次都要确认"

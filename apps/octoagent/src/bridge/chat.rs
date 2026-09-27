@@ -502,7 +502,7 @@ impl ChatModel {
                     id: format!("approval-{request_id}").into(),
                     kind: "approval".into(),
                     title: title.as_str().into(),
-                    subtitle: format!("{detail}\n{}", t.trc("risk", risk)).trim().into(),
+                    subtitle: format!("{detail}\n{}", risk_label(t, risk)).trim().into(),
                     status: "pending".into(),
                     time: time_label().into(),
                     ..Default::default()
@@ -546,6 +546,20 @@ impl ChatModel {
 }
 
 /// Use the translation when one exists (the translator returns the msgid itself when missing).
+/// What an approval's risk means, for the card (`risk` is `agent_host::risk_name`).
+fn risk_label(t: &dyn Translator, risk: &str) -> String {
+    match risk {
+        "read" => t.tr("Only reads"),
+        "edit_doc" => t.tr("Changes the document"),
+        "save_file" => t.tr("Saves a file"),
+        "file_system" => t.tr("Works with files on this computer"),
+        "network" => t.tr("Goes on the internet"),
+        "external" => t.tr("Acts in another program or service"),
+        "destructive" => t.tr("High risk: confirmed every time"),
+        other => other.to_owned(),
+    }
+}
+
 fn localized_or(translated: String, msgid: &str, fallback: &str) -> String {
     if translated == msgid {
         fallback.to_owned()
@@ -802,6 +816,11 @@ mod tests {
         };
         c.apply(&Event::Error { error: err }, &Id);
         assert_eq!(c.item("approval-7").unwrap().status, "pending");
+        assert_eq!(
+            c.item("approval-7").unwrap().subtitle,
+            "overwrite a.docx\nSaves a file",
+            "the risk reads as words, not its code name"
+        );
         assert_eq!(c.item(&format!("plan-{task}")).unwrap().plan_steps.row_count(), 2);
         let sys = c.items.row_data(2).unwrap();
         assert_eq!(sys.kind, "system");

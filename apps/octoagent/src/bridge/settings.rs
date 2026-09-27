@@ -1292,6 +1292,15 @@ fn strings(v: Vec<String>) -> ModelRc<SharedString> {
     )))
 }
 
+/// A unit as shown beside a value: words ("chars/s", "days") are translated, symbols kept.
+fn tr_unit(t: &dyn Translator, unit: &str) -> SharedString {
+    if unit.is_empty() {
+        SharedString::new()
+    } else {
+        t.tr(unit).into()
+    }
+}
+
 /// Build one row.
 fn item(spec: &Spec, cur: &Value, def: &Value, t: &dyn Translator, extras: &Extras) -> SettingItem {
     let v = value(cur, spec.key);
@@ -1317,13 +1326,13 @@ fn item(spec: &Spec, cur: &Value, def: &Value, t: &dyn Translator, extras: &Extr
         Kind::Slider { min, max, step, unit } => {
             it.kind = "slider".into();
             it.value_num = num(v);
-            (it.min, it.max, it.step, it.unit) = (min, max, step, unit.into());
+            (it.min, it.max, it.step, it.unit) = (min, max, step, tr_unit(t, unit));
         }
         Kind::Number { min, max, unit } => {
             it.kind = "number".into();
             it.value_num = num(v);
             it.value_text = format_num(it.value_num).into();
-            (it.min, it.max, it.step, it.unit) = (min, max, 1.0, unit.into());
+            (it.min, it.max, it.step, it.unit) = (min, max, 1.0, tr_unit(t, unit));
         }
         Kind::OptNumber { min, max, unit } => {
             it.kind = "number".into();
@@ -1555,6 +1564,36 @@ mod tests {
         fn revision(&self) -> u32 {
             0
         }
+    }
+
+    /// G3: every text a settings row shows in English — group titles, labels, descriptions,
+    /// choice labels, button captions, word units — has a zh-CN translation. Texts already in
+    /// Chinese and symbol units (px, KB, MB, %) need none.
+    #[test]
+    fn every_settings_text_has_a_chinese_translation() {
+        let po = oa_i18n::po::parse_po(include_str!("../../../../crates/oa-i18n/locales/zh-CN.po")).unwrap();
+        let catalog = oa_i18n::Catalog::from_po(&po);
+        let mut texts: Vec<&str> = GROUPS.iter().map(|g| g.title).collect();
+        for spec in SPECS {
+            texts.extend([spec.label, spec.desc]);
+            match spec.kind {
+                Kind::Choice(options) => texts.extend(options.iter().map(|(_, label)| *label)),
+                Kind::Button(caption) => texts.push(caption),
+                Kind::Slider { unit, .. } | Kind::Number { unit, .. } | Kind::OptNumber { unit, .. }
+                    if !["", "px", "KB", "MB", "%"].contains(&unit) =>
+                {
+                    texts.push(unit);
+                }
+                _ => {}
+            }
+        }
+        let chinese = |s: &str| s.chars().any(|c| matches!(c as u32, 0x3000..=0x9FFF));
+        let missing: Vec<&str> = texts
+            .into_iter()
+            .filter(|s| !s.is_empty() && !chinese(s))
+            .filter(|s| catalog.get(None, s).is_none_or(str::is_empty))
+            .collect();
+        assert!(missing.is_empty(), "no zh-CN translation for: {missing:#?}");
     }
 
     /// Every non-action key must address a real field, and every enum choice must round-trip through serde.
