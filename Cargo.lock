@@ -3922,6 +3922,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-desktop"
+version = "1.0.0"
+dependencies = [
+ "image",
+ "oa-agent",
+ "oa-core",
+ "oa-kernel",
+ "oa-llm",
+ "oa-platform",
+ "oa-platform-windows",
+ "oa-tools",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "oa-diagram"
 version = "1.0.0"
 dependencies = [

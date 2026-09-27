@@ -42,6 +42,7 @@ oa-diagram = { path = "crates/oa-diagram" }
 oa-image = { path = "crates/oa-image" }
 oa-memory = { path = "crates/oa-memory" }
 oa-browser = { path = "crates/oa-browser" }
+oa-desktop = { path = "crates/oa-desktop" }
 
 # third party
 anyhow = "1"
