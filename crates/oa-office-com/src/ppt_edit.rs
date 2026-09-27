@@ -339,6 +339,17 @@ fn preflight(s: &Session, ops: &[EditOp]) -> Result<(), OfficeError> {
                 } if !std::path::Path::new(path).is_file() => {
                     return Err(OfficeError::InvalidArgument(format!("there is no file {path}")));
                 }
+                EditOp::InsertImage { path, .. } => {
+                    let mut head = [0u8; 512];
+                    let n = std::fs::File::open(path)
+                        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+                        .map_err(|e| OfficeError::InvalidArgument(format!("{path}: {e}")))?;
+                    if !ppt_batch::looks_like_image(&head[..n]) {
+                        return Err(OfficeError::InvalidArgument(format!(
+                            "{path} is not a picture (PNG, JPEG, GIF, BMP, TIFF, EMF, WMF or SVG)"
+                        )));
+                    }
+                }
                 EditOp::WriteText { target, .. }
                 | EditOp::FormatText { target, .. }
                 | EditOp::FormatParagraph { target, .. }

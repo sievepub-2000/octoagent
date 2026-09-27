@@ -186,6 +186,36 @@ pub(crate) fn revert_kind(op: &EditOp) -> Revert {
     }
 }
 
+/// Whether the first bytes of a file are those of a picture PowerPoint inserts: PNG, JPEG, GIF,
+/// BMP, TIFF, EMF, WMF or SVG. `Shapes.AddPicture` also takes other files without complaint
+/// (a renamed text file, found by local 2026-09-27), so the batch checks first.
+pub(crate) fn looks_like_image(head: &[u8]) -> bool {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    if starts(b"\x89PNG\r\n\x1a\n")
+        || starts(&[0xFF, 0xD8, 0xFF])
+        || starts(b"GIF87a")
+        || starts(b"GIF89a")
+        || starts(b"BM")
+        || starts(b"II*\0")
+        || starts(b"MM\0*")
+        || starts(&[0xD7, 0xCD, 0xC6, 0x9A])
+    {
+        return true;
+    }
+    // EMF: record type 1, " EMF" signature at byte 40.
+    if head.len() >= 44 && head[..4] == [1, 0, 0, 0] && &head[40..44] == b" EMF" {
+        return true;
+    }
+    // SVG: XML text whose first element is <svg (after an optional BOM, declaration, comments).
+    let text = String::from_utf8_lossy(head);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    (text.starts_with("<?xml")
+        || text.starts_with("<svg")
+        || text.starts_with("<!--")
+        || text.starts_with("<!DOCTYPE svg"))
+        && text.contains("<svg")
+}
+
 /// The note added to the error of a batch that failed part-way.
 pub(crate) fn failure_note(kept: &[String]) -> String {
     if kept.is_empty() {
@@ -298,6 +328,23 @@ mod tests {
         assert_eq!(revert_kind(&design), Revert::Kept);
         assert!(unsupported(&EditOp::TrackChanges { on: true }).is_some());
         assert!(unsupported(&design).is_none());
+    }
+
+    #[test]
+    fn only_pictures_pass_the_image_check() {
+        assert!(looks_like_image(b"\x89PNG\r\n\x1a\n...."));
+        assert!(looks_like_image(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10]));
+        assert!(looks_like_image(b"GIF89a\x01\x00"));
+        assert!(looks_like_image(
+            b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        ));
+        let mut emf = vec![1u8, 0, 0, 0];
+        emf.resize(40, 0);
+        emf.extend_from_slice(b" EMF");
+        assert!(looks_like_image(&emf));
+        assert!(!looks_like_image(b"just some text renamed to .png"));
+        assert!(!looks_like_image(b"<?xml version=\"1.0\"?><note/>"));
+        assert!(!looks_like_image(b""));
     }
 
     #[test]
