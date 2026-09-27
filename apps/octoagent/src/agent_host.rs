@@ -76,6 +76,8 @@ pub struct HostOptions {
     /// The chat model when the agent starts. The workflow plugin needs a model to load; batch
     /// jobs still use the model of the last chat task (`set_job_model`).
     pub model: Option<oa_llm::ModelConfig>,
+    /// Long-term memory (`memory.enabled`); it loads once the model is there.
+    pub memory: Option<oa_memory::MemoryPlugin>,
 }
 
 struct Running {
@@ -232,6 +234,8 @@ pub struct AgentHost {
     /// A window the panel was docked to while a task ran: attached when the task ends, so the
     /// running task keeps writing into the document it started with.
     pending_attach: RefCell<Option<WindowRef>>,
+    /// The saved conversation the next task belongs to (memory's source and distillation unit).
+    conversation_id: RefCell<Option<String>>,
 }
 
 impl AgentHost {
@@ -245,6 +249,8 @@ impl AgentHost {
         let services = Arc::new(UiServices { tx: tx.clone() });
         let kernel = Kernel::new();
         let ctx = kernel.context();
+        // Plugins that run background work (memory's distillation) spawn it on this runtime.
+        let _runtime = rt.enter();
         ctx.plugin(ToolHubPlugin)?;
         let hub = ctx
             .get::<ToolHub>()
@@ -324,6 +330,9 @@ impl AgentHost {
         if let Some(rules) = opts.hooks {
             ctx.plugin(rules)?;
         }
+        if let Some(memory) = opts.memory {
+            ctx.plugin(memory)?;
+        }
         if let Some(model) = opts.model {
             // A model the client cannot be built from leaves the plugin failed: no batches then,
             // and chat tasks report the same problem when they start.
@@ -383,6 +392,7 @@ impl AgentHost {
             running: RefCell::new(None),
             allowed_dirs: Arc::new(opts.allowed_dirs),
             pending_attach: RefCell::new(None),
+            conversation_id: RefCell::new(None),
         };
         host.load_mode(opts.mode)?;
         Ok(host)
@@ -481,6 +491,16 @@ impl AgentHost {
         self.load_mode(mode)
     }
 
+    /// Long-term memory, when it is on and loaded.
+    pub fn memory(&self) -> Option<Arc<oa_memory::Memory>> {
+        self.kernel.context().get::<oa_memory::Memory>()
+    }
+
+    /// The saved conversation the next tasks belong to (`None` for an unsaved chat).
+    pub fn set_conversation(&self, id: Option<String>) {
+        *self.conversation_id.borrow_mut() = id;
+    }
+
     /// The Office driver of the current mode, if any.
     fn office(&self) -> Option<Arc<dyn OfficeDriver>> {
         self.kernel.context().get::<dyn OfficeDriver>()
@@ -542,6 +562,12 @@ impl AgentHost {
                 }
                 mine
             };
+            // Distil the conversation later (only when memory writes on its own, see `schedule_extraction`).
+            if finished
+                && let (Some(memory), Some(id)) = (self.memory(), self.conversation_id.borrow().as_deref())
+            {
+                memory.schedule_extraction(id);
+            }
             // The task is over: now switch to the window the panel was docked to meanwhile.
             if finished {
                 if let Some(window) = self.pending_attach.borrow_mut().take() {
@@ -659,7 +685,32 @@ impl AgentHost {
             },
         };
         let (conversation, tx, token) = (Arc::clone(&self.conversation), self.tx.clone(), cancel.clone());
+        let memory = self.memory().filter(|m| m.enabled());
+        let source = self.conversation_id.borrow().clone().unwrap_or_default();
+        let mut cfg = cfg;
         self.rt.spawn(async move {
+            if let Some(memory) = memory {
+                // "记住……" is kept as said, without waiting for the model to call memory.remember.
+                if let Some(content) = oa_memory::Memory::detect_explicit(&input.text) {
+                    let (memory, mut draft) = (
+                        Arc::clone(&memory),
+                        oa_memory::MemoryDraft::explicit(oa_memory::MemoryKind::Fact, content),
+                    );
+                    draft.source_session = source;
+                    tokio::spawn(async move {
+                        if let Err(e) = memory.remember(draft).await {
+                            tracing::info!(error = %e, "memory: explicit note not kept");
+                        }
+                    });
+                }
+                let recall = memory.recall(&input.text).await;
+                if !recall.prompt.is_empty() {
+                    cfg.extra_prompt = Some(match cfg.extra_prompt.take() {
+                        Some(extra) => format!("{extra}\n\n{}", recall.prompt),
+                        None => recall.prompt,
+                    });
+                }
+            }
             let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
             let relay_tx = tx.clone();
             let relay = tokio::spawn(async move {

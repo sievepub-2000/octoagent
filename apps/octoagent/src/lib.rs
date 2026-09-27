@@ -13,6 +13,7 @@ pub mod extensions;
 pub mod history;
 pub mod i18n;
 pub mod knowledge;
+pub mod memory;
 pub mod reading;
 pub mod startup;
 pub mod templates;

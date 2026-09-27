@@ -80,6 +80,7 @@ fn main() -> anyhow::Result<()> {
         images: None,
         hooks: None,
         model: startup_model,
+        memory: None,
     })?;
 
     for prompt in prompts {

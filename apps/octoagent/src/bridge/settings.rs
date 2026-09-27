@@ -1034,6 +1034,31 @@ pub const SPECS: &[Spec] = &[
         "Optional; gives faster service and open-access links",
         Kind::OptText
     ),
+    // ── long-term memory (W1) ──
+    row!(
+        "memory.enabled",
+        "agent",
+        "Long-term memory",
+        "Remember what you ask it to, and recall it in later conversations",
+        Kind::Toggle
+    ),
+    row!(
+        "memory.write_mode",
+        "agent",
+        "What is remembered",
+        "",
+        Kind::Choice(&[
+            ("explicit_only", "Only what I ask it to remember"),
+            ("auto", "Also what it learns from conversations")
+        ])
+    ),
+    row!(
+        "memory.confirm_extracted",
+        "agent",
+        "Confirm learned notes first",
+        "Notes it learns on its own wait in the inbox until you confirm them",
+        Kind::Toggle
+    ),
     // ── agent tools that are off until turned on ──
     row!(
         "diagram.enabled",

@@ -212,6 +212,20 @@ fn new_agent_host(
         tracing::warn!("tool rules are off: {e}");
         None
     });
+    let memory = crate::memory::memory_config(settings).map(|config| {
+        let transcript = crate::memory::StoreTranscript::open(&data_dir.join("octoagent.db"))
+            .map_err(|e| tracing::warn!("memory cannot read conversations, distillation is off: {e}"))
+            .ok()
+            .map(|t| Arc::new(t) as Arc<dyn oa_memory::Transcript>);
+        // Vector recall uses the knowledge base's embedding model when one is chosen.
+        let embedding = settings
+            .kb
+            .embedding_profile
+            .as_deref()
+            .and_then(|id| settings.llm.profiles.iter().find(|p| p.id == id))
+            .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(&p.id)));
+        oa_memory::MemoryPlugin::new(data_dir.join("memory.db"), config, transcript, embedding)
+    });
     // Tools may insert the pictures they made into documents.
     let made_dirs = [
         diagrams.as_ref().map(|_| data_dir.join("diagrams")),
@@ -240,6 +254,7 @@ fn new_agent_host(
         images,
         hooks,
         model,
+        memory,
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -1558,6 +1573,7 @@ impl Controller {
             ),
             year: today.year(),
         };
+        agent.set_conversation(self.log.borrow().current().map(|id| id.to_string()));
         if agent.send(model, cfg, input).is_some() {
             if let Some(app) = self.window.upgrade() {
                 app.global::<ChatVM>().set_running(true);
@@ -3985,7 +4001,8 @@ impl Controller {
             tools_changed = st.settings.research != next.research
                 || st.settings.diagram != next.diagram
                 || st.settings.image != next.image
-                || st.settings.hooks != next.hooks;
+                || st.settings.hooks != next.hooks
+                || st.settings.memory != next.memory;
             st.settings = next;
             st.dirty = true;
         }

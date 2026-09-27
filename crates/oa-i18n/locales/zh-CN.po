@@ -899,6 +899,27 @@ msgstr "检索 OpenAlex 和 Crossref 的论文并核验引文；检索内容会�
 msgid "Contact e-mail for scholarly search"
 msgstr "学术检索联系邮箱"
 
+msgid "Long-term memory"
+msgstr "长期记忆"
+
+msgid "Remember what you ask it to, and recall it in later conversations"
+msgstr "记住你让它记的内容，在以后的对话里想起来"
+
+msgid "What is remembered"
+msgstr "记住哪些内容"
+
+msgid "Only what I ask it to remember"
+msgstr "只记我让它记的"
+
+msgid "Also what it learns from conversations"
+msgstr "也记它从对话中了解到的"
+
+msgid "Confirm learned notes first"
+msgstr "自己了解到的先等我确认"
+
+msgid "Notes it learns on its own wait in the inbox until you confirm them"
+msgstr "它自己从对话中了解到的记忆会先放在收件箱，确认后才生效"
+
 msgid "Diagrams and charts"
 msgstr "图表与架构图"
 

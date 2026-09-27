@@ -1080,6 +1080,40 @@ pub struct ResearchSettings {
     pub email: Option<String>,
 }
 
+/// What may be written to long-term memory without the user asking (`memory.write_mode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryWriteMode {
+    /// Only what the user asks to be remembered (default).
+    #[default]
+    ExplicitOnly,
+    /// Also what the model distils from conversations in the background.
+    Auto,
+}
+
+/// `memory.*`: long-term memory about the user (`oa-memory`, W1). On by default, but nothing is
+/// written unless the user asks, and distilled notes wait for confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct MemorySettings {
+    /// `memory.enabled` - remember and recall (default on).
+    pub enabled: bool,
+    /// `memory.write_mode` - explicit only (default) or also distilled from conversations.
+    pub write_mode: MemoryWriteMode,
+    /// `memory.confirm_extracted` - distilled notes wait in the inbox until confirmed (default on).
+    pub confirm_extracted: bool,
+}
+
+impl Default for MemorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            write_mode: MemoryWriteMode::ExplicitOnly,
+            confirm_extracted: true,
+        }
+    }
+}
+
 /// `diagram.*`: the `diagram.render` tool (flowcharts, architecture and sequence diagrams,
 /// charts), drawn on this computer. Off by default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1193,6 +1227,8 @@ pub struct Settings {
     pub image: ImageSettings,
     /// `hooks.*` group.
     pub hooks: HooksSettings,
+    /// `memory.*` group.
+    pub memory: MemorySettings,
     /// `advanced.*` group.
     pub advanced: AdvancedSettings,
 }
@@ -1223,6 +1259,7 @@ impl Default for Settings {
             diagram: DiagramSettings::default(),
             image: ImageSettings::default(),
             hooks: HooksSettings::default(),
+            memory: MemorySettings::default(),
             advanced: AdvancedSettings::default(),
         }
     }
