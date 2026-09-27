@@ -524,3 +524,97 @@ fn ppt_batch_failing_midway_is_taken_back() {
         "everything the batch did must be taken back: {message}"
     );
 }
+
+/// `(name, value text)` of an enumeration's members that contain `filter`.
+fn enum_members(doc: &oa_office::OmTypeDoc, filter: &str) -> Vec<(String, String)> {
+    doc.members
+        .iter()
+        .filter(|m| m.name.to_lowercase().contains(&filter.to_lowercase()))
+        .map(|m| (m.name.clone(), format!("{} {}", m.returns, m.doc)))
+        .collect()
+}
+
+#[test]
+#[ignore = "needs Microsoft Word"]
+fn describe_reads_word_objects_and_enums() {
+    let (breaks, document) = on_sta(|| {
+        let s = hidden_word_session(&["x"]);
+        let breaks = crate::describe::describe(&s, "enum:WdBreakType").expect("WdBreakType");
+        let document = crate::describe::describe(&s, "").expect("document");
+        (breaks, document)
+    });
+    let page = enum_members(&breaks, "wdPageBreak");
+    println!("WdBreakType page: {page:?}");
+    assert!(
+        page.iter().any(|(n, v)| n == "wdPageBreak" && v.contains('7')),
+        "{page:?}"
+    );
+    let names: Vec<&str> = document.members.iter().map(|m| m.name.as_str()).collect();
+    assert!(
+        names.contains(&"Range") && names.contains(&"Paragraphs") && names.contains(&"SaveAs2"),
+        "{names:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs Microsoft PowerPoint"]
+fn describe_follows_the_office_library_for_mso_enums() {
+    let (effects, sequence) = on_sta(|| {
+        let s = hidden_deck(&["A"]);
+        let effects = crate::describe::describe(&s, "enum:MsoAnimEffect").expect("MsoAnimEffect");
+        let sequence =
+            crate::describe::describe(&s, "Slides(1).TimeLine.MainSequence").expect("MainSequence");
+        (effects, sequence)
+    });
+    let fade = enum_members(&effects, "fade");
+    println!("MsoAnimEffect fade: {fade:?}");
+    assert!(
+        fade.iter()
+            .any(|(n, v)| n == "msoAnimEffectFade" && v.contains("10")),
+        "{fade:?}"
+    );
+    let names: Vec<&str> = sequence.members.iter().map(|m| m.name.as_str()).collect();
+    assert!(names.contains(&"AddEffect"), "{names:?}");
+}
+
+#[test]
+#[ignore = "needs Microsoft Excel"]
+fn describe_reads_excel_enums() {
+    let charts = on_sta(|| {
+        let app = crate::attach::new_instance("Excel.Application").expect("excel");
+        let document = app
+            .obj("Workbooks")
+            .expect("Workbooks")
+            .call("Add", &[])
+            .expect("Add")
+            .object("Add")
+            .expect("book");
+        let window = document
+            .obj("Windows")
+            .expect("Windows")
+            .call("Item", &[Arg::I32(1)])
+            .expect("Item")
+            .object("Item")
+            .expect("window");
+        let s = crate::session::Session {
+            id: oa_office::DocSession(3),
+            app: oa_core::AppKind::Excel,
+            kind: oa_core::DocKind::Excel,
+            application: app,
+            document,
+            window,
+        };
+        let charts = crate::describe::describe(&s, "enum:XlChartType");
+        let _ = s.document.call("Close", &[Arg::Bool(false)]);
+        let _ = s.application.call("Quit", &[]);
+        charts.expect("XlChartType")
+    });
+    let clustered = enum_members(&charts, "xlColumnClustered");
+    println!("XlChartType clustered: {clustered:?}");
+    assert!(
+        clustered
+            .iter()
+            .any(|(n, v)| n == "xlColumnClustered" && v.contains("51")),
+        "{clustered:?}"
+    );
+}
