@@ -21,7 +21,7 @@ futures-util.workspace = true
 tokio = { workspace = true, features = ["time"] }   # waiting out a 429 before the one retry
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["net"] }   # TcpListener in the HTTP tests
+tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread"] }   # TcpListener in the HTTP tests
 
 [lints]
 workspace = true

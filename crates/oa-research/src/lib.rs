@@ -109,8 +109,7 @@ impl Default for ResearchConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Catalogue {
-    /// OpenAlex, then Crossref for anything OpenAlex did not return; the merged list is ranked by
-    /// how closely each title matches the query and how often the work is cited.
+    /// OpenAlex and Crossref together, ranked by relevance (see `rank`).
     #[default]
     All,
     OpenAlex,
@@ -159,10 +158,13 @@ impl Research {
         catalogue: Catalogue,
     ) -> Result<Vec<Work>, ResearchError> {
         let limit = limit.clamp(1, 25);
+        // Catalogue relevance alone ranks recent works that borrow a famous title, or unrelated
+        // papers, first (local's live test, 2026-09-27): take more candidates and rank them here.
+        let fetch = (limit * 3).clamp(10, 25);
         let mut works: Vec<Work> = Vec::new();
         let mut first_error = None;
         if matches!(catalogue, Catalogue::All | Catalogue::OpenAlex) {
-            match openalex::search(self, query, limit).await {
+            match openalex::search(self, query, fetch).await {
                 Ok(found) => works.extend(found),
                 Err(e) if catalogue == Catalogue::All => {
                     tracing::warn!(error = %e, "OpenAlex search failed; falling back to Crossref");
@@ -171,12 +173,12 @@ impl Research {
                 Err(e) => return Err(e),
             }
         }
-        if matches!(catalogue, Catalogue::All | Catalogue::Crossref) && works.len() < limit {
-            match crossref::search(self, query, limit).await {
+        if matches!(catalogue, Catalogue::All | Catalogue::Crossref) {
+            match crossref::search(self, query, fetch).await {
                 Ok(found) => {
                     for w in found {
                         let dup = w.doi.is_some() && works.iter().any(|seen| seen.doi == w.doi);
-                        if !dup && works.len() < limit {
+                        if !dup {
                             works.push(w);
                         }
                     }
@@ -189,9 +191,8 @@ impl Research {
                 }
             }
         }
-        if catalogue == Catalogue::All {
-            rerank(query, &mut works);
-        }
+        let mut works = rank(query, works);
+        works.truncate(limit);
         self.fill_open_access(&mut works).await;
         Ok(works)
     }
@@ -316,33 +317,122 @@ fn words(s: &str) -> std::collections::HashSet<String> {
     out
 }
 
-/// Orders works by 0.7 × title similarity (Jaccard of the words) + 0.3 × citations (log-scaled
-/// against the most cited), keeping the catalogue order on ties. A search that is a paper's title
-/// then puts that paper first, not a recent work that borrows the title.
-fn rerank(query: &str, works: &mut Vec<Work>) {
-    let q = words(query);
-    if q.is_empty() || works.len() < 2 {
-        return;
-    }
-    let max_cited = works.iter().filter_map(|w| w.cited_by).max().unwrap_or(0);
-    let score = |w: &Work| {
-        let t = words(&w.title);
-        let shared = q.intersection(&t).count();
-        let union = q.len() + t.len() - shared;
-        let similarity = if union == 0 {
-            0.0
-        } else {
-            shared as f64 / union as f64
-        };
-        let cited = match (w.cited_by, max_cited) {
-            (Some(c), m) if m > 0 => ((1 + c) as f64).ln() / ((1 + m) as f64).ln(),
-            _ => 0.0,
-        };
-        0.7 * similarity + 0.3 * cited
+/// Words that say nothing about a paper's subject.
+const STOPWORDS: &[&str] = &[
+    "a", "an", "the", "of", "in", "on", "for", "and", "or", "to", "with", "by", "from", "at", "as", "is",
+    "are", "be", "via", "using", "based", "towards", "toward", "into", "its", "their", "this", "that",
+    "paper", "study",
+];
+
+/// DOI prefixes of services that register copies of papers published elsewhere; the publisher's
+/// record is preferred over them.
+const REREGISTRATION_PREFIXES: &[&str] = &["10.65215/"];
+
+fn content_words(s: &str) -> std::collections::HashSet<String> {
+    words(s)
+        .into_iter()
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+        .collect()
+}
+
+fn normalized_title(t: &str) -> String {
+    t.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Which of two records of the same paper to keep: not a re-registration, then the earliest,
+/// then the most cited.
+fn better_record(a: &Work, b: &Work) -> bool {
+    let rereg = |w: &Work| {
+        w.doi
+            .as_deref()
+            .is_some_and(|d| REREGISTRATION_PREFIXES.iter().any(|p| d.starts_with(p)))
     };
-    let mut scored: Vec<(f64, Work)> = works.drain(..).map(|w| (score(&w), w)).collect();
+    let key = |w: &Work| {
+        (
+            rereg(w),
+            w.year.unwrap_or(i32::MAX),
+            std::cmp::Reverse(w.cited_by.unwrap_or(0)),
+        )
+    };
+    key(a) < key(b)
+}
+
+/// Relevance ranking of the merged candidates.
+///
+/// * A work sharing no content word with the query (title, authors, venue or year; Chinese as
+///   character pairs) is dropped: better fewer results than unrelated ones.
+/// * Records of the same title collapse into the best one ([`better_record`]); missing links are
+///   taken from the others.
+/// * Score: 0.5 × share of the query's words the work matches anywhere (so "deep learning nature
+///   lecun" finds LeCun's Nature paper) + 0.3 × title similarity (so a title search finds the
+///   paper, not a longer title that contains it) + 0.2 × log-scaled citations. Ties keep the
+///   catalogue order.
+fn rank(query: &str, works: Vec<Work>) -> Vec<Work> {
+    let q = content_words(query);
+    if q.is_empty() {
+        return works;
+    }
+    // Collapse duplicates first, keeping the first position of each title.
+    let mut merged: Vec<Work> = Vec::new();
+    for w in works {
+        let key = normalized_title(&w.title);
+        match merged
+            .iter_mut()
+            .find(|m| !key.is_empty() && normalized_title(&m.title) == key)
+        {
+            Some(m) => {
+                let (mut keep, other) = if better_record(&w, m) {
+                    (w, m.clone())
+                } else {
+                    (m.clone(), w)
+                };
+                keep.oa_url = keep.oa_url.or(other.oa_url);
+                keep.abstract_text = keep.abstract_text.or(other.abstract_text);
+                keep.cited_by = keep.cited_by.max(other.cited_by);
+                *m = keep;
+            }
+            None => merged.push(w),
+        }
+    }
+    let max_cited = merged.iter().filter_map(|w| w.cited_by).max().unwrap_or(0);
+    let mut scored: Vec<(f64, Work)> = merged
+        .into_iter()
+        .filter_map(|w| {
+            let title = content_words(&w.title);
+            let mut fields = title.clone();
+            for a in &w.authors {
+                fields.extend(words(a));
+            }
+            if let Some(v) = &w.venue {
+                fields.extend(words(v));
+            }
+            if let Some(y) = w.year {
+                fields.insert(y.to_string());
+            }
+            let covered = q.iter().filter(|t| fields.contains(*t)).count();
+            if covered == 0 {
+                return None;
+            }
+            let coverage = covered as f64 / q.len() as f64;
+            let shared = q.intersection(&title).count();
+            let union = q.len() + title.len() - shared;
+            let similarity = if union == 0 {
+                0.0
+            } else {
+                shared as f64 / union as f64
+            };
+            let cited = match (w.cited_by, max_cited) {
+                (Some(c), m) if m > 0 => ((1 + c) as f64).ln() / ((1 + m) as f64).ln(),
+                _ => 0.0,
+            };
+            Some((0.5 * coverage + 0.3 * similarity + 0.2 * cited, w))
+        })
+        .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    works.extend(scored.into_iter().map(|(_, w)| w));
+    scored.into_iter().map(|(_, w)| w).collect()
 }
 
 /// `https://doi.org/10.1/X`, `doi:10.1/X` or `10.1/X` → `10.1/x`.
@@ -380,19 +470,76 @@ mod tests {
     #[test]
     fn title_searches_put_the_cited_original_first() {
         // Crossref's relevance order (2026-09-27): recent works borrowing the title came first.
-        let mut works = vec![
+        let works = vec![
             work("Attention is all you need for Chinese word segmentation", Some(3)),
             work("Is attention all you need? A transformer study", Some(0)),
             work("Attention Is All You Need", Some(120_000)),
         ];
-        rerank("attention is all you need transformer", &mut works);
+        let works = rank("attention is all you need transformer", works);
         assert_eq!(works[0].title, "Attention Is All You Need");
-        let mut cn = vec![
-            work("深度学习在医学影像中的应用综述", Some(5)),
-            work("深度学习", Some(5)),
-        ];
-        rerank("深度学习", &mut cn);
+        let cn = rank(
+            "深度学习",
+            vec![
+                work("深度学习在医学影像中的应用综述", Some(5)),
+                work("深度学习", Some(5)),
+            ],
+        );
         assert_eq!(cn[0].title, "深度学习");
+    }
+
+    #[test]
+    fn authors_venue_and_year_count_and_unrelated_works_are_dropped() {
+        // Local's live test: "deep learning nature lecun" ranked general reviews above the paper.
+        let mut lecun = work("Deep learning", Some(70_000));
+        lecun.authors = vec!["Yann LeCun".into(), "Yoshua Bengio".into()];
+        lecun.venue = Some("Nature".into());
+        lecun.year = Some(2015);
+        let works = vec![
+            work(
+                "Deep learning: a comprehensive review of recent methods",
+                Some(90_000),
+            ),
+            work("Deep learning for everyone", Some(500)),
+            lecun,
+            work("Cloud security threats", Some(10)),
+        ];
+        let ranked = rank("deep learning nature lecun", works);
+        assert_eq!(ranked[0].venue.as_deref(), Some("Nature"));
+        assert!(
+            ranked.iter().all(|w| w.title != "Cloud security threats"),
+            "no shared word: dropped"
+        );
+        // "大语言模型 综述": papers about clustering share nothing and go.
+        let cn = rank(
+            "大语言模型 综述",
+            vec![
+                work("A clustering algorithm", Some(900)),
+                work("大语言模型综述", Some(3)),
+            ],
+        );
+        assert_eq!(
+            cn.iter().map(|w| w.title.as_str()).collect::<Vec<_>>(),
+            ["大语言模型综述"]
+        );
+    }
+
+    #[test]
+    fn duplicate_records_collapse_into_the_original() {
+        let mut copy = work("Attention Is All You Need", Some(12));
+        copy.year = Some(2025);
+        copy.doi = Some("10.65215/2q58a426".into());
+        copy.oa_url = Some("https://example.org/copy.pdf".into());
+        let mut original = work("Attention is all you need", Some(120_000));
+        original.year = Some(2017);
+        original.doi = Some("10.48550/arxiv.1706.03762".into());
+        let ranked = rank("attention is all you need", vec![copy, original]);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].year, Some(2017));
+        assert_eq!(
+            ranked[0].oa_url.as_deref(),
+            Some("https://example.org/copy.pdf"),
+            "links are kept"
+        );
     }
 
     #[test]

@@ -222,7 +222,10 @@ async fn the_openalex_key_is_sent_when_set() {
     })
     .unwrap();
     assert_eq!(
-        r.search("anything", 3, Catalogue::OpenAlex).await.unwrap().len(),
+        r.search("deep learning", 3, Catalogue::OpenAlex)
+            .await
+            .unwrap()
+            .len(),
         1
     );
 }

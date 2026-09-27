@@ -171,6 +171,9 @@ impl Memory {
     ) -> Result<MemoryItem, MemoryError> {
         let now = self.now();
         let mut content = text::sanitize_content(&draft.content);
+        // Notes are about the user: "希望助手始终用英文回答" is kept as "始终用英文回答", and a
+        // role-play set-up ("你是一个……助手") is not kept at all.
+        content = text::user_centered(&content).unwrap_or_default();
         if content.is_empty() {
             return Err(MemoryError::Empty);
         }

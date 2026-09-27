@@ -420,6 +420,53 @@ pub(crate) fn infer_topic(content: &str) -> String {
     }
 }
 
+/// Openings that make the assistant the subject of a note ("希望助手始终用英文回答").
+const ASSISTANT_SUBJECTS: &[&str] = &[
+    "希望助手",
+    "要求助手",
+    "让助手",
+    "请助手",
+    "助手应该",
+    "助手应",
+    "助手要",
+    "助手需要",
+    "助手",
+    "希望ai",
+    "ai应该",
+    "ai应",
+    "希望你",
+    "你应该",
+    "你要",
+    "the assistant should ",
+    "assistant should ",
+    "the assistant ",
+];
+
+/// Rewrites a note whose subject is the assistant so the user is the subject: the opening is
+/// dropped ("希望助手始终用英文回答" → "始终用英文回答"). `None` when nothing about the user is
+/// left (a role-play set-up such as "你是一个乐于助人的助手").
+pub(crate) fn user_centered(content: &str) -> Option<String> {
+    let trimmed = content.trim();
+    let lowered = trimmed.to_lowercase();
+    if lowered.starts_with("你是")
+        || lowered.starts_with("the assistant is")
+        || lowered.starts_with("assistant is")
+    {
+        return None;
+    }
+    for prefix in ASSISTANT_SUBJECTS {
+        if lowered.starts_with(prefix) {
+            let rest = trimmed
+                .get(prefix.len()..)
+                .unwrap_or("")
+                .trim_start_matches(['，', ',', '：', ':', ' '])
+                .trim();
+            return (rest.chars().count() >= 2).then(|| rest.to_owned());
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
 /// Whether two notes say the same thing: one contains the other, or their character pairs
 /// mostly agree.
 #[must_use]

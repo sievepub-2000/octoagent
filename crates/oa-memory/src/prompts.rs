@@ -27,6 +27,11 @@ What to record
   a reasonable guess is welcome; a confident assertion is not.
 - Never record credentials, tokens, passwords, ID or card numbers, even if the
   user pastes them.
+- The user is the subject of every entry. Write a preference as what the user
+  wants ("回答用英文", "prefers answers in English"), never as a description of
+  the assistant ("希望助手始终用英文回答", "the assistant is helpful"). Role-play
+  set-ups addressed to the assistant ("你是一个……助手") are not about the user
+  and are not recorded.
 
 The "topics" list
 - Separately from memories, list the subjects the user asked about, however

@@ -130,6 +130,31 @@ async fn one_request_is_kept_once_with_inferred_kinds_and_topics() {
     assert!(!items.iter().any(|i| i.content.contains("宋体")), "{items:#?}");
 }
 
+/// D8 live run: the model stored "希望助手始终用英文回答" (the assistant as the subject).
+#[tokio::test]
+async fn notes_are_about_the_user_not_the_assistant() {
+    let h = harness(MemoryConfig::default());
+    let remember = tool(&h.memory, "memory.remember");
+    let out = remember
+        .run(
+            &ctx(),
+            serde_json::json!({ "content": "希望助手始终用英文回答", "kind": "preference" }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.content.contains("\"content\":\"始终用英文回答\""),
+        "{}",
+        out.content
+    );
+    assert!(
+        remember
+            .run(&ctx(), serde_json::json!({ "content": "你是一个乐于助人的助手" }))
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn kinds_and_topics_come_from_the_wording() {
     use oa_memory::{Memory, MemoryKind};
