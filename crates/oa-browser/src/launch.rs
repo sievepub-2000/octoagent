@@ -7,7 +7,7 @@ use tokio::process::{Child, Command};
 
 use crate::BrowserError;
 
-/// The browser to drive: `explicit`, then `OA_BROWSER_PATH`, then the system Edge (on other
+/// The browser to drive: `explicit`, then `OA_BROWSER_PATH`, then the system Edge or Chrome (on other
 /// systems Edge, Chromium or Chrome from `PATH`). Nothing is downloaded.
 pub(crate) fn find_browser(explicit: Option<&Path>) -> Result<PathBuf, BrowserError> {
     if let Some(p) = explicit {
@@ -25,9 +25,16 @@ pub(crate) fn find_browser(explicit: Option<&Path>) -> Result<PathBuf, BrowserEr
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
-        for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
-            if let Some(base) = std::env::var_os(var) {
-                candidates.push(PathBuf::from(base).join(r"Microsoft\Edge\Application\msedge.exe"));
+        // Edge first (it ships with Windows), then Chrome: LTSC and some managed editions have
+        // no Edge browser at all, only the WebView2 runtime (measured on the dev machine).
+        for exe in [
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"Google\Chrome\Application\chrome.exe",
+        ] {
+            for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+                if let Some(base) = std::env::var_os(var) {
+                    candidates.push(PathBuf::from(base).join(exe));
+                }
             }
         }
     } else if let Some(path) = std::env::var_os("PATH") {
@@ -43,10 +50,11 @@ pub(crate) fn find_browser(explicit: Option<&Path>) -> Result<PathBuf, BrowserEr
             }
         }
     }
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| BrowserError::NotFound("Microsoft Edge is not installed where Windows puts it".into()))
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        BrowserError::NotFound(
+            "neither Microsoft Edge nor Google Chrome is installed where Windows puts it".into(),
+        )
+    })
 }
 
 /// Starts the browser on `profile` and returns it with the DevTools WebSocket URL.

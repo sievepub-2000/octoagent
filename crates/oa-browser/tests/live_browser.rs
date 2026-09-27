@@ -18,6 +18,9 @@ fn browser_path() -> Option<PathBuf> {
     for base in [
         "/opt/pw-browsers",
         r"C:\Program Files (x86)\Microsoft\Edge\Application",
+        r"C:\Program Files\Microsoft\Edge\Application",
+        // No Edge browser on LTSC editions (the dev machine has only the WebView2 runtime).
+        r"C:\Program Files\Google\Chrome\Application",
     ] {
         let Ok(entries) = std::fs::read_dir(base) else {
             continue;
@@ -30,9 +33,11 @@ fn browser_path() -> Option<PathBuf> {
                 }
             }
         }
-        let direct = PathBuf::from(base).join("msedge.exe");
-        if direct.is_file() {
-            found.push(direct);
+        for exe in ["msedge.exe", "chrome.exe"] {
+            let direct = PathBuf::from(base).join(exe);
+            if direct.is_file() {
+                found.push(direct);
+            }
         }
     }
     found.sort();
