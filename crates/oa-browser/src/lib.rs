@@ -110,7 +110,8 @@ fn allowed(url: &str) -> bool {
 /// The host of an http(s) address, lower-case, without port or credentials.
 fn host_of(url: &str) -> Option<String> {
     let rest = url.trim().split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
+    // Browsers read `\` as `/` in web addresses: `http://evil.com\@gov.cn` goes to evil.com.
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?;
     let host = if host.starts_with('[') {
         host.split(']').next().map(|h| format!("{h}]"))?
@@ -120,12 +121,83 @@ fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// Whether `url` may be loaded under `list` (see [`BrowserConfig::allowed_hosts`]).
+/// Whether an IP address is this computer or the local network (router pages, NAS, cloud
+/// metadata at 169.254.169.254 …), which the agent must not reach unless the user lists it.
+fn is_internal_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (a == 100 && (64..128).contains(&b)) // carrier-grade NAT
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (first & 0xfe00) == 0xfc00 // unique local
+                || (first & 0xffc0) == 0xfe80 // link local
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_internal_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// Whether a host name, as written, points inside this computer or network: `localhost`, local
+/// names, internal IP addresses, and numeric forms browsers also accept (`2130706433`,
+/// `0x7f.1`), which are refused outright when they are not plain dotted addresses.
+fn is_internal_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    if host == "localhost"
+        || [
+            ".localhost",
+            ".local",
+            ".internal",
+            ".lan",
+            ".home.arpa",
+            ".intranet",
+        ]
+        .iter()
+        .any(|s| host.ends_with(s))
+    {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return is_internal_ip(ip);
+    }
+    host.split('.').all(|label| {
+        label.starts_with(|c: char| c.is_ascii_digit())
+            && label
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == 'x' || c == 'X')
+    })
+}
+
+/// Whether `host` is named in `list` itself (the user's explicit permission for an internal host).
+fn listed(host: &str, list: &[String]) -> bool {
+    list.iter().any(|entry| {
+        let entry = entry.trim().to_ascii_lowercase();
+        host_of(&entry).unwrap_or(entry) == host
+    })
+}
+
+/// Whether `url` may be loaded under `list` (see [`BrowserConfig::allowed_hosts`]). Internal hosts
+/// ([`is_internal_host`]) need their own entry, even when the list is empty.
 fn host_allowed(url: &str, list: &[String]) -> bool {
-    if list.is_empty() || url.trim().eq_ignore_ascii_case("about:blank") {
+    if url.trim().eq_ignore_ascii_case("about:blank") {
         return true;
     }
     let Some(host) = host_of(url) else { return false };
+    if is_internal_host(&host) {
+        return listed(&host, list);
+    }
+    if list.is_empty() {
+        return true;
+    }
     list.iter().any(|entry| {
         let entry = entry.trim().to_ascii_lowercase();
         let entry = host_of(&entry).unwrap_or(entry);
@@ -155,9 +227,32 @@ impl Browser {
             Ok(())
         } else {
             Err(BrowserError::Page(format!(
-                "{url} is not on the network allow-list (Settings → Security); ask the user to add it"
+                "{url} is not on the network allow-list or is an address inside this computer or \
+                 network (Settings → Security); ask the user to add it"
             )))
         }
+    }
+
+    /// A public name that resolves to an internal address (DNS pointing at 127.0.0.1 or the
+    /// router) is refused too, unless the host is listed. A failed lookup is left to the browser.
+    async fn check_resolved(&self, url: &str) -> Result<(), BrowserError> {
+        let Some(host) = host_of(url) else { return Ok(()) };
+        if listed(&host, &self.cfg.allowed_hosts) || host.parse::<std::net::IpAddr>().is_ok() {
+            return Ok(());
+        }
+        let lookup = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::net::lookup_host((host.as_str(), 443)),
+        );
+        if let Ok(Ok(addrs)) = lookup.await {
+            if addrs.into_iter().any(|a| is_internal_ip(a.ip())) {
+                return Err(BrowserError::Page(format!(
+                    "{host} points to an address inside this computer or network; ask the user to add it \
+                     to the network allow-list (Settings → Security) if it should be opened"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// After a click or Enter: a page from a host off the allow-list is left at once.
@@ -314,6 +409,7 @@ impl Browser {
             )));
         }
         self.check_host(url)?;
+        self.check_resolved(url).await?;
         self.with_page(async |cdp, session| {
             let nav = cdp
                 .call(
@@ -331,15 +427,21 @@ impl Browser {
                 return Err(BrowserError::Page(format!("{url} could not be opened: {err}")));
             }
             self.settle(cdp, session).await;
-            self.snapshot(cdp, session).await
+            // A redirect may have led somewhere else.
+            let page = self.snapshot(cdp, session).await?;
+            self.guard_page(cdp, session, page).await
         })
         .await
     }
 
     /// Reads the current page again (numbers are renewed).
     pub async fn read(&self) -> Result<PageView, BrowserError> {
-        self.with_page(async |cdp, session| self.snapshot(cdp, session).await)
-            .await
+        self.with_page(async |cdp, session| {
+            // The page may have moved on by itself (a timed redirect, script navigation).
+            let page = self.snapshot(cdp, session).await?;
+            self.guard_page(cdp, session, page).await
+        })
+        .await
     }
 
     /// Clicks element `index` of the last read and reads the page it leads to.
@@ -449,6 +551,46 @@ mod tests {
         assert!(!super::host_allowed("https://user@evil.com/@gov.cn", &list));
         assert!(super::host_allowed("https://anything.io", &[]), "empty = any");
         assert!(super::host_allowed("about:blank", &list));
+        assert!(
+            !super::host_allowed("http://evil.com\\@gov.cn/", &list),
+            "a backslash ends the host, as in the browser"
+        );
+    }
+
+    #[test]
+    fn internal_addresses_need_their_own_entry() {
+        for url in [
+            "http://localhost:8080/",
+            "http://127.0.0.1/",
+            "http://192.168.1.1/admin",
+            "http://10.0.0.5/",
+            "http://172.16.3.4/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://100.64.0.1/",
+            "http://nas.local/",
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://0.0.0.0/",
+        ] {
+            assert!(!super::host_allowed(url, &[]), "{url} with an empty list");
+            assert!(!super::host_allowed(url, &["example.org".to_owned()]), "{url}");
+        }
+        let list = vec!["192.168.1.1".to_owned(), "http://nas.local:5000".to_owned()];
+        assert!(super::host_allowed("http://192.168.1.1/admin", &list));
+        assert!(super::host_allowed("http://nas.local:5000/", &list));
+        assert!(!super::host_allowed("http://192.168.1.2/", &list));
+        assert!(
+            super::host_allowed("https://8.8.8.8/", &[]),
+            "public addresses stay open"
+        );
+        assert!(
+            super::host_allowed("https://cafe.de/", &[]),
+            "names that look hex are not numbers"
+        );
+        assert!(super::host_allowed("https://1password.com/", &[]));
     }
 
     #[test]

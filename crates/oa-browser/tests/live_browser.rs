@@ -106,6 +106,11 @@ async fn the_agent_reads_types_submits_clicks_and_looks() {
     }
     let mut fenced = cfg.clone();
     fenced.allowed_hosts = vec!["example.org".into()];
+    // This computer is off limits unless listed, even with an empty list.
+    let unlisted = Browser::new(cfg.clone());
+    assert!(unlisted.open(&base).await.is_err());
+    assert!(!unlisted.is_running().await);
+    cfg.allowed_hosts = vec!["127.0.0.1".into()];
     let browser = Browser::new(cfg);
 
     let page = browser.open(&base).await.unwrap();
