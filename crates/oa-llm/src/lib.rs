@@ -20,9 +20,11 @@ pub(crate) mod http;
 #[path = "types.rs"]
 pub(crate) mod chat_types;
 pub(crate) mod think;
+mod plugin;
 
 pub use compat::{Compat, MaxTokensField, ThinkingLevel, ThinkingWire};
 pub use error::LlmError;
+pub use plugin::{LlmPlugin, ModelProfile};
 
 /// Neutral chat types; re-exported at the crate root (definitions in `types.rs`).
 pub use chat_types::{

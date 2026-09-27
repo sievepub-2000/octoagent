@@ -114,3 +114,30 @@ impl Context {
 - proptest 做过变异检查：故意让回滚跳过清理函数，测试能找出最小失败序列。
 - `cargo clippy -p oa-kernel --all-targets -- -D warnings` 零警告；`cargo fmt -p oa-kernel -- --check` 无改动。
 - 纯 Rust、不依赖平台，Windows 编译由 CI 验证。K1 不涉及 Office 和界面，没有需要真机验证的部分。
+
+## 12. 如何把现有子系统装成插件（K2 范例）
+
+以 `oa_llm::LlmPlugin`（`crates/oa-llm/src/plugin.rs`）为例，改造分三步，**原有公开接口一律不改**：
+
+1. **定一个服务类型**，代表这个子系统对外提供的东西。能做成 trait 对象就用 `dyn Trait`；像 `ChatModel` 这种不能做成 trait 对象的，就包一个具体类型（这里是 `ModelProfile`，每次调用 `client()` 新建客户端）。
+2. **写插件**：在 `apply` 里先做会失败的检查（失败时插件进入 `Failed`，什么都不留下），再 `ctx.provide(...)`；需要停止的东西（线程、任务、Office 进程）用 `ctx.on_dispose(...)` 登记。
+3. **声明依赖**：用到别的服务的插件写 `Deps::new().require::<ModelProfile>()`，服务换了会自动重载，不需要手写"重启 agent"。
+
+```rust
+impl Plugin for LlmPlugin {
+    fn name(&self) -> &str { &self.name }                    // "llm:<model>"
+    fn apply(&self, ctx: &Context) -> Result<(), PluginError> {
+        crate::client(self.config.clone())?;                   // 配置不对就 Failed
+        ctx.provide(Arc::new(ModelProfile { config: self.config.clone() }))?;
+        Ok(())
+    }
+}
+
+// app 里：换模型 = 卸载旧的、装载新的
+let llm = ctx.plugin(LlmPlugin::new(cfg))?;
+// …用户在设置里换了模型…
+llm.dispose();
+let llm = ctx.plugin(LlmPlugin::new(new_cfg))?;
+```
+
+**office 照此办理（本机负责，草图）**：定义服务 `dyn OfficeDriver`；前台、后台驱动各做一个插件，`apply` 里启动 STA 线程并 `provide::<dyn OfficeDriver>`，`on_dispose` 里停线程。工作模式切换 = `dispose` 当前模式的插件，再 `plugin` 另一个模式的插件；依赖 `dyn OfficeDriver` 的插件（文档工具、工作流）会自动随之重载。

@@ -3965,6 +3965,7 @@ dependencies = [
  "eventsource-stream",
  "futures-util",
  "oa-core",
+ "oa-kernel",
  "reqwest",
  "serde",
  "serde_json",
