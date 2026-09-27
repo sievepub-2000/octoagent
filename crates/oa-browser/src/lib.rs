@@ -18,6 +18,7 @@
 //! ```
 
 mod cdp;
+mod fence;
 mod launch;
 mod page;
 mod tools;
@@ -333,6 +334,7 @@ impl Browser {
             .as_str()
             .ok_or_else(|| BrowserError::Protocol("no page session".into()))?
             .to_owned();
+        fence::start(&cdp, &session, self.cfg.allowed_hosts.clone(), self.cfg.timeout).await?;
         tracing::info!(browser = %exe.display(), "agent browser started");
         Ok(Running {
             _child: child,

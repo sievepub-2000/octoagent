@@ -55,7 +55,19 @@ const HOME: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>�
 <div style="display:none"><button>看不见</button></div>
 </body></html>"#;
 
-fn route(path: &str) -> String {
+/// Paths the test server was asked for.
+static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn route(path: &str, port: u16) -> String {
+    if path.starts_with("/probe") {
+        // Its own image may load; the one from `localhost` (the same server, but not on the
+        // allow-list) must never reach it.
+        return format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>探测</title></head><body>\
+             <img src=\"/own-img\"><img src=\"http://localhost:{port}/leak-img\">\
+             <script>fetch('http://localhost:{port}/leak-fetch').catch(() => {{}});</script></body></html>"
+        );
+    }
     if path.starts_with("/second") {
         return "<!doctype html><html><head><meta charset=\"utf-8\"><title>第二页</title></head><body>第二页的内容</body></html>".into();
     }
@@ -70,6 +82,7 @@ fn route(path: &str) -> String {
 async fn serve() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
             tokio::spawn(async move {
@@ -77,7 +90,8 @@ async fn serve() -> String {
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
-                let body = route(&path);
+                SEEN.lock().unwrap().push(path.clone());
+                let body = route(&path, port);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -147,6 +161,16 @@ async fn the_agent_reads_types_submits_clicks_and_looks() {
         .unwrap();
     assert_eq!(page.title, "第二页");
     assert!(browser.click(999).await.is_err(), "unknown numbers are refused");
+
+    // Sub-resources are fenced too: an internal host off the list never gets the request.
+    assert_eq!(
+        browser.open(&format!("{base}/probe")).await.unwrap().title,
+        "探测"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let seen = SEEN.lock().unwrap().clone();
+    assert!(seen.iter().any(|p| p == "/own-img"), "{seen:?}");
+    assert!(!seen.iter().any(|p| p.starts_with("/leak")), "{seen:?}");
 
     let png = browser.screenshot_png().await.unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
