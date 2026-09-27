@@ -306,3 +306,221 @@ fn word_replace_all_is_counted_and_bounded() {
     assert!(unchanged);
     assert!(missing.is_err_and(|e| e.contains("not in the document")));
 }
+
+/// A windowless presentation of our own. PowerPoint runs one instance per user, so this may be
+/// the user's PowerPoint: only our presentation is closed, and PowerPoint quits only when nothing
+/// else is open in it.
+struct HiddenDeck(crate::session::Session);
+
+impl std::ops::Deref for HiddenDeck {
+    type Target = crate::session::Session;
+    fn deref(&self) -> &crate::session::Session {
+        &self.0
+    }
+}
+
+impl Drop for HiddenDeck {
+    fn drop(&mut self) {
+        let _ = self.0.document.call("Close", &[]);
+        let others = self
+            .0
+            .application
+            .obj("Presentations")
+            .and_then(|p| p.int("Count"))
+            .unwrap_or(1);
+        if others == 0 {
+            let _ = self.0.application.call("Quit", &[]);
+        }
+    }
+}
+
+/// A windowless deck whose slides carry the titles `titles` (title-only layout).
+fn hidden_deck(titles: &[&str]) -> HiddenDeck {
+    use crate::session::Adapter as _;
+    let app = crate::attach::application("PowerPoint.Application").expect("powerpoint");
+    let (document, window) = crate::ppt::PPT.create(&app, None, false).expect("create");
+    let slides = document.obj("Slides").expect("Slides");
+    // `create` adds one slide; make it the first of ours, then add the rest (ppLayoutTitleOnly = 11).
+    for (i, title) in titles.iter().enumerate() {
+        let index = i32::try_from(i + 1).expect("index");
+        let slide = if i == 0 {
+            slides
+                .call("Item", &[Arg::I32(1)])
+                .expect("Item")
+                .object("Item")
+                .expect("slide")
+        } else {
+            slides
+                .call("Add", &[Arg::I32(index), Arg::I32(11)])
+                .expect("Add")
+                .object("Add")
+                .expect("slide")
+        };
+        slide
+            .obj("Shapes")
+            .and_then(|s| s.obj("Title"))
+            .and_then(|t| t.obj("TextFrame"))
+            .and_then(|f| f.obj("TextRange"))
+            .expect("title")
+            .put("Text", Arg::Str(title))
+            .expect("set title");
+    }
+    HiddenDeck(crate::session::Session {
+        id: oa_office::DocSession(2),
+        app: oa_core::AppKind::PowerPoint,
+        kind: oa_core::DocKind::PowerPoint,
+        application: app,
+        document,
+        window,
+    })
+}
+
+/// Title text of every slide, in order.
+fn slide_titles(s: &crate::session::Session) -> Vec<String> {
+    let slides = s.document.obj("Slides").expect("Slides");
+    (1..=slides.int("Count").expect("Count"))
+        .map(|i| {
+            let slide = slides
+                .call("Item", &[Arg::I32(i32::try_from(i).expect("i"))])
+                .expect("Item")
+                .object("Item")
+                .expect("slide");
+            slide
+                .obj("Shapes")
+                .and_then(|s| s.obj("Title"))
+                .and_then(|t| t.obj("TextFrame"))
+                .and_then(|f| f.obj("TextRange"))
+                .and_then(|r| r.string("Text"))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn apply_ppt(
+    s: &crate::session::Session,
+    ops: serde_json::Value,
+) -> Result<oa_office::EditReport, oa_office::OfficeError> {
+    let ops: Vec<oa_office::EditOp> = serde_json::from_value(ops).expect("ops");
+    let (mode, control) = (WriteMode::Instant, RunControl::new());
+    let progress: oa_office::ProgressSink = Arc::new(|_| {});
+    let ctx = crate::session::ApplyCtx {
+        mode: &mode,
+        control: &control,
+        progress: &progress,
+        label: "OA test",
+    };
+    crate::ppt_edit::apply(s, &ops, &ctx)
+}
+
+#[test]
+#[ignore = "needs Microsoft PowerPoint"]
+fn ppt_slide_numbers_in_a_batch_name_the_deck_before_it() {
+    let (after, text_on_six) = on_sta(|| {
+        let s = hidden_deck(&["S1", "S2", "S3", "S4", "S5", "S6"]);
+        apply_ppt(&s, json!([
+            { "op": "delete_slide", "index": 2 },
+            { "op": "delete_slide", "index": 4 },
+            { "op": "write_text", "target": { "target": "shape", "slide": 5, "shape": 1 }, "at": "replace", "text": "S5 new" },
+            { "op": "add_text_box", "slide": 6, "text": "note on six", "left_pt": 50.0, "top_pt": 300.0, "width_pt": 300.0, "height_pt": 40.0 },
+        ]))
+        .expect("batch");
+        let after = slide_titles(&s);
+        let last = s
+            .document
+            .obj("Slides")
+            .and_then(|sl| sl.int("Count"))
+            .expect("count");
+        let shapes = s
+            .document
+            .obj("Slides")
+            .expect("Slides")
+            .call("Item", &[Arg::I32(i32::try_from(last).expect("last"))])
+            .expect("Item")
+            .object("Item")
+            .expect("slide")
+            .obj("Shapes")
+            .expect("Shapes");
+        let texts: Vec<String> = (1..=shapes.int("Count").expect("n"))
+            .filter_map(|i| {
+                shapes
+                    .call("Item", &[Arg::I32(i32::try_from(i).ok()?)])
+                    .ok()?
+                    .object("Item")
+                    .ok()?
+                    .obj("TextFrame")
+                    .ok()?
+                    .obj("TextRange")
+                    .ok()?
+                    .string("Text")
+                    .ok()
+            })
+            .collect();
+        (after, texts.iter().any(|t| t == "note on six"))
+    });
+    assert_eq!(after, ["S1", "S3", "S5 new", "S6"]);
+    assert!(text_on_six, "the text box must land on the old slide 6");
+}
+
+#[test]
+#[ignore = "needs Microsoft PowerPoint"]
+fn ppt_bad_batch_changes_nothing() {
+    let (unchanged, message) = on_sta(|| {
+        let s = hidden_deck(&["A", "B", "C"]);
+        let before = slide_titles(&s);
+        let err = apply_ppt(&s, json!([
+            { "op": "delete_slide", "index": 1 },
+            { "op": "add_slide", "after": 1, "layout": "title_only", "title": "新页", "body": [] },
+            { "op": "write_text", "target": { "target": "slide", "index": 9 }, "at": "replace", "text": "x" },
+        ]))
+        .expect_err("slide 9 does not exist");
+        (before == slide_titles(&s), err.to_string())
+    });
+    assert!(unchanged, "a refused batch must leave the deck as it was");
+    assert!(!message.is_empty());
+}
+
+#[test]
+#[ignore = "needs Microsoft PowerPoint"]
+fn ppt_batch_failing_midway_is_taken_back() {
+    let (before, after, message) = on_sta(move || {
+        let s = hidden_deck(&["A", "B", "C"]);
+        // A picture on slide 3: writing text into it passes the pre-check (the shape exists) and
+        // fails inside PowerPoint (a picture has no text frame).
+        let picture = r"C:\Windows\Web\Screen\img100.jpg";
+        s.document
+            .obj("Slides")
+            .expect("Slides")
+            .call("Item", &[Arg::I32(3)])
+            .expect("Item")
+            .object("Item")
+            .expect("slide")
+            .obj("Shapes")
+            .expect("Shapes")
+            .call(
+                "AddPicture",
+                &[
+                    Arg::Str(picture),
+                    Arg::I32(0),
+                    Arg::I32(-1),
+                    Arg::F64(100.0),
+                    Arg::F64(150.0),
+                    Arg::F64(200.0),
+                    Arg::F64(120.0),
+                ],
+            )
+            .expect("picture");
+        let before = slide_titles(&s);
+        let err = apply_ppt(&s, json!([
+            { "op": "write_text", "target": { "target": "shape", "slide": 1, "shape": 1 }, "at": "replace", "text": "A new" },
+            { "op": "add_slide", "after": 3, "layout": "title only", "title": "D", "body": [] },
+            { "op": "delete_slide", "index": 2 },
+            { "op": "write_text", "target": { "target": "shape", "slide": 3, "shape": 2 }, "at": "replace", "text": "into a picture" },
+        ]))
+        .expect_err("a picture takes no text");
+        (before, slide_titles(&s), err.to_string())
+    });
+    assert_eq!(
+        after, before,
+        "everything the batch did must be taken back: {message}"
+    );
+}
