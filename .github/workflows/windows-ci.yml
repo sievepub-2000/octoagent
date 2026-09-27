@@ -36,6 +36,10 @@ jobs:
           rustc --version
           cargo --version
 
+      # Seconds, and it needs no build: fail early on unformatted code (rustfmt.toml, C7).
+      - name: Format
+        run: cargo fmt --all -- --check
+
       # Save the cache even when a later step fails or times out: a cold build takes ~50 min.
       - uses: Swatinem/rust-cache@v2
         with:
