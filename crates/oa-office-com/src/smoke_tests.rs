@@ -1,6 +1,6 @@
 //! Real-Office smoke tests for the COM foundation. Ignored by default; run with
 //! `cargo test -p oa-office-com -- --ignored --test-threads=1` on a machine with Office installed.
-#![allow(clippy::expect_used)] // test helpers outside #[test] fns
+#![allow(clippy::expect_used, clippy::print_stdout)] // helpers outside #[test] fns; results are printed for the reader
 
 use std::sync::Arc;
 
