@@ -40,6 +40,7 @@ oa-kernel = { path = "crates/oa-kernel" }
 oa-hooks = { path = "crates/oa-hooks" }
 oa-diagram = { path = "crates/oa-diagram" }
 oa-image = { path = "crates/oa-image" }
+oa-memory = { path = "crates/oa-memory" }
 
 # third party
 anyhow = "1"

@@ -1,0 +1,37 @@
+[package]
+name = "oa-memory"
+description = "OctoAgent long-term memory: typed memories with supersession, confirmation inbox, extraction, topic promotion, consolidation and hybrid recall (W1, after WeKnora)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-agent.workspace = true
+oa-kernel.workspace = true
+oa-llm.workspace = true
+oa-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+rusqlite.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+oa-core.workspace = true
+oa-office.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+
+[lints]
+workspace = true

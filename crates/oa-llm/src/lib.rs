@@ -10,6 +10,7 @@ pub mod anthropic;
 pub mod catalog;
 pub mod compat;
 pub mod discover;
+pub mod embeddings;
 pub mod gemini;
 pub mod openai;
 pub mod responses;

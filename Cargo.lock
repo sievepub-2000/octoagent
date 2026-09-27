@@ -4037,6 +4037,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-memory"
+version = "1.0.0"
+dependencies = [
+ "hex",
+ "oa-agent",
+ "oa-core",
+ "oa-kernel",
+ "oa-llm",
+ "oa-office",
+ "oa-tools",
+ "parking_lot",
+ "regex",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.20",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "oa-office"
 version = "1.0.0"
 dependencies = [
