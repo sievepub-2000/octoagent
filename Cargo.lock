@@ -4600,6 +4600,7 @@ dependencies = [
  "oa-office-com",
  "oa-platform",
  "oa-platform-windows",
+ "oa-research",
  "oa-store",
  "oa-telemetry",
  "oa-theme",

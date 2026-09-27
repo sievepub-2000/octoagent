@@ -30,6 +30,7 @@ oa-agent.workspace = true
 oa-llm.workspace = true
 oa-store.workspace = true
 oa-kb.workspace = true
+oa-research.workspace = true
 schemars.workspace = true
 image.workspace = true
 oa-tools.workspace = true

@@ -56,6 +56,8 @@ pub struct HostOptions {
     pub mcp: Vec<oa_tools::mcp::ServerSpec>,
     /// The local knowledge base (`kb.search` / `kb.read`), when it opened.
     pub kb: Option<Arc<oa_kb::KnowledgeBase>>,
+    /// Scholarly search (`research.search` / `research.verify`), when the user turned it on.
+    pub research: Option<Arc<oa_research::Research>>,
 }
 
 struct Running {
@@ -188,6 +190,11 @@ impl AgentHost {
             skill_index.push(("kb".into(), "the user's knowledge base (their documents and saved pages) - look things up with kb.search".into()));
             registry.register(Arc::new(crate::knowledge::KbSearch(Arc::clone(kb))));
             registry.register(Arc::new(crate::knowledge::KbRead(Arc::clone(kb))));
+        }
+        if let Some(research) = &opts.research {
+            skill_index.push(("research".into(), "scholarly papers (OpenAlex, Crossref) - find sources with research.search, check every citation with research.verify before it goes into a document".into()));
+            registry.register(Arc::new(oa_research::ResearchSearch(Arc::clone(research))));
+            registry.register(Arc::new(oa_research::ResearchVerify(Arc::clone(research))));
         }
         if !opts.mcp.is_empty() {
             for s in &opts.mcp {
@@ -456,6 +463,26 @@ fn app_label(kind: oa_core::DocKind) -> &'static str {
     }
 }
 
+/// The scholarly search client when `research.enabled` is on. It goes through the same proxy as
+/// the models (`llm.proxy`, else the system proxy).
+pub fn research_client(settings: &oa_core::settings::Settings) -> Option<Arc<oa_research::Research>> {
+    if !settings.research.enabled {
+        return None;
+    }
+    let cfg = oa_research::ResearchConfig {
+        mailto: settings.research.email.clone().filter(|m| m.contains('@')),
+        proxy: settings.llm.proxy.clone().filter(|p| !p.trim().is_empty()),
+        ..Default::default()
+    };
+    match oa_research::Research::new(cfg) {
+        Ok(r) => Some(Arc::new(r)),
+        Err(e) => {
+            tracing::warn!("scholarly search is off: {e}");
+            None
+        }
+    }
+}
+
 /// The profile tasks run with: `llm.role_mapping.chat`, else `llm.default_profile`, else the first.
 pub fn chat_profile(llm: &LlmSettings) -> Option<&LlmProfile> {
     let wanted = llm.role_mapping.chat.as_deref().unwrap_or(&llm.default_profile);
@@ -578,6 +605,15 @@ mod tests {
         assert!(compat_for("ollama").direct);
         assert!(!compat_for("openai").direct, "cloud providers keep the system proxy");
         assert!(!compat_for("").direct);
+    }
+
+    #[test]
+    fn scholarly_search_is_off_until_turned_on() {
+        let mut settings = oa_core::settings::Settings::default();
+        assert!(research_client(&settings).is_none(), "nothing leaves the computer by default");
+        settings.research.enabled = true;
+        settings.research.email = Some("not an address".into());
+        assert!(research_client(&settings).is_some());
     }
 
     #[test]

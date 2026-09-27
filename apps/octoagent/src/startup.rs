@@ -199,6 +199,7 @@ fn new_agent_host(
         skills: Arc::new(ext.enabled_skills(settings)),
         mcp: ext.enabled_servers(settings),
         kb,
+        research: crate::agent_host::research_client(settings),
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -3231,16 +3232,22 @@ impl Controller {
     }
 
     fn replace_settings(self: &Rc<Self>, next: Settings) {
+        let tools_changed;
         {
             let mut st = self.state.borrow_mut();
             if st.settings == next {
                 return;
             }
+            // The agent's tool list is fixed when it starts.
+            tools_changed = st.settings.research != next.research;
             st.settings = next;
             st.dirty = true;
         }
         self.on_settings_changed();
         self.save();
+        if tools_changed {
+            self.reload_agent();
+        }
         if let Some(app) = self.window.upgrade() {
             self.refresh_settings(&app);
             self.fill_quick(&app);

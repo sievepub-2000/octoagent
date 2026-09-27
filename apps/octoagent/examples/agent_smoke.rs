@@ -21,7 +21,12 @@ fn main() -> anyhow::Result<()> {
     if prompts.is_empty() {
         prompts.push("帮我新建一个 word 文件，标题是历史漫谈，并写一段三句话的简介".into());
     }
-    let settings = oa_core::settings::Settings::default();
+    let mut settings = oa_core::settings::Settings::default();
+    // OA_SMOKE_RESEARCH=you@example.com turns scholarly search on with that contact address.
+    if let Ok(email) = std::env::var("OA_SMOKE_RESEARCH") {
+        settings.research.enabled = true;
+        settings.research.email = Some(email);
+    }
     let background = std::env::var("OA_SMOKE_MODE").is_ok_and(|m| m == "background");
     let timeout_ms = settings.office.com_timeout_s * 1000;
     let (mode, driver) = if background {
@@ -43,6 +48,7 @@ fn main() -> anyhow::Result<()> {
         skills: std::sync::Arc::new(Vec::new()),
         mcp: Vec::new(),
         kb: None,
+        research: octoagent::agent_host::research_client(&settings),
     })?;
 
     for prompt in prompts {

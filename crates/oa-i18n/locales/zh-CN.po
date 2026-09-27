@@ -890,6 +890,18 @@ msgstr "外部知识库（MCP）"
 msgid "RAGFlow, Dify, SiYuan …"
 msgstr "RAGFlow、Dify、思源笔记等"
 
+msgid "Scholarly search"
+msgstr "学术检索"
+
+msgid "Search OpenAlex and Crossref and check citations; queries are sent to these services"
+msgstr "检索 OpenAlex 和 Crossref 的论文并核验引文；检索内容会发送给这些服务"
+
+msgid "Contact e-mail for scholarly search"
+msgstr "学术检索联系邮箱"
+
+msgid "Optional; gives faster service and open-access links"
+msgstr "可选；填写后响应更快，并能找到开放获取全文链接"
+
 # ── misc ─────────────────────────────────────────────────────────────
 msgid "file"
 msgid_plural "files"

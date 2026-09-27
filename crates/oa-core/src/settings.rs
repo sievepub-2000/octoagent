@@ -1030,6 +1030,17 @@ impl Default for KbSettings {
     }
 }
 
+/// `research.*`: scholarly search and citation checking (OpenAlex, Crossref, Unpaywall). Off by
+/// default: queries leave the computer only once the user turns it on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct ResearchSettings {
+    /// `research.enabled` - offer `research.search` / `research.verify` to the agent (default off).
+    pub enabled: bool,
+    /// `research.email` - contact address sent to the catalogues (faster pools; Unpaywall needs it).
+    pub email: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Root
 // ---------------------------------------------------------------------------
@@ -1087,6 +1098,8 @@ pub struct Settings {
     pub update: UpdateSettings,
     /// `kb.*` group.
     pub kb: KbSettings,
+    /// `research.*` group.
+    pub research: ResearchSettings,
     /// `advanced.*` group.
     pub advanced: AdvancedSettings,
 }
@@ -1113,6 +1126,7 @@ impl Default for Settings {
             data: DataSettings::default(),
             update: UpdateSettings::default(),
             kb: KbSettings::default(),
+            research: ResearchSettings::default(),
             advanced: AdvancedSettings::default(),
         }
     }

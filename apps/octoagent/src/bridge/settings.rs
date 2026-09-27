@@ -220,6 +220,8 @@ pub const SPECS: &[Spec] = &[
     row!("kb.chunk_chars", "kb", "Chunk size", "", Kind::Slider { min: 200.0, max: 4000.0, step: 100.0, unit: "chars" }),
     row!("kb.external_converter", "kb", "External converter command", "For example markitdown", Kind::OptText),
     row!("kb.mcp_connectors", "kb", "External knowledge bases (MCP)", "RAGFlow, Dify, SiYuan …", Kind::List),
+    row!("research.enabled", "kb", "Scholarly search", "Search OpenAlex and Crossref and check citations; queries are sent to these services", Kind::Toggle),
+    row!("research.email", "kb", "Contact e-mail for scholarly search", "Optional; gives faster service and open-access links", Kind::OptText),
     // ── advanced (§6.11.13) ──
     row!("advanced.diagnostic_mode", "advanced", "Diagnostic mode", "Detailed logs for 24 hours", Kind::Toggle),
     row!("advanced.show_performance_metrics", "advanced", "Show performance metrics", "", Kind::Toggle),
