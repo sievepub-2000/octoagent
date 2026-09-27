@@ -17,7 +17,7 @@ export struct MdBlock {
 
 export struct ChatItem {
     id: string,
-    kind: string,          // "user" | "agent" | "step" | "approval" | "plan" | "system"
+    kind: string,          // "user" | "agent" | "thinking" | "step" | "approval" | "plan" | "system"
     text: string,          // user text / system text / plain fallback of agent text
     blocks: [MdBlock],     // agent message body (re-set while streaming)
     streaming: bool,       // agent message still streaming (shows caret)

@@ -83,6 +83,38 @@ component MessageRow inherits VerticalLayout {
         }
     }
 
+    // ── planning / thinking (D6): seconds counted, reasoning folded ────
+    if root.item.kind == "thinking": HorizontalLayout {
+        padding-left: 16px;
+        thought := Rectangle {
+            property <bool> open: false;
+            horizontal-stretch: 1;
+            VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    if root.item.status == "running": VerticalLayout { alignment: center; Spinner { } }
+                    if root.item.status != "running": VerticalLayout { alignment: center; Icon { name: "bolt"; color: Theme.text-muted; size: 13px; } }
+                    Text { text: root.item.title; font-size: Theme.size-small; color: Theme.text-secondary; vertical-alignment: center; }
+                    Text { text: root.item.subtitle; font-size: Theme.size-small; color: Theme.text-muted; vertical-alignment: center; }
+                    if root.item.text != "": IconButton {
+                        icon: thought.open ? "chevron-down" : "chevron-right";
+                        size: 20px; icon-size: 12px;
+                        tooltip: thought.open ? I18n.tr("Hide the reasoning", I18n.rev) : I18n.tr("Show the reasoning", I18n.rev);
+                        clicked => { thought.open = !thought.open; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if thought.open && root.item.text != "": Text {
+                    text: root.item.text;
+                    font-size: Theme.size-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
     // ── step card ─────────────────────────────────────────────────────
     if root.item.kind == "step": HorizontalLayout {
         padding-left: 16px;

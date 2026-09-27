@@ -1600,7 +1600,8 @@ impl Controller {
             year: today.year(),
         };
         agent.set_conversation(self.log.borrow().current().map(|id| id.to_string()));
-        if agent.send(model, cfg, input).is_some() {
+        if let Some(task) = agent.send(model, cfg, input) {
+            self.chat.borrow_mut().task_started(task);
             if let Some(app) = self.window.upgrade() {
                 app.global::<ChatVM>().set_running(true);
             }
@@ -1721,7 +1722,7 @@ impl Controller {
                             self.push_inbox(if failed { "failed" } else { "done" }, &title, &detail);
                             Some(Event::TaskFinished { task, ok })
                         }
-                        oa_agent::AgentEvent::Reasoning(_) => None,
+                        oa_agent::AgentEvent::Reasoning(text) => Some(Event::ReasoningDelta { task, text }),
                         oa_agent::AgentEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
@@ -1760,6 +1761,7 @@ impl Controller {
                 }
             }
         }
+        self.chat.borrow_mut().tick(&tr);
         if changed {
             self.chat.borrow_mut().flush();
         }

@@ -3,9 +3,15 @@
 //! The model is append-mostly; rows are addressed by id (user/agent/step/approval/plan/system).
 //! Agent text streams into the current agent bubble; a tool step closes the bubble so later text
 //! starts a new bubble below the step card, matching the order in which things happened.
+//!
+//! While the model works without showing anything (it can think for minutes before a long text,
+//! D6) a "Planning…" row counts the seconds, and reasoning the model streams is kept in it,
+//! collapsed. The row appears after [`QUIET_DELAY`] without output, or as soon as reasoning
+//! arrives, and closes as "Planned · N s" at the first text or tool call.
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use oa_core::bus::{Event, StepStatus};
 use oa_core::{StepId, TaskId};
@@ -15,6 +21,23 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 
 /// Markdown → blocks function (provided by `oa_ui::markdown`).
 pub type MdFn = fn(&str) -> Vec<MdBlock>;
+
+/// Quiet time after which the planning / thinking row appears.
+pub const QUIET_DELAY: Duration = Duration::from_secs(2);
+/// Reasoning kept in a row, in bytes (the latest part).
+const MAX_REASONING: usize = 16_000;
+
+/// The model is working and has not shown anything since `since`.
+struct Thinking {
+    task: TaskId,
+    since: Instant,
+    /// Before the task's first text or tool call ("Planning"), else between steps ("Thinking").
+    planning: bool,
+    /// Id of the row once it is shown.
+    item: Option<String>,
+    reasoning: String,
+    shown_secs: u64,
+}
 
 struct Streaming {
     task: TaskId,
@@ -31,6 +54,10 @@ pub struct ChatModel {
     bubble_seq: u32,
     md: MdFn,
     model_name: String,
+    thinking: Option<Thinking>,
+    thinking_seq: u32,
+    /// The task that is running (set when it starts, cleared when it ends).
+    running: Option<TaskId>,
 }
 
 fn strings(v: &[String]) -> ModelRc<SharedString> {
@@ -71,6 +98,9 @@ impl ChatModel {
             bubble_seq: 0,
             md,
             model_name: String::new(),
+            thinking: None,
+            thinking_seq: 0,
+            running: None,
         }
     }
 
@@ -96,6 +126,131 @@ impl ChatModel {
         self.items.set_vec(Vec::new());
         self.rows.clear();
         self.streaming = None;
+        self.thinking = None;
+        self.running = None;
+    }
+
+    /// A task was sent to the model: count its planning time from now.
+    pub fn task_started(&mut self, task: TaskId) {
+        self.task_started_at(task, Instant::now());
+    }
+
+    fn task_started_at(&mut self, task: TaskId, now: Instant) {
+        self.running = Some(task);
+        self.thinking = Some(Thinking {
+            task,
+            since: now,
+            planning: true,
+            item: None,
+            reasoning: String::new(),
+            shown_secs: 0,
+        });
+    }
+
+    /// Call once per frame: shows the planning row once the model has been quiet for a while and
+    /// keeps its seconds current.
+    pub fn tick(&mut self, t: &dyn Translator) {
+        self.tick_at(Instant::now(), t);
+    }
+
+    fn tick_at(&mut self, now: Instant, t: &dyn Translator) {
+        let Some(th) = self.thinking.as_ref() else { return };
+        let elapsed = now.saturating_duration_since(th.since);
+        if th.item.is_none() {
+            if elapsed >= QUIET_DELAY {
+                self.show_thinking(now, t);
+            }
+            return;
+        }
+        let secs = elapsed.as_secs();
+        if secs != th.shown_secs {
+            let id = th.item.clone().unwrap_or_default();
+            if let Some(th) = self.thinking.as_mut() {
+                th.shown_secs = secs;
+            }
+            self.update(&id, |it| it.subtitle = format!("{secs} s").into());
+        }
+    }
+
+    fn show_thinking(&mut self, now: Instant, t: &dyn Translator) {
+        let Some(th) = self.thinking.as_ref() else { return };
+        if th.item.is_some() {
+            return;
+        }
+        self.thinking_seq += 1;
+        let id = format!("thinking-{}-{}", th.task, self.thinking_seq);
+        let secs = now.saturating_duration_since(th.since).as_secs();
+        let title = t.tr(if th.planning { "Planning…" } else { "Thinking…" });
+        let reasoning = th.reasoning.clone();
+        self.push(ChatItem {
+            id: id.clone().into(),
+            kind: "thinking".into(),
+            title: title.into(),
+            subtitle: format!("{secs} s").into(),
+            status: "running".into(),
+            streaming: true,
+            text: reasoning.into(),
+            time: time_label().into(),
+            ..Default::default()
+        });
+        if let Some(th) = self.thinking.as_mut() {
+            th.item = Some(id);
+            th.shown_secs = secs;
+        }
+    }
+
+    fn add_reasoning(&mut self, task: TaskId, text: &str, t: &dyn Translator) {
+        if self.thinking.as_ref().is_none_or(|th| th.task != task) {
+            self.thinking = Some(Thinking {
+                task,
+                since: Instant::now(),
+                planning: false,
+                item: None,
+                reasoning: String::new(),
+                shown_secs: 0,
+            });
+        }
+        let Some(th) = self.thinking.as_mut() else { return };
+        th.reasoning.push_str(text);
+        if th.reasoning.len() > MAX_REASONING {
+            let mut cut = th.reasoning.len() - MAX_REASONING;
+            while !th.reasoning.is_char_boundary(cut) {
+                cut += 1;
+            }
+            th.reasoning.drain(..cut);
+        }
+        let reasoning = th.reasoning.clone();
+        self.show_thinking(Instant::now(), t);
+        if let Some(id) = self.thinking.as_ref().and_then(|th| th.item.clone()) {
+            self.update(&id, |it| it.text = reasoning.into());
+        }
+    }
+
+    /// Output arrived (or the task ended): close the row, if one is shown, as "Planned · N s".
+    fn end_thinking(&mut self, t: &dyn Translator) {
+        let Some(th) = self.thinking.take() else { return };
+        let Some(id) = th.item else { return };
+        let secs = th.since.elapsed().as_secs();
+        let title = t.tr(if th.planning { "Planned" } else { "Thought" });
+        self.update(&id, |it| {
+            it.title = title.into();
+            it.subtitle = format!("{secs} s").into();
+            it.status = "done".into();
+            it.streaming = false;
+        });
+    }
+
+    /// Between steps the model works again: count quiet time from now ("Thinking…").
+    fn quiet_again(&mut self) {
+        let Some(task) = self.running else { return };
+        self.thinking = Some(Thinking {
+            task,
+            since: Instant::now(),
+            planning: false,
+            item: None,
+            reasoning: String::new(),
+            shown_secs: 0,
+        });
     }
 
     pub fn item(&self, id: &str) -> Option<ChatItem> {
@@ -266,12 +421,18 @@ impl ChatModel {
     pub fn apply(&mut self, ev: &Event, t: &dyn Translator) -> bool {
         match ev {
             Event::AssistantDelta { task, text } => {
+                self.end_thinking(t);
                 self.append_text(*task, text);
+                true
+            }
+            Event::ReasoningDelta { task, text } => {
+                self.add_reasoning(*task, text, t);
                 true
             }
             Event::ToolStarted {
                 step, tool, title, ..
             } => {
+                self.end_thinking(t);
                 self.close_bubble();
                 self.push(ChatItem {
                     id: step_id(*step).into(),
@@ -315,6 +476,7 @@ impl ChatModel {
                 summary,
                 undoable,
             } => {
+                self.quiet_again();
                 let st = step_status(*status);
                 let (summary, undoable) = (summary.clone(), *undoable);
                 self.update(&step_id(*step), |it| {
@@ -334,6 +496,7 @@ impl ChatModel {
                 risk,
                 ..
             } => {
+                self.end_thinking(t);
                 self.close_bubble();
                 self.push(ChatItem {
                     id: format!("approval-{request_id}").into(),
@@ -347,6 +510,7 @@ impl ChatModel {
                 true
             }
             Event::PlanProposed { task, steps } => {
+                self.end_thinking(t);
                 self.close_bubble();
                 self.push(ChatItem {
                     id: format!("plan-{task}").into(),
@@ -360,6 +524,8 @@ impl ChatModel {
                 true
             }
             Event::TaskFinished { .. } => {
+                self.running = None;
+                self.end_thinking(t);
                 self.close_bubble();
                 false
             }
@@ -432,6 +598,108 @@ mod tests {
             text: s.into(),
             ..Default::default()
         }]
+    }
+
+    fn kinds(c: &ChatModel) -> Vec<String> {
+        (0..c.len())
+            .filter_map(|r| c.items.row_data(r))
+            .map(|it| it.kind.to_string())
+            .collect()
+    }
+
+    fn thinking_row(c: &ChatModel) -> Option<ChatItem> {
+        (0..c.len())
+            .filter_map(|r| c.items.row_data(r))
+            .find(|it| it.kind.as_str() == "thinking")
+    }
+
+    #[test]
+    fn a_quiet_model_gets_a_planning_row_that_closes_at_the_first_output() {
+        let mut c = ChatModel::new(md);
+        let task = TaskId::new();
+        let start = Instant::now();
+        c.task_started_at(task, start);
+        c.tick_at(start + Duration::from_millis(1500), &Id);
+        assert!(thinking_row(&c).is_none(), "not before the quiet delay");
+        c.tick_at(start + Duration::from_secs(3), &Id);
+        let row = thinking_row(&c).expect("shown after 2 s");
+        assert_eq!(
+            (row.title.as_str(), row.subtitle.as_str(), row.status.as_str()),
+            ("Planning…", "3 s", "running")
+        );
+        c.tick_at(start + Duration::from_secs(95), &Id);
+        assert_eq!(
+            thinking_row(&c).map(|r| r.subtitle.to_string()).as_deref(),
+            Some("95 s")
+        );
+        c.apply(
+            &Event::ReasoningDelta {
+                task,
+                text: "先列提纲，".into(),
+            },
+            &Id,
+        );
+        c.apply(
+            &Event::ReasoningDelta {
+                task,
+                text: "再写各节。".into(),
+            },
+            &Id,
+        );
+        assert_eq!(
+            thinking_row(&c).map(|r| r.text.to_string()).as_deref(),
+            Some("先列提纲，再写各节。")
+        );
+        c.apply(
+            &Event::AssistantDelta {
+                task,
+                text: "# 报告".into(),
+            },
+            &Id,
+        );
+        let row = thinking_row(&c).unwrap();
+        assert_eq!(
+            (row.title.as_str(), row.status.as_str(), row.streaming),
+            ("Planned", "done", false)
+        );
+        assert_eq!(kinds(&c), ["thinking", "agent"], "the row stays above the answer");
+    }
+
+    #[test]
+    fn a_quick_answer_shows_no_planning_row_but_reasoning_shows_at_once() {
+        let mut c = ChatModel::new(md);
+        let task = TaskId::new();
+        let start = Instant::now();
+        c.task_started_at(task, start);
+        c.tick_at(start + Duration::from_millis(800), &Id);
+        c.apply(
+            &Event::AssistantDelta {
+                task,
+                text: "好的".into(),
+            },
+            &Id,
+        );
+        c.tick_at(start + Duration::from_secs(5), &Id);
+        assert_eq!(kinds(&c), ["agent"]);
+
+        let mut c = ChatModel::new(md);
+        c.task_started_at(task, Instant::now());
+        c.apply(
+            &Event::ReasoningDelta {
+                task,
+                text: "嗯".into(),
+            },
+            &Id,
+        );
+        assert_eq!(
+            thinking_row(&c).map(|r| r.title.to_string()).as_deref(),
+            Some("Planning…")
+        );
+        c.apply(&Event::TaskFinished { task, ok: true }, &Id);
+        assert_eq!(
+            thinking_row(&c).map(|r| r.status.to_string()).as_deref(),
+            Some("done")
+        );
     }
 
     #[test]

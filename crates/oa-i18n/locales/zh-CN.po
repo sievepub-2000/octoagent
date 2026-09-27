@@ -1049,6 +1049,24 @@ msgstr "OpenAlex API 密钥"
 msgid "Optional; without a key OpenAlex allows about a hundred searches a day"
 msgstr "可选；不填时 OpenAlex 每天大约只允许一百次检索"
 
+msgid "Planning…"
+msgstr "正在规划…"
+
+msgid "Thinking…"
+msgstr "正在思考…"
+
+msgid "Planned"
+msgstr "已规划"
+
+msgid "Thought"
+msgstr "已思考"
+
+msgid "Hide the reasoning"
+msgstr "收起思考过程"
+
+msgid "Show the reasoning"
+msgstr "展开思考过程"
+
 msgid "Diagrams and charts"
 msgstr "图表与架构图"
 
