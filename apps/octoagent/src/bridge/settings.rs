@@ -624,7 +624,12 @@ pub const SPECS: &[Spec] = &[
         "typing",
         "Output granularity",
         "",
-        Kind::Choice(&[("char", "Character"), ("word", "Word"), ("sentence", "Sentence")])
+        // "By word", not "Word": that msgid is the Office application's name (stays "Word").
+        Kind::Choice(&[
+            ("char", "Character"),
+            ("word", "By word"),
+            ("sentence", "Sentence")
+        ])
     ),
     row!(
         "typing.instant_threshold",
@@ -1594,6 +1599,8 @@ mod tests {
             .filter(|s| catalog.get(None, s).is_none_or(str::is_empty))
             .collect();
         assert!(missing.is_empty(), "no zh-CN translation for: {missing:#?}");
+        // A label that shares its msgid with a product name is not translated as a word.
+        assert_eq!(catalog.get(None, "By word"), Some("逐词"));
     }
 
     /// Every non-action key must address a real field, and every enum choice must round-trip through serde.

@@ -609,6 +609,9 @@ msgstr "逐字"
 msgid "Sentence"
 msgstr "逐句"
 
+msgid "By word"
+msgstr "逐词"
+
 msgid "Switch to instant above"
 msgstr "超过此字数改用即时写入"
 
