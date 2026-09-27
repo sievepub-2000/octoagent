@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*"]
+members = ["crates/*", "apps/*", "xtask"]
 exclude = ["spikes", "research", "target"]
 
 [workspace.package]
@@ -43,6 +43,7 @@ oa-image = { path = "crates/oa-image" }
 oa-memory = { path = "crates/oa-memory" }
 oa-browser = { path = "crates/oa-browser" }
 oa-desktop = { path = "crates/oa-desktop" }
+oa-setup = { path = "crates/oa-setup" }
 
 # third party
 anyhow = "1"

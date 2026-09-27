@@ -1,0 +1,222 @@
+//! `oa-setup.exe` (the installer, with the program appended by `cargo xtask dist`) and
+//! `uninstall.exe` (the same program without the payload, written into the install folder).
+//!
+//! Switches: `/S` silent, `/D=<folder>` install folder. The uninstaller copies itself to the temp
+//! folder and continues from there (`/stage2=<folder>`), so it can remove the install folder;
+//! either part restarts itself as administrator (`/elevated`) when the folder needs it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(not(windows))]
+#[allow(clippy::print_stderr)]
+fn main() {
+    eprintln!("oa-setup installs OctoAgent on Windows.");
+    std::process::exit(1);
+}
+
+#[cfg(windows)]
+fn main() {
+    let opts = setup::Options::parse(std::env::args().skip(1));
+    oa_setup::win::init_com();
+    if let Err(e) = setup::run(&opts) {
+        if !opts.silent {
+            oa_setup::win::error(&e);
+        }
+        std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+mod setup {
+    use std::path::{Path, PathBuf};
+
+    use oa_setup::win::{self, Answer};
+    use oa_setup::{MAIN_EXE, UNINSTALL_EXE, layout, payload};
+
+    #[derive(Debug, Default)]
+    pub(crate) struct Options {
+        pub(crate) silent: bool,
+        dir: Option<PathBuf>,
+        elevated: bool,
+        uninstall: bool,
+        stage2: Option<PathBuf>,
+    }
+
+    impl Options {
+        pub(crate) fn parse(args: impl Iterator<Item = String>) -> Options {
+            let mut o = Options::default();
+            for a in args {
+                let lower = a.to_ascii_lowercase();
+                let value = |prefix: &str| PathBuf::from(a[prefix.len()..].trim_matches('"'));
+                if lower == "/s" {
+                    o.silent = true;
+                } else if lower == "/elevated" {
+                    o.elevated = true;
+                } else if lower == "/uninstall" {
+                    o.uninstall = true;
+                } else if lower.starts_with("/d=") {
+                    o.dir = Some(value("/d="));
+                } else if lower.starts_with("/stage2=") {
+                    o.stage2 = Some(value("/stage2="));
+                }
+            }
+            o
+        }
+
+        fn passthrough(&self) -> String {
+            if self.silent { " /S".into() } else { String::new() }
+        }
+    }
+
+    pub(crate) fn run(o: &Options) -> Result<(), String> {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let named_uninstall = me
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(UNINSTALL_EXE));
+        if let Some(dir) = &o.stage2 {
+            return uninstall(o, &me, dir);
+        }
+        if o.uninstall || named_uninstall {
+            // Continue from a copy in the temp folder, so the install folder can be removed.
+            let dir = me.parent().map(Path::to_path_buf).ok_or("no install folder")?;
+            let copy = std::env::temp_dir().join(format!("oa-uninstall-{}.exe", std::process::id()));
+            std::fs::copy(&me, &copy).map_err(|e| format!("preparing the uninstaller: {e}"))?;
+            std::process::Command::new(&copy)
+                .arg(format!("/stage2={}", dir.display()))
+                .args(o.silent.then_some("/S"))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        install(o, &me)
+    }
+
+    fn install(o: &Options, me: &Path) -> Result<(), String> {
+        let mut archive = payload::open(me)?;
+        let version = payload::version(&mut archive).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let mut dir = o
+            .dir
+            .clone()
+            .unwrap_or_else(|| layout::default_dir(Path::new(r"D:\").exists(), program_files.as_deref()));
+        if !o.silent && !o.elevated {
+            loop {
+                let question = format!(
+                    "将 OctoAgent {version} 安装到：\n{}\n\n是：开始安装\n否：选择其他位置\n取消：退出\n\n你的对话、设置和知识库保存在用户数据目录里，升级不会影响它们。",
+                    dir.display()
+                );
+                match win::ask3(&question) {
+                    Answer::Yes => break,
+                    Answer::No => {
+                        if let Some(picked) = win::pick_folder() {
+                            let non_empty = std::fs::read_dir(&picked).is_ok_and(|mut d| d.next().is_some());
+                            dir = layout::chosen_dir(&picked, non_empty);
+                        }
+                    }
+                    Answer::Cancel => return Ok(()),
+                }
+            }
+        }
+        if !win::can_write(&dir) {
+            if o.elevated {
+                return Err(format!(
+                    "无法写入 {}，即使以管理员身份运行也不行。",
+                    dir.display()
+                ));
+            }
+            let args = format!("/elevated /D=\"{}\"{}", dir.display(), o.passthrough());
+            return if win::run_elevated(me, &args) {
+                Ok(())
+            } else {
+                Err(format!("安装到 {} 需要管理员权限。", dir.display()))
+            };
+        }
+
+        let files = payload::install(&mut archive, &dir)?;
+        // The uninstaller is this program without the payload.
+        let stub = usize::try_from(payload::stub_len(&archive)).unwrap_or(0);
+        let bytes = std::fs::read(me).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(UNINSTALL_EXE), &bytes[..stub.min(bytes.len())])
+            .map_err(|e| format!("writing the uninstaller: {e}"))?;
+        payload::write_manifest(&dir, &files, &[UNINSTALL_EXE])?;
+
+        let all_users = win::is_admin();
+        let main = dir.join(MAIN_EXE);
+        if let Some(menu) = win::start_menu(all_users) {
+            // A missing shortcut does not undo the installation.
+            let _ = win::create_shortcut(&menu.join("OctoAgent.lnk"), &main, "OctoAgent 智能办公助手");
+        }
+        let size_kb = files
+            .iter()
+            .filter_map(|f| std::fs::metadata(dir.join(f)).ok())
+            .map(|m| m.len())
+            .sum::<u64>()
+            / 1024;
+        let entry = win::UninstallEntry {
+            version: &version,
+            dir: &dir,
+            uninstaller: &dir.join(UNINSTALL_EXE),
+            main_exe: &main,
+            size_kb: u32::try_from(size_kb).unwrap_or(u32::MAX),
+        };
+        if win::write_uninstall_entry(all_users, &entry).is_err() && all_users {
+            let _ = win::write_uninstall_entry(false, &entry);
+        }
+        if !o.silent && win::ask("OctoAgent 已安装。现在启动吗？") {
+            win::run(&main);
+        }
+        Ok(())
+    }
+
+    fn uninstall(o: &Options, me: &Path, dir: &Path) -> Result<(), String> {
+        if !o.silent && !o.elevated && !win::ask("确定要卸载 OctoAgent 吗？") {
+            return Ok(());
+        }
+        if !win::can_write(dir) && !o.elevated {
+            let args = format!("/elevated /stage2=\"{}\"{}", dir.display(), o.passthrough());
+            return if win::run_elevated(me, &args) {
+                Ok(())
+            } else {
+                Err("卸载需要管理员权限。".into())
+            };
+        }
+        // Let the copy that started us exit.
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let mut left = payload::uninstall(dir)?;
+        for _ in 0..5 {
+            if left.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            left.retain(|p| p.exists() && std::fs::remove_file(p).is_err());
+        }
+        for all_users in [true, false] {
+            if let Some(menu) = win::start_menu(all_users) {
+                let _ = std::fs::remove_file(menu.join("OctoAgent.lnk"));
+            }
+        }
+        win::delete_uninstall_entry();
+        if !left.is_empty() && !o.silent {
+            win::info(
+                "有些文件正在使用，没能删除（OctoAgent 可能还在运行）。退出它之后可以手动删除安装目录。",
+            );
+        }
+        if !o.silent
+            && win::ask(
+                "是否同时删除你的数据？\n\n包括对话记录、设置、长期记忆和知识库（在 %APPDATA%\\OctoAgent 和 %LOCALAPPDATA%\\OctoAgent）。\n删除后无法恢复。",
+            )
+        {
+            if let Ok(paths) = oa_config::Paths::resolve() {
+                let mut roots = vec![paths.config_dir.clone(), paths.cache_dir.clone()];
+                roots.extend(paths.data_dir.parent().map(Path::to_path_buf));
+                for root in roots {
+                    let _ = std::fs::remove_dir_all(root);
+                }
+            }
+        }
+        if !o.silent {
+            win::info("OctoAgent 已卸载。");
+        }
+        win::delete_at_reboot(me);
+        Ok(())
+    }
+}
