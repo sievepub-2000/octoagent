@@ -3893,6 +3893,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-hooks"
+version = "1.0.0"
+dependencies = [
+ "oa-agent",
+ "oa-kernel",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "toml",
+]
+
+[[package]]
 name = "oa-i18n"
 version = "1.0.0"
 dependencies = [
