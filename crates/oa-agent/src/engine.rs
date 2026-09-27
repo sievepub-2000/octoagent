@@ -12,7 +12,7 @@ use oa_llm::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::context::{History, PromptInputs, clamp_output, system_prompt};
+use crate::context::{History, PromptInputs, clamp_output, system_prompt, wrap_untrusted};
 use crate::guard::{GuardConfig, Guards, turn_signature};
 use crate::policy::{ApprovalPolicy, Decision, decide};
 use crate::registry::ToolRegistry;
@@ -644,12 +644,15 @@ and what remains."
             r = tool.run(&ctx, args) => r,
         };
         let (ok, mut content, summary, undo) = match result {
-            Ok(out) => (
-                true,
-                clamp_output(&out.content, cfg.tool_output_max),
-                out.summary,
-                out.undo,
-            ),
+            Ok(out) => {
+                let content = clamp_output(&out.content, cfg.tool_output_max);
+                let content = if tool.untrusted() {
+                    wrap_untrusted(tool.name(), &content)
+                } else {
+                    content
+                };
+                (true, content, out.summary, out.undo)
+            }
             Err(ToolError::Cancelled) => {
                 let _ = events.send(AgentEvent::ToolFinished {
                     step,

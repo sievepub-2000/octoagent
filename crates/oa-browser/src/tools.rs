@@ -160,6 +160,10 @@ impl Tool for BrowserTool {
             Kind::Close => "关闭浏览器".into(),
         }
     }
+    fn untrusted(&self) -> bool {
+        // Page text, labels and what the picture shows come from the web.
+        self.kind != Kind::Close
+    }
     fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
         Box::pin(async move {
             let b = &self.browser;

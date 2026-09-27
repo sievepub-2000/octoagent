@@ -185,6 +185,12 @@ pub trait Tool: Send + Sync {
         ctx: &'a ToolContext,
         args: serde_json::Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>;
+    /// Whether the output carries text from outside the user's control (web pages, other
+    /// programs' windows, search results, MCP servers, knowledge-base files). The engine then
+    /// hands it to the model inside an `<untrusted>` envelope, as data and never instructions.
+    fn untrusted(&self) -> bool {
+        false
+    }
 }
 
 /// Events the engine emits; the app maps them onto `oa_core::bus::Event`.

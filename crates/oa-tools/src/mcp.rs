@@ -430,6 +430,10 @@ impl Tool for McpCall {
             args.get("tool").and_then(|s| s.as_str()).unwrap_or("")
         )
     }
+    fn untrusted(&self) -> bool {
+        // Whatever the MCP server returns.
+        true
+    }
     fn run<'a>(
         &'a self,
         _ctx: &'a ToolContext,

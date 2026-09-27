@@ -156,6 +156,10 @@ impl Tool for KbSearch {
             args.get("query").and_then(|q| q.as_str()).unwrap_or("")
         )
     }
+    fn untrusted(&self) -> bool {
+        // Imported files may come from anywhere.
+        true
+    }
     fn run<'a>(
         &'a self,
         _ctx: &'a ToolContext,
@@ -204,6 +208,9 @@ impl Tool for KbLint {
     }
     fn title(&self, _args: &serde_json::Value) -> String {
         "检查知识库".into()
+    }
+    fn untrusted(&self) -> bool {
+        true
     }
     fn run<'a>(
         &'a self,
@@ -256,6 +263,9 @@ impl Tool for KbRead {
             "读知识库页面 {}",
             args.get("path").and_then(|q| q.as_str()).unwrap_or("")
         )
+    }
+    fn untrusted(&self) -> bool {
+        true
     }
     fn run<'a>(
         &'a self,

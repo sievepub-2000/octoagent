@@ -168,6 +168,10 @@ impl Tool for DesktopTool {
             Kind::Screenshot => "查看窗口截图".into(),
         }
     }
+    fn untrusted(&self) -> bool {
+        // Window titles, labels and texts come from other programs.
+        true
+    }
     fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
         Box::pin(async move {
             let d = Arc::clone(&self.desktop);

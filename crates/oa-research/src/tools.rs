@@ -83,6 +83,9 @@ impl Tool for ResearchSearch {
     fn title(&self, args: &serde_json::Value) -> String {
         format!("学术检索：{}", clip(arg(args, "query"), 40))
     }
+    fn untrusted(&self) -> bool {
+        true
+    }
     fn run<'a>(
         &'a self,
         _ctx: &'a ToolContext,
@@ -136,6 +139,9 @@ impl Tool for ResearchVerify {
     }
     fn title(&self, args: &serde_json::Value) -> String {
         format!("核验引文：{}", clip(arg(args, "citation"), 40))
+    }
+    fn untrusted(&self) -> bool {
+        true
     }
     fn run<'a>(
         &'a self,

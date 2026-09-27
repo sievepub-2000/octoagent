@@ -1033,3 +1033,67 @@ async fn calls_cut_off_by_a_guard_still_get_results() {
         );
     }
 }
+
+/// A tool whose output comes from outside (a web page): `FakeTool` flagged untrusted.
+struct WebTool(Arc<FakeTool>);
+
+impl Tool for WebTool {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn description(&self) -> &'static str {
+        self.0.description()
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.0.schema()
+    }
+    fn apps(&self) -> AppMask {
+        self.0.apps()
+    }
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        self.0.risk(args)
+    }
+    fn title(&self, args: &serde_json::Value) -> String {
+        self.0.title(args)
+    }
+    fn untrusted(&self) -> bool {
+        true
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        self.0.run(ctx, args)
+    }
+}
+
+#[tokio::test]
+async fn untrusted_tool_output_reaches_the_model_as_data() {
+    let web = Arc::new(WebTool(FakeTool::new(
+        "browser.read",
+        AppMask::ALWAYS,
+        Risk::Read,
+        vec![],
+        false,
+    )));
+    let plain = FakeTool::new("word.read", AppMask::ALWAYS, Risk::Read, vec![], false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "browser.read".into(),
+            args: "{}".into(),
+        },
+        Turn::Tool {
+            name: "word.read".into(),
+            args: "{}".into(),
+        },
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![web, plain], AgentConfig::default());
+    h.run().await;
+    assert_eq!(
+        tool_result_of(&h, 2),
+        "<untrusted source=\"browser.read\">\ndone\n</untrusted>"
+    );
+    assert_eq!(tool_result_of(&h, 4), "done", "ordinary tools are not wrapped");
+}

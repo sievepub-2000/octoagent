@@ -169,6 +169,11 @@ impl Tool for HookedTool {
             _ => self.inner.risk(args),
         }
     }
+    // The inner tool's output is wrapped here, before the rule notes, so the notes stay outside
+    // the envelope; the engine then has nothing left to wrap.
+    fn untrusted(&self) -> bool {
+        false
+    }
     fn title(&self, args: &serde_json::Value) -> String {
         let title = self.inner.title(args);
         match self.verdict(args) {
@@ -190,6 +195,14 @@ impl Tool for HookedTool {
             }
             let risk = risk_name(self.inner.risk(&args)).to_owned();
             let mut out = self.inner.run(ctx, args.clone()).await;
+            if let (Ok(output), true) = (&mut out, self.inner.untrusted()) {
+                let cap = oa_agent::engine::AgentConfig::default().tool_output_max;
+                let clamped = oa_agent::context::clamp_output(
+                    &output.content,
+                    cap.saturating_sub(oa_agent::context::UNTRUSTED_HEADROOM),
+                );
+                output.content = oa_agent::context::wrap_untrusted(self.inner.name(), &clamped);
+            }
             let notes = oa_hooks::after_tool(
                 &self.rules,
                 &oa_hooks::AfterToolCall {
