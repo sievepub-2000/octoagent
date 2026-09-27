@@ -204,8 +204,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             Ok(Outcome::at(describe(target)))
         }
         EditOp::FindReplace { find, replace, match_case, whole_word, all } => {
-            find_replace(s, find, replace, *match_case, *whole_word, *all)?;
-            Ok(Outcome::at(format!("find “{find}”")))
+            let n = find_replace(s, find, replace, *match_case, *whole_word, *all)?;
+            Ok(Outcome::at(format!("replaced “{find}” ×{n}")))
         }
         EditOp::InsertTable { target, at, rows, header, style } => {
             insert_table(s, target, *at, rows, *header, style.as_deref())?;
@@ -793,6 +793,19 @@ fn list_format(range: &Dispatch, numbered: Option<bool>) -> Result<(), OfficeErr
     Ok(())
 }
 
+/// Most matches one replace-all may touch. A replace-all is one opaque call: over a long document
+/// it holds Word for minutes, and a wrong pattern rewrites every page at once.
+const REPLACE_ALL_LIMIT: u32 = 500;
+/// The same for patterns that change the document's structure (paragraph marks, breaks):
+/// replacing `^p` with nothing merges every paragraph into one.
+const STRUCTURAL_REPLACE_LIMIT: u32 = 50;
+
+/// Word's special search codes that stand for structure rather than text.
+fn is_structural(pattern: &str) -> bool {
+    ["^p", "^13", "^m", "^12", "^b", "^n", "^14", "^l", "^11", "^w"].iter().any(|code| pattern.contains(code))
+}
+
+/// Replace `find_text` (the first match, or every match) and return how many were replaced.
 fn find_replace(
     s: &Session,
     find_text: &str,
@@ -800,39 +813,54 @@ fn find_replace(
     match_case: bool,
     whole_word: bool,
     all: bool,
-) -> Result<(), OfficeError> {
-    let find = s.document.obj("Content")?.obj("Find")?;
-    find.call("ClearFormatting", &[])?;
-    find.obj("Replacement")?.call("ClearFormatting", &[])?;
-    find.put("Text", Arg::Str(find_text))?;
-    find.obj("Replacement")?.put("Text", Arg::Str(replace))?;
-    find.put("MatchCase", Arg::Bool(match_case))?;
-    find.put("MatchWholeWord", Arg::Bool(whole_word))?;
-    find.put("Forward", Arg::Bool(true))?;
-    find.put("Wrap", Arg::I32(1))?; // wdFindContinue
-    // `Replace`: wdReplaceAll = 2, wdReplaceOne = 1.
-    find.call("Execute", &[])?;
-    let replace_arg = if all { 2 } else { 1 };
-    find.put("Replacement", Arg::I32(replace_arg)).ok();
-    // Execute with the Replace argument is the documented one-call form; the named argument is
-    // positional here (Find.Execute's 11th argument).
+) -> Result<u32, OfficeError> {
+    if find_text.is_empty() {
+        return Err(OfficeError::InvalidArgument("the text to find is empty".into()));
+    }
+    // `^c` pastes whatever the user last copied — never what the model meant.
+    if replace.contains("^c") {
+        return Err(OfficeError::InvalidArgument("“^c” (the clipboard) cannot be used in a replacement; write the text instead".into()));
+    }
+    let limit = if is_structural(find_text) || is_structural(replace) { STRUCTURAL_REPLACE_LIMIT } else { REPLACE_ALL_LIMIT };
+    // Each search runs on a fresh document-wide range: `Find` narrows the range it runs on to the
+    // match, so reusing one range would search only what the previous call found.
+    let prepare = |range: &Dispatch| -> Result<Dispatch, OfficeError> {
+        let find = range.obj("Find")?;
+        find.call("ClearFormatting", &[])?;
+        find.obj("Replacement")?.call("ClearFormatting", &[])?;
+        find.put("Text", Arg::Str(find_text))?;
+        find.obj("Replacement")?.put("Text", Arg::Str(replace))?;
+        find.put("MatchCase", Arg::Bool(match_case))?;
+        find.put("MatchWholeWord", Arg::Bool(whole_word))?;
+        find.put("MatchWildcards", Arg::Bool(false))?;
+        find.put("Forward", Arg::Bool(true))?;
+        find.put("Wrap", Arg::I32(0))?; // wdFindStop: once through the document, no wrapping
+        Ok(find)
+    };
+    let counter = s.document.obj("Content")?;
+    let find = prepare(&counter)?;
+    let mut matches = 0u32;
+    while matches <= limit && find.call("Execute", &[])?.value().as_bool() == Some(true) {
+        matches += 1;
+    }
+    if matches == 0 {
+        return Err(OfficeError::InvalidArgument(format!("“{find_text}” is not in the document")));
+    }
+    if all && matches > limit {
+        return Err(OfficeError::InvalidArgument(format!(
+            "“{find_text}” occurs more than {limit} times; replace it in smaller parts (a paragraph range with write_text) or make the search more specific"
+        )));
+    }
+    let range = s.document.obj("Content")?;
+    let find = prepare(&range)?;
+    // `Find.Execute(Replace:=wdReplaceAll (2) / wdReplaceOne (1))`: the 11th positional argument.
+    let mode = if all { 2 } else { 1 };
+    let missing = || Arg::Missing;
     find.call(
         "Execute",
-        &[
-            Arg::Str(find_text),
-            Arg::Bool(match_case),
-            Arg::Bool(whole_word),
-            Arg::Bool(false),
-            Arg::Bool(false),
-            Arg::Bool(false),
-            Arg::Bool(true),
-            Arg::I32(1),
-            Arg::Bool(false),
-            Arg::Str(replace),
-            Arg::I32(replace_arg),
-        ],
+        &[missing(), missing(), missing(), missing(), missing(), missing(), missing(), missing(), missing(), missing(), Arg::I32(mode)],
     )?;
-    Ok(())
+    Ok(if all { matches } else { 1 })
 }
 
 /// `Tables.Add` then fill the cells; the first row becomes a header when asked.

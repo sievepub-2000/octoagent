@@ -184,3 +184,29 @@ fn word_failed_batch_is_rolled_back() {
     assert!(message.contains("undone"), "{message}");
 }
 
+
+#[test]
+#[ignore = "needs Microsoft Word"]
+fn word_replace_all_is_counted_and_bounded() {
+    let (replaced, after, merge_refused, unchanged, missing) = on_sta(|| {
+        let many: Vec<String> = (1..=60).map(|i| format!("第{i}段 旧词")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let s = hidden_word_session(&many);
+        let report = apply_ops(&s, json!([{ "op": "find_replace", "find": "旧词", "replace": "新词", "match_case": false, "whole_word": false, "all": true }]))
+            .expect("replace all");
+        let after = paragraph_texts(&s);
+        // Merging 60 paragraphs by replacing the paragraph mark is refused and changes nothing.
+        let before = paragraph_texts(&s);
+        let merge = apply_ops(&s, json!([{ "op": "find_replace", "find": "^p", "replace": "", "match_case": false, "whole_word": false, "all": true }]));
+        let unchanged = before == paragraph_texts(&s);
+        let missing = apply_ops(&s, json!([{ "op": "find_replace", "find": "不存在", "replace": "x", "match_case": false, "whole_word": false, "all": true }]));
+        close(&s);
+        (report.affected, after, merge.is_err(), unchanged, missing.map(|_| ()).map_err(|e| e.to_string()))
+    });
+    assert_eq!(replaced, ["replaced “旧词” ×60"]);
+    assert_eq!(after.len(), 60);
+    assert!(after.iter().all(|p| p.ends_with("新词")), "{after:?}");
+    assert!(merge_refused, "a structural replace over more than the limit must be refused");
+    assert!(unchanged);
+    assert!(missing.is_err_and(|e| e.contains("not in the document")));
+}
