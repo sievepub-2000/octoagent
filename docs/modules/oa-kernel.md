@@ -142,3 +142,5 @@ let llm = ctx.plugin(LlmPlugin::new(new_cfg))?;
 ```
 
 **office 照此办理（本机负责，草图）**：定义服务 `dyn OfficeDriver`；前台、后台驱动各做一个插件，`apply` 里启动 STA 线程并 `provide::<dyn OfficeDriver>`，`on_dispose` 里停线程。工作模式切换 = `dispose` 当前模式的插件，再 `plugin` 另一个模式的插件；依赖 `dyn OfficeDriver` 的插件（文档工具、工作流）会自动随之重载。
+
+**已实现（C2）**：`oa_office::kernel_plugin::{OfficeDriverPlugin, OfficeMode, OpenedDriver}`（平台无关，提供 `dyn OfficeDriver` 与 `OfficeMode`，卸载时执行 `release`；测试可装假驱动）；`oa_office_com::plugin::{foreground, background}` 用 `ComDriver` 构造它，插件名 `office-com:foreground` / `office-com:background`。释放方式与 K2 之前的 app 相同：前台不退出任何 Office；后台在独立线程 `oa-office-quit` 上调 `ComDriver::shutdown`。非 Windows 上两个插件进入 `Failed`。

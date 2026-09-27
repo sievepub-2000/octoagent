@@ -43,6 +43,8 @@ mod typing;
 mod variant;
 #[cfg(windows)]
 pub mod save;
+
+pub mod plugin;
 #[cfg(all(test, windows))]
 mod smoke_tests;
 #[cfg(windows)]

@@ -12,6 +12,7 @@ use oa_core::{AppKind, DocKind, WindowRef};
 use serde::{Deserialize, Serialize};
 
 pub mod edit;
+pub mod kernel_plugin;
 pub mod pace;
 pub mod plugin;
 pub mod read;

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 oa-core.workspace = true
+oa-kernel.workspace = true
 oa-office.workspace = true
 oa-typing.workspace = true
 serde.workspace = true

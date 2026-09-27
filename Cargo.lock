@@ -4068,6 +4068,8 @@ name = "oa-office"
 version = "1.0.0"
 dependencies = [
  "oa-core",
+ "oa-kernel",
+ "parking_lot",
  "schemars",
  "serde",
  "serde_json",
@@ -4080,6 +4082,7 @@ name = "oa-office-com"
 version = "1.0.0"
 dependencies = [
  "oa-core",
+ "oa-kernel",
  "oa-office",
  "oa-typing",
  "parking_lot",

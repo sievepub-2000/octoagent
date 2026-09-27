@@ -9,11 +9,15 @@ publish.workspace = true
 
 [dependencies]
 oa-core.workspace = true
+oa-kernel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true
 
 [lints]
 workspace = true
