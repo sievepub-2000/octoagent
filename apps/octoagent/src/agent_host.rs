@@ -67,6 +67,8 @@ pub struct HostOptions {
     pub mcp: Vec<oa_tools::mcp::ServerSpec>,
     /// The local knowledge base (`kb.search` / `kb.read`), when it opened.
     pub kb: Option<Arc<oa_kb::KnowledgeBase>>,
+    /// Hybrid search over `kb` (vectors when `kb.embedding_profile` is set).
+    pub kb_search: Option<Arc<oa_kb::HybridSearch>>,
     /// Scholarly search (`research.search` / `research.verify`), when the user turned it on.
     pub research: Option<Arc<oa_research::Research>>,
     /// Diagrams (`diagram.render`), when the user turned them on.
@@ -238,6 +240,8 @@ pub struct AgentHost {
     pending_attach: RefCell<Option<WindowRef>>,
     /// The saved conversation the next task belongs to (memory's source and distillation unit).
     conversation_id: RefCell<Option<String>>,
+    /// Hybrid knowledge-base search, kept for the background vector sync.
+    kb_search: Option<Arc<oa_kb::HybridSearch>>,
 }
 
 impl AgentHost {
@@ -276,6 +280,7 @@ impl AgentHost {
                 ],
             ))?;
         }
+        let kb_search = opts.kb_search.clone();
         if let Some(kb) = &opts.kb {
             skill_index.push((
                 "kb".into(),
@@ -285,8 +290,12 @@ impl AgentHost {
             ctx.plugin(tools_plugin(
                 "kb",
                 vec![
-                    Arc::new(crate::knowledge::KbSearch(Arc::clone(kb))),
+                    Arc::new(crate::knowledge::KbSearch {
+                        kb: Arc::clone(kb),
+                        hybrid: opts.kb_search.clone(),
+                    }),
                     Arc::new(crate::knowledge::KbRead(Arc::clone(kb))),
+                    Arc::new(crate::knowledge::KbLint(Arc::clone(kb))),
                 ],
             ))?;
         }
@@ -395,6 +404,7 @@ impl AgentHost {
             allowed_dirs: Arc::new(opts.allowed_dirs),
             pending_attach: RefCell::new(None),
             conversation_id: RefCell::new(None),
+            kb_search,
         };
         host.load_mode(opts.mode)?;
         Ok(host)
@@ -506,6 +516,11 @@ impl AgentHost {
             });
         }
         self.load_mode(mode)
+    }
+
+    /// Hybrid knowledge-base search, when the knowledge base opened.
+    pub fn kb_search(&self) -> Option<Arc<oa_kb::HybridSearch>> {
+        self.kb_search.clone()
     }
 
     /// Long-term memory, when it is on and loaded.

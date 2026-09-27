@@ -242,6 +242,9 @@ export global KbVM {
     callback run-lint();
     callback fix-lint();
     callback reindex();
+    // Health check (W3): -1 until the first check has run.
+    in property <int> health-score: -1;
+    in property <string> health-summary;
     callback open-obsidian();
     callback open-folder();
     callback open-page(path: string);

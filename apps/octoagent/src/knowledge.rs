@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use oa_agent::{AppMask, Risk, Tool, ToolContext, ToolError, ToolOutput};
-use oa_kb::{KbProfile, KnowledgeBase};
+use oa_kb::{Embedder, HybridConfig, HybridSearch, KbProfile, KnowledgeBase};
 use serde::Deserialize;
 
 /// Characters of a page returned by `kb.read`.
@@ -32,6 +32,58 @@ pub fn open_default(root: &Path) -> Option<Arc<KnowledgeBase>> {
             None
         }
     }
+}
+
+/// The knowledge base's embedding model (`kb.embedding_profile`) for its vector search.
+pub struct KbEmbedder(pub oa_llm::ModelConfig);
+
+impl Embedder for KbEmbedder {
+    fn model_id(&self) -> &str {
+        &self.0.model
+    }
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+    ) -> oa_kb::vectors::BoxFuture<'a, Result<Vec<Vec<f32>>, String>> {
+        Box::pin(async move {
+            oa_llm::embeddings::embed(&self.0, texts)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// Search over `kb`: full text, plus vectors when an embedding model is chosen (W2).
+pub fn hybrid(kb: &KnowledgeBase, embedding: Option<oa_llm::ModelConfig>) -> Option<Arc<HybridSearch>> {
+    let embedder = embedding.map(|c| Arc::new(KbEmbedder(c)) as Arc<dyn Embedder>);
+    HybridSearch::for_vault(kb.vault(), embedder, HybridConfig::default())
+        .map(Arc::new)
+        .map_err(|e| tracing::warn!(error = %e, "knowledge base vector search unavailable"))
+        .ok()
+}
+
+/// Embed new and changed pages in the background; one run at a time, a later request waits
+/// for the running one and then finds little left to do.
+pub fn sync_in_background(kb: Arc<KnowledgeBase>, search: Arc<HybridSearch>) {
+    static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if !search.semantic() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _one = RUNNING.lock();
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+            .and_then(|rt| {
+                rt.block_on(search.sync(kb.vault(), kb.chunk_chars()))
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(stats) => tracing::info!(?stats, "knowledge base vectors up to date"),
+            Err(e) => tracing::warn!(error = %e, "embedding the knowledge base failed"),
+        }
+    });
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
@@ -57,10 +109,18 @@ fn parse<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T, Tool
     serde_json::from_value(v).map_err(|e| ToolError::InvalidArgs(e.to_string()))
 }
 
-/// `kb.search`
-pub struct KbSearch(pub Arc<KnowledgeBase>);
+/// `kb.search`: hybrid when `hybrid` is set, else full text.
+pub struct KbSearch {
+    pub kb: Arc<KnowledgeBase>,
+    pub hybrid: Option<Arc<HybridSearch>>,
+}
 /// `kb.read`
 pub struct KbRead(pub Arc<KnowledgeBase>);
+/// `kb.lint`: the wiki health report (W3).
+pub struct KbLint(pub Arc<KnowledgeBase>);
+
+/// Findings listed by `kb.lint`; the rest are counted.
+const MAX_FINDINGS: usize = 60;
 
 impl Tool for KbSearch {
     fn name(&self) -> &'static str {
@@ -93,10 +153,12 @@ impl Tool for KbSearch {
     ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = parse::<SearchArgs>(args)?;
-            let hits = self
-                .0
-                .search(&args.query, args.top_k.unwrap_or(8).clamp(1, 20))
-                .map_err(|e| ToolError::Retryable(e.to_string()))?;
+            let top_k = args.top_k.unwrap_or(8).clamp(1, 20);
+            let hits = match &self.hybrid {
+                Some(hybrid) => hybrid.search(&args.query, top_k, None).await,
+                None => self.kb.search(&args.query, top_k),
+            }
+            .map_err(|e| ToolError::Retryable(e.to_string()))?;
             let list: Vec<serde_json::Value> = hits
                 .iter()
                 .map(|h| serde_json::json!({ "path": h.path, "title": h.title, "section": h.heading_path, "snippet": h.snippet }))
@@ -105,6 +167,57 @@ impl Tool for KbSearch {
             Ok(ToolOutput {
                 content: serde_json::json!({ "hits": list }).to_string(),
                 summary: format!("找到 {n} 条"),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+impl Tool for KbLint {
+    fn name(&self) -> &'static str {
+        "kb.lint"
+    }
+    fn description(&self) -> &'static str {
+        "Check the health of the knowledge base wiki: links to missing pages, pages nothing links \
+         to, pages without sources, mentions of another page without a link, near-empty pages and \
+         pages that may cover the same subject. Returns a 0-100 score and the findings. Example: {}"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": {} })
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::Read
+    }
+    fn title(&self, _args: &serde_json::Value) -> String {
+        "检查知识库".into()
+    }
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        _args: serde_json::Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let kb = Arc::clone(&self.0);
+            let report = tokio::task::spawn_blocking(move || oa_kb::health(kb.vault()))
+                .await
+                .map_err(|e| ToolError::Retryable(e.to_string()))?
+                .map_err(|e| ToolError::Retryable(e.to_string()))?;
+            let shown: Vec<&oa_kb::HealthIssue> = report.issues.iter().take(MAX_FINDINGS).collect();
+            Ok(ToolOutput {
+                content: serde_json::json!({
+                    "score": report.score,
+                    "pages": report.pages,
+                    "links": report.links,
+                    "summary": report.summary,
+                    "findings": shown,
+                    "not_listed": report.issues.len().saturating_sub(MAX_FINDINGS),
+                })
+                .to_string(),
+                summary: format!("{} 分，{} 个问题", report.score, report.issues.len()),
                 undo: None,
                 snapshot: None,
             })

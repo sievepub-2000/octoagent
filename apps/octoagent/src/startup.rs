@@ -212,19 +212,25 @@ fn new_agent_host(
         tracing::warn!("tool rules are off: {e}");
         None
     });
+    // The knowledge base's embedding model: vector search there and vector recall in memory.
+    let embedding = settings
+        .kb
+        .embedding_profile
+        .as_deref()
+        .and_then(|id| settings.llm.profiles.iter().find(|p| p.id == id))
+        .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(&p.id)));
+    let kb_search = kb
+        .as_ref()
+        .and_then(|kb| crate::knowledge::hybrid(kb, embedding.clone()));
+    if let (Some(kb), Some(search)) = (&kb, &kb_search) {
+        crate::knowledge::sync_in_background(Arc::clone(kb), Arc::clone(search));
+    }
     let memory = crate::memory::memory_config(settings).map(|config| {
         let transcript = crate::memory::StoreTranscript::open(&data_dir.join("octoagent.db"))
             .map_err(|e| tracing::warn!("memory cannot read conversations, distillation is off: {e}"))
             .ok()
             .map(|t| Arc::new(t) as Arc<dyn oa_memory::Transcript>);
-        // Vector recall uses the knowledge base's embedding model when one is chosen.
-        let embedding = settings
-            .kb
-            .embedding_profile
-            .as_deref()
-            .and_then(|id| settings.llm.profiles.iter().find(|p| p.id == id))
-            .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(&p.id)));
-        oa_memory::MemoryPlugin::new(data_dir.join("memory.db"), config, transcript, embedding)
+        oa_memory::MemoryPlugin::new(data_dir.join("memory.db"), config, transcript, embedding.clone())
     });
     // Tools may insert the pictures they made into documents.
     let made_dirs = [
@@ -249,6 +255,7 @@ fn new_agent_host(
         skills: Arc::new(ext.enabled_skills(settings)),
         mcp: ext.enabled_servers(settings),
         kb,
+        kb_search,
         research: crate::agent_host::research_client(settings),
         diagrams,
         images,
@@ -467,6 +474,8 @@ enum Bg {
     Template(Result<String, String>),
     McpTested(String, Result<usize, String>),
     KbAdded(String, Result<String, String>),
+    /// A knowledge-base health check finished, after an automatic fix when that ran.
+    KbHealth(Result<(oa_kb::HealthReport, Option<oa_kb::FixStats>), String>),
 }
 
 impl Controller {
@@ -2132,6 +2141,7 @@ impl Controller {
                         }
                     }
                     drop(sources);
+                    self.kb_sync();
                     if let Some(app) = self.window.upgrade() {
                         let pending = self
                             .kb_sources
@@ -2142,6 +2152,7 @@ impl Controller {
                         self.refresh_kb(&app);
                     }
                 }
+                Bg::KbHealth(result) => self.show_kb_health(result),
                 Bg::Template(Ok(name)) => {
                     if let Some(app) = self.window.upgrade() {
                         app.global::<ManageVM>().set_extracting(SharedString::new());
@@ -2564,6 +2575,10 @@ impl Controller {
             let _ = q;
         });
         let this = Rc::clone(self);
+        kb.on_run_lint(move || this.kb_health(false));
+        let this = Rc::clone(self);
+        kb.on_fix_lint(move || this.kb_health(true));
+        let this = Rc::clone(self);
         kb.on_open_folder(move || {
             if let Some(kb) = &this.kb {
                 open_path(kb.vault().root());
@@ -2918,6 +2933,130 @@ impl Controller {
                 });
             let _ = tx.send(Bg::KbAdded(id, result));
         });
+    }
+
+    /// Embed new and changed knowledge-base pages in the background (when vectors are on).
+    fn kb_sync(&self) {
+        let search = self
+            .agent
+            .borrow()
+            .as_ref()
+            .and_then(crate::agent_host::AgentHost::kb_search);
+        if let (Some(kb), Some(search)) = (self.kb.clone(), search) {
+            crate::knowledge::sync_in_background(kb, search);
+        }
+    }
+
+    /// Check the wiki (and first fix what can be fixed automatically) off the UI thread.
+    fn kb_health(self: &Rc<Self>, fix: bool) {
+        let Some(kb) = self.kb.clone() else { return };
+        if let Some(app) = self.window.upgrade() {
+            let vm = app.global::<oa_ui::KbVM>();
+            vm.set_busy(true);
+            vm.set_busy_text(self.i18n.tr(if fix { "Fixing…" } else { "Checking…" }).into());
+        }
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let fixed = if fix { Some(oa_kb::autofix(&kb)?) } else { None };
+                Ok((oa_kb::health(kb.vault())?, fixed))
+            })()
+            .map_err(|e: oa_kb::KbError| e.to_string());
+            let _ = tx.send(Bg::KbHealth(result));
+        });
+    }
+
+    fn show_kb_health(&self, result: Result<(oa_kb::HealthReport, Option<oa_kb::FixStats>), String>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<oa_ui::KbVM>();
+        vm.set_busy(false);
+        let (report, fixed) = match result {
+            Ok(r) => r,
+            Err(e) => {
+                vm.set_health_summary(e.into());
+                return;
+            }
+        };
+        if fixed.is_some_and(|f| f.pages > 0) {
+            self.kb_sync();
+        }
+        let tr = |s: &str| self.i18n.tr(s);
+        let md = |p: &str| {
+            if p.ends_with(".md") {
+                p.to_owned()
+            } else {
+                format!("{p}.md")
+            }
+        };
+        let rows: Vec<oa_ui::KbLintRow> = report
+            .issues
+            .iter()
+            .take(300)
+            .map(|issue| {
+                use oa_kb::{HealthIssue as H, LintIssue as L};
+                let (page, detail) = match issue {
+                    H::Lint { issue } => match issue {
+                        L::BrokenLink { page, target } => (
+                            page.clone(),
+                            format!("{} {target}", tr("Links to a missing page:")),
+                        ),
+                        L::Orphan { page } => (page.clone(), tr("No other page links here")),
+                        L::MissingSource { page } => (page.clone(), tr("No source is cited")),
+                        L::NotInIndex { page } => (page.clone(), tr("Not listed in index.md")),
+                        L::DuplicateTitle { title, pages } => (
+                            pages.first().cloned().unwrap_or_default(),
+                            format!("{} “{title}”: {}", tr("Same title"), pages.join(", ")),
+                        ),
+                    },
+                    H::EmptyContent { page } => (page.clone(), tr("Almost empty")),
+                    H::MissingCrossRef {
+                        page,
+                        target,
+                        mention,
+                    } => (
+                        page.clone(),
+                        format!(
+                            "{} “{mention}” → {target}",
+                            tr("Mentions another page without a link:")
+                        ),
+                    ),
+                    H::LikelyDuplicate { first, second, .. } => (
+                        md(first),
+                        format!("{} {second}", tr("May cover the same subject as")),
+                    ),
+                };
+                let kind = match issue.severity() {
+                    oa_kb::Severity::Error => "error",
+                    oa_kb::Severity::Warning => "warning",
+                    oa_kb::Severity::Info => "info",
+                };
+                oa_ui::KbLintRow {
+                    kind: kind.into(),
+                    page: page.into(),
+                    detail: detail.into(),
+                }
+            })
+            .collect();
+        let mut summary = format!(
+            "{} {}/100 · {} {}",
+            tr("Health score"),
+            report.score,
+            report.issues.len(),
+            tr("findings")
+        );
+        if let Some(f) = fixed {
+            summary = format!(
+                "{} {} · {} {} · {summary}",
+                tr("Links added:"),
+                f.linked,
+                tr("broken links removed:"),
+                f.unlinked
+            );
+        }
+        vm.set_health_score(i32::from(report.score));
+        vm.set_health_summary(summary.into());
+        vm.set_lint(ModelRc::from(Rc::new(VecModel::from(rows))));
+        self.refresh_kb(&app);
     }
 
     fn kb_pick_files(self: &Rc<Self>) {
@@ -4177,7 +4316,8 @@ impl Controller {
                 || st.settings.diagram != next.diagram
                 || st.settings.image != next.image
                 || st.settings.hooks != next.hooks
-                || st.settings.memory != next.memory;
+                || st.settings.memory != next.memory
+                || st.settings.kb.embedding_profile != next.kb.embedding_profile;
             st.settings = next;
             st.dirty = true;
         }

@@ -58,6 +58,11 @@ impl KnowledgeBase {
         &self.vault
     }
 
+    /// Characters per chunk when pages are split (full-text index and vectors alike).
+    pub fn chunk_chars(&self) -> usize {
+        self.chunk_chars
+    }
+
     /// Set the chunk size, clamped to `200..=4000` characters.
     pub fn set_chunk_chars(&mut self, n: usize) {
         self.chunk_chars = n.clamp(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS);

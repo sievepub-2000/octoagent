@@ -21,6 +21,7 @@ export component KbView inherits Rectangle {
             items: [
                 { id: "sources", title: I18n.tr("Add material", I18n.rev), icon: "plus" },
                 { id: "pages", title: I18n.tr("Pages", I18n.rev), icon: "book" },
+                { id: "health", title: I18n.tr("Health check", I18n.rev), icon: "shield" },
             ];
             selected: KbVM.tab;
             picked(id) => { KbVM.tab = id; }
@@ -69,6 +70,39 @@ export component KbView inherits Rectangle {
                     dim: s.status == "failed";
                     clickable: s.rel-path != "";
                     clicked => { KbVM.open-page(s.rel-path); KbVM.tab = "pages"; }
+                }
+            }
+        }
+
+        // ── health check ───────────────────────────────────────────────
+        if KbVM.tab == "health": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Intro { text: I18n.tr("Checks the wiki pages: links to missing pages, pages nothing links to, mentions of another page without a link, near-empty pages and pages that may cover the same subject. Fixing adds the missing links and turns links to missing pages into plain text.", I18n.rev); }
+            HorizontalLayout {
+                spacing: 6px;
+                Button { icon: "refresh"; text: I18n.tr("Check", I18n.rev); variant: "primary"; enabled: !KbVM.busy; clicked => { KbVM.run-lint(); } }
+                Button { icon: "check"; text: I18n.tr("Fix automatically", I18n.rev); enabled: !KbVM.busy && KbVM.health-score >= 0; clicked => { KbVM.fix-lint(); } }
+            }
+            if KbVM.health-summary != "": Text {
+                text: KbVM.health-summary;
+                font-size: Theme.size-body;
+                font-weight: 700;
+                color: KbVM.health-score >= 80 ? Theme.text-primary : Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            if KbVM.health-score >= 0 && KbVM.lint.length == 0: EmptyState {
+                icon: "check";
+                title: I18n.tr("No problems found", I18n.rev);
+            }
+            ScrollList {
+                vertical-stretch: 1;
+                for r in KbVM.lint: ListRow {
+                    icon: r.kind == "error" ? "x-circle" : (r.kind == "warning" ? "warning" : "info");
+                    title: r.detail;
+                    detail: r.page;
+                    clickable: r.page != "";
+                    clicked => { KbVM.open-page(r.page); KbVM.tab = "pages"; }
                 }
             }
         }

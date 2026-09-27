@@ -989,6 +989,60 @@ msgstr "进行中的任务"
 msgid "Interest"
 msgstr "关注的主题"
 
+msgid "Health check"
+msgstr "体检"
+
+msgid "Checks the wiki pages: links to missing pages, pages nothing links to, mentions of another page without a link, near-empty pages and pages that may cover the same subject. Fixing adds the missing links and turns links to missing pages into plain text."
+msgstr "检查 wiki 页面：指向不存在页面的链接、没有任何页面链接到的页面、提到其他页面却没加链接、几乎为空的页面，以及可能讲同一主题的页面。自动修复会补上缺的链接，并把指向不存在页面的链接改成普通文字。"
+
+msgid "Fix automatically"
+msgstr "自动修复"
+
+msgid "No problems found"
+msgstr "没有发现问题"
+
+msgid "Fixing…"
+msgstr "正在修复…"
+
+msgid "Checking…"
+msgstr "正在检查…"
+
+msgid "Links to a missing page:"
+msgstr "链接的页面不存在："
+
+msgid "No other page links here"
+msgstr "没有其他页面链接到这里"
+
+msgid "No source is cited"
+msgstr "没有注明来源"
+
+msgid "Not listed in index.md"
+msgstr "没有列在 index.md 里"
+
+msgid "Same title"
+msgstr "标题相同"
+
+msgid "Almost empty"
+msgstr "几乎是空的"
+
+msgid "Mentions another page without a link:"
+msgstr "提到其他页面但没有链接："
+
+msgid "May cover the same subject as"
+msgstr "可能与此页主题重复："
+
+msgid "Health score"
+msgstr "健康分"
+
+msgid "findings"
+msgstr "个问题"
+
+msgid "Links added:"
+msgstr "补上链接："
+
+msgid "broken links removed:"
+msgstr "去掉断链："
+
 msgid "Diagrams and charts"
 msgstr "图表与架构图"
 

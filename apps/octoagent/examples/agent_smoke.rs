@@ -95,6 +95,7 @@ fn main() -> anyhow::Result<()> {
         skills: std::sync::Arc::new(Vec::new()),
         mcp: Vec::new(),
         kb: None,
+        kb_search: None,
         research: octoagent::agent_host::research_client(&settings),
         diagrams: None,
         images: None,
@@ -103,9 +104,8 @@ fn main() -> anyhow::Result<()> {
         // OA_SMOKE_MEMORY=<folder> keeps long-term memory (memory.db) there across runs.
         memory: std::env::var_os("OA_SMOKE_MEMORY").and_then(|dir| {
             let dir = std::path::PathBuf::from(dir);
-            octoagent::memory::memory_config(&settings).map(|config| {
-                oa_memory::MemoryPlugin::new(dir.join("memory.db"), config, None, None)
-            })
+            octoagent::memory::memory_config(&settings)
+                .map(|config| oa_memory::MemoryPlugin::new(dir.join("memory.db"), config, None, None))
         }),
     })?;
 
