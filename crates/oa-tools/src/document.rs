@@ -618,6 +618,11 @@ impl Tool for DocumentRead {
         Risk::Read
     }
 
+    /// A document may come from anyone (a mail attachment, a download): its text is data (G2b).
+    fn untrusted(&self) -> bool {
+        true
+    }
+
     fn title(&self, args: &serde_json::Value) -> String {
         // The attached document's label is not reachable here (see the module docs), so the
         // document is named generically and the query says what the card is about.
