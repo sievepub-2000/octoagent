@@ -357,7 +357,7 @@ mod tests {
         );
         // Not offered while an Office document is attached: Office goes through COM.
         let registry = {
-            let mut r = oa_agent::ToolRegistry::new();
+            let mut r = oa_agent::registry::ToolRegistry::new();
             for t in &tools {
                 r.register(Arc::clone(t));
             }
