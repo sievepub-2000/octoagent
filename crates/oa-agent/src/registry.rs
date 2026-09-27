@@ -46,6 +46,11 @@ impl ToolRegistry {
         }
     }
 
+    /// Every registered tool, in registration order, regardless of app.
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Tool>> {
+        self.tools.iter()
+    }
+
     /// Look up a tool by exact name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.iter().find(|t| t.name() == name).cloned()

@@ -4092,6 +4092,7 @@ version = "1.0.0"
 dependencies = [
  "oa-agent",
  "oa-core",
+ "oa-kernel",
  "oa-office",
  "oa-office-com",
  "schemars",
