@@ -2940,7 +2940,10 @@ impl Controller {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())
-                .and_then(|rt| rt.block_on(kb.ingest_simple(src)).map_err(|e| e.to_string()))
+                .and_then(|rt| {
+                    rt.block_on(kb.ingest_with(&crate::knowledge::converters(), src))
+                        .map_err(|e| e.to_string())
+                })
                 .and_then(|status| match status {
                     oa_kb::IngestStatus::Stored { rel_path }
                     | oa_kb::IngestStatus::Duplicate { rel_path } => Ok(rel_path),

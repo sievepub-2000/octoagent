@@ -18,6 +18,11 @@ pub mod identity;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
+pub mod ocr;
+// Joining OCR words into lines: used by the Windows-only `ocr`, tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ocr_text;
+#[cfg(windows)]
 /// Reading document text out of windows that have no object model (UI Automation).
 pub mod reader;
 #[cfg(windows)]
@@ -36,9 +41,11 @@ pub use identity::WinIdentity;
 #[cfg(windows)]
 pub use input::WinInput;
 #[cfg(windows)]
+pub use ocr::WinOcr;
+#[cfg(windows)]
 pub use reader::WinReader;
 #[cfg(windows)]
-pub use stubs::{WinCapture, WinOcr};
+pub use stubs::WinCapture;
 #[cfg(windows)]
 pub use windows_sys::{WinWindows, window_at};
 

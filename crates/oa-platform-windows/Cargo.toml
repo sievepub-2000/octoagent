@@ -37,6 +37,14 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",          # COMDLG_FILTERSPEC (file dialogs)
     "Win32_UI_WindowsAndMessaging",
+    # OCR (E2): Windows' own engine, and PDF pages rendered for it.
+    "Data_Pdf",
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
 ] }
 
 [lints]

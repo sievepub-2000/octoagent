@@ -97,13 +97,17 @@ impl KnowledgeBase {
     /// [`KnowledgeBase::ingest`] with the default fetch policy and a fresh HTTP client — for
     /// callers that add one file, link or text now and then (the Knowledge base page, the agent).
     pub async fn ingest_simple(&self, src: Source) -> Result<IngestStatus, KbError> {
+        self.ingest_with(&Converters::builtin(), src).await
+    }
+
+    /// [`KnowledgeBase::ingest_simple`] with the caller's converters (e.g. with PDF OCR).
+    pub async fn ingest_with(&self, conv: &Converters, src: Source) -> Result<IngestStatus, KbError> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .user_agent(concat!("OctoAgent/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| KbError::Http(e.to_string()))?;
-        let conv = Converters::builtin();
-        self.ingest(&conv, src, &FetchPolicy::default(), &http, &|_| {})
+        self.ingest(conv, src, &FetchPolicy::default(), &http, &|_| {})
             .await
     }
 

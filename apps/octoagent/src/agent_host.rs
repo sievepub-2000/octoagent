@@ -98,8 +98,16 @@ struct UiServices {
 }
 
 impl HostServices for UiServices {
-    fn ocr_png(&self, _png: &[u8]) -> Result<String, String> {
-        Err("OCR is not available yet".into())
+    fn ocr_png(&self, png: &[u8]) -> Result<String, String> {
+        #[cfg(windows)]
+        {
+            oa_platform_windows::ocr::ocr_png(png)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = png;
+            Err("OCR needs Windows".into())
+        }
     }
     fn clipboard_text(&self) -> Option<String> {
         None

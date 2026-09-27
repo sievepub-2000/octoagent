@@ -65,11 +65,24 @@ impl Converters {
             builtin: vec![
                 Arc::new(html::HtmlConverter),
                 Arc::new(ooxml::OoxmlConverter),
-                Arc::new(pdf::PdfConverter),
+                Arc::new(pdf::PdfConverter::default()),
                 Arc::new(text::TextConverter),
             ],
             external: Vec::new(),
         }
+    }
+
+    /// Reads PDF pages without a text layer with `ocr` (see [`pdf::PdfOcr`]).
+    #[must_use]
+    pub fn with_pdf_ocr(mut self, ocr: pdf::PdfOcr) -> Converters {
+        for c in &mut self.builtin {
+            if c.name() == "pdf-extract" {
+                *c = Arc::new(pdf::PdfConverter {
+                    ocr: Some(Arc::clone(&ocr)),
+                });
+            }
+        }
+        self
     }
 
     /// Add an external converter for the given lowercase extensions

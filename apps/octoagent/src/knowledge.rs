@@ -53,6 +53,16 @@ impl Embedder for KbEmbedder {
     }
 }
 
+/// Converters for imports: the built-in ones, and on Windows OCR for scanned PDF pages (E2).
+pub fn converters() -> oa_kb::Converters {
+    let converters = oa_kb::Converters::builtin();
+    #[cfg(windows)]
+    let converters = converters.with_pdf_ocr(Arc::new(|pdf: &[u8], pages: &[usize]| {
+        oa_platform_windows::ocr::ocr_pdf_pages(pdf, pages)
+    }));
+    converters
+}
+
 /// Search over `kb`: full text, plus vectors when an embedding model is chosen (W2).
 pub fn hybrid(kb: &KnowledgeBase, embedding: Option<oa_llm::ModelConfig>) -> Option<Arc<HybridSearch>> {
     let embedder = embedding.map(|c| Arc::new(KbEmbedder(c)) as Arc<dyn Embedder>);
