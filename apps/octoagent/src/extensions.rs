@@ -38,6 +38,7 @@ impl Extensions {
     pub fn new(skills_root: PathBuf, plugins_root: PathBuf) -> Extensions {
         let _ = std::fs::create_dir_all(&skills_root);
         let _ = std::fs::create_dir_all(&plugins_root);
+        install_builtin(&skills_root);
         Extensions { skills_root, plugins_root }
     }
 
@@ -118,6 +119,40 @@ impl Extensions {
     }
 }
 
+/// Skills that ship with OctoAgent (written for it; see `apps/octoagent/skills/`).
+const BUILTIN: &[(&str, &str)] = &[
+    ("chinese-plain-writing", include_str!("../skills/chinese-plain-writing/SKILL.md")),
+    ("long-article", include_str!("../skills/long-article/SKILL.md")),
+    ("ppt-design", include_str!("../skills/ppt-design/SKILL.md")),
+    ("use-template", include_str!("../skills/use-template/SKILL.md")),
+];
+const BUILTIN_MARKER: &str = ".octoagent-builtin";
+
+/// Put each built-in skill into the skills folder once. The marker lists what was installed, so
+/// a built-in the user deleted stays deleted and one they edited is never overwritten.
+fn install_builtin(root: &Path) {
+    let marker = root.join(BUILTIN_MARKER);
+    let done = std::fs::read_to_string(&marker).unwrap_or_default();
+    let mut installed: Vec<&str> = done.lines().collect();
+    let mut changed = false;
+    for (name, body) in BUILTIN {
+        if installed.contains(name) {
+            continue;
+        }
+        let dir = root.join(name);
+        if !dir.join("SKILL.md").exists()
+            && std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("SKILL.md"), body)).is_err()
+        {
+            continue;
+        }
+        installed.push(name);
+        changed = true;
+    }
+    if changed {
+        let _ = std::fs::write(&marker, installed.join("\n"));
+    }
+}
+
 /// What the user picked for an import: the folder to copy (from a SKILL.md, a plugin.json —
 /// also inside `.claude-plugin/` — or a folder), or the .zip itself.
 pub fn import_source(picked: &Path) -> PathBuf {
@@ -169,6 +204,22 @@ mod tests {
         assert_eq!(expand_command("/battlecard 华为", find).as_deref(), Some("Build a battlecard for 华为."));
         assert!(expand_command("/unknown x", find).is_none());
         assert!(expand_command("not a command", find).is_none());
+    }
+
+    #[test]
+    fn builtin_skills_install_once_and_parse() {
+        let root = std::env::temp_dir().join(format!("oa-builtin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("dir");
+        install_builtin(&root);
+        let skills = oa_tools::skills::skills_in(&root, "user");
+        assert_eq!(skills.len(), BUILTIN.len());
+        assert!(skills.iter().all(|s| !s.description.is_empty()));
+        // A deleted built-in is not brought back.
+        let _ = std::fs::remove_dir_all(root.join("ppt-design"));
+        install_builtin(&root);
+        assert!(!root.join("ppt-design").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
