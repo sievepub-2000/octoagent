@@ -1,0 +1,28 @@
+[package]
+name = "oa-diagram"
+description = "OctoAgent diagrams and charts: JSON spec, validation with repair hints, SVG layout, PNG via resvg (S2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-agent.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+resvg.workspace = true
+
+[dev-dependencies]
+oa-core.workspace = true
+oa-office.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true
