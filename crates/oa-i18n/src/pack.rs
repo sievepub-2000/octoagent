@@ -64,6 +64,13 @@ pub(crate) fn validate_manifest(bytes: &[u8]) -> Result<PackManifest, I18nError>
     if manifest.locale.is_empty() {
         return Err(I18nError::InvalidPack("empty locale".to_string()));
     }
+    // The locale names the pack's folder under the languages folder: letters, digits and `-` only.
+    if !crate::is_plain_locale(&manifest.locale) {
+        return Err(I18nError::InvalidPack(format!(
+            "locale '{}' is not a language tag",
+            manifest.locale
+        )));
+    }
     semver::Version::parse(&manifest.version)
         .map_err(|e| I18nError::InvalidPack(format!("pack version is not SemVer: {e}")))?;
     let req = semver::VersionReq::parse(&manifest.app_version)

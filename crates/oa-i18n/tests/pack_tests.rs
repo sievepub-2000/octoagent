@@ -145,3 +145,18 @@ fn installed_pack_survives_restart() {
     reopened.set_locale("es-ES").expect("switch after restart");
     assert_eq!(reopened.tr("Send"), "Enviar");
 }
+
+#[test]
+fn a_locale_that_is_not_a_folder_name_is_rejected() {
+    let (_d, i18n, packs) = setup();
+    let po = common::sample_po("de-DE", "Senden", "Einstellungen");
+    for (i, locale) in ["de/../../evil", r"C:\Windows", "de DE"].into_iter().enumerate() {
+        let pack = common::write_pack(
+            &packs,
+            &format!("bad{i}.oalang"),
+            &common::build_pack(locale, "1.0.0", &current_version_req(), &po),
+        );
+        let err = i18n.install_pack(&pack).expect_err(locale);
+        assert!(matches!(err, I18nError::InvalidPack(_)), "{locale}: {err:?}");
+    }
+}

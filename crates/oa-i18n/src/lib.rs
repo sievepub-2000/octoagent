@@ -322,7 +322,8 @@ impl I18n {
         st.catalogs.remove(&locale);
         st.infos.remove(&locale);
         let dest = st.languages_dir.join(&locale);
-        if dest.exists() {
+        // Only ever a folder directly inside the languages folder.
+        if is_plain_locale(&locale) && dest.exists() {
             if let Err(e) = std::fs::remove_dir_all(&dest) {
                 warn!(locale = %locale, error = %e, "could not remove pack directory");
             }
@@ -441,6 +442,11 @@ pub fn detect_system_locale() -> String {
         }
     }
     "en-US".to_string()
+}
+
+/// A locale usable as a folder name: letters, digits and `-`, not empty.
+pub(crate) fn is_plain_locale(locale: &str) -> bool {
+    !locale.is_empty() && locale.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// Normalise loose locale tags to BCP47: `zh_CN.UTF-8` → `zh-CN`,
