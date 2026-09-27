@@ -486,10 +486,25 @@ impl AgentHost {
         self.pending_attach.borrow_mut().take();
         self.doc.set(None);
         self.grants.clear();
+        // Reset the conversation before the next task can start: a reset merely spawned could run
+        // after a message sent right after the switch, which would then see the old mode's context.
+        // The stopped task may still hold the conversation while it winds down, so wait a little,
+        // and fall back to resetting it in the background.
         let conversation = Arc::clone(&self.conversation);
-        self.rt.spawn(async move {
-            *conversation.lock().await = Conversation::new(AgentConfig::default());
+        let reset = self.rt.block_on(async {
+            match tokio::time::timeout(std::time::Duration::from_secs(3), conversation.lock()).await {
+                Ok(mut c) => {
+                    *c = Conversation::new(AgentConfig::default());
+                    true
+                }
+                Err(_) => false,
+            }
         });
+        if !reset {
+            self.rt.spawn(async move {
+                *conversation.lock().await = Conversation::new(AgentConfig::default());
+            });
+        }
         self.load_mode(mode)
     }
 
@@ -808,6 +823,11 @@ impl AgentHost {
     }
 
     /// Skills and MCP servers for the system prompt.
+    /// Names of the tools the next task is offered (in the current mode).
+    pub fn tool_names(&self) -> Vec<&'static str> {
+        self.registry().iter().map(|t| t.name()).collect()
+    }
+
     pub fn skill_index(&self) -> Vec<(String, String)> {
         self.skill_index.clone()
     }

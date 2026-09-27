@@ -152,8 +152,26 @@ fn word_batch_is_one_undo_step() {
     assert_eq!(after.trim(), "", "one Undo must roll back the whole batch");
 }
 
+/// A hidden Word of our own, closed and quit when dropped — also when an assertion panics,
+/// which otherwise leaves the instance running (three were left behind on 2026-09-27).
+struct HiddenWord(crate::session::Session);
+
+impl std::ops::Deref for HiddenWord {
+    type Target = crate::session::Session;
+    fn deref(&self) -> &crate::session::Session {
+        &self.0
+    }
+}
+
+impl Drop for HiddenWord {
+    fn drop(&mut self) {
+        let _ = self.0.document.call("Close", &[Arg::Bool(false)]);
+        let _ = self.0.application.call("Quit", &[]);
+    }
+}
+
 /// A hidden Word of our own with one document holding `paragraphs`, as an editing session.
-fn hidden_word_session(paragraphs: &[&str]) -> crate::session::Session {
+fn hidden_word_session(paragraphs: &[&str]) -> HiddenWord {
     use crate::session::Adapter as _;
     let app = crate::attach::new_instance("Word.Application").expect("word");
     let (document, window) = crate::word::WORD.create(&app, None, false).expect("create");
@@ -163,14 +181,14 @@ fn hidden_word_session(paragraphs: &[&str]) -> crate::session::Session {
         .expect("Content")
         .call("InsertAfter", &[Arg::Str(&text)])
         .expect("fill");
-    crate::session::Session {
+    HiddenWord(crate::session::Session {
         id: oa_office::DocSession(1),
         app: oa_core::AppKind::Word,
         kind: oa_core::DocKind::Word,
         application: app,
         document,
         window,
-    }
+    })
 }
 
 fn paragraph_texts(s: &crate::session::Session) -> Vec<String> {
@@ -184,11 +202,6 @@ fn paragraph_texts(s: &crate::session::Session) -> Vec<String> {
         .map(str::to_owned)
         .filter(|p| !p.is_empty())
         .collect()
-}
-
-fn close(s: &crate::session::Session) {
-    let _ = s.document.call("Close", &[Arg::Bool(false)]);
-    let _ = s.application.call("Quit", &[]);
 }
 
 fn apply_ops(
@@ -229,7 +242,6 @@ fn word_paragraph_numbers_in_a_batch_name_the_document_before_it() {
         ]))
         .expect_err("second op names a deleted paragraph");
         let removed = (before_refusal == paragraph_texts(&s), err.to_string());
-        close(&s);
         (after, removed)
     });
     assert_eq!(after, ["P1", "P3", "P5 new", "P6", "P7"]);
@@ -249,7 +261,6 @@ fn word_failed_batch_is_rolled_back() {
         ]))
         .expect_err("the find target does not exist");
         let unchanged = before == paragraph_texts(&s);
-        close(&s);
         (unchanged, err.to_string())
     });
     assert!(unchanged, "the first write must be undone with the failed batch");
@@ -277,7 +288,6 @@ fn word_replace_all_is_counted_and_bounded() {
             &s,
             json!([{ "op": "find_replace", "find": "不存在", "replace": "x", "match_case": false, "whole_word": false, "all": true }]),
         );
-        close(&s);
         (
             report.affected,
             after,

@@ -10,6 +10,10 @@
 //! Every argument is one user message, sent in order in the same conversation (so later messages
 //! work on the document earlier ones created). Approvals are answered "allow once"; tool steps and
 //! the answer are printed.
+//!
+//! `OA_SMOKE_SWITCH=1` uses the app's real Office plugins and, after the messages, switches the work
+//! mode in place and back (K2): hidden instances must quit when leaving background mode, and
+//! `workflow.submit` must exist only in background mode.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::sync::Arc;
@@ -18,6 +22,14 @@ use oa_office::kernel_plugin::{OfficeDriverPlugin, OfficeMode, OpenedDriver};
 use octoagent::agent_host::{AgentHost, HostOptions, UiMsg, agent_config, chat_profile, model_config};
 
 fn main() -> anyhow::Result<()> {
+    // Logs go to stderr (and a temp folder); `RUST_LOG` picks what is shown.
+    let _log = oa_telemetry::init(&oa_telemetry::LogConfig {
+        logs_dir: std::env::temp_dir().join("octoagent-smoke-logs"),
+        level: "warn".into(),
+        diagnostic: false,
+        also_stderr: true,
+        retain_days: 1,
+    })?;
     let mut prompts: Vec<String> = std::env::args().skip(1).collect();
     if prompts.is_empty() {
         prompts.push("帮我新建一个 word 文件，标题是历史漫谈，并写一段三句话的简介".into());
@@ -29,6 +41,7 @@ fn main() -> anyhow::Result<()> {
         settings.research.email = Some(email);
     }
     let background = std::env::var("OA_SMOKE_MODE").is_ok_and(|m| m == "background");
+    let switch = std::env::var_os("OA_SMOKE_SWITCH").is_some();
     let timeout_ms = settings.office.com_timeout_s * 1000;
     let (mode, driver) = if background {
         (
@@ -61,14 +74,21 @@ fn main() -> anyhow::Result<()> {
     println!("mode={mode:?} output_dir={}", output_dir.display());
     let host = AgentHost::new(HostOptions {
         mode,
-        office: Some(Arc::new(move |_| {
-            let driver = Arc::clone(&driver);
-            OfficeDriverPlugin::new(office_mode, move || {
-                Ok(OpenedDriver::new(
-                    Arc::clone(&driver) as Arc<dyn oa_office::OfficeDriver>
-                ))
+        office: Some(if switch {
+            Arc::new(move |m| match m {
+                oa_agent::WorkMode::Foreground => oa_office_com::plugin::foreground(timeout_ms, false),
+                oa_agent::WorkMode::Background => oa_office_com::plugin::background(timeout_ms),
             })
-        })),
+        } else {
+            Arc::new(move |_| {
+                let driver = Arc::clone(&driver);
+                OfficeDriverPlugin::new(office_mode, move || {
+                    Ok(OpenedDriver::new(
+                        Arc::clone(&driver) as Arc<dyn oa_office::OfficeDriver>
+                    ))
+                })
+            })
+        }),
         output_dir,
         concurrency: 2,
         allowed_dirs: Vec::new(),
@@ -111,6 +131,9 @@ fn main() -> anyhow::Result<()> {
         host.send(model, agent_config(&settings.agent, "zh-CN"), input)
             .ok_or_else(|| anyhow::anyhow!("busy"))?;
         run_until_ended(&host)?;
+    }
+    if switch {
+        check_mode_switch(&host)?;
     }
     host.shutdown();
     // Quit the hidden instances here, not on a detached thread: the process is about to exit.
@@ -213,4 +236,51 @@ fn run_until_ended(host: &AgentHost) -> anyhow::Result<()> {
             anyhow::bail!("timed out");
         }
     }
+}
+
+/// Hidden Word instances started through automation (ours; the user's Word has no `/Automation`).
+fn automation_words() -> usize {
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "@(Get-CimInstance Win32_Process -Filter \"name='WINWORD.EXE'\" | Where-Object CommandLine -like '*/Automation*').Count",
+        ])
+        .output();
+    out.ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(usize::MAX)
+}
+
+/// Switch the running agent's mode in place and back, checking what each mode must offer.
+fn check_mode_switch(host: &AgentHost) -> anyhow::Result<()> {
+    let batch = |h: &AgentHost| h.tool_names().contains(&"workflow.submit");
+    // Word takes a moment to exit after `Quit`; wait for it rather than for a fixed time.
+    let settle = || {
+        let started = std::time::Instant::now();
+        while automation_words() > 0 && started.elapsed() < std::time::Duration::from_secs(40) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        println!(
+            "[switch] hidden Word gone after {:.1}s",
+            started.elapsed().as_secs_f32()
+        );
+    };
+    println!(
+        "\n[switch] start: mode={:?} workflow.submit={} hidden Word={}",
+        host.mode(),
+        batch(host),
+        automation_words()
+    );
+    host.switch_mode(oa_agent::WorkMode::Foreground)?;
+    settle();
+    let (fg_batch, fg_words) = (batch(host), automation_words());
+    println!("[switch] foreground: workflow.submit={fg_batch} hidden Word={fg_words}");
+    host.switch_mode(oa_agent::WorkMode::Background)?;
+    let bg_batch = batch(host);
+    println!("[switch] background again: workflow.submit={bg_batch}");
+    let ok = !fg_batch && fg_words == 0 && bg_batch;
+    println!("[switch] {}", if ok { "PASS" } else { "FAIL" });
+    anyhow::ensure!(ok, "mode switch check failed");
+    Ok(())
 }
