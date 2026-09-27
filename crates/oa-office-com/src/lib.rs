@@ -14,6 +14,8 @@ mod attach;
 #[cfg(windows)]
 mod background;
 #[cfg(windows)]
+mod describe;
+#[cfg(windows)]
 mod dispatch;
 #[cfg(windows)]
 mod excel;
@@ -652,9 +654,9 @@ mod driver {
                 };
                 Ok(OfficeResponse::Invoked(out))
             }
-            OfficeRequest::Describe { type_name, .. } => Err(OfficeError::Unsupported(format!(
-                "describe {type_name}: type-library reflection lands in M3"
-            ))),
+            OfficeRequest::Describe { type_name, .. } => Ok(OfficeResponse::Described(
+                crate::describe::describe(s, &type_name)?,
+            )),
             OfficeRequest::Undo { token, snapshot } => {
                 a.undo(s, &token, snapshot.as_deref())?;
                 Ok(OfficeResponse::Undone)

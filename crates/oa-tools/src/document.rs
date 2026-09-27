@@ -479,10 +479,11 @@ pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(crate::file_ops::FileMove));
     reg.register(Arc::new(crate::file_ops::FileDelete));
     reg.register(Arc::new(crate::file_ops::FileList));
+    reg.register(Arc::new(crate::describe::OfficeDescribe));
 }
 
 /// The document every document tool works on.
-fn current(ctx: &ToolContext) -> Result<AttachedDoc, ToolError> {
+pub(crate) fn current(ctx: &ToolContext) -> Result<AttachedDoc, ToolError> {
     ctx.doc.get().ok_or_else(|| {
         ToolError::Retryable(
             "No document is attached. Ask the user to dock the panel beside a document, or create \
@@ -493,7 +494,7 @@ fn current(ctx: &ToolContext) -> Result<AttachedDoc, ToolError> {
 }
 
 /// Submit a request to the Office driver and await its reply.
-async fn submit(ctx: &ToolContext, req: OfficeRequest) -> Result<OfficeResponse, ToolError> {
+pub(crate) async fn submit(ctx: &ToolContext, req: OfficeRequest) -> Result<OfficeResponse, ToolError> {
     let driver: &Arc<dyn OfficeDriver> = ctx
         .office
         .as_ref()

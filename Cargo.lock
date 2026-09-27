@@ -4245,6 +4245,7 @@ name = "oa-tools"
 version = "1.0.0"
 dependencies = [
  "oa-agent",
+ "oa-config",
  "oa-core",
  "oa-kernel",
  "oa-office",

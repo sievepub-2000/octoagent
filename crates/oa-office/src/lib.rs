@@ -171,6 +171,9 @@ pub enum OmCallKind {
 pub struct OmTypeDoc {
     pub type_name: String,
     pub members: Vec<OmMemberDoc>,
+    /// `Application.Version` of the Office that answered ("16.0"); keys the on-disk cache.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// One member of an object-model type.
