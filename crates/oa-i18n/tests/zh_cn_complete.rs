@@ -54,10 +54,6 @@ fn literal(text: &str, start: usize) -> Option<String> {
     None
 }
 
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32, 0x3000..=0x9FFF | 0xFF00..=0xFFEF)
-}
-
 /// Literal first arguments of `tr(` calls (`I18n.tr("…"`, `.tr("…"`, `tr("…"`).
 fn tr_literals(text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -71,7 +67,9 @@ fn tr_literals(text: &str) -> Vec<String> {
         let skipped = rest.len() - rest.trim_start().len();
         if rest.trim_start().starts_with('"') {
             if let Some(s) = literal(text, i + 3 + skipped + 1) {
-                if !s.trim().is_empty() && !s.chars().any(is_cjk) {
+                // Texts without any Latin letter (already Chinese, or symbols) need no
+                // translation; mixed ones like "Empty = Desktop\\OctoAgent 输出" do.
+                if s.chars().any(|c| c.is_ascii_alphabetic()) {
                     found.push(s);
                 }
             }

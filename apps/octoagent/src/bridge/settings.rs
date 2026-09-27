@@ -1567,8 +1567,8 @@ mod tests {
     }
 
     /// G3: every text a settings row shows in English — group titles, labels, descriptions,
-    /// choice labels, button captions, word units — has a zh-CN translation. Texts already in
-    /// Chinese and symbol units (px, KB, MB, %) need none.
+    /// choice labels, button captions, word units — has a zh-CN translation. Texts without Latin
+    /// letters and symbol units (px, KB, MB, %) need none.
     #[test]
     fn every_settings_text_has_a_chinese_translation() {
         let po = oa_i18n::po::parse_po(include_str!("../../../../crates/oa-i18n/locales/zh-CN.po")).unwrap();
@@ -1587,10 +1587,10 @@ mod tests {
                 _ => {}
             }
         }
-        let chinese = |s: &str| s.chars().any(|c| matches!(c as u32, 0x3000..=0x9FFF));
+        // Texts without any Latin letter (already Chinese, or symbols) need none; mixed ones do.
         let missing: Vec<&str> = texts
             .into_iter()
-            .filter(|s| !s.is_empty() && !chinese(s))
+            .filter(|s| s.chars().any(|c| c.is_ascii_alphabetic()))
             .filter(|s| catalog.get(None, s).is_none_or(str::is_empty))
             .collect();
         assert!(missing.is_empty(), "no zh-CN translation for: {missing:#?}");
