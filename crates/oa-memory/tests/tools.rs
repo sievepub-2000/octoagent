@@ -73,6 +73,11 @@ async fn remember_search_and_forget_round_trip() {
     assert!(out.content.contains("周报每周五下午交"), "{}", out.content);
 
     let forget = tool(&h.memory, "memory.forget");
+    assert_eq!(
+        forget.risk(&serde_json::json!({})),
+        Risk::Destructive,
+        "confirmed every time"
+    );
     forget
         .run(&ctx, serde_json::json!({ "id": item.id }))
         .await

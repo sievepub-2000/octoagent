@@ -194,7 +194,9 @@ impl Tool for MemoryForget {
         AppMask::ALWAYS
     }
     fn risk(&self, _: &serde_json::Value) -> Risk {
-        Risk::EditDoc
+        // Deleting a memory cannot be undone, and the model should not do it on its own: the
+        // user confirms every time (G2b).
+        Risk::Destructive
     }
     fn title(&self, _: &serde_json::Value) -> String {
         "删除一条记忆".into()
