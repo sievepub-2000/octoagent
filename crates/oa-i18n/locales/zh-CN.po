@@ -1043,6 +1043,12 @@ msgstr "补上链接："
 msgid "broken links removed:"
 msgstr "去掉断链："
 
+msgid "OpenAlex API key"
+msgstr "OpenAlex API 密钥"
+
+msgid "Optional; without a key OpenAlex allows about a hundred searches a day"
+msgstr "可选；不填时 OpenAlex 每天大约只允许一百次检索"
+
 msgid "Diagrams and charts"
 msgstr "图表与架构图"
 

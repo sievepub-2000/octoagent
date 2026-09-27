@@ -81,6 +81,10 @@ pub struct ResearchConfig {
     /// Explicit proxy URL; `None` uses the system proxy.
     pub proxy: Option<String>,
     pub timeout: Duration,
+    /// OpenAlex API key. Without one OpenAlex allows roughly a hundred searches a day.
+    pub openalex_api_key: Option<String>,
+    /// Longest wait honoured from a `Retry-After` before the one retry of a rate-limited call.
+    pub retry_wait_cap: Duration,
     pub openalex_base: String,
     pub crossref_base: String,
     pub unpaywall_base: String,
@@ -92,6 +96,8 @@ impl Default for ResearchConfig {
             mailto: None,
             proxy: None,
             timeout: Duration::from_secs(20),
+            openalex_api_key: None,
+            retry_wait_cap: Duration::from_secs(10),
             openalex_base: OPENALEX_BASE.into(),
             crossref_base: CROSSREF_BASE.into(),
             unpaywall_base: UNPAYWALL_BASE.into(),
@@ -103,7 +109,8 @@ impl Default for ResearchConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Catalogue {
-    /// OpenAlex first, then Crossref for anything OpenAlex did not return.
+    /// OpenAlex, then Crossref for anything OpenAlex did not return; the merged list is ranked by
+    /// how closely each title matches the query and how often the work is cited.
     #[default]
     All,
     OpenAlex,
@@ -182,6 +189,9 @@ impl Research {
                 }
             }
         }
+        if catalogue == Catalogue::All {
+            rerank(query, &mut works);
+        }
         self.fill_open_access(&mut works).await;
         Ok(works)
     }
@@ -230,18 +240,23 @@ impl Research {
         }
     }
 
-    /// GET `url` and parse JSON. `Ok(None)` on 404.
+    /// GET `url` and parse JSON. `Ok(None)` on 404. A rate-limited call (HTTP 429) is retried
+    /// once, after the `Retry-After` wait (at most [`ResearchConfig::retry_wait_cap`]).
     async fn get_json(
         &self,
         service: &'static str,
         url: url::Url,
     ) -> Result<Option<serde_json::Value>, ResearchError> {
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| ResearchError::Network(e.to_string()))?;
+        let mut resp = self.send(url.clone()).await?;
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let wait = retry_after(
+                resp.headers().get(reqwest::header::RETRY_AFTER),
+                self.cfg.retry_wait_cap,
+            );
+            tracing::info!(service, ?wait, "rate limited; retrying once");
+            tokio::time::sleep(wait).await;
+            resp = self.send(url).await?;
+        }
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -263,6 +278,73 @@ impl Research {
     }
 }
 
+impl Research {
+    async fn send(&self, url: url::Url) -> Result<reqwest::Response, ResearchError> {
+        self.http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| ResearchError::Network(e.to_string()))
+    }
+}
+
+/// The wait a `Retry-After` header asks for: delay-seconds, capped. An HTTP date or a missing
+/// header means two seconds (also capped).
+fn retry_after(header: Option<&reqwest::header::HeaderValue>, cap: Duration) -> Duration {
+    let asked = header
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(Duration::from_secs(2), Duration::from_secs);
+    asked.min(cap)
+}
+
+/// Lower-case words of `s`; runs of CJK characters become character pairs, so Chinese titles
+/// compare too.
+fn words(s: &str) -> std::collections::HashSet<String> {
+    let is_cjk =
+        |c: char| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF);
+    let mut out = std::collections::HashSet::new();
+    for run in s.split(|c: char| !c.is_alphanumeric()).filter(|r| !r.is_empty()) {
+        let lower = run.to_lowercase();
+        let chars: Vec<char> = lower.chars().collect();
+        if chars.iter().any(|c| is_cjk(*c)) && chars.len() > 1 {
+            out.extend(chars.windows(2).map(|w| w.iter().collect::<String>()));
+        } else {
+            out.insert(lower);
+        }
+    }
+    out
+}
+
+/// Orders works by 0.7 × title similarity (Jaccard of the words) + 0.3 × citations (log-scaled
+/// against the most cited), keeping the catalogue order on ties. A search that is a paper's title
+/// then puts that paper first, not a recent work that borrows the title.
+fn rerank(query: &str, works: &mut Vec<Work>) {
+    let q = words(query);
+    if q.is_empty() || works.len() < 2 {
+        return;
+    }
+    let max_cited = works.iter().filter_map(|w| w.cited_by).max().unwrap_or(0);
+    let score = |w: &Work| {
+        let t = words(&w.title);
+        let shared = q.intersection(&t).count();
+        let union = q.len() + t.len() - shared;
+        let similarity = if union == 0 {
+            0.0
+        } else {
+            shared as f64 / union as f64
+        };
+        let cited = match (w.cited_by, max_cited) {
+            (Some(c), m) if m > 0 => ((1 + c) as f64).ln() / ((1 + m) as f64).ln(),
+            _ => 0.0,
+        };
+        0.7 * similarity + 0.3 * cited
+    };
+    let mut scored: Vec<(f64, Work)> = works.drain(..).map(|w| (score(&w), w)).collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    works.extend(scored.into_iter().map(|(_, w)| w));
+}
+
 /// `https://doi.org/10.1/X`, `doi:10.1/X` or `10.1/X` → `10.1/x`.
 pub fn normalize_doi(raw: &str) -> Option<String> {
     let s = raw.trim();
@@ -279,6 +361,55 @@ pub fn normalize_doi(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn work(title: &str, cited_by: Option<u64>) -> Work {
+        Work {
+            title: title.into(),
+            authors: Vec::new(),
+            year: None,
+            venue: None,
+            doi: None,
+            url: None,
+            oa_url: None,
+            cited_by,
+            abstract_text: None,
+            source: WorkSource::Crossref,
+        }
+    }
+
+    #[test]
+    fn title_searches_put_the_cited_original_first() {
+        // Crossref's relevance order (2026-09-27): recent works borrowing the title came first.
+        let mut works = vec![
+            work("Attention is all you need for Chinese word segmentation", Some(3)),
+            work("Is attention all you need? A transformer study", Some(0)),
+            work("Attention Is All You Need", Some(120_000)),
+        ];
+        rerank("attention is all you need transformer", &mut works);
+        assert_eq!(works[0].title, "Attention Is All You Need");
+        let mut cn = vec![
+            work("深度学习在医学影像中的应用综述", Some(5)),
+            work("深度学习", Some(5)),
+        ];
+        rerank("深度学习", &mut cn);
+        assert_eq!(cn[0].title, "深度学习");
+    }
+
+    #[test]
+    fn retry_after_is_read_as_seconds_and_capped() {
+        let cap = Duration::from_secs(10);
+        let h = |s: &'static str| reqwest::header::HeaderValue::from_static(s);
+        assert_eq!(retry_after(Some(&h("3")), cap), Duration::from_secs(3));
+        assert_eq!(retry_after(Some(&h("600")), cap), cap);
+        assert_eq!(
+            retry_after(Some(&h("Wed, 21 Oct 2026 07:28:00 GMT")), cap),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            retry_after(None, Duration::from_millis(5)),
+            Duration::from_millis(5)
+        );
+    }
 
     #[test]
     fn dois_are_normalised_from_urls_and_prefixes() {

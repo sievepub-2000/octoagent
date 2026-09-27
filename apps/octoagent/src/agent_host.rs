@@ -888,6 +888,11 @@ pub fn research_client(settings: &oa_core::settings::Settings) -> Option<Arc<oa_
     let cfg = oa_research::ResearchConfig {
         mailto: settings.research.email.clone().filter(|m| m.contains('@')),
         proxy: settings.llm.proxy.clone().filter(|p| !p.trim().is_empty()),
+        openalex_api_key: settings
+            .research
+            .openalex_api_key
+            .clone()
+            .filter(|k| !k.trim().is_empty()),
         ..Default::default()
     };
     match oa_research::Research::new(cfg) {

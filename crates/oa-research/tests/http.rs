@@ -27,9 +27,24 @@ fn crossref_item(doi: &str, title: &str, family: &str, year: i64) -> serde_json:
     })
 }
 
+static FLAKY_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Routes by request line; returns (status, body).
 fn route(request_line: &str) -> (u16, String) {
     let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+    // Rate limited once, then fine.
+    if let Some(rest) = path.strip_prefix("/flaky") {
+        if FLAKY_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return (429, "slow down".into());
+        }
+        return route(&format!("GET {rest} HTTP/1.1"));
+    }
+    if path.starts_with("/busy") {
+        return (429, "slow down".into());
+    }
+    if path.contains("api_key=secret-key") {
+        return (200, openalex_page());
+    }
     if path.starts_with("/works?search=") {
         return (200, openalex_page());
     }
@@ -95,8 +110,9 @@ async fn serve() -> String {
                 }
                 let req = String::from_utf8_lossy(&buf[..total]).into_owned();
                 let (status, body) = route(req.lines().next().unwrap_or(""));
+                let retry = if status == 429 { "Retry-After: 1\r\n" } else { "" };
                 let head = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{retry}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = sock.write_all(head.as_bytes()).await;
@@ -175,6 +191,40 @@ async fn a_reference_without_doi_that_matches_nothing_is_not_found() {
         .await
         .unwrap();
     assert_eq!(v.verdict, Verdict::NotFound);
+}
+
+#[tokio::test]
+async fn a_rate_limited_call_is_retried_once_after_the_wait() {
+    let base = serve().await;
+    let cfg = |openalex: String| ResearchConfig {
+        openalex_base: openalex,
+        retry_wait_cap: std::time::Duration::from_millis(20),
+        ..ResearchConfig::default()
+    };
+    let r = Research::new(cfg(format!("{base}/flaky"))).unwrap();
+    let works = r.search("deep learning", 3, Catalogue::OpenAlex).await.unwrap();
+    assert_eq!(works.len(), 1, "second attempt succeeded");
+    let busy = Research::new(cfg(format!("{base}/busy"))).unwrap();
+    let err = busy
+        .search("deep learning", 3, Catalogue::OpenAlex)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("429"), "{err}");
+}
+
+#[tokio::test]
+async fn the_openalex_key_is_sent_when_set() {
+    let base = serve().await;
+    let r = Research::new(ResearchConfig {
+        openalex_base: format!("{base}/keyed"),
+        openalex_api_key: Some(" secret-key ".into()),
+        ..ResearchConfig::default()
+    })
+    .unwrap();
+    assert_eq!(
+        r.search("anything", 3, Catalogue::OpenAlex).await.unwrap().len(),
+        1
+    );
 }
 
 #[tokio::test]

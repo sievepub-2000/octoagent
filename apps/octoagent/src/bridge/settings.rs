@@ -1034,6 +1034,13 @@ pub const SPECS: &[Spec] = &[
         "Optional; gives faster service and open-access links",
         Kind::OptText
     ),
+    row!(
+        "research.openalex_api_key",
+        "kb",
+        "OpenAlex API key",
+        "Optional; without a key OpenAlex allows about a hundred searches a day",
+        Kind::OptText
+    ),
     // ── long-term memory (W1) ──
     row!(
         "memory.enabled",

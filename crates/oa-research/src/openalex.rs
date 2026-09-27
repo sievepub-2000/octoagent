@@ -22,6 +22,14 @@ pub(crate) async fn search(r: &Research, query: &str, limit: usize) -> Result<Ve
         if let Some(m) = &r.config().mailto {
             q.append_pair("mailto", m);
         }
+        if let Some(key) = r
+            .config()
+            .openalex_api_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+        {
+            q.append_pair("api_key", key.trim());
+        }
     }
     let Some(body) = r.get_json(SERVICE, url).await? else {
         return Ok(Vec::new());

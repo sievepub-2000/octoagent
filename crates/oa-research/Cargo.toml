@@ -18,6 +18,7 @@ reqwest.workspace = true
 url.workspace = true
 regex.workspace = true
 futures-util.workspace = true
+tokio = { workspace = true, features = ["time"] }   # waiting out a 429 before the one retry
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net"] }   # TcpListener in the HTTP tests

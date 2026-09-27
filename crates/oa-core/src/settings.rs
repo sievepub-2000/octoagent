@@ -1078,6 +1078,8 @@ pub struct ResearchSettings {
     pub enabled: bool,
     /// `research.email` - contact address sent to the catalogues (faster pools; Unpaywall needs it).
     pub email: Option<String>,
+    /// `research.openalex_api_key` - OpenAlex key; without one about a hundred searches a day.
+    pub openalex_api_key: Option<String>,
 }
 
 /// What may be written to long-term memory without the user asking (`memory.write_mode`).
