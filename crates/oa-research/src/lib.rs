@@ -371,9 +371,11 @@ const FIRST_VENUE_WORDS: &[&str] = &[
 ];
 
 fn is_reregistration(w: &Work) -> bool {
-    w.doi
-        .as_deref()
-        .is_some_and(|d| REREGISTRATION_PREFIXES.iter().any(|p| d.starts_with(p)))
+    w.doi.as_deref().is_some_and(doi_is_reregistration)
+}
+
+pub(crate) fn doi_is_reregistration(doi: &str) -> bool {
+    REREGISTRATION_PREFIXES.iter().any(|p| doi.starts_with(p))
 }
 
 /// A preprint or conference record: the paper's first appearance, whose year is the real one.
