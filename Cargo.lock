@@ -4132,6 +4132,7 @@ dependencies = [
  "futures-util",
  "oa-agent",
  "oa-core",
+ "oa-kernel",
  "oa-llm",
  "oa-office",
  "oa-tools",

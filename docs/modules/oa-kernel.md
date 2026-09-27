@@ -43,6 +43,7 @@ impl Context {
     pub fn get<S: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<S>>;
     pub fn require<S: ?Sized + Send + Sync + 'static>(&self) -> Result<Arc<S>, KernelError>;
     pub fn on_dispose(&self, f: impl FnOnce() + Send + 'static) -> Result<(), KernelError>;
+    pub fn handle(&self) -> PluginHandle;   // 自己的句柄，例如监听到变化时重载自己
     // 事件
     pub fn on<E>(&self, f: impl Fn(&E)) -> Result<(), KernelError>;
     pub fn on_query<E, R>(&self, f: impl Fn(&E) -> Option<R>) -> Result<(), KernelError>;

@@ -531,6 +531,27 @@ fn listeners_may_change_the_plugin_graph() {
 }
 
 #[test]
+fn a_plugin_can_reload_itself_from_a_listener() {
+    let kernel = Kernel::new();
+    let ctx = kernel.context();
+    let applies = Arc::new(AtomicUsize::new(0));
+    let a = applies.clone();
+    let handle = ctx
+        .plugin(FnPlugin::new("snapshotter", move |ctx| {
+            a.fetch_add(1, Ordering::SeqCst);
+            let me = ctx.handle();
+            ctx.on::<Saved>(move |_| me.reload())?;
+            Ok(())
+        }))
+        .unwrap();
+    ctx.emit(&Saved("x"));
+    ctx.emit(&Saved("y"));
+    assert_eq!(applies.load(Ordering::SeqCst), 3);
+    assert_eq!(handle.state(), PluginState::Active);
+    assert_eq!(kernel.context().handle().name(), "root");
+}
+
+#[test]
 fn state_changes_are_announced() {
     let kernel = Kernel::new();
     let ctx = kernel.context();

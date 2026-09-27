@@ -111,6 +111,17 @@ impl Context {
         &self.name
     }
 
+    /// Handle to this context's plugin, e.g. to reload itself when something it took a snapshot
+    /// of has changed.
+    #[must_use]
+    pub fn handle(&self) -> PluginHandle {
+        PluginHandle {
+            shared: self.shared.clone(),
+            fiber: self.fiber,
+            name: self.name.clone(),
+        }
+    }
+
     /// Whether this context can still register effects.
     #[must_use]
     pub fn is_active(&self) -> bool {

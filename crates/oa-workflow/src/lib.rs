@@ -6,6 +6,7 @@
 //! (§11.3) and streams [`WorkflowEvent`]s to the UI. [`tool::WorkflowSubmit`] is the main
 //! agent's `workflow.submit` entry into the same path.
 
+pub mod plugin;
 pub mod scheduler;
 pub mod tool;
 pub mod types;
