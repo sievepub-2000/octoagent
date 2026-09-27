@@ -14,11 +14,19 @@ pub mod classify;
 pub mod dialogs;
 #[cfg(windows)]
 pub mod frame;
+#[cfg(windows)]
+pub mod hotkey;
 pub mod identity;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
 pub mod ocr;
+#[cfg(windows)]
+pub mod screenclip;
+pub mod shortcut;
+// Clipboard pictures (for `screenclip`), tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod dib;
 // Joining OCR words into lines: used by the Windows-only `ocr`, tested on every platform.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ocr_text;

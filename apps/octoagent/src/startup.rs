@@ -442,6 +442,9 @@ pub struct Controller {
     agent: RefCell<Option<crate::agent_host::AgentHost>>,
     /// Drains the agent's messages on the UI thread.
     agent_timer: RefCell<Option<slint::Timer>>,
+    /// System-wide shortcuts (Windows): OCR capture (E2).
+    #[cfg(windows)]
+    hotkeys: RefCell<Option<oa_platform_windows::hotkey::Hotkeys>>,
     /// Undo handles of finished agent steps, by step-card id.
     undo_tokens: RefCell<std::collections::HashMap<String, oa_office::UndoToken>>,
     /// Titles of the jobs of the batch in flight, for its progress notes.
@@ -490,7 +493,14 @@ enum Bg {
     KbAdded(String, Result<String, String>),
     /// A knowledge-base health check finished, after an automatic fix when that ran.
     KbHealth(Result<(oa_kb::HealthReport, Option<oa_kb::FixStats>), String>),
+    /// A system-wide shortcut was pressed (its id).
+    Hotkey(i32),
+    /// Text read from a screen region; `None` when the user cancelled the selection.
+    OcrText(Result<Option<String>, String>),
 }
+
+/// Id of the OCR-capture shortcut (`shortcuts.ocr_capture`).
+const HOTKEY_OCR: i32 = 1;
 
 impl Controller {
     fn new(
@@ -536,6 +546,8 @@ impl Controller {
             document_text: RefCell::new(String::new()),
             agent: RefCell::new(agent),
             agent_timer: RefCell::new(None),
+            #[cfg(windows)]
+            hotkeys: RefCell::new(None),
             undo_tokens: RefCell::new(std::collections::HashMap::new()),
             workflow_titles: RefCell::new(std::collections::HashMap::new()),
             identities: RefCell::new(std::collections::HashMap::new()),
@@ -1387,7 +1399,91 @@ impl Controller {
 
     /// Conversation and composer. The agent loop lands in M4; until then a message is echoed
     /// with a system note so the whole UI path (models, streaming, scrolling) is exercised.
+    /// (Re-)registers the system-wide shortcuts from the settings. A shortcut another program
+    /// holds is reported once in the conversation.
+    #[cfg(windows)]
+    fn register_hotkeys(&self) {
+        self.hotkeys.borrow_mut().take();
+        let text = self.state.borrow().settings.shortcuts.ocr_capture.clone();
+        let Some(shortcut) = oa_platform_windows::shortcut::parse(&text) else {
+            if !text.trim().is_empty() {
+                tracing::warn!(%text, "the OCR shortcut is not a valid key combination");
+            }
+            return;
+        };
+        let tx = self.bg_tx.clone();
+        match oa_platform_windows::hotkey::Hotkeys::start(vec![(HOTKEY_OCR, shortcut)], move |id| {
+            let _ = tx.send(Bg::Hotkey(id));
+        }) {
+            Ok((hotkeys, taken)) => {
+                if !taken.is_empty() {
+                    let note = format!(
+                        "{} {text}",
+                        self.i18n.tr("Another program already uses the shortcut")
+                    );
+                    self.chat.borrow_mut().push_system(&note, "", "");
+                }
+                *self.hotkeys.borrow_mut() = Some(hotkeys);
+            }
+            Err(e) => tracing::warn!(error = %e, "system-wide shortcuts unavailable"),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn register_hotkeys(&self) {}
+
+    /// The OCR shortcut: the user selects a screen region with Windows' snipping, its text goes
+    /// into the message box.
+    fn ocr_capture(&self) {
+        #[cfg(windows)]
+        {
+            let tx = self.bg_tx.clone();
+            std::thread::spawn(move || {
+                use oa_platform::Ocr as _;
+                let result =
+                    oa_platform_windows::screenclip::capture_region(std::time::Duration::from_secs(60))
+                        .and_then(|shot| match shot {
+                            None => Ok(None),
+                            Some((w, h, rgba)) => oa_platform_windows::WinOcr
+                                .recognize(w, h, &rgba, &[])
+                                .map(|lines| {
+                                    Some(lines.into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n"))
+                                })
+                                .map_err(|e| e.to_string()),
+                        });
+                let _ = tx.send(Bg::OcrText(result));
+            });
+        }
+    }
+
+    fn ocr_captured(&self, result: Result<Option<String>, String>) {
+        let Some(app) = self.window.upgrade() else { return };
+        match result {
+            Ok(None) => {}
+            Ok(Some(text)) if text.trim().is_empty() => {
+                let note = self.i18n.tr("No text was found in the selected area.");
+                self.chat.borrow_mut().push_system(&note, "", "");
+            }
+            Ok(Some(text)) => {
+                let _ = app.show();
+                let composer = app.global::<ComposerVM>();
+                let current = composer.get_text().to_string();
+                let joined = if current.trim().is_empty() {
+                    text
+                } else {
+                    format!("{current}\n{text}")
+                };
+                composer.set_text(joined.into());
+            }
+            Err(e) => {
+                let note = format!("{} {e}", self.i18n.tr("Reading text from the screen failed:"));
+                self.chat.borrow_mut().push_system(&note, "", "");
+            }
+        }
+    }
+
     fn install_chat(self: &Rc<Self>, app: &AppWindow) {
+        self.register_hotkeys();
         let chat = app.global::<ChatVM>();
         chat.set_items(self.chat.borrow().model());
         chat.set_suggestions(ModelRc::from(Rc::new(VecModel::from(
@@ -2169,6 +2265,9 @@ impl Controller {
                     }
                 }
                 Bg::KbHealth(result) => self.show_kb_health(result),
+                Bg::Hotkey(HOTKEY_OCR) => self.ocr_capture(),
+                Bg::Hotkey(_) => {}
+                Bg::OcrText(result) => self.ocr_captured(result),
                 Bg::Template(Ok(name)) => {
                     if let Some(app) = self.window.upgrade() {
                         app.global::<ManageVM>().set_extracting(SharedString::new());
@@ -4325,12 +4424,14 @@ impl Controller {
 
     fn replace_settings(self: &Rc<Self>, next: Settings) {
         let tools_changed;
+        let shortcuts_changed;
         {
             let mut st = self.state.borrow_mut();
             if st.settings == next {
                 return;
             }
             // The agent's tool list is fixed when it starts.
+            shortcuts_changed = st.settings.shortcuts != next.shortcuts;
             tools_changed = st.settings.research != next.research
                 || st.settings.diagram != next.diagram
                 || st.settings.image != next.image
@@ -4344,6 +4445,9 @@ impl Controller {
         }
         self.on_settings_changed();
         self.save();
+        if shortcuts_changed {
+            self.register_hotkeys();
+        }
         if tools_changed {
             self.reload_agent();
         }

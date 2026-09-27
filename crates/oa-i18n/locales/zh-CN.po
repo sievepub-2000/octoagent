@@ -1085,6 +1085,15 @@ msgstr "显示 Agent 的浏览器窗口"
 msgid "For troubleshooting; normally it works without a window"
 msgstr "排查问题时用；平时它在后台工作，不显示窗口"
 
+msgid "Another program already uses the shortcut"
+msgstr "另一个程序已占用快捷键"
+
+msgid "No text was found in the selected area."
+msgstr "选中的区域里没有识别到文字。"
+
+msgid "Reading text from the screen failed:"
+msgstr "识别屏幕文字失败："
+
 msgid "Diagrams and charts"
 msgstr "图表与架构图"
 
