@@ -63,6 +63,18 @@ impl Memory {
     pub fn detect_explicit(message: &str) -> Option<String> {
         text::detect_explicit(message)
     }
+
+    /// The kind a note the user asked to keep most likely is, from its wording.
+    #[must_use]
+    pub fn infer_kind(content: &str) -> MemoryKind {
+        text::infer_kind(content)
+    }
+
+    /// The well-known slot a note belongs to (称呼, 字体 …), or "" when none or several fit.
+    #[must_use]
+    pub fn infer_topic(content: &str) -> String {
+        text::infer_topic(content)
+    }
 }
 
 #[doc(hidden)]

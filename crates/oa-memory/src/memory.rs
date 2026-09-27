@@ -210,6 +210,17 @@ impl Memory {
         {
             return Ok(e.clone());
         }
+        // One request ("记住……") can reach the store twice in one task — through memory.remember
+        // and through the app's fallback — worded differently and filed under different kinds.
+        if existing.is_none() && !draft.source_session.is_empty() && !draft.source_message.is_empty() {
+            let same_request = db.live_from_message(&draft.source_session, &draft.source_message)?;
+            if let Some(twin) = same_request
+                .into_iter()
+                .find(|i| text::near_duplicate(&i.content, &content))
+            {
+                return Ok(twin);
+            }
+        }
         if existing.is_none() {
             // The same fact often arrives twice worded slightly differently (an explicit request
             // and a later distillation): containment catches what the topic key cannot.

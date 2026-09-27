@@ -294,6 +294,153 @@ pub(crate) fn detect_explicit(message: &str) -> Option<String> {
     None
 }
 
+/// Slots a note can be filed under without a model: (topic, words that point at it). A topic
+/// makes a newer note replace an older one, so only unambiguous slots are listed.
+const SLOTS: &[(&str, &[&str])] = &[
+    (
+        "称呼",
+        &[
+            "我叫",
+            "我的名字",
+            "叫我",
+            "称呼我",
+            "用户叫",
+            "用户名叫",
+            "名叫",
+            "my name is",
+            "call me",
+            "user's name",
+            "user is called",
+        ],
+    ),
+    (
+        "字体",
+        &["字体", "宋体", "黑体", "楷体", "仿宋", "微软雅黑", "font"],
+    ),
+    (
+        "回复语言",
+        &[
+            "用英文回复",
+            "用中文回复",
+            "用英语回答",
+            "用中文回答",
+            "reply in",
+            "answer in",
+        ],
+    ),
+    (
+        "职业",
+        &["我的职位", "我的工作是", "我的职业", "i work as", "my job is"],
+    ),
+    (
+        "工作单位",
+        &["我们公司", "我在的公司", "我所在单位", "i work at", "i work for"],
+    ),
+];
+
+const PROFILE_WORDS: &[&str] = &[
+    "我叫",
+    "我的名字",
+    "我是",
+    "我的职位",
+    "我在",
+    "用户叫",
+    "用户是",
+    "名叫",
+    "my name",
+    "i am",
+    "i'm",
+    "i work",
+    "user is",
+];
+const PREFERENCE_WORDS: &[&str] = &[
+    "喜欢",
+    "偏好",
+    "习惯",
+    "希望",
+    "不要",
+    "别用",
+    "以后都",
+    "总是",
+    "一律",
+    "请用",
+    "统一用",
+    "prefer",
+    "like",
+    "always",
+    "never",
+    "don't",
+];
+const TASK_WORDS: &[&str] = &[
+    "正在",
+    "这周",
+    "本周",
+    "下周",
+    "今天",
+    "明天",
+    "截止",
+    "在做",
+    "deadline",
+    "working on",
+];
+const INTEREST_WORDS: &[&str] = &["感兴趣", "关注", "兴趣", "interested in"];
+
+fn mentions(lowered: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| lowered.contains(w))
+}
+
+/// The kind a note the user asked to keep most likely is (preference, profile, task, interest,
+/// else fact), from its wording.
+#[must_use]
+pub(crate) fn infer_kind(content: &str) -> MemoryKind {
+    let lowered = content.to_lowercase();
+    let slot = infer_topic(content);
+    if mentions(&lowered, PREFERENCE_WORDS) || slot == "字体" || slot == "回复语言" {
+        MemoryKind::Preference
+    } else if mentions(&lowered, PROFILE_WORDS) || !slot.is_empty() {
+        MemoryKind::Profile
+    } else if mentions(&lowered, TASK_WORDS) {
+        MemoryKind::Task
+    } else if mentions(&lowered, INTEREST_WORDS) {
+        MemoryKind::Interest
+    } else {
+        MemoryKind::Fact
+    }
+}
+
+/// The slot a note belongs to when exactly one well-known slot fits, else "" (no topic: the note
+/// then replaces nothing).
+#[must_use]
+pub(crate) fn infer_topic(content: &str) -> String {
+    let lowered = content.to_lowercase();
+    let mut fits = SLOTS.iter().filter(|(_, words)| mentions(&lowered, words));
+    match (fits.next(), fits.next()) {
+        (Some((topic, _)), None) => (*topic).to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Whether two notes say the same thing: one contains the other, or their character pairs
+/// mostly agree.
+#[must_use]
+pub(crate) fn near_duplicate(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_for_match(a), normalize_for_match(b));
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a.contains(&b) || b.contains(&a) {
+        return true;
+    }
+    let pairs = |s: &str| -> HashSet<(char, char)> {
+        let chars: Vec<char> = s.chars().collect();
+        chars.windows(2).map(|w| (w[0], w[1])).collect()
+    };
+    let (pa, pb) = (pairs(&a), pairs(&b));
+    let shared = pa.intersection(&pb).count();
+    let union = pa.len() + pb.len() - shared;
+    union > 0 && shared as f64 / union as f64 >= 0.6
+}
+
 /// Lower-cased tokens: each CJK ideograph alone, runs of letters / digits otherwise.
 #[must_use]
 pub(crate) fn tokenize(text: &str) -> Vec<String> {

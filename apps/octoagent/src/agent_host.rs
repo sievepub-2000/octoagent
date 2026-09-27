@@ -745,23 +745,21 @@ impl AgentHost {
         };
         let (conversation, tx, token) = (Arc::clone(&self.conversation), self.tx.clone(), cancel.clone());
         let memory = self.memory().filter(|m| m.enabled());
-        let source = self.conversation_id.borrow().clone().unwrap_or_default();
+        let session = self.session.to_string();
         let mut cfg = cfg;
+        if memory.is_none() {
+            // Without this the model answers "记住了" and nothing is kept (seen 2026-09-27).
+            let note = "Long-term memory is off in this app: nothing you are told is kept after this \
+                        conversation. If the user asks you to remember something, say that long-term \
+                        memory is turned off (Settings → Agent) instead of claiming you will remember it.";
+            cfg.extra_prompt = Some(match cfg.extra_prompt.take() {
+                Some(extra) => format!("{extra}\n\n{note}"),
+                None => note.to_owned(),
+            });
+        }
         self.rt.spawn(async move {
-            if let Some(memory) = memory {
-                // "记住……" is kept as said, without waiting for the model to call memory.remember.
-                if let Some(content) = oa_memory::Memory::detect_explicit(&input.text) {
-                    let (memory, mut draft) = (
-                        Arc::clone(&memory),
-                        oa_memory::MemoryDraft::explicit(oa_memory::MemoryKind::Fact, content),
-                    );
-                    draft.source_session = source;
-                    tokio::spawn(async move {
-                        if let Err(e) = memory.remember(draft).await {
-                            tracing::info!(error = %e, "memory: explicit note not kept");
-                        }
-                    });
-                }
+            let explicit = oa_memory::Memory::detect_explicit(&input.text);
+            if let Some(memory) = &memory {
                 let recall = memory.recall(&input.text).await;
                 if !recall.prompt.is_empty() {
                     cfg.extra_prompt = Some(match cfg.extra_prompt.take() {
@@ -772,10 +770,25 @@ impl AgentHost {
             }
             let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
             let relay_tx = tx.clone();
+            // Whether the model kept a note itself during this task (memory.remember succeeded).
             let relay = tokio::spawn(async move {
+                let mut remember_steps = std::collections::HashSet::new();
+                let mut remembered = false;
                 while let Some(event) = erx.recv().await {
+                    match &event {
+                        oa_agent::AgentEvent::ToolStarted { step, tool, .. } if tool == "memory.remember" => {
+                            remember_steps.insert(*step);
+                        }
+                        oa_agent::AgentEvent::ToolFinished { step, ok: true, .. }
+                            if remember_steps.contains(step) =>
+                        {
+                            remembered = true;
+                        }
+                        _ => {}
+                    }
                     let _ = relay_tx.send(UiMsg::Agent { task, event });
                 }
+                remembered
             });
             let result = {
                 let mut conv = conversation.lock().await;
@@ -784,7 +797,19 @@ impl AgentHost {
             };
             // The sender went away with `run_task`; wait for the relay to flush every event so
             // `Ended` is really the last message of the task.
-            let _ = relay.await;
+            let remembered = relay.await.unwrap_or(false);
+            // "记住……" the model did not act on is kept as said: a fallback, so one request is
+            // not stored twice (the model's notes are sharper and carry a topic).
+            if let (Some(memory), Some(content), false) = (memory, explicit, remembered) {
+                let mut draft =
+                    oa_memory::MemoryDraft::explicit(oa_memory::Memory::infer_kind(&content), content);
+                draft.topic = oa_memory::Memory::infer_topic(&draft.content);
+                draft.source_session = session;
+                draft.source_message = format!("task:{task}");
+                if let Err(e) = memory.remember(draft).await {
+                    tracing::info!(error = %e, "memory: explicit note not kept");
+                }
+            }
             let _ = tx.send(UiMsg::Ended { task, result });
         });
         *self.running.borrow_mut() = Some(Running {

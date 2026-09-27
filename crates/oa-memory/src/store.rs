@@ -171,6 +171,19 @@ impl Store {
         self.query_items(&sql, params![now, kind.as_str(), limit as i64])
     }
 
+    /// Live items written from one message (or task) of one conversation.
+    pub(crate) fn live_from_message(
+        &self,
+        session: &str,
+        message: &str,
+    ) -> Result<Vec<MemoryItem>, MemoryError> {
+        let sql = format!(
+            "SELECT {ITEM_COLUMNS} FROM memory_items WHERE status IN ('active','pending') \
+             AND source_session = ?1 AND source_message = ?2 ORDER BY rowid"
+        );
+        self.query_items(&sql, params![session, message])
+    }
+
     /// The newest live item filed under `key`.
     pub(crate) fn find_live_by_key(&self, key: &str) -> Result<Option<MemoryItem>, MemoryError> {
         if key.is_empty() {

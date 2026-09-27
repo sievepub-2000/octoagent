@@ -67,9 +67,14 @@ struct RememberArgs {
     /// One short sentence in the user's language, e.g. "周报每周五下午交".
     content: String,
     /// profile (who they are), preference (how they like things), fact (their projects),
-    /// task (what they are doing now). Default fact.
+    /// task (what they are doing now). Inferred from the wording when left out.
     #[serde(default)]
     kind: Option<MemoryKind>,
+    /// Short subject, e.g. "称呼", "字体", "周报". A later note with the same topic replaces
+    /// this one, so use it for things that change (a preference, a deadline), not for a list.
+    /// Inferred for a few well-known subjects when left out.
+    #[serde(default)]
+    topic: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -151,8 +156,18 @@ impl Tool for MemoryRemember {
     fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
         Box::pin(async move {
             let args: RememberArgs = parse(args)?;
-            let mut draft = MemoryDraft::explicit(args.kind.unwrap_or(MemoryKind::Fact), args.content);
+            let kind = args
+                .kind
+                .unwrap_or_else(|| crate::text::infer_kind(&args.content));
+            let topic = args
+                .topic
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| crate::text::infer_topic(&args.content));
+            let mut draft = MemoryDraft::explicit(kind, args.content);
+            draft.topic = topic;
             draft.source_session = ctx.session.to_string();
+            // Notes of one task are compared with each other (see `Memory::write`).
+            draft.source_message = format!("task:{}", ctx.task);
             let item = self.0.remember(draft).await.map_err(tool_error)?;
             Ok(ToolOutput {
                 content: view(&item).to_string(),

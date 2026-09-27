@@ -82,6 +82,71 @@ async fn remember_search_and_forget_round_trip() {
     assert!(matches!(again, Err(ToolError::InvalidArgs(_))));
 }
 
+/// Local's real run (2026-09-27): one "记住" message became three notes, two without a topic.
+#[tokio::test]
+async fn one_request_is_kept_once_with_inferred_kinds_and_topics() {
+    let h = harness(MemoryConfig::default());
+    let ctx = ctx();
+    let remember = tool(&h.memory, "memory.remember");
+    let name = remember
+        .run(&ctx, serde_json::json!({ "content": "用户叫小周。" }))
+        .await
+        .unwrap();
+    let font = remember
+        .run(
+            &ctx,
+            serde_json::json!({ "content": "小周写报告时偏好：标题用黑体、正文用宋体小四。" }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        name.content.contains("\"topic\":\"称呼\"") && name.content.contains("profile"),
+        "{}",
+        name.content
+    );
+    assert!(
+        font.content.contains("\"topic\":\"字体\"") && font.content.contains("preference"),
+        "{}",
+        font.content
+    );
+    // The same statement again in this task (e.g. the app's fallback, worded a little
+    // differently) is the note already kept.
+    let mut again = oa_memory::MemoryDraft::explicit(
+        oa_memory::MemoryKind::Fact,
+        "小周写报告时偏好标题用黑体、正文用宋体小四",
+    );
+    again.source_session = ctx.session.to_string();
+    again.source_message = format!("task:{}", ctx.task);
+    h.memory.remember(again).await.unwrap();
+    let (items, total) = h.memory.list(Some(MemoryStatus::Active), 10, 0).unwrap();
+    assert_eq!(total, 2, "{items:#?}");
+    // A newer font preference replaces the older one (same topic).
+    remember
+        .run(&ctx, serde_json::json!({ "content": "以后标题改用微软雅黑" }))
+        .await
+        .unwrap();
+    let (items, _) = h.memory.list(Some(MemoryStatus::Active), 10, 0).unwrap();
+    assert!(items.iter().any(|i| i.content.contains("微软雅黑")));
+    assert!(!items.iter().any(|i| i.content.contains("宋体")), "{items:#?}");
+}
+
+#[test]
+fn kinds_and_topics_come_from_the_wording() {
+    use oa_memory::{Memory, MemoryKind};
+    assert_eq!(Memory::infer_kind("我叫小周"), MemoryKind::Profile);
+    assert_eq!(Memory::infer_topic("我叫小周"), "称呼");
+    assert_eq!(Memory::infer_kind("写报告时标题用黑体"), MemoryKind::Preference);
+    assert_eq!(Memory::infer_kind("这周在赶季度报告"), MemoryKind::Task);
+    assert_eq!(Memory::infer_kind("我对大模型评测感兴趣"), MemoryKind::Interest);
+    assert_eq!(Memory::infer_kind("公司报销走钉钉审批"), MemoryKind::Fact);
+    assert_eq!(Memory::infer_topic("公司报销走钉钉审批"), "");
+    assert_eq!(
+        Memory::infer_topic("我叫小周，喜欢用黑体"),
+        "",
+        "two slots: no topic"
+    );
+}
+
 #[tokio::test]
 async fn secrets_and_unknown_arguments_are_refused() {
     let h = harness(MemoryConfig::default());
