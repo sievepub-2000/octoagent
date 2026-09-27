@@ -1,5 +1,6 @@
 //! `desktop.snapshot / act / type / screenshot` and the kernel plugin.
 
+use std::collections::HashMap;
 use std::{future::Future, io::Cursor, pin::Pin, sync::Arc};
 
 use oa_agent::{AppMask, Risk, Tool, ToolContext, ToolError, ToolOutput};
@@ -9,7 +10,7 @@ use oa_tools::plugin::{ToolHub, contribute};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::Action;
+use crate::model::{Action, is_sensitive_window};
 use crate::worker::{Desktop, TypeMode};
 
 type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>;
@@ -92,10 +93,29 @@ async fn blocking<T: Send + 'static>(
         .map_err(ToolError::InvalidArgs)
 }
 
+/// Title and program of the windows in the last list, by id: shown on approval cards and used to
+/// recognise sensitive programs.
+type Seen = Arc<std::sync::Mutex<HashMap<u64, (String, String)>>>;
+
+fn seen(s: &Seen) -> std::sync::MutexGuard<'_, HashMap<u64, (String, String)>> {
+    s.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 struct DesktopTool {
     kind: Kind,
     desktop: Arc<Desktop>,
     vision: Option<Arc<ModelProfile>>,
+    seen: Seen,
+}
+
+impl DesktopTool {
+    /// The window a snapshot or screenshot reads (`None` for the window list and other tools).
+    fn target(&self, args: &serde_json::Value) -> Option<u64> {
+        match self.kind {
+            Kind::Snapshot | Kind::Screenshot => args.get("window").and_then(serde_json::Value::as_u64),
+            Kind::Act | Kind::Type => None,
+        }
+    }
 }
 
 impl Tool for DesktopTool {
@@ -152,20 +172,38 @@ impl Tool for DesktopTool {
             Kind::Type => args.get("foreground").and_then(serde_json::Value::as_bool) == Some(true),
             Kind::Snapshot | Kind::Screenshot => false,
         };
+        // Reading a window sends what it shows to the model service (G2b): approved once per
+        // window and conversation, and every time for password managers, banking and the like.
+        let sensitive = self.target(args).is_some_and(|id| {
+            seen(&self.seen)
+                .get(&id)
+                .is_some_and(|(title, process)| is_sensitive_window(title, process))
+        });
         match self.kind {
             // Taking the user's mouse or keyboard is confirmed by every approval policy.
-            _ if foreground => Risk::Destructive,
+            _ if foreground || sensitive => Risk::Destructive,
             Kind::Act | Kind::Type => Risk::External,
+            Kind::Snapshot | Kind::Screenshot if self.target(args).is_some() => Risk::External,
+            // The list of windows: titles only.
             Kind::Snapshot | Kind::Screenshot => Risk::Read,
         }
     }
+    fn approval_scope(&self, args: &serde_json::Value) -> Option<String> {
+        self.target(args).map(|id| format!("window:{id}"))
+    }
     fn title(&self, args: &serde_json::Value) -> String {
         let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-        match self.kind {
-            Kind::Snapshot => "查看窗口".into(),
-            Kind::Act => format!("操作界面元素 {}（{}）", s("element"), s("action")),
-            Kind::Type => format!("在界面元素 {} 输入", s("element")),
-            Kind::Screenshot => "查看窗口截图".into(),
+        // The approval card names the window and its program.
+        let window = self.target(args).map(|id| match seen(&self.seen).get(&id) {
+            Some((title, process)) => format!("「{title}」（{process}）"),
+            None => format!("{id}"),
+        });
+        match (self.kind, window) {
+            (Kind::Snapshot, None) => "列出窗口".into(),
+            (Kind::Snapshot, Some(w)) => format!("查看窗口 {w}"),
+            (Kind::Act, _) => format!("操作界面元素 {}（{}）", s("element"), s("action")),
+            (Kind::Type, _) => format!("在界面元素 {} 输入", s("element")),
+            (Kind::Screenshot, w) => format!("查看窗口截图 {}", w.unwrap_or_default()),
         }
     }
     fn untrusted(&self) -> bool {
@@ -181,6 +219,10 @@ impl Tool for DesktopTool {
                     match a.window {
                         None => {
                             let windows = blocking(move || d.windows()).await?;
+                            *seen(&self.seen) = windows
+                                .iter()
+                                .map(|w| (w.id.0, (w.title.clone(), w.process.clone())))
+                                .collect();
                             let mut text = String::from("Open windows (pass the id to desktop.snapshot):\n");
                             for w in &windows {
                                 let note = if w.app.has_object_model() {
@@ -293,6 +335,7 @@ impl DesktopTool {
 /// The four desktop tools over one worker; `vision` answers questions about screenshots.
 #[must_use]
 pub fn desktop_tools(desktop: &Arc<Desktop>, vision: Option<Arc<ModelProfile>>) -> Vec<Arc<dyn Tool>> {
+    let seen = Seen::default();
     [Kind::Snapshot, Kind::Act, Kind::Type, Kind::Screenshot]
         .into_iter()
         .map(|kind| {
@@ -300,6 +343,7 @@ pub fn desktop_tools(desktop: &Arc<Desktop>, vision: Option<Arc<ModelProfile>>) 
                 kind,
                 desktop: Arc::clone(desktop),
                 vision: vision.clone(),
+                seen: Arc::clone(&seen),
             }) as Arc<dyn Tool>
         })
         .collect()

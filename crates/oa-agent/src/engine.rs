@@ -592,7 +592,11 @@ and what remains."
         // Approval (§10.5).
         let risk = tool.risk(&args);
         let title = tool.title(&args);
-        if decide(cfg.policy, risk, deps.grants.is_granted(risk, &input.scope)) == Decision::Ask {
+        let scope = match tool.approval_scope(&args) {
+            Some(narrow) => format!("{}#{}:{narrow}", input.scope, tool.name()),
+            None => input.scope.clone(),
+        };
+        if decide(cfg.policy, risk, deps.grants.is_granted(risk, &scope)) == Decision::Ask {
             let (request_id, rx) = deps.broker.request();
             let _ = events.send(AgentEvent::ApprovalNeeded {
                 request_id,
@@ -608,7 +612,7 @@ and what remains."
             };
             match decision {
                 Ok(oa_core::bus::ApprovalDecision::AllowOnce) => {}
-                Ok(oa_core::bus::ApprovalDecision::AllowForSession) => deps.grants.grant(risk, &input.scope),
+                Ok(oa_core::bus::ApprovalDecision::AllowForSession) => deps.grants.grant(risk, &scope),
                 // A dropped request (`cancel_all`) counts as a denial, as the broker documents.
                 Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
                     self.push_tool_result(

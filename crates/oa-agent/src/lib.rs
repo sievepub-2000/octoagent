@@ -191,6 +191,11 @@ pub trait Tool: Send + Sync {
     fn untrusted(&self) -> bool {
         false
     }
+    /// A narrower scope for "allow for this conversation" than the conversation itself, when an
+    /// approval should cover one target only (a window, a host). `None`: the whole conversation.
+    fn approval_scope(&self, _args: &serde_json::Value) -> Option<String> {
+        None
+    }
 }
 
 /// Events the engine emits; the app maps them onto `oa_core::bus::Event`.

@@ -161,6 +161,62 @@ pub fn role(control_type: i32) -> Option<&'static str> {
     })
 }
 
+/// Programs whose windows are read only with the user's approval every time (G2b): password
+/// managers, banking, payment and trading software, matched on the process name.
+const SENSITIVE_PROCESSES: &[&str] = &[
+    "keepass",
+    "keepassxc",
+    "1password",
+    "bitwarden",
+    "lastpass",
+    "dashlane",
+    "enpass",
+    "roboform",
+    "nordpass",
+    "keeper",
+    "alipay",
+    "wechatpay",
+    "unionpay",
+    "tdxw",
+    "hexin",
+    "thsmain",
+    "futu",
+    "tigerbrokers",
+    "huatai",
+];
+
+/// Window-title words with the same meaning (browser tabs of online banking, a wallet …).
+const SENSITIVE_TITLES: &[&str] = &[
+    "password",
+    "密码",
+    "银行",
+    "网银",
+    "bank",
+    "支付宝",
+    "alipay",
+    "财付通",
+    "wallet",
+    "钱包",
+    "证券",
+    "券商",
+    "交易",
+    "brokerage",
+    "keepass",
+    "1password",
+    "bitwarden",
+    "lastpass",
+];
+
+/// Whether reading this window needs the user's approval every time rather than once.
+#[must_use]
+pub fn is_sensitive_window(title: &str, process: &str) -> bool {
+    let process = process.to_lowercase();
+    let process = process.trim_end_matches(".exe");
+    let title = title.to_lowercase();
+    SENSITIVE_PROCESSES.iter().any(|p| process.contains(p))
+        || SENSITIVE_TITLES.iter().any(|t| title.contains(t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +284,18 @@ mod tests {
         assert_eq!(Action::parse("drag"), None);
         assert_eq!(role(50000), Some("button"));
         assert_eq!(role(50033), None, "panes are containers, not listed");
+    }
+
+    #[test]
+    fn sensitive_windows_are_recognised() {
+        assert!(super::is_sensitive_window("数据库.kdbx - KeePass", "KeePass.exe"));
+        assert!(super::is_sensitive_window(
+            "招商银行 - Google Chrome",
+            "chrome.exe"
+        ));
+        assert!(super::is_sensitive_window("Vault", "Bitwarden.exe"));
+        assert!(super::is_sensitive_window("同花顺", "hexin.exe"));
+        assert!(!super::is_sensitive_window("无标题 - 记事本", "notepad.exe"));
+        assert!(!super::is_sensitive_window("设置", "SystemSettings.exe"));
     }
 }

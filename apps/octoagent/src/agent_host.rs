@@ -174,6 +174,9 @@ impl Tool for HookedTool {
     fn untrusted(&self) -> bool {
         false
     }
+    fn approval_scope(&self, args: &serde_json::Value) -> Option<String> {
+        self.inner.approval_scope(args)
+    }
     fn title(&self, args: &serde_json::Value) -> String {
         let title = self.inner.title(args);
         match self.verdict(args) {
