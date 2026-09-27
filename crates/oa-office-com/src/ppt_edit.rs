@@ -20,6 +20,7 @@
 //! text range. That keeps "how fast" and "where" separate.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use oa_office::{
     EditOp, EditReport, InsertAt, OfficeError, ParagraphFormat, ShapeRef, Target, TextFormat, UndoToken,
@@ -27,6 +28,7 @@ use oa_office::{
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::ppt::tri_state;
+use crate::ppt_batch::{self, Revert};
 use crate::session::{ApplyCtx, Session};
 
 /// `MsoTriState`: PowerPoint's true is -1, not 1.
@@ -68,7 +70,15 @@ fn idx(n: u32) -> i32 {
 }
 
 /// Apply a batch of operations as one undo entry.
+///
+/// Slide numbers name the deck as it was before the batch (the deck the model last read): every
+/// number is pinned to its slide's `SlideID` first, and deletions wait until the end, so "delete 4,
+/// delete 8" deletes the old 4 and the old 8. The whole batch is checked before anything changes;
+/// if an operation still fails, what the batch did is taken back (PowerPoint has no `Undo` in its
+/// object model) and the error says what could not be.
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
+    let _batch = Batch::begin(s)?;
+    preflight(s, ops)?;
     // `Application.StartNewUndoEntry` closes whatever entry was open and starts a fresh one; every
     // automation call after it accumulates into that entry until the next call. Unlike Word's
     // `UndoRecord` there is nothing to close afterwards, so an early exit cannot leave a group open.
@@ -77,16 +87,32 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
     let mut chars = 0u64;
     let mut affected = Vec::new();
     let mut cancelled = false;
+    let mut journal: Vec<(usize, Undo)> = Vec::new();
 
-    for op in ops {
+    for (i, op) in ops.iter().enumerate() {
         if ctx.control.is_cancelled() {
             cancelled = true;
             break;
         }
-        let outcome = one(s, op, ctx)?;
+        journal.push((i, remember(s, op)));
+        let outcome = match one(s, op, ctx) {
+            Ok(outcome) => outcome,
+            // A half-applied batch invites the model to retry all of it, doing the first half twice.
+            Err(e) if e.is_rejection() => {
+                let kept = roll_back(s, ops, journal, i);
+                return Err(e.with_note(&format!(
+                    "operation {} of {} failed; {}",
+                    i + 1,
+                    ops.len(),
+                    ppt_batch::failure_note(&kept)
+                )));
+            }
+            Err(e) => return Err(e),
+        };
         // Show the slide the agent just worked on, whole, in the window the user is watching.
         if outcome.affected.is_some() {
-            if let Some(index) = ppt_op_slide(s, op) {
+            let now = ppt_op_slide(s, op).and_then(|n| current_index(s, u32::try_from(n).unwrap_or(0)));
+            if let Some(index) = now {
                 crate::view::center_ppt(s, index);
             }
         }
@@ -99,6 +125,8 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
             break;
         }
     }
+    // Deletions the batch reached happen now, also when it was stopped: they were reported done.
+    finish_deletions(s)?;
 
     Ok(EditReport {
         undo: UndoToken::UndoGroup {
@@ -112,6 +140,494 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
         affected,
         snapshot: None,
     })
+}
+
+// ---------------------------------------------------------------------------
+// The batch: pinned slide numbers, deferred deletions, preflight, taking back
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// The batch being applied on this STA thread (one at a time per worker), see [`apply`].
+    static BATCH: RefCell<Option<BatchState>> = const { RefCell::new(None) };
+}
+
+struct BatchState {
+    /// `SlideID` of slide n of the deck before the batch, at index n - 1.
+    ids: Vec<i64>,
+    /// Slides the batch deletes, by id, removed by [`finish_deletions`].
+    doomed_slides: Vec<i64>,
+    /// Shapes the batch deletes, as (slide id, shape id).
+    doomed_shapes: Vec<(i64, i64)>,
+}
+
+/// Holds the batch state; dropping it forgets the pins and any deletions not carried out.
+struct Batch;
+
+impl Batch {
+    fn begin(s: &Session) -> Result<Batch, OfficeError> {
+        let ids = slide_ids(s)?;
+        BATCH.with(|b| {
+            *b.borrow_mut() = Some(BatchState {
+                ids,
+                doomed_slides: Vec::new(),
+                doomed_shapes: Vec::new(),
+            });
+        });
+        Ok(Batch)
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        BATCH.with(|b| *b.borrow_mut() = None);
+    }
+}
+
+fn with_batch<T>(f: impl FnOnce(&mut BatchState) -> T) -> Option<T> {
+    BATCH.with(|b| b.borrow_mut().as_mut().map(f))
+}
+
+/// `SlideID` of every slide, in deck order.
+fn slide_ids(s: &Session) -> Result<Vec<i64>, OfficeError> {
+    let slides = s.document.obj("Slides")?;
+    let count = slides.int("Count").unwrap_or(0);
+    (1..=count)
+        .map(|i| {
+            slides
+                .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+                .object("Item")?
+                .int("SlideID")
+        })
+        .collect()
+}
+
+/// The slide with this id. `FindBySlideID2` is the current member; `FindBySlideID` the older one.
+fn slide_by_id(s: &Session, id: i64) -> Result<Dispatch, OfficeError> {
+    let slides = s.document.obj("Slides")?;
+    let id = i32::try_from(id).unwrap_or(0);
+    slides
+        .call("FindBySlideID2", &[Arg::I32(id)])
+        .or_else(|_| slides.call("FindBySlideID", &[Arg::I32(id)]))?
+        .object("FindBySlideID")
+}
+
+fn pinned_id(index: u32) -> Option<i64> {
+    with_batch(|b| {
+        let i = usize::try_from(index).ok()?.checked_sub(1)?;
+        b.ids.get(i).copied()
+    })
+    .flatten()
+}
+
+fn is_doomed_slide(id: i64) -> bool {
+    with_batch(|b| b.doomed_slides.contains(&id)).unwrap_or(false)
+}
+
+/// Where slide `index` (of the deck before the batch) is now, 1-based.
+fn current_index(s: &Session, index: u32) -> Option<i64> {
+    match pinned_id(index) {
+        Some(id) => slide_by_id(s, id).and_then(|sl| sl.int("SlideIndex")).ok(),
+        None => Some(i64::from(index)),
+    }
+}
+
+/// A shape by its id (shape ids are unique within a slide).
+fn shape_by_id(slide: &Dispatch, id: i64) -> Result<Dispatch, OfficeError> {
+    let shapes = slide.obj("Shapes")?;
+    let count = shapes.int("Count").unwrap_or(0);
+    for i in 1..=count {
+        let shape = shapes
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")?;
+        if shape.int("Id")? == id {
+            return Ok(shape);
+        }
+    }
+    Err(OfficeError::InvalidArgument(format!("shape {id} is gone")))
+}
+
+fn shape_ids(slide: &Dispatch) -> Result<HashSet<i64>, OfficeError> {
+    let shapes = slide.obj("Shapes")?;
+    let count = shapes.int("Count").unwrap_or(0);
+    (1..=count)
+        .map(|i| {
+            shapes
+                .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+                .object("Item")?
+                .int("Id")
+        })
+        .collect()
+}
+
+/// Carry out the deletions the batch asked for: shapes first, then slides.
+fn finish_deletions(s: &Session) -> Result<(), OfficeError> {
+    let (shapes, slides) = with_batch(|b| {
+        (
+            std::mem::take(&mut b.doomed_shapes),
+            std::mem::take(&mut b.doomed_slides),
+        )
+    })
+    .unwrap_or_default();
+    let mut failed = Vec::new();
+    for (slide, shape) in shapes {
+        if let Err(e) = slide_by_id(s, slide)
+            .and_then(|sl| shape_by_id(&sl, shape))
+            .and_then(|sh| sh.call("Delete", &[]))
+        {
+            failed.push(format!("a shape ({e})"));
+        }
+    }
+    for id in slides {
+        if let Err(e) = slide_by_id(s, id).and_then(|sl| sl.call("Delete", &[])) {
+            failed.push(format!("a slide ({e})"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(OfficeError::Com(format!(
+            "every other change was made, but deleting {} failed",
+            failed.join(", ")
+        )))
+    }
+}
+
+/// Check the whole batch before changing anything: slide numbers, shapes, text targets, effect
+/// and shape names, files. Shapes on a slide the batch adds shapes to, and slides it adds, are
+/// looked up only when their operation runs.
+fn preflight(s: &Session, ops: &[EditOp]) -> Result<(), OfficeError> {
+    let count = slide_count(s)?;
+    ppt_batch::check_slides(ops, count).map_err(OfficeError::InvalidArgument)?;
+    let mut shaped: HashSet<u32> = HashSet::new();
+    let at = |i: usize, e: OfficeError| e.with_note(&format!("operation {}; nothing was changed", i + 1));
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(why) = ppt_batch::unsupported(op) {
+            return Err(at(i, OfficeError::Unsupported(why)));
+        }
+        let settled = |slide: u32| !shaped.contains(&slide) && i64::from(slide) <= count;
+        let check = || -> Result<(), OfficeError> {
+            match op {
+                EditOp::AddAnimation {
+                    slide,
+                    shape,
+                    effect,
+                    trigger,
+                    ..
+                } => {
+                    effect_id(effect)?;
+                    trigger_id(trigger.as_deref())?;
+                    if settled(*slide) {
+                        shape_on(&slide_at(s, *slide)?, shape)?;
+                    }
+                }
+                EditOp::ClearAnimations {
+                    slide,
+                    shape: Some(shape),
+                } if settled(*slide) => {
+                    shape_on(&slide_at(s, *slide)?, shape)?;
+                }
+                EditOp::SetTransition { effect, .. } => {
+                    entry_effect_id(effect)?;
+                }
+                EditOp::AddShape { shape, .. } => {
+                    known_shape(shape)?;
+                }
+                EditOp::InsertImage { path, .. }
+                | EditOp::ApplyDesign {
+                    theme_path: Some(path),
+                    ..
+                } if !std::path::Path::new(path).is_file() => {
+                    return Err(OfficeError::InvalidArgument(format!("there is no file {path}")));
+                }
+                EditOp::WriteText { target, .. }
+                | EditOp::FormatText { target, .. }
+                | EditOp::FormatParagraph { target, .. }
+                | EditOp::ApplyStyle { target, .. }
+                | EditOp::ListFormat { target, .. }
+                    if ppt_batch::target_slide(target).is_none_or(settled) =>
+                {
+                    text_range_of(s, target)?;
+                }
+                EditOp::Delete { target } if ppt_batch::target_slide(target).is_none_or(settled) => {
+                    match target {
+                        Target::Slide { index } => slide_at(s, *index).map(|_| ())?,
+                        other => shape_of(s, other).map(|_| ())?,
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+        check().map_err(|e| at(i, e))?;
+        if let Some(slide) = ppt_batch::adds_shapes_to(op) {
+            shaped.insert(slide);
+        }
+    }
+    Ok(())
+}
+
+/// What is needed to take one operation back, read just before it runs.
+enum Undo {
+    DeleteNewSlides(HashSet<i64>),
+    MoveBack {
+        id: i64,
+        index: i64,
+    },
+    DeleteNewShapes {
+        slide: i64,
+        before: HashSet<i64>,
+    },
+    Texts(Vec<(i64, i64, String)>),
+    Notes {
+        slide: i64,
+        text: String,
+    },
+    DeleteNewEffects {
+        slide: i64,
+        keep: i64,
+    },
+    Transition {
+        slide: i64,
+        effect: i64,
+        duration: f64,
+        on_time: i64,
+        time: f64,
+    },
+    SlideSize {
+        width: f64,
+        height: f64,
+    },
+    DeleteNewComments {
+        slide: i64,
+        keep: i64,
+    },
+    Nothing,
+    Kept,
+}
+
+fn float(d: &Dispatch, name: &str) -> Result<f64, OfficeError> {
+    Ok(d.val(name)?.as_f64().unwrap_or(0.0))
+}
+
+/// The text of a shape, keyed by slide and shape id.
+fn shape_text(shape: &Dispatch) -> Result<(i64, i64, String), OfficeError> {
+    let slide = shape.obj("Parent")?.int("SlideID")?;
+    let text = shape.obj("TextFrame")?.obj("TextRange")?.string("Text")?;
+    Ok((slide, shape.int("Id")?, text))
+}
+
+fn notes_range(slide: &Dispatch) -> Result<Dispatch, OfficeError> {
+    slide
+        .obj("NotesPage")?
+        .obj("Shapes")?
+        .obj("Placeholders")?
+        .call("Item", &[Arg::I32(NOTES_BODY_PLACEHOLDER)])?
+        .object("Item")?
+        .obj("TextFrame")?
+        .obj("TextRange")
+}
+
+/// Read what [`take_back`] will need for `op`. A state that cannot be read makes the operation
+/// one that cannot be taken back; it does not stop the batch.
+fn remember(s: &Session, op: &EditOp) -> Undo {
+    let read = || -> Result<Undo, OfficeError> {
+        Ok(match ppt_batch::revert_kind(op) {
+            Revert::NewSlides => Undo::DeleteNewSlides(slide_ids(s)?.into_iter().collect()),
+            Revert::SlidePosition(from) => {
+                let slide = slide_at(s, from)?;
+                Undo::MoveBack {
+                    id: slide.int("SlideID")?,
+                    index: slide.int("SlideIndex")?,
+                }
+            }
+            Revert::Deferred => Undo::Nothing,
+            Revert::NewShapes(target) => {
+                let slide = slide_of(s, &target)?;
+                Undo::DeleteNewShapes {
+                    slide: slide.int("SlideID")?,
+                    before: shape_ids(&slide)?,
+                }
+            }
+            Revert::ShapeText(target) => {
+                let shape = shape_of(s, &target)?;
+                Undo::Texts(vec![shape_text(&shape)?])
+            }
+            Revert::DeckText(find) => {
+                let needle = find.to_lowercase();
+                let mut texts = Vec::new();
+                for id in slide_ids(s)? {
+                    let slide = slide_by_id(s, id)?;
+                    let shapes = slide.obj("Shapes")?;
+                    for j in 1..=shapes.int("Count").unwrap_or(0) {
+                        let shape = shapes
+                            .call("Item", &[Arg::I32(i32::try_from(j).unwrap_or(1))])?
+                            .object("Item")?;
+                        if !tri_state(&shape, "HasTextFrame") {
+                            continue;
+                        }
+                        let entry = shape_text(&shape)?;
+                        if entry.2.to_lowercase().contains(&needle) {
+                            texts.push(entry);
+                        }
+                    }
+                }
+                Undo::Texts(texts)
+            }
+            Revert::Notes(slide) => {
+                let slide = slide_at(s, slide)?;
+                Undo::Notes {
+                    slide: slide.int("SlideID")?,
+                    text: notes_range(&slide)?.string("Text")?,
+                }
+            }
+            Revert::NewEffects(slide) => {
+                let slide = slide_at(s, slide)?;
+                Undo::DeleteNewEffects {
+                    slide: slide.int("SlideID")?,
+                    keep: slide.obj("TimeLine")?.obj("MainSequence")?.int("Count")?,
+                }
+            }
+            Revert::Transition(slide) => {
+                let slide = slide_at(s, slide)?;
+                let t = slide.obj("SlideShowTransition")?;
+                Undo::Transition {
+                    slide: slide.int("SlideID")?,
+                    effect: t.int("EntryEffect")?,
+                    duration: float(&t, "Duration")?,
+                    on_time: t.int("AdvanceOnTime")?,
+                    time: float(&t, "AdvanceTime")?,
+                }
+            }
+            Revert::SlideSize => {
+                let setup = s.document.obj("PageSetup")?;
+                Undo::SlideSize {
+                    width: float(&setup, "SlideWidth")?,
+                    height: float(&setup, "SlideHeight")?,
+                }
+            }
+            Revert::NewComments(target) => {
+                let slide = slide_of(s, &target)?;
+                Undo::DeleteNewComments {
+                    slide: slide.int("SlideID")?,
+                    keep: slide.obj("Comments")?.int("Count")?,
+                }
+            }
+            Revert::Kept => Undo::Kept,
+        })
+    };
+    read().unwrap_or(Undo::Kept)
+}
+
+/// Delete items `keep + 1 ..` of a collection, from the end.
+fn delete_beyond(collection: &Dispatch, keep: i64) -> Result<(), OfficeError> {
+    for i in (keep + 1..=collection.int("Count")?).rev() {
+        collection
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Item")?
+            .call("Delete", &[])?;
+    }
+    Ok(())
+}
+
+fn take_back(s: &Session, undo: Undo) -> Result<bool, OfficeError> {
+    match undo {
+        Undo::DeleteNewSlides(before) => {
+            for id in slide_ids(s)?.into_iter().filter(|id| !before.contains(id)) {
+                slide_by_id(s, id)?.call("Delete", &[])?;
+            }
+        }
+        Undo::MoveBack { id, index } => {
+            slide_by_id(s, id)?.call("MoveTo", &[Arg::I32(i32::try_from(index).unwrap_or(1))])?;
+        }
+        Undo::DeleteNewShapes { slide, before } => {
+            let slide = slide_by_id(s, slide)?;
+            for id in shape_ids(&slide)?.into_iter().filter(|id| !before.contains(id)) {
+                shape_by_id(&slide, id)?.call("Delete", &[])?;
+            }
+        }
+        Undo::Texts(texts) => {
+            for (slide, shape, text) in texts {
+                shape_by_id(&slide_by_id(s, slide)?, shape)?
+                    .obj("TextFrame")?
+                    .obj("TextRange")?
+                    .put("Text", Arg::Str(&text))?;
+            }
+        }
+        Undo::Notes { slide, text } => notes_range(&slide_by_id(s, slide)?)?.put("Text", Arg::Str(&text))?,
+        Undo::DeleteNewEffects { slide, keep } => {
+            delete_beyond(
+                &slide_by_id(s, slide)?.obj("TimeLine")?.obj("MainSequence")?,
+                keep,
+            )?;
+        }
+        Undo::Transition {
+            slide,
+            effect,
+            duration,
+            on_time,
+            time,
+        } => {
+            let t = slide_by_id(s, slide)?.obj("SlideShowTransition")?;
+            t.put("EntryEffect", Arg::I32(i32::try_from(effect).unwrap_or(0)))?;
+            if duration > 0.0 {
+                t.put("Duration", Arg::F64(duration))?;
+            }
+            t.put(
+                "AdvanceOnTime",
+                Arg::I32(i32::try_from(on_time).unwrap_or(MSO_FALSE)),
+            )?;
+            t.put("AdvanceTime", Arg::F64(time))?;
+        }
+        Undo::SlideSize { width, height } => {
+            let setup = s.document.obj("PageSetup")?;
+            setup.put("SlideWidth", Arg::F64(width))?;
+            setup.put("SlideHeight", Arg::F64(height))?;
+        }
+        Undo::DeleteNewComments { slide, keep } => {
+            delete_beyond(&slide_by_id(s, slide)?.obj("Comments")?, keep)?
+        }
+        Undo::Nothing => {}
+        Undo::Kept => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Take back every operation of the batch that ran (the failed one included: it may have done
+/// part of its work), newest first. Deferred deletions are simply never carried out. Returns what
+/// stayed in the presentation.
+fn roll_back(s: &Session, ops: &[EditOp], journal: Vec<(usize, Undo)>, failed: usize) -> Vec<String> {
+    with_batch(|b| {
+        b.doomed_slides.clear();
+        b.doomed_shapes.clear();
+    });
+    let mut kept = Vec::new();
+    for (i, undo) in journal.into_iter().rev() {
+        match take_back(s, undo) {
+            Ok(true) => {}
+            // What the failed operation itself did is unknown; only report the ones that ran.
+            Ok(false) if i == failed => {}
+            Ok(false) => kept.push(op_label(&ops[i])),
+            Err(e) => kept.push(format!("{} (taking it back failed: {e})", op_label(&ops[i]))),
+        }
+    }
+    kept.reverse();
+    kept
+}
+
+/// "applied a design", "formatted text (shape 2 on slide 3)" — for the failure note.
+fn op_label(op: &EditOp) -> String {
+    let target = match op {
+        EditOp::FormatText { target, .. }
+        | EditOp::FormatParagraph { target, .. }
+        | EditOp::ApplyStyle { target, .. }
+        | EditOp::ListFormat { target, .. } => Some(describe(target)),
+        EditOp::ClearAnimations { slide, .. } => Some(format!("slide {slide}")),
+        _ => None,
+    };
+    match target {
+        Some(t) => format!("{} ({t})", op_name(op)),
+        None => op_name(op).to_owned(),
+    }
 }
 
 /// Undo a batch.
@@ -186,17 +702,23 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             notes,
         } => add_slide(s, *after, layout, title.as_deref(), body, notes.as_deref(), ctx),
         EditOp::DeleteSlide { index } => {
-            slide_at(s, *index)?.call("Delete", &[])?;
+            delete(s, &Target::Slide { index: *index })?;
             Ok(Outcome::at(format!("slide {index}")))
         }
         EditOp::MoveSlide { from, to } => {
             // A destination past the end is what "move it to the back" looks like from an agent, so
             // it is clamped rather than refused; `from` still has to exist.
-            let count = u32::try_from(slide_count(s)?).unwrap_or(1).max(1);
-            let to = (*to).clamp(1, count);
+            // `to` counts the slides that remain after this batch's deletions.
+            let slide = slide_at(s, *from)?;
+            let doomed: HashSet<i64> =
+                with_batch(|b| b.doomed_slides.iter().copied().collect()).unwrap_or_default();
+            let position = ppt_batch::move_position(&slide_ids(s)?, &doomed, slide.int("SlideID")?, *to);
             // `Slide.MoveTo(toPos)` renumbers the deck around the moved slide.
-            slide_at(s, *from)?.call("MoveTo", &[Arg::I32(idx(to))])?;
-            Ok(Outcome::at(format!("slide {to}")))
+            slide.call("MoveTo", &[Arg::I32(position)])?;
+            Ok(Outcome::at(format!(
+                "slide {}",
+                slide.int("SlideIndex").unwrap_or(i64::from(*to))
+            )))
         }
         EditOp::DuplicateSlide { index } => {
             // `Slide.Duplicate` returns a SlideRange holding the copy, which lands right after the
@@ -393,6 +915,16 @@ fn slide_count(s: &Session) -> Result<i64, OfficeError> {
 /// PowerPoint answers an out-of-range `Slides.Item` with a bare "invalid request" HRESULT, which
 /// tells the agent nothing; the bound is checked here so the message can name what was asked for.
 fn slide_at(s: &Session, index: u32) -> Result<Dispatch, OfficeError> {
+    // Inside a batch, a number names the slide it had before the batch (see [`apply`]).
+    if let Some(id) = pinned_id(index) {
+        if is_doomed_slide(id) {
+            return Err(OfficeError::InvalidArgument(format!(
+                "slide {index} is deleted by an earlier operation in this edit"
+            )));
+        }
+        return slide_by_id(s, id)
+            .map_err(|_| OfficeError::InvalidArgument(format!("slide {index} no longer exists")));
+    }
     let slides = s.document.obj("Slides")?;
     let count = slides.int("Count").unwrap_or(0);
     if index < 1 || i64::from(index) > count {
@@ -426,8 +958,23 @@ fn shape_on(slide: &Dispatch, shape: &ShapeRef) -> Result<Dispatch, OfficeError>
     }
 }
 
-/// The shape a target denotes.
+/// The shape a target denotes, refusing one an earlier operation of the batch deletes.
 fn shape_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
+    let shape = locate_shape(s, target)?;
+    let doomed = with_batch(|b| b.doomed_shapes.clone()).unwrap_or_default();
+    if !doomed.is_empty() {
+        let key = (shape.obj("Parent")?.int("SlideID")?, shape.int("Id")?);
+        if doomed.contains(&key) {
+            return Err(OfficeError::InvalidArgument(format!(
+                "{} is deleted by an earlier operation in this edit",
+                describe(target)
+            )));
+        }
+    }
+    Ok(shape)
+}
+
+fn locate_shape(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
     match target {
         Target::Shape { slide, shape } => shape_on(&slide_at(s, *slide)?, shape),
         Target::Slide { index } => main_text_shape(&slide_at(s, *index)?),
@@ -613,12 +1160,26 @@ fn write_text(
     })
 }
 
-/// Delete what a target denotes: a whole slide, or one shape.
+/// Delete what a target denotes: a whole slide, or one shape. Inside a batch the deletion waits
+/// for the end of the batch, so later operations still find the slides and shapes they name.
 fn delete(s: &Session, target: &Target) -> Result<(), OfficeError> {
     match target {
-        Target::Slide { index } => slide_at(s, *index)?.call("Delete", &[]).map(|_| ()),
-        other => shape_of(s, other)?.call("Delete", &[]).map(|_| ()),
+        Target::Slide { index } => {
+            let slide = slide_at(s, *index)?;
+            let id = slide.int("SlideID")?;
+            if with_batch(|b| b.doomed_slides.push(id)).is_none() {
+                slide.call("Delete", &[])?;
+            }
+        }
+        other => {
+            let shape = shape_of(s, other)?;
+            let key = (shape.obj("Parent")?.int("SlideID")?, shape.int("Id")?);
+            if with_batch(|b| b.doomed_shapes.push(key)).is_none() {
+                shape.call("Delete", &[])?;
+            }
+        }
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -801,6 +1362,8 @@ fn add_slide(
     let slides = s.document.obj("Slides")?;
     let count = slides.int("Count").unwrap_or(0);
     let position = match after {
+        // After a slide the batch pinned: wherever that slide is now.
+        Some(n) if n >= 1 && pinned_id(n).is_some() => slide_at(s, n)?.int("SlideIndex")? + 1,
         Some(n) => i64::from(n).clamp(0, count) + 1,
         None => count + 1,
     };
@@ -1089,11 +1652,7 @@ fn add_shape(
     fill: Option<&str>,
 ) -> Result<Outcome, OfficeError> {
     let [left, top, width, height] = geometry;
-    let Some(kind) = shape_kind(shape) else {
-        return Err(OfficeError::InvalidArgument(format!(
-            "“{shape}” is not a shape PowerPoint knows by that name; try rectangle, rounded rectangle, oval, diamond, triangle, arrow, chevron, star, line or a flowchart shape"
-        )));
-    };
+    let kind = known_shape(shape)?;
     let shapes = slide_at(s, slide)?.obj("Shapes")?;
     let drawn = match kind {
         ShapeKind::Auto(code) => shapes
@@ -1140,6 +1699,15 @@ fn add_shape(
         }
     }
     Ok(Outcome::at(format!("slide {slide}")))
+}
+
+/// The drawing a shape name stands for, or why there is none.
+fn known_shape(shape: &str) -> Result<ShapeKind, OfficeError> {
+    shape_kind(shape).ok_or_else(|| {
+        OfficeError::InvalidArgument(format!(
+            "“{shape}” is not a shape PowerPoint knows by that name; try rectangle, rounded rectangle, oval, diamond, triangle, arrow, chevron, star, line or a flowchart shape"
+        ))
+    })
 }
 
 /// How a named shape is drawn.

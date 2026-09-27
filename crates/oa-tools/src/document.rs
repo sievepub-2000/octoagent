@@ -80,11 +80,13 @@ pub struct ReadArgs {
 /// Arguments of `document.edit`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EditArgs {
-    /// Operations applied in order, as one undo step. In Word, paragraph numbers in every operation
-    /// refer to the document as it was before this call (as your last read showed it): deleting
-    /// paragraph 4 does not renumber the paragraphs later operations name. In Word and Excel, if any
-    /// operation fails the whole call is undone and the document is unchanged; in PowerPoint the
-    /// operations before the failing one stay, so read the slides again before retrying.
+    /// Operations applied in order, as one undo step. Paragraph numbers (Word) and slide numbers
+    /// (PowerPoint) in every operation refer to the document as it was before this call (as your
+    /// last read showed it): deleting paragraph 4 or slide 4 does not renumber what later operations
+    /// name. A slide added by this call is not one of those numbers: give its content to
+    /// `add_slide` itself, or edit it in a later call. If any operation fails, the whole call is
+    /// undone and the document is unchanged; in PowerPoint a few changes cannot be taken back
+    /// (formatting, designs, cleared animations, macros) and the error then lists them.
     pub ops: Vec<EditOp>,
     /// Shown in the application's undo list and on the step card, e.g. "插入目录".
     /// Write it in the user's language.

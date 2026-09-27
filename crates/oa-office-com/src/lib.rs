@@ -50,6 +50,9 @@ mod watchdog;
 #[cfg(windows)]
 mod excel_edit;
 pub mod plugin;
+// Planning of PowerPoint batches: used by the Windows-only editor, tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ppt_batch;
 #[cfg(windows)]
 mod ppt_edit;
 #[cfg(all(test, windows))]

@@ -1,0 +1,312 @@
+//! Planning a PowerPoint batch (D1): which slides each operation names, whether the numbers are
+//! valid, where a moved slide lands, and what has to be remembered to take each operation back.
+//!
+//! PowerPoint renumbers the deck after every added, deleted or moved slide, and its object model
+//! has no `Undo`. So [`crate::ppt_edit`] pins every slide number of a batch to the slide's
+//! `SlideID` before the first operation (numbers keep naming the deck the model last read, as in
+//! Word since `0b337df`), defers deletions to the end of the batch, checks the whole batch before
+//! touching anything, and takes back what it did when an operation fails part-way. The decisions
+//! that need no PowerPoint live here, so they are tested on every platform.
+
+use std::collections::HashSet;
+
+use oa_office::{EditOp, Target};
+
+/// The slide a target lives on, if it names one.
+pub(crate) fn target_slide(target: &Target) -> Option<u32> {
+    match target {
+        Target::Slide { index } | Target::Shape { slide: index, .. } => Some(*index),
+        _ => None,
+    }
+}
+
+/// Slide numbers an operation names, as numbers of the deck before the batch.
+pub(crate) fn slide_refs(op: &EditOp) -> Vec<u32> {
+    match op {
+        // "After slide 0" is the start of the deck, not a slide.
+        EditOp::AddSlide { after: Some(n), .. } if *n > 0 => vec![*n],
+        EditOp::AddTextBox { slide, .. }
+        | EditOp::AddShape { slide, .. }
+        | EditOp::SetNotes { slide, .. }
+        | EditOp::AddAnimation { slide, .. }
+        | EditOp::ClearAnimations { slide, .. }
+        | EditOp::SetTransition { slide, .. } => vec![*slide],
+        EditOp::DeleteSlide { index } | EditOp::DuplicateSlide { index } => vec![*index],
+        EditOp::MoveSlide { from, .. } => vec![*from],
+        EditOp::WriteText { target, .. }
+        | EditOp::Delete { target }
+        | EditOp::FormatText { target, .. }
+        | EditOp::FormatParagraph { target, .. }
+        | EditOp::ApplyStyle { target, .. }
+        | EditOp::ListFormat { target, .. }
+        | EditOp::InsertTable { target, .. }
+        | EditOp::InsertImage { target, .. }
+        | EditOp::Comment { target, .. } => target_slide(target).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the operation adds slides to the deck.
+pub(crate) fn adds_slides(op: &EditOp) -> bool {
+    matches!(op, EditOp::AddSlide { .. } | EditOp::DuplicateSlide { .. })
+}
+
+/// The slide an operation adds shapes to (`None` when it adds none or works on the selection).
+pub(crate) fn adds_shapes_to(op: &EditOp) -> Option<u32> {
+    match op {
+        EditOp::AddTextBox { slide, .. } | EditOp::AddShape { slide, .. } => Some(*slide),
+        EditOp::InsertTable { target, .. } | EditOp::InsertImage { target, .. } => target_slide(target),
+        _ => None,
+    }
+}
+
+/// Why PowerPoint cannot do an operation at all, so the batch is refused before it starts.
+pub(crate) fn unsupported(op: &EditOp) -> Option<String> {
+    Some(match op {
+        EditOp::InsertBreak { .. } => {
+            "slides have no page, section or column breaks — add a slide instead".into()
+        }
+        EditOp::InsertToc { .. } => {
+            "PowerPoint has no table-of-contents field — build an agenda slide from the slide titles instead"
+                .into()
+        }
+        EditOp::TrackChanges { .. } => {
+            "PowerPoint does not track revisions; use comments to mark up a deck".into()
+        }
+        EditOp::WriteRange { .. }
+        | EditOp::SetFormula { .. }
+        | EditOp::FormatCells { .. }
+        | EditOp::Sort { .. }
+        | EditOp::AutoFilter { .. }
+        | EditOp::ConditionalFormat { .. }
+        | EditOp::CreateTable { .. }
+        | EditOp::CreateChart { .. }
+        | EditOp::FormatChart { .. }
+        | EditOp::CreatePivot { .. }
+        | EditOp::AddSheet { .. }
+        | EditOp::RenameSheet { .. }
+        | EditOp::DeleteSheet { .. }
+        | EditOp::FreezePanes { .. } => format!("PowerPoint cannot do this operation: {op:?}"),
+        _ => return None,
+    })
+}
+
+/// Checks every slide number against a deck of `count` slides. A number past the end is accepted
+/// only once an earlier operation of the batch has added slides: it then names a slide the batch
+/// made, by its position at that moment. Returns the message for the first bad number.
+pub(crate) fn check_slides(ops: &[EditOp], count: i64) -> Result<(), String> {
+    let mut added = false;
+    for (i, op) in ops.iter().enumerate() {
+        for n in slide_refs(op) {
+            let exists = n >= 1 && i64::from(n) <= count;
+            if !exists && !(added && n >= 1) {
+                return Err(format!(
+                    "operation {} names slide {n}, but the presentation has {count} slides (numbers refer to the deck before this edit); nothing was changed",
+                    i + 1
+                ));
+            }
+        }
+        added |= adds_slides(op);
+    }
+    Ok(())
+}
+
+/// The `Slide.MoveTo` position (1-based) that puts `moving` at position `to` among the slides
+/// that will remain: `order` is the deck now (slide ids), `doomed` the slides this batch deletes
+/// at its end. `to` is clamped to the deck, so "move it to the back" is any large number.
+pub(crate) fn move_position(order: &[i64], doomed: &HashSet<i64>, moving: i64, to: u32) -> i32 {
+    let rest: Vec<i64> = order.iter().copied().filter(|id| *id != moving).collect();
+    let kept = rest.iter().filter(|id| !doomed.contains(id)).count();
+    let before = (to.max(1) as usize - 1).min(kept);
+    // Insert right after the `before`-th remaining slide (doomed slides in between do not count).
+    let mut seen = 0;
+    let mut insert_at = 0;
+    if before > 0 {
+        for (i, id) in rest.iter().enumerate() {
+            if !doomed.contains(id) {
+                seen += 1;
+                if seen == before {
+                    insert_at = i + 1;
+                    break;
+                }
+            }
+        }
+    }
+    i32::try_from(insert_at + 1).unwrap_or(1)
+}
+
+/// What has to be read before an operation so that it can be taken back.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Revert {
+    /// Delete the slides that appeared.
+    NewSlides,
+    /// Move the slide back where it was.
+    SlidePosition(u32),
+    /// Nothing: deletions only happen once the whole batch succeeded.
+    Deferred,
+    /// Delete the shapes that appeared on this slide.
+    NewShapes(Target),
+    /// Put the shape's text back.
+    ShapeText(Target),
+    /// Put back the text of every shape containing this text.
+    DeckText(String),
+    /// Put the slide's speaker notes back.
+    Notes(u32),
+    /// Remove the animation effects that appeared on this slide.
+    NewEffects(u32),
+    /// Put the slide's transition back.
+    Transition(u32),
+    /// Put the slide size back.
+    SlideSize,
+    /// Remove the comments that appeared on this slide.
+    NewComments(Target),
+    /// Cannot be taken back (formatting, designs, macros, cleared animations …).
+    Kept,
+}
+
+pub(crate) fn revert_kind(op: &EditOp) -> Revert {
+    match op {
+        EditOp::AddSlide { .. } | EditOp::DuplicateSlide { .. } => Revert::NewSlides,
+        EditOp::MoveSlide { from, .. } => Revert::SlidePosition(*from),
+        EditOp::DeleteSlide { .. } | EditOp::Delete { .. } => Revert::Deferred,
+        EditOp::AddTextBox { slide, .. } | EditOp::AddShape { slide, .. } => {
+            Revert::NewShapes(Target::Slide { index: *slide })
+        }
+        EditOp::InsertTable { target, .. } | EditOp::InsertImage { target, .. } => {
+            Revert::NewShapes(target.clone())
+        }
+        EditOp::WriteText { target, .. } => Revert::ShapeText(target.clone()),
+        EditOp::FindReplace { find, .. } => Revert::DeckText(find.clone()),
+        EditOp::SetNotes { slide, .. } => Revert::Notes(*slide),
+        EditOp::AddAnimation { slide, .. } => Revert::NewEffects(*slide),
+        EditOp::SetTransition { slide, .. } => Revert::Transition(*slide),
+        EditOp::PageSetup { .. } => Revert::SlideSize,
+        EditOp::Comment { target, .. } => Revert::NewComments(target.clone()),
+        _ => Revert::Kept,
+    }
+}
+
+/// The note added to the error of a batch that failed part-way.
+pub(crate) fn failure_note(kept: &[String]) -> String {
+    if kept.is_empty() {
+        "the whole edit was undone; the presentation is unchanged".to_owned()
+    } else {
+        format!(
+            "the rest of the edit was undone, but these changes could not be taken back and are still in the presentation: {}",
+            kept.join("; ")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oa_office::{InsertAt, ShapeRef};
+
+    use super::*;
+
+    fn delete_slide(index: u32) -> EditOp {
+        EditOp::DeleteSlide { index }
+    }
+
+    fn add_slide(after: Option<u32>) -> EditOp {
+        EditOp::AddSlide {
+            after,
+            layout: "text".into(),
+            title: None,
+            body: Vec::new(),
+            notes: None,
+        }
+    }
+
+    fn write(slide: u32) -> EditOp {
+        EditOp::WriteText {
+            target: Target::Shape {
+                slide,
+                shape: ShapeRef::Index(1),
+            },
+            at: InsertAt::End,
+            text: "x".into(),
+            style: None,
+            format: None,
+        }
+    }
+
+    #[test]
+    fn slide_numbers_are_collected_from_every_operation_that_names_one() {
+        assert_eq!(slide_refs(&add_slide(Some(0))), Vec::<u32>::new());
+        assert_eq!(slide_refs(&add_slide(Some(3))), vec![3]);
+        assert_eq!(slide_refs(&EditOp::MoveSlide { from: 4, to: 1 }), vec![4]);
+        assert_eq!(slide_refs(&write(2)), vec![2]);
+        let selection = EditOp::Delete {
+            target: Target::Selection,
+        };
+        assert!(slide_refs(&selection).is_empty());
+    }
+
+    #[test]
+    fn numbers_past_the_end_are_refused_unless_the_batch_added_slides_first() {
+        assert!(check_slides(&[delete_slide(4), delete_slide(8)], 10).is_ok());
+        let err = check_slides(&[delete_slide(2), write(11)], 10).unwrap_err();
+        assert!(err.starts_with("operation 2 names slide 11"), "{err}");
+        assert!(check_slides(&[delete_slide(0)], 10).is_err());
+        assert!(
+            check_slides(&[add_slide(None), write(11)], 10).is_ok(),
+            "the slide just added"
+        );
+        assert!(
+            check_slides(&[write(11), add_slide(None)], 10).is_err(),
+            "not yet added"
+        );
+    }
+
+    #[test]
+    fn moves_count_only_the_slides_that_remain() {
+        let order = [10, 20, 30, 40, 50];
+        let none = HashSet::new();
+        assert_eq!(move_position(&order, &none, 50, 1), 1);
+        assert_eq!(move_position(&order, &none, 10, 3), 3);
+        assert_eq!(move_position(&order, &none, 10, 99), 5, "clamped to the end");
+        assert_eq!(move_position(&order, &none, 30, 0), 1, "0 means the front");
+        // Slide 20 is deleted at the end of the batch: "position 2" is after 10 and before 30.
+        let doomed: HashSet<i64> = [20].into_iter().collect();
+        assert_eq!(
+            move_position(&order, &doomed, 50, 2),
+            2,
+            "right after 10, before the doomed 20"
+        );
+        assert_eq!(
+            move_position(&order, &doomed, 50, 3),
+            4,
+            "after 30 (20 does not count)"
+        );
+        assert_eq!(move_position(&order, &doomed, 10, 99), 5);
+    }
+
+    #[test]
+    fn every_powerpoint_operation_knows_how_it_is_taken_back() {
+        assert_eq!(revert_kind(&add_slide(None)), Revert::NewSlides);
+        assert_eq!(revert_kind(&delete_slide(3)), Revert::Deferred);
+        assert_eq!(
+            revert_kind(&EditOp::MoveSlide { from: 2, to: 5 }),
+            Revert::SlidePosition(2)
+        );
+        assert!(matches!(revert_kind(&write(2)), Revert::ShapeText(_)));
+        let design = EditOp::ApplyDesign {
+            theme_path: None,
+            font: Some("微软雅黑".into()),
+        };
+        assert_eq!(revert_kind(&design), Revert::Kept);
+        assert!(unsupported(&EditOp::TrackChanges { on: true }).is_some());
+        assert!(unsupported(&design).is_none());
+    }
+
+    #[test]
+    fn the_failure_note_says_what_stayed() {
+        assert!(failure_note(&[]).contains("unchanged"));
+        let note = failure_note(&["applied a design".into()]);
+        assert!(
+            note.contains("still in the presentation: applied a design"),
+            "{note}"
+        );
+    }
+}
