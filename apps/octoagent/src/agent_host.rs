@@ -6,18 +6,22 @@
 //! pattern as document reading. Nothing here touches Slint, so this file has no UI types in it and
 //! the model/settings mapping is unit-testable.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use oa_agent::engine::{AgentConfig, AgentRunResult, Conversation, TaskDeps, TaskInput};
 use oa_agent::policy::{ApprovalBroker, ApprovalPolicy, SessionGrants};
 use oa_agent::registry::ToolRegistry;
-use oa_agent::{AgentEvent, AttachedDoc, DocSlot, HostServices, ToolContext, WorkMode};
+use oa_agent::{AgentEvent, AttachedDoc, DocSlot, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode};
 use oa_core::bus::ApprovalDecision;
 use oa_core::settings::{AgentLanguage, LlmProfile, LlmSettings, ProviderKind, ThinkingSetting};
 use oa_core::{SessionId, TaskId, WindowRef};
+use oa_kernel::{Context, Deps, FnPlugin, Kernel, PluginHandle};
+use oa_office::kernel_plugin::OfficeDriverPlugin;
 use oa_office::{OfficeDriver, OfficeRequest, OfficeResponse, RunControl, UndoToken, WriteMode};
+use oa_tools::plugin::{DocumentToolsPlugin, ToolHub, ToolHubPlugin, contribute};
+use oa_workflow::plugin::{SchedulerDepsFactory, WorkflowPlugin};
 use tokio_util::sync::CancellationToken;
 
 /// What the agent side tells the UI thread.
@@ -37,17 +41,20 @@ pub enum UiMsg {
     Workflow(oa_workflow::WorkflowEvent),
 }
 
-/// How one agent lifetime is set up. The mode is fixed until the agent is rebuilt (§11.0).
+/// Builds the Office driver plugin of a work mode (visible driver in the foreground, hidden
+/// instances in the background).
+pub type OfficePlugins = Arc<dyn Fn(WorkMode) -> OfficeDriverPlugin + Send + Sync>;
+
+/// How one agent lifetime is set up. Everything but the mode is fixed until the agent is rebuilt;
+/// the mode switches by reloading the Office and workflow plugins (§11.0).
 pub struct HostOptions {
     pub mode: WorkMode,
-    /// Visible driver in the foreground, hidden driver in the background.
-    pub office: Option<Arc<dyn OfficeDriver>>,
+    /// The Office driver plugins; `None` where there is no Office (not Windows).
+    pub office: Option<OfficePlugins>,
     /// Where background files go (created on first use).
     pub output_dir: PathBuf,
     /// Files produced at the same time in the background.
     pub concurrency: usize,
-    /// Runs when the host shuts down, off the UI thread (quits hidden Office instances).
-    pub on_shutdown: Option<Box<dyn FnOnce() + Send>>,
     /// Folders file tools may use besides the default one (`security.allowed_dirs`, expanded).
     pub allowed_dirs: Vec<PathBuf>,
     /// Enabled skills (offered in the prompt, loaded with `skill.load`).
@@ -58,6 +65,15 @@ pub struct HostOptions {
     pub kb: Option<Arc<oa_kb::KnowledgeBase>>,
     /// Scholarly search (`research.search` / `research.verify`), when the user turned it on.
     pub research: Option<Arc<oa_research::Research>>,
+    /// Diagrams (`diagram.render`), when the user turned them on.
+    pub diagrams: Option<Arc<oa_diagram::Diagrams>>,
+    /// Image generation (`image.generate`), when the user turned it on and it is configured.
+    pub images: Option<Arc<oa_image::Images>>,
+    /// The user's tool rules (`hooks.enabled`), already parsed.
+    pub hooks: Option<oa_hooks::RulesPlugin>,
+    /// The chat model when the agent starts. The workflow plugin needs a model to load; batch
+    /// jobs still use the model of the last chat task (`set_job_model`).
+    pub model: Option<oa_llm::ModelConfig>,
 }
 
 struct Running {
@@ -91,17 +107,109 @@ impl HostServices for UiServices {
     }
 }
 
+/// A tool checked against the user's rules (`oa-hooks`) before and after it runs. Rules only
+/// tighten: `Ask` raises the risk to `Destructive`, which every approval policy confirms;
+/// `Deny` refuses the call and tells the model why.
+struct HookedTool {
+    inner: Arc<dyn Tool>,
+    rules: Context,
+}
+
+impl HookedTool {
+    fn verdict(&self, args: &serde_json::Value) -> oa_hooks::Verdict {
+        oa_hooks::before_tool(
+            &self.rules,
+            &oa_hooks::BeforeToolCall {
+                tool: self.inner.name().to_owned(),
+                risk: risk_name(self.inner.risk(args)).to_owned(),
+                args: args.clone(),
+            },
+        )
+    }
+}
+
+impl Tool for HookedTool {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+    fn description(&self) -> &'static str {
+        self.inner.description()
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.inner.schema()
+    }
+    fn apps(&self) -> oa_agent::AppMask {
+        self.inner.apps()
+    }
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        match self.verdict(args) {
+            oa_hooks::Verdict::Ask(_) => Risk::Destructive,
+            _ => self.inner.risk(args),
+        }
+    }
+    fn title(&self, args: &serde_json::Value) -> String {
+        let title = self.inner.title(args);
+        match self.verdict(args) {
+            oa_hooks::Verdict::Ask(reasons) => format!("{title}（{}）", reasons.join("；")),
+            _ => title,
+        }
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            if let oa_hooks::Verdict::Deny(reasons) = self.verdict(&args) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "blocked by the user's tool rules: {}; do not retry this call",
+                    reasons.join("; ")
+                )));
+            }
+            let risk = risk_name(self.inner.risk(&args)).to_owned();
+            let mut out = self.inner.run(ctx, args.clone()).await;
+            let notes = oa_hooks::after_tool(
+                &self.rules,
+                &oa_hooks::AfterToolCall { tool: self.inner.name().to_owned(), risk, args, ok: out.is_ok() },
+            );
+            if let (Ok(output), false) = (&mut out, notes.is_empty()) {
+                output.content.push_str("\n\n[tool rules] ");
+                output.content.push_str(&notes.join("\n"));
+            }
+            out
+        })
+    }
+}
+
+/// Contributes a fixed set of tools to the hub.
+fn tools_plugin(name: &'static str, tools: Vec<Arc<dyn Tool>>) -> impl oa_kernel::Plugin {
+    FnPlugin::new(name, move |ctx| {
+        contribute(ctx, tools.iter().cloned())?;
+        Ok(())
+    })
+    .with_deps(Deps::new().require::<ToolHub>())
+}
+
 /// The agent side of one panel.
+///
+/// Its parts are `oa-kernel` plugins (K2): the tool hub and the tool sets, the model, the
+/// Office driver of the current mode, the workflow scheduler (background only) and the user's
+/// tool rules. Switching the work mode reloads the Office and workflow plugins.
 pub struct AgentHost {
     /// (name, one line) of the skills and MCP servers offered to the model.
     skill_index: Vec<(String, String)>,
     rt: tokio::runtime::Runtime,
-    mode: WorkMode,
+    kernel: Kernel,
+    hub: Arc<ToolHub>,
+    /// The Office driver and workflow plugins of the current mode.
+    mode_plugins: RefCell<Vec<PluginHandle>>,
+    office_plugins: Option<OfficePlugins>,
+    hooks: bool,
+    concurrency: usize,
+    mode: Cell<WorkMode>,
     output_dir: Arc<PathBuf>,
-    registry: Arc<ToolRegistry>,
     grants: Arc<SessionGrants>,
     broker: Arc<ApprovalBroker>,
-    office: Option<Arc<dyn OfficeDriver>>,
     doc: DocSlot,
     conversation: Arc<tokio::sync::Mutex<Conversation>>,
     session: SessionId,
@@ -115,7 +223,6 @@ pub struct AgentHost {
     /// A window the panel was docked to while a task ran: attached when the task ends, so the
     /// running task keeps writing into the document it started with.
     pending_attach: RefCell<Option<WindowRef>>,
-    on_shutdown: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl AgentHost {
@@ -127,128 +234,234 @@ impl AgentHost {
             .build()?;
         let (tx, rx) = std::sync::mpsc::channel();
         let services = Arc::new(UiServices { tx: tx.clone() });
-        let grants = Arc::new(SessionGrants::new());
-        let broker = Arc::new(ApprovalBroker::new());
-        let session = SessionId::new();
-        let job_model: Arc<Mutex<Option<oa_llm::ModelConfig>>> = Arc::new(Mutex::new(None));
+        let kernel = Kernel::new();
+        let ctx = kernel.context();
+        ctx.plugin(ToolHubPlugin)?;
+        let hub = ctx.get::<ToolHub>().ok_or_else(|| anyhow::anyhow!("the tool hub did not load"))?;
+        ctx.plugin(DocumentToolsPlugin)?;
 
-        // Workers get every tool except `workflow.submit`: a job must not start another batch.
-        let mut worker_tools = ToolRegistry::new();
-        oa_tools::register_all(&mut worker_tools);
-        let factory_model = Arc::clone(&job_model);
-        let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-        let (fg, bg) = match opts.mode {
-            WorkMode::Foreground => (opts.office.clone(), None),
-            WorkMode::Background => (None, opts.office.clone()),
-        };
-        let scheduler = oa_workflow::Scheduler::new(oa_workflow::SchedulerDeps {
-            model: Arc::new(move || {
-                let cfg = factory_model.lock().map_err(|_| "model settings unavailable".to_owned())?.clone();
-                let cfg = cfg.ok_or_else(|| "no model configured".to_owned())?;
-                oa_llm::client(cfg).map(oa_workflow::scheduler::JobModel::Real).map_err(|e| e.to_string())
-            }),
-            registry: Arc::new(worker_tools),
-            foreground_office: fg,
-            background_office: bg,
-            services: Arc::clone(&services) as Arc<dyn HostServices>,
-            grants: Arc::clone(&grants),
-            broker: Arc::clone(&broker),
-            agent_config: AgentConfig::default(),
-            session,
-            today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
-            year: today.year(),
-        });
-        let mut events = scheduler.subscribe();
-        let relay_tx = tx.clone();
-        rt.spawn(async move {
-            use tokio::sync::broadcast::error::RecvError;
-            loop {
-                match events.recv().await {
-                    Ok(ev) => {
-                        if relay_tx.send(UiMsg::Workflow(ev)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Lagged(n)) => tracing::warn!(n, "workflow events dropped"),
-                    Err(RecvError::Closed) => break,
-                }
-            }
-        });
-
-        let mut registry = ToolRegistry::new();
-        oa_tools::register_all(&mut registry);
         // Skills and MCP servers: the model sees their index in the system prompt (`skill_index`)
-        // and reaches them through these tools. The hub (and the servers it started) goes away
-        // with the registry when the agent is replaced.
+        // and reaches them through these tools. The MCP hub (and the servers it started) goes
+        // away with the kernel when the agent is replaced.
         let mut skill_index: Vec<(String, String)> =
             opts.skills.iter().map(|s| (s.name.clone(), s.description.chars().take(160).collect())).collect();
         if !opts.skills.is_empty() {
-            registry.register(Arc::new(oa_tools::skills::SkillLoad(Arc::clone(&opts.skills))));
-            registry.register(Arc::new(oa_tools::skills::SkillRead(Arc::clone(&opts.skills))));
+            ctx.plugin(tools_plugin("skills", vec![
+                Arc::new(oa_tools::skills::SkillLoad(Arc::clone(&opts.skills))),
+                Arc::new(oa_tools::skills::SkillRead(Arc::clone(&opts.skills))),
+            ]))?;
         }
         if let Some(kb) = &opts.kb {
             skill_index.push(("kb".into(), "the user's knowledge base (their documents and saved pages) - look things up with kb.search".into()));
-            registry.register(Arc::new(crate::knowledge::KbSearch(Arc::clone(kb))));
-            registry.register(Arc::new(crate::knowledge::KbRead(Arc::clone(kb))));
+            ctx.plugin(tools_plugin("kb", vec![
+                Arc::new(crate::knowledge::KbSearch(Arc::clone(kb))),
+                Arc::new(crate::knowledge::KbRead(Arc::clone(kb))),
+            ]))?;
         }
         if let Some(research) = &opts.research {
             skill_index.push(("research".into(), "scholarly papers (OpenAlex, Crossref) - find sources with research.search, check every citation with research.verify before it goes into a document".into()));
-            registry.register(Arc::new(oa_research::ResearchSearch(Arc::clone(research))));
-            registry.register(Arc::new(oa_research::ResearchVerify(Arc::clone(research))));
+            ctx.plugin(tools_plugin("research", vec![
+                Arc::new(oa_research::ResearchSearch(Arc::clone(research))),
+                Arc::new(oa_research::ResearchVerify(Arc::clone(research))),
+            ]))?;
         }
         if !opts.mcp.is_empty() {
             for s in &opts.mcp {
                 skill_index.push((format!("mcp:{}", s.name), "MCP server - see its tools with mcp.list, run one with mcp.call".into()));
             }
-            let hub = Arc::new(oa_tools::mcp::McpHub::new(opts.mcp.clone()));
-            registry.register(Arc::new(oa_tools::mcp::McpList(Arc::clone(&hub))));
-            registry.register(Arc::new(oa_tools::mcp::McpCall(hub)));
+            let mcp = Arc::new(oa_tools::mcp::McpHub::new(opts.mcp.clone()));
+            ctx.plugin(tools_plugin("mcp", vec![
+                Arc::new(oa_tools::mcp::McpList(Arc::clone(&mcp))),
+                Arc::new(oa_tools::mcp::McpCall(mcp)),
+            ]))?;
         }
-        // Batch generation is what background mode is for. In the foreground the agent works in
-        // the window the user watches: offering the batch tool there made it split a paper into
-        // twelve chapter "jobs" that never appeared in the visible document (2026-09-26).
-        if opts.mode == WorkMode::Background {
-            oa_workflow::register(&mut registry, scheduler, opts.mode, opts.concurrency);
+        if let Some(diagrams) = &opts.diagrams {
+            ctx.plugin(tools_plugin("diagram", vec![Arc::new(oa_diagram::DiagramRender(Arc::clone(diagrams)))]))?;
         }
-        Ok(AgentHost {
+        if let Some(images) = &opts.images {
+            ctx.plugin(tools_plugin("image", vec![Arc::new(oa_image::ImageGenerate(Arc::clone(images)))]))?;
+        }
+        let hooks = opts.hooks.is_some();
+        if let Some(rules) = opts.hooks {
+            ctx.plugin(rules)?;
+        }
+        if let Some(model) = opts.model {
+            // A model the client cannot be built from leaves the plugin failed: no batches then,
+            // and chat tasks report the same problem when they start.
+            ctx.plugin(oa_llm::LlmPlugin::new(model))?;
+        }
+        // Batch progress reaches the UI from whichever scheduler is loaded.
+        let (relay_tx, handle) = (tx.clone(), rt.handle().clone());
+        ctx.plugin(
+            FnPlugin::new("workflow-relay", move |ctx| {
+                let mut events = ctx.require::<oa_workflow::Scheduler>()?.subscribe();
+                let (tx, stop) = (relay_tx.clone(), CancellationToken::new());
+                let stopped = stop.clone();
+                handle.spawn(async move {
+                    use tokio::sync::broadcast::error::RecvError;
+                    loop {
+                        let ev = tokio::select! {
+                            () = stopped.cancelled() => break,
+                            ev = events.recv() => ev,
+                        };
+                        match ev {
+                            Ok(ev) => {
+                                if tx.send(UiMsg::Workflow(ev)).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(RecvError::Lagged(n)) => tracing::warn!(n, "workflow events dropped"),
+                            Err(RecvError::Closed) => break,
+                        }
+                    }
+                });
+                ctx.on_dispose(move || stop.cancel())?;
+                Ok(())
+            })
+            .with_deps(Deps::new().require::<oa_workflow::Scheduler>()),
+        )?;
+
+        let host = AgentHost {
             skill_index,
             rt,
-            mode: opts.mode,
+            kernel,
+            hub,
+            mode_plugins: RefCell::new(Vec::new()),
+            office_plugins: opts.office,
+            hooks,
+            concurrency: opts.concurrency,
+            mode: Cell::new(opts.mode),
             output_dir: Arc::new(opts.output_dir),
-            registry: Arc::new(registry),
-            grants,
-            broker,
-            office: opts.office,
+            grants: Arc::new(SessionGrants::new()),
+            broker: Arc::new(ApprovalBroker::new()),
             doc: DocSlot::new(None),
             conversation: Arc::new(tokio::sync::Mutex::new(Conversation::new(AgentConfig::default()))),
-            session,
+            session: SessionId::new(),
             services,
-            job_model,
+            job_model: Arc::new(Mutex::new(None)),
             tx,
             rx,
             running: RefCell::new(None),
             allowed_dirs: Arc::new(opts.allowed_dirs),
             pending_attach: RefCell::new(None),
-            on_shutdown: opts.on_shutdown,
+        };
+        host.load_mode(opts.mode)?;
+        Ok(host)
+    }
+
+    /// Loads the Office driver of `mode` and, in the background, the workflow scheduler.
+    fn load_mode(&self, mode: WorkMode) -> anyhow::Result<()> {
+        let ctx = self.kernel.context();
+        let mut loaded = Vec::new();
+        let office = match &self.office_plugins {
+            Some(make) => {
+                let handle = ctx.plugin(make(mode))?;
+                loaded.push(handle);
+                ctx.get::<dyn OfficeDriver>()
+            }
+            None => None,
+        };
+        // Batch generation is what background mode is for. In the foreground the agent works in
+        // the window the user watches: offering the batch tool there made it split a paper into
+        // twelve chapter "jobs" that never appeared in the visible document (2026-09-26).
+        if mode == WorkMode::Background {
+            loaded.push(ctx.plugin(WorkflowPlugin::new(mode, self.concurrency, self.scheduler_deps(mode, office)))?);
+        }
+        *self.mode_plugins.borrow_mut() = loaded;
+        self.mode.set(mode);
+        Ok(())
+    }
+
+    /// What the workflow plugin builds its scheduler from. Workers get the document tools only
+    /// (as before K2; never `workflow.submit`: a job must not start another batch) and the model
+    /// of the last chat task.
+    fn scheduler_deps(&self, mode: WorkMode, office: Option<Arc<dyn OfficeDriver>>) -> SchedulerDepsFactory {
+        let job_model = Arc::clone(&self.job_model);
+        let services = Arc::clone(&self.services) as Arc<dyn HostServices>;
+        let (grants, broker, session) = (Arc::clone(&self.grants), Arc::clone(&self.broker), self.session);
+        let (fg, bg) = match mode {
+            WorkMode::Foreground => (office, None),
+            WorkMode::Background => (None, office),
+        };
+        Arc::new(move |_profile_model, _hub_tools| {
+            let mut worker_tools = ToolRegistry::new();
+            oa_tools::register_all(&mut worker_tools);
+            let factory_model = Arc::clone(&job_model);
+            let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+            oa_workflow::SchedulerDeps {
+                model: Arc::new(move || {
+                    let cfg = factory_model.lock().map_err(|_| "model settings unavailable".to_owned())?.clone();
+                    let cfg = cfg.ok_or_else(|| "no model configured".to_owned())?;
+                    oa_llm::client(cfg).map(oa_workflow::scheduler::JobModel::Real).map_err(|e| e.to_string())
+                }),
+                registry: Arc::new(worker_tools),
+                foreground_office: fg.clone(),
+                background_office: bg.clone(),
+                services: Arc::clone(&services),
+                grants: Arc::clone(&grants),
+                broker: Arc::clone(&broker),
+                agent_config: AgentConfig::default(),
+                session,
+                today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
+                year: today.year(),
+            }
         })
     }
 
-    /// The mode this agent runs in, fixed for its lifetime.
-    pub fn mode(&self) -> WorkMode {
-        self.mode
+    /// Switch the work mode in place (§11.0): the running task stops, the Office driver and the
+    /// workflow plugins of the old mode unload (hidden instances quit), those of `mode` load, and
+    /// the conversation starts over, as a rebuilt agent did before K2.
+    pub fn switch_mode(&self, mode: WorkMode) -> anyhow::Result<()> {
+        self.stop();
+        self.broker.cancel_all();
+        for handle in self.mode_plugins.borrow_mut().drain(..).rev() {
+            handle.dispose();
+        }
+        self.running.borrow_mut().take();
+        self.pending_attach.borrow_mut().take();
+        self.doc.set(None);
+        self.grants.clear();
+        let conversation = Arc::clone(&self.conversation);
+        self.rt.spawn(async move {
+            *conversation.lock().await = Conversation::new(AgentConfig::default());
+        });
+        self.load_mode(mode)
     }
 
-    /// Stop everything and release Office (§11.0: switching modes rebuilds the agent). Blocks
-    /// the caller for at most a few seconds while running tasks wind down.
-    pub fn shutdown(mut self) {
-        self.stop();
-        let on_shutdown = self.on_shutdown.take();
-        let AgentHost { rt, .. } = self;
-        rt.shutdown_timeout(std::time::Duration::from_secs(3));
-        if let Some(f) = on_shutdown {
-            // Quitting hidden instances waits on the STA workers; keep the UI responsive.
-            let _ = std::thread::Builder::new().name("oa-office-quit".into()).spawn(f);
+    /// The Office driver of the current mode, if any.
+    fn office(&self) -> Option<Arc<dyn OfficeDriver>> {
+        self.kernel.context().get::<dyn OfficeDriver>()
+    }
+
+    /// The tools of the next task: the hub's current set, checked against the user's rules.
+    fn registry(&self) -> Arc<ToolRegistry> {
+        let tools = self.hub.registry();
+        if !self.hooks {
+            return Arc::new(tools);
         }
+        let rules = self.kernel.context();
+        let mut hooked = ToolRegistry::new();
+        for tool in tools.iter() {
+            hooked.register(Arc::new(HookedTool { inner: Arc::clone(tool), rules: rules.clone() }));
+        }
+        Arc::new(hooked)
+    }
+
+    /// The mode this agent runs in.
+    pub fn mode(&self) -> WorkMode {
+        self.mode.get()
+    }
+
+    /// Stop everything and release Office. Blocks the caller for at most a few seconds while
+    /// running tasks wind down; hidden Office instances quit on their own thread.
+    pub fn shutdown(self) {
+        self.stop();
+        let AgentHost { rt, kernel, mode_plugins, .. } = self;
+        rt.shutdown_timeout(std::time::Duration::from_secs(3));
+        for handle in mode_plugins.into_inner().into_iter().rev() {
+            handle.dispose();
+        }
+        drop(kernel);
     }
 
     /// A task is running.
@@ -286,9 +499,9 @@ impl AgentHost {
     /// Attach `window` through the object model so the tools can drive it. Windows without one
     /// (Notepad, WordPad) are left unattached; the keyboard channel serves them.
     pub fn attach(&self, window: &WindowRef) {
-        let Some(office) = self.office.clone() else { return };
+        let Some(office) = self.office() else { return };
         // A background agent never touches the user's windows (§11.3).
-        if self.mode == WorkMode::Background {
+        if self.mode() == WorkMode::Background {
             return;
         }
         // A task is running: it keeps the document it works on, whatever the user docks the
@@ -347,17 +560,17 @@ impl AgentHost {
         let (cancel, control) = (CancellationToken::new(), RunControl::new());
         let deps = TaskDeps {
             model: Arc::new(model),
-            registry: Arc::clone(&self.registry),
+            registry: self.registry(),
             grants: Arc::clone(&self.grants),
             broker: Arc::clone(&self.broker),
             tool_ctx: ToolContext {
-                mode: self.mode,
-                output_dir: (self.mode == WorkMode::Background).then(|| Arc::clone(&self.output_dir)),
+                mode: self.mode(),
+                output_dir: (self.mode() == WorkMode::Background).then(|| Arc::clone(&self.output_dir)),
                 session: self.session,
                 task,
                 step: oa_core::StepId::new(),
                 doc: self.doc.clone(),
-                office: self.office.clone(),
+                office: self.office(),
                 // Decision 2026-09-25 #8: no typing rhythm for the object-model channel; the user
                 // watches the real window and may edit it at the same time.
                 write_mode: WriteMode::Instant,
@@ -412,7 +625,7 @@ impl AgentHost {
 
     /// Undo one agent step (the step card's "undo").
     pub fn undo(&self, token: UndoToken) {
-        let Some(office) = self.office.clone() else { return };
+        let Some(office) = self.office() else { return };
         let tx = self.tx.clone();
         self.rt.spawn(async move {
             let note = match office.submit(OfficeRequest::Undo { token, snapshot: None }).await {
@@ -481,6 +694,78 @@ pub fn research_client(settings: &oa_core::settings::Settings) -> Option<Arc<oa_
             None
         }
     }
+}
+
+/// Diagram rendering when `diagram.enabled` is on. Pictures go to `<data>/diagrams`.
+pub fn diagram_service(settings: &oa_core::settings::Settings, data_dir: &std::path::Path) -> Option<Arc<oa_diagram::Diagrams>> {
+    settings.diagram.enabled.then(|| {
+        Arc::new(oa_diagram::Diagrams::new(oa_diagram::DiagramConfig { output_dir: data_dir.join("diagrams"), scale: 2.0 }))
+    })
+}
+
+/// Image generation when `image.enabled` is on and the service has a key (and, for Seedream, a
+/// model). `key` is the API key saved with `image.key_profile`. Pictures go to `<data>/images`.
+pub fn image_service(
+    settings: &oa_core::settings::Settings,
+    data_dir: &std::path::Path,
+    key: Option<String>,
+) -> Option<Arc<oa_image::Images>> {
+    use oa_core::settings::ImageService;
+    let s = &settings.image;
+    if !s.enabled {
+        return None;
+    }
+    let Some(key) = key.filter(|k| !k.trim().is_empty()) else {
+        tracing::warn!("image generation is on but the chosen model profile has no API key");
+        return None;
+    };
+    let model = s.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    let provider = match s.service {
+        ImageService::Wanx => oa_image::ImageProvider::wanx(key, model),
+        ImageService::Openai => oa_image::ImageProvider::openai(key, model),
+        ImageService::Seedream => {
+            let Some(model) = model else {
+                tracing::warn!("Seedream needs its model or endpoint id (image.model)");
+                return None;
+            };
+            oa_image::ImageProvider::seedream(key, model)
+        }
+    };
+    let cfg = oa_image::ImageConfig {
+        providers: vec![provider],
+        output_dir: data_dir.join("images"),
+        proxy: settings.llm.proxy.clone().filter(|p| !p.trim().is_empty()),
+        ..Default::default()
+    };
+    match oa_image::Images::new(cfg) {
+        Ok(images) => Some(Arc::new(images)),
+        Err(e) => {
+            tracing::warn!("image generation is off: {e}");
+            None
+        }
+    }
+}
+
+/// The user's tool rules when `hooks.enabled` is on: `hooks.rules_file`, else
+/// `<data>/hooks.toml`. A missing or invalid file is reported and leaves the rules off.
+pub fn hook_rules(
+    settings: &oa_core::settings::Settings,
+    data_dir: &std::path::Path,
+) -> Result<Option<oa_hooks::RulesPlugin>, String> {
+    if !settings.hooks.enabled {
+        return Ok(None);
+    }
+    let path = settings
+        .hooks
+        .rules_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map_or_else(|| data_dir.join("hooks.toml"), PathBuf::from);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    oa_hooks::RulesPlugin::from_toml("hooks:user", &text)
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The profile tasks run with: `llm.role_mapping.chat`, else `llm.default_profile`, else the first.
@@ -614,6 +899,77 @@ mod tests {
         settings.research.enabled = true;
         settings.research.email = Some("not an address".into());
         assert!(research_client(&settings).is_some());
+    }
+
+    #[test]
+    fn diagrams_images_and_rules_are_off_until_turned_on() {
+        let dir = std::env::temp_dir().join(format!("oa-host-test-{}", std::process::id()));
+        let mut settings = oa_core::settings::Settings::default();
+        assert!(diagram_service(&settings, &dir).is_none());
+        assert!(image_service(&settings, &dir, Some("k".into())).is_none());
+        assert!(matches!(hook_rules(&settings, &dir), Ok(None)));
+        settings.diagram.enabled = true;
+        assert!(diagram_service(&settings, &dir).is_some());
+        settings.image.enabled = true;
+        assert!(image_service(&settings, &dir, None).is_none(), "no key, no tool");
+        assert!(image_service(&settings, &dir, Some("k".into())).is_some());
+        settings.image.service = oa_core::settings::ImageService::Seedream;
+        assert!(image_service(&settings, &dir, Some("k".into())).is_none(), "Seedream needs a model id");
+        settings.image.model = Some("ep-123".into());
+        assert!(image_service(&settings, &dir, Some("k".into())).is_some());
+        settings.hooks.enabled = true;
+        settings.hooks.rules_file = Some(dir.join("missing.toml").display().to_string());
+        assert!(hook_rules(&settings, &dir).is_err(), "a missing rules file is reported");
+    }
+
+    struct Echo;
+
+    impl Tool for Echo {
+        fn name(&self) -> &'static str {
+            "file.delete"
+        }
+        fn description(&self) -> &'static str {
+            "test"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object" })
+        }
+        fn apps(&self) -> oa_agent::AppMask {
+            oa_agent::AppMask::ALWAYS
+        }
+        fn risk(&self, _: &serde_json::Value) -> Risk {
+            Risk::FileSystem
+        }
+        fn title(&self, _: &serde_json::Value) -> String {
+            "delete".into()
+        }
+        fn run<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            _: serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+            Box::pin(async { Ok(ToolOutput { content: "done".into(), summary: String::new(), undo: None, snapshot: None }) })
+        }
+    }
+
+    #[test]
+    fn rules_can_ask_first_or_refuse_but_never_loosen() {
+        let kernel = Kernel::new();
+        let ctx = kernel.context();
+        let rules = r#"
+            schema_version = 1
+            [[rules]]
+            name = "files"
+            event = "before_tool"
+            tools = ["file.*"]
+            action = "ask"
+            message = "files need a look"
+        "#;
+        ctx.plugin(oa_hooks::RulesPlugin::from_toml("t", rules).unwrap()).unwrap();
+        let tool = HookedTool { inner: Arc::new(Echo), rules: ctx.clone() };
+        let args = serde_json::json!({});
+        assert_eq!(tool.risk(&args), Risk::Destructive, "ask = always confirmed");
+        assert!(tool.title(&args).contains("files need a look"));
     }
 
     #[test]

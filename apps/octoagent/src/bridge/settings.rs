@@ -222,6 +222,15 @@ pub const SPECS: &[Spec] = &[
     row!("kb.mcp_connectors", "kb", "External knowledge bases (MCP)", "RAGFlow, Dify, SiYuan …", Kind::List),
     row!("research.enabled", "kb", "Scholarly search", "Search OpenAlex and Crossref and check citations; queries are sent to these services", Kind::Toggle),
     row!("research.email", "kb", "Contact e-mail for scholarly search", "Optional; gives faster service and open-access links", Kind::OptText),
+    // ── agent tools that are off until turned on ──
+    row!("diagram.enabled", "agent", "Diagrams and charts", "Let the agent draw flowcharts, architecture diagrams and charts as pictures, made on this computer", Kind::Toggle),
+    row!("image.enabled", "agent", "Image generation", "Let the agent create pictures with an online image service; prompts are sent to that service", Kind::Toggle),
+    row!("image.service", "agent", "Image service", "",
+        Kind::Choice(&[("wanx", "Tongyi Wanx"), ("seedream", "Doubao Seedream"), ("openai", "OpenAI")])),
+    row!("image.model", "agent", "Image model", "Empty = the service's default; Seedream needs its model or endpoint id", Kind::OptText),
+    row!("image.key_profile", "agent", "API key for images", "Uses the API key saved with this model profile", Kind::DynamicChoice),
+    row!("hooks.enabled", "privacy", "Tool rules", "Check every tool call against your rules file; rules can block a call or ask first, never skip approval", Kind::Toggle),
+    row!("hooks.rules_file", "privacy", "Rules file", "Empty = hooks.toml in the data folder", Kind::OptText),
     // ── advanced (§6.11.13) ──
     row!("advanced.diagnostic_mode", "advanced", "Diagnostic mode", "Detailed logs for 24 hours", Kind::Toggle),
     row!("advanced.show_performance_metrics", "advanced", "Show performance metrics", "", Kind::Toggle),
@@ -232,6 +241,9 @@ pub const SPECS: &[Spec] = &[
     row!("advanced.reset_window_positions", "advanced", "Reset window positions", "", Kind::Button("Reset")),
     row!("advanced.rebuild_office_cache", "advanced", "Rebuild Office object-model cache", "", Kind::Button("Rebuild")),
 ];
+
+/// [`Kind::DynamicChoice`] rows backed by an `Option<String>`: the empty choice means `None`.
+pub const OPTIONAL_CHOICES: &[&str] = &["kb.embedding_profile", "image.key_profile"];
 
 /// Runtime-dependent parts of the page.
 #[derive(Default)]
@@ -451,7 +463,7 @@ pub fn apply(settings: &Settings, key: &str, edit: Edit, dynamic: &Extras) -> Re
             let opts = dynamic.choices.get(spec.key).ok_or_else(|| format!("{key}: no choices"))?;
             let idx = usize::try_from(i).map_err(|_| format!("{key}: bad choice {i}"))?;
             let v = &opts.get(idx).ok_or_else(|| format!("{key}: bad choice {i}"))?.0;
-            if v.is_empty() && key == "kb.embedding_profile" { Value::Null } else { Value::String(v.clone()) }
+            if v.is_empty() && OPTIONAL_CHOICES.contains(&key) { Value::Null } else { Value::String(v.clone()) }
         }
         (Kind::Text, Edit::Text(s)) => Value::String(s),
         (Kind::OptText, Edit::Text(s)) => {

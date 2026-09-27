@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use oa_office::kernel_plugin::{OfficeDriverPlugin, OfficeMode, OpenedDriver};
 use octoagent::agent_host::{AgentHost, HostOptions, UiMsg, agent_config, chat_profile, model_config};
 
 fn main() -> anyhow::Result<()> {
@@ -34,21 +35,35 @@ fn main() -> anyhow::Result<()> {
     } else {
         (oa_agent::WorkMode::Foreground, Arc::new(oa_office_com::ComDriver::new(timeout_ms, false)))
     };
+    // The driver is released here (quit below), not by the plugin, so nothing outlives the process.
     let quit = Arc::clone(&driver);
+    let office_mode = if background { OfficeMode::Background } else { OfficeMode::Foreground };
+    let startup_model = chat_profile(&settings.llm).map(|p| {
+        let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&p.id)).ok().flatten();
+        model_config(p, &settings.llm, key)
+    });
     let output_dir = std::env::var_os("OA_SMOKE_OUT")
         .map_or_else(|| std::env::temp_dir().join("octoagent-smoke"), std::path::PathBuf::from);
     println!("mode={mode:?} output_dir={}", output_dir.display());
     let host = AgentHost::new(HostOptions {
         mode,
-        office: Some(driver as Arc<dyn oa_office::OfficeDriver>),
+        office: Some(Arc::new(move |_| {
+            let driver = Arc::clone(&driver);
+            OfficeDriverPlugin::new(office_mode, move || {
+                Ok(OpenedDriver::new(Arc::clone(&driver) as Arc<dyn oa_office::OfficeDriver>))
+            })
+        })),
         output_dir,
         concurrency: 2,
-        on_shutdown: None,
         allowed_dirs: Vec::new(),
         skills: std::sync::Arc::new(Vec::new()),
         mcp: Vec::new(),
         kb: None,
         research: octoagent::agent_host::research_client(&settings),
+        diagrams: None,
+        images: None,
+        hooks: None,
+        model: startup_model,
     })?;
 
     for prompt in prompts {

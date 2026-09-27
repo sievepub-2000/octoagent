@@ -1041,6 +1041,54 @@ pub struct ResearchSettings {
     pub email: Option<String>,
 }
 
+/// `diagram.*`: the `diagram.render` tool (flowcharts, architecture and sequence diagrams,
+/// charts), drawn on this computer. Off by default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct DiagramSettings {
+    /// `diagram.enabled` - offer `diagram.render` to the agent (default off).
+    pub enabled: bool,
+}
+
+/// Online image service used by `image.generate` (`image.service`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageService {
+    /// Tongyi Wanx on DashScope (default).
+    #[default]
+    Wanx,
+    /// Doubao Seedream on Volcengine Ark (needs `image.model`).
+    Seedream,
+    /// OpenAI images.
+    Openai,
+}
+
+/// `image.*`: the `image.generate` tool. Off by default: prompts leave the computer only once
+/// the user turns it on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct ImageSettings {
+    /// `image.enabled` - offer `image.generate` to the agent (default off).
+    pub enabled: bool,
+    /// `image.service` - which service draws the pictures.
+    pub service: ImageService,
+    /// `image.model` - model (Seedream: model or endpoint id); `None` = the service's default.
+    pub model: Option<String>,
+    /// `image.key_profile` - model profile whose saved API key the image service uses.
+    pub key_profile: Option<String>,
+}
+
+/// `hooks.*`: user rules checked before and after every tool call (`oa-hooks`). Rules can only
+/// block a call or ask for approval, never skip it. Off by default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct HooksSettings {
+    /// `hooks.enabled` - apply the rules file (default off).
+    pub enabled: bool,
+    /// `hooks.rules_file` - TOML rules; `None` = `hooks.toml` in the data folder.
+    pub rules_file: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Root
 // ---------------------------------------------------------------------------
@@ -1100,6 +1148,12 @@ pub struct Settings {
     pub kb: KbSettings,
     /// `research.*` group.
     pub research: ResearchSettings,
+    /// `diagram.*` group.
+    pub diagram: DiagramSettings,
+    /// `image.*` group.
+    pub image: ImageSettings,
+    /// `hooks.*` group.
+    pub hooks: HooksSettings,
     /// `advanced.*` group.
     pub advanced: AdvancedSettings,
 }
@@ -1127,6 +1181,9 @@ impl Default for Settings {
             update: UpdateSettings::default(),
             kb: KbSettings::default(),
             research: ResearchSettings::default(),
+            diagram: DiagramSettings::default(),
+            image: ImageSettings::default(),
+            hooks: HooksSettings::default(),
             advanced: AdvancedSettings::default(),
         }
     }

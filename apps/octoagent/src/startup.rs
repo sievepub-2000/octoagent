@@ -144,16 +144,14 @@ fn start(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// The agent's Office driver and what releases it when the agent stops.
-type OfficeParts = (Option<Arc<dyn oa_office::OfficeDriver>>, Option<Box<dyn FnOnce() + Send>>);
-
 /// Start the agent side (§10). The panel still works without it — docking, reading and typing do
 /// not need the agent — so a failure is logged rather than fatal.
 ///
-/// The mode (`agent.work_mode`) is fixed for the host's lifetime (§11.0): the foreground agent
-/// drives the user's visible windows, the background agent only its own hidden instances.
+/// The agent is assembled from `oa-kernel` plugins (K2); switching the work mode reloads its
+/// Office and workflow plugins (§11.0, [`AgentHost::switch_mode`](crate::agent_host::AgentHost::switch_mode)).
 fn new_agent_host(
     settings: &Settings,
+    data_dir: &std::path::Path,
     extra_dirs: &[std::path::PathBuf],
     ext: &crate::extensions::Extensions,
     kb: Option<Arc<oa_kb::KnowledgeBase>>,
@@ -165,28 +163,40 @@ fn new_agent_host(
     };
     let timeout_ms = settings.office.com_timeout_s.saturating_mul(1000);
     #[cfg(windows)]
-    let (office, on_shutdown): OfficeParts = match mode {
-        oa_agent::WorkMode::Foreground => {
-            let prefer_wps = matches!(settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
-            (Some(Arc::new(oa_office_com::ComDriver::new(timeout_ms, prefer_wps))), None)
-        }
-        oa_agent::WorkMode::Background => {
-            let driver = Arc::new(oa_office_com::ComDriver::background(timeout_ms));
-            let quit = Arc::clone(&driver);
-            (Some(driver), Some(Box::new(move || quit.shutdown())))
-        }
+    let office: Option<crate::agent_host::OfficePlugins> = {
+        let prefer_wps = matches!(settings.office.preferred_suite, oa_core::settings::PreferredSuite::Wps);
+        Some(Arc::new(move |mode| match mode {
+            oa_agent::WorkMode::Foreground => oa_office_com::plugin::foreground(timeout_ms, prefer_wps),
+            oa_agent::WorkMode::Background => oa_office_com::plugin::background(timeout_ms),
+        }))
     };
     #[cfg(not(windows))]
-    let (office, on_shutdown): OfficeParts = {
+    let office: Option<crate::agent_host::OfficePlugins> = {
         let _ = timeout_ms;
-        (None, None)
+        None
     };
+    let secret = |profile: &str| {
+        oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile)).unwrap_or_else(|e| {
+            tracing::warn!("reading the API key: {e}");
+            None
+        })
+    };
+    let model = crate::agent_host::chat_profile(&settings.llm)
+        .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(&p.id)));
+    let image_key = settings.image.key_profile.as_deref().filter(|_| settings.image.enabled).and_then(secret);
+    let diagrams = crate::agent_host::diagram_service(settings, data_dir);
+    let images = crate::agent_host::image_service(settings, data_dir, image_key);
+    let hooks = crate::agent_host::hook_rules(settings, data_dir).unwrap_or_else(|e| {
+        tracing::warn!("tool rules are off: {e}");
+        None
+    });
+    // Tools may insert the pictures they made into documents.
+    let made_dirs = [diagrams.as_ref().map(|_| data_dir.join("diagrams")), images.as_ref().map(|_| data_dir.join("images"))];
     let opts = crate::agent_host::HostOptions {
         mode,
         office,
         output_dir: output_dir(settings),
         concurrency: usize::try_from(settings.agent.background_concurrency.clamp(1, 8)).unwrap_or(2),
-        on_shutdown,
         allowed_dirs: settings
             .security
             .allowed_dirs
@@ -195,11 +205,16 @@ fn new_agent_host(
             .filter(|d| d.is_absolute())
             // The template library: `document.create` may build documents from its files.
             .chain(extra_dirs.iter().cloned())
+            .chain(made_dirs.into_iter().flatten())
             .collect(),
         skills: Arc::new(ext.enabled_skills(settings)),
         mcp: ext.enabled_servers(settings),
         kb,
         research: crate::agent_host::research_client(settings),
+        diagrams,
+        images,
+        hooks,
+        model,
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -211,6 +226,19 @@ fn new_agent_host(
             None
         }
     }
+}
+
+/// Options of the settings rows whose choices are model profiles. The page and edits use the
+/// same lists, so a choice index means the same profile in both.
+fn setting_choices(settings: &Settings) -> settings_ui::Extras {
+    let mut extras = settings_ui::Extras::default();
+    let profiles: Vec<(String, String)> =
+        settings.llm.profiles.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+    let none = (String::new(), "—".to_owned());
+    extras.choices.insert("llm.default_profile", profiles.clone());
+    extras.choices.insert("kb.embedding_profile", std::iter::once(none.clone()).chain(profiles.iter().cloned()).collect());
+    extras.choices.insert("image.key_profile", std::iter::once(none).chain(profiles).collect());
+    extras
 }
 
 /// Background output folder: `agent.output_dir`, else `Desktop\OctoAgent 输出\<date>`.
@@ -374,7 +402,7 @@ impl Controller {
         let templates_dir = paths.data_dir.join("templates");
         let ext = crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.data_dir.join("plugins"));
         let kb = crate::knowledge::open_default(&paths.data_dir.join("kb"));
-        let agent = new_agent_host(&settings, std::slice::from_ref(&templates_dir), &ext, kb.clone());
+        let agent = new_agent_host(&settings, &paths.data_dir, std::slice::from_ref(&templates_dir), &ext, kb.clone());
         Rc::new(Controller {
             window,
             store,
@@ -2411,7 +2439,7 @@ impl Controller {
         if let Some(old) = self.agent.borrow_mut().take() {
             old.shutdown();
         }
-        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
+        let new = new_agent_host(&self.settings(), &self.paths.data_dir, &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
         *self.agent.borrow_mut() = new;
         // The conversation on screen continues in the new agent.
         let rows = self.log.borrow().current().and_then(|id| self.log.borrow_mut().load(id));
@@ -2734,14 +2762,30 @@ impl Controller {
                 tracing::warn!("saving the work mode: {e}");
             }
         }
-        if let Some(old) = self.agent.borrow_mut().take() {
-            old.shutdown();
-        }
         self.undo_tokens.borrow_mut().clear();
         self.workflow_titles.borrow_mut().clear();
-        let new = new_agent_host(&self.settings(), &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
-        let started = new.is_some();
-        *self.agent.borrow_mut() = new;
+        // K2: the running agent swaps its Office driver and workflow plugins; it is rebuilt only
+        // when there is none or the swap fails.
+        let mode = match self.settings().agent.work_mode {
+            W::Foreground => oa_agent::WorkMode::Foreground,
+            W::Background => oa_agent::WorkMode::Background,
+        };
+        let switched = self.agent.borrow().as_ref().map(|agent| agent.switch_mode(mode));
+        let started = match switched {
+            Some(Ok(())) => true,
+            other => {
+                if let Some(Err(e)) = other {
+                    tracing::warn!("switching the work mode in place failed, restarting the agent: {e}");
+                }
+                if let Some(old) = self.agent.borrow_mut().take() {
+                    old.shutdown();
+                }
+                let new = new_agent_host(&self.settings(), &self.paths.data_dir, &[self.templates.root().to_path_buf()], &self.ext, self.kb.clone());
+                let started = new.is_some();
+                *self.agent.borrow_mut() = new;
+                started
+            }
+        };
         if let Some(app) = self.window.upgrade() {
             app.global::<ChatVM>().set_running(false);
         }
@@ -3222,7 +3266,10 @@ impl Controller {
 
     /// Apply one settings edit, persist it and refresh the page.
     fn edit(self: &Rc<Self>, key: &str, edit: settings_ui::Edit) {
-        let applied = settings_ui::apply(&self.state.borrow().settings, key, edit, &settings_ui::Extras::default());
+        let applied = {
+            let st = self.state.borrow();
+            settings_ui::apply(&st.settings, key, edit, &setting_choices(&st.settings))
+        };
         match applied {
             Ok(settings_ui::Applied::Changed(next)) => self.replace_settings(*next),
             Ok(settings_ui::Applied::Action(k)) => self.settings_action(k),
@@ -3239,7 +3286,10 @@ impl Controller {
                 return;
             }
             // The agent's tool list is fixed when it starts.
-            tools_changed = st.settings.research != next.research;
+            tools_changed = st.settings.research != next.research
+                || st.settings.diagram != next.diagram
+                || st.settings.image != next.image
+                || st.settings.hooks != next.hooks;
             st.settings = next;
             st.dirty = true;
         }
@@ -3289,13 +3339,8 @@ impl Controller {
         let tr = Tr(Arc::clone(&self.i18n));
         let vm = app.global::<SettingsVM>();
         let query = vm.get_query().to_string();
-        let mut extras = settings_ui::Extras::default();
-        // Model profiles are the only dynamic choice list available this early.
         let st = self.state.borrow();
-        extras.choices.insert(
-            "llm.default_profile",
-            st.settings.llm.profiles.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
-        );
+        let mut extras = setting_choices(&st.settings);
         if st.settings.theme.glass_opacity_follow_theme {
             extras.disabled.insert("theme.glass_opacity");
         }

@@ -899,6 +899,51 @@ msgstr "检索 OpenAlex 和 Crossref 的论文并核验引文；检索内容会�
 msgid "Contact e-mail for scholarly search"
 msgstr "学术检索联系邮箱"
 
+msgid "Diagrams and charts"
+msgstr "图表与架构图"
+
+msgid "Let the agent draw flowcharts, architecture diagrams and charts as pictures, made on this computer"
+msgstr "让 Agent 把流程图、架构图和统计图画成图片，在本机生成"
+
+msgid "Image generation"
+msgstr "生图"
+
+msgid "Let the agent create pictures with an online image service; prompts are sent to that service"
+msgstr "让 Agent 用在线生图服务画图；提示词会发送给该服务"
+
+msgid "Image service"
+msgstr "生图服务"
+
+msgid "Tongyi Wanx"
+msgstr "通义万相"
+
+msgid "Doubao Seedream"
+msgstr "豆包 Seedream"
+
+msgid "Image model"
+msgstr "生图模型"
+
+msgid "Empty = the service's default; Seedream needs its model or endpoint id"
+msgstr "留空 = 服务默认模型；Seedream 需填写模型或接入点 ID"
+
+msgid "API key for images"
+msgstr "生图使用的 API 密钥"
+
+msgid "Uses the API key saved with this model profile"
+msgstr "使用该模型配置中保存的 API 密钥"
+
+msgid "Tool rules"
+msgstr "工具规则"
+
+msgid "Check every tool call against your rules file; rules can block a call or ask first, never skip approval"
+msgstr "每次调用工具前按规则文件检查；规则只能拦截或要求先确认，不能跳过审批"
+
+msgid "Rules file"
+msgstr "规则文件"
+
+msgid "Empty = hooks.toml in the data folder"
+msgstr "留空 = 数据文件夹中的 hooks.toml"
+
 msgid "Optional; gives faster service and open-access links"
 msgstr "可选；填写后响应更快，并能找到开放获取全文链接"
 
