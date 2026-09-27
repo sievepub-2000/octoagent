@@ -24,3 +24,14 @@ impl oa_kb::Embedder for KbEmbedder {
 
 - **未接入**：`kb.search` 工具和 `KnowledgeBase` 仍走纯全文；把 `HybridSearch` 接到 app（`knowledge.rs` 的 `KbSearch`、入库后 `update_page`、设置了 `kb.embedding_profile` 时启动 `sync`）由本机或后续任务决定。
 - **测试**（Linux 全过）：移植 WeKnora 融合 / 归一化 / 嵌入清洗测试；概念轴假嵌入模型验证"只有语义相近、没有共同字的查询能找到"、两路命中排第一、目录过滤、增量同步与删除、换模型重嵌、模型离线时退回全文。
+
+## W3 wiki 增强（C6，2026-09-27）
+
+新增 `wiki_links.rs`、`wiki_dedup.rs`、`wiki_health.rs`（对照 WeKnora v0.8.2 `wiki_linkify.go`、`wiki_ingest_dedup.go`、`wiki_lint.go`，MIT）。现有 `lint.rs` 等未改，`kb.lint` 行为不变。
+
+- **互链** `linkify(text, refs, self)`：另一页的标题 / 别名（YAML `aliases:`）/ 文件名在正文中第一次出现时写成 `[[目标|原文]]`。不碰代码块、行内代码、已有 wiki 链接、Markdown / 引用式链接、图片、自动链接和引用定义；英文名要求词边界；单个汉字不链；长名优先；已链接过的页不再链（重复运行不变）。链接目标用唯一的文件名，重名时用完整路径。
+- **疑似重复** `wiki_dedup`：标题只忽略大小写和空白（标点保留，"寓言"≠"《寓言》"）；相似度 = 标题 / 别名字符二元组或文件名词元的最大 Jaccard；≥ 0.5 报告（WeKnora 的例子："Acme Corp"/"Acme Corporation" ≈ 0.54 报告，毫无共同字的不报）。
+- **体检** `health(vault) -> HealthReport`：原有 lint 结果 + 空页（去掉 YAML 头和标题行后不足 50 字节）+ 漏链（与 `linkify` 同一套判断，报告和修复永远一致）+ 疑似重复；严重度 error / warning / info；WeKnora 的 0–100 分（孤页过半 −25、过四分之一 −10、每个断链 −5、三页以上零链接 −15、每个空页 −3）和一句话摘要。
+- **自动修复** `autofix(kb)`：补漏链、把指向不存在页面的链接改成纯文本（保留显示文字），经 `write_wiki_page` 写回并重建索引；再跑一次无变化。重复页、空页、孤页不自动处理（需要人或 agent 判断）。
+- **未接入**：`kb.lint` 工具 / 知识库页的"体检"仍用原 `lint`。建议把工具输出换成 `health` 报告、加一个"一键修复"调用 `autofix`——属于 app（`knowledge.rs`、`startup.rs`）改动，由本机定是否派给我。
+- **没做**（依赖 WeKnora 的模型入库流水线，OctoAgent 目前由 agent 直接写 wiki 页）：引用分批归类（`wiki_ingest_cite.go`）、分类目录规划（`wiki_ingest_taxonomy.go`）、模型参与的合并判断。若以后做"模型自动编译 wiki"，这几块再按需移植。

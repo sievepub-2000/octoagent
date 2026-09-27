@@ -1,6 +1,7 @@
 //! Knowledge base (chapter 12). K1: vault, profile, converters, ingestion.
 //! K2: FTS index, lint, facade, registry, prompt injection.
 //! W2: vector store and hybrid (full-text + vector) search, after WeKnora v0.8.2 (MIT).
+//! W3: wiki cross-links, likely duplicates, health report and autofix, after WeKnora v0.8.2 (MIT).
 
 pub mod convert;
 pub mod error;
@@ -15,6 +16,9 @@ pub mod prompt;
 pub mod registry;
 pub mod vault;
 pub mod vectors;
+pub mod wiki_dedup;
+pub mod wiki_health;
+pub mod wiki_links;
 
 pub use convert::{ConvertedDoc, Converters, ExternalConvert, SourceHint};
 pub use error::KbError;
@@ -28,3 +32,5 @@ pub use prompt::{persona_prompt, wrap_hits};
 pub use registry::{KbEntry, KbRegistry};
 pub use vault::{RawMeta, Vault, normalize_url, slugify};
 pub use vectors::{Backoff, Embedder, VectorHit, VectorStore};
+pub use wiki_health::{FixStats, HealthIssue, HealthReport, Severity, autofix, health};
+pub use wiki_links::{LinkRef, linkify};
