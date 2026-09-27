@@ -1094,6 +1094,12 @@ msgstr "选中的区域里没有识别到文字。"
 msgid "Reading text from the screen failed:"
 msgstr "识别屏幕文字失败："
 
+msgid "Operate other programs"
+msgstr "操作其他程序"
+
+msgid "Let the agent read and use the windows of other programs; taking your mouse or keyboard is always asked first"
+msgstr "让 Agent 读取并操作其他程序的窗口；需要动用你的鼠标或键盘时每次都会先征得你同意"
+
 msgid "Diagrams and charts"
 msgstr "图表与架构图"
 

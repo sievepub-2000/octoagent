@@ -108,6 +108,7 @@ fn main() -> anyhow::Result<()> {
                 .map(|config| oa_memory::MemoryPlugin::new(dir.join("memory.db"), config, None, None))
         }),
         browser: None,
+        desktop: false,
     })?;
 
     for prompt in prompts {

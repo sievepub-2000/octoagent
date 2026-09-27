@@ -138,7 +138,9 @@ impl Tool for DesktopTool {
         }
     }
     fn apps(&self) -> AppMask {
-        AppMask::ALWAYS
+        // Offered when no document is attached or the attached program is not Office: an Office
+        // document goes through the document tools.
+        AppMask::OTHER
     }
     fn risk(&self, args: &serde_json::Value) -> Risk {
         let foreground = match self.kind {
@@ -352,6 +354,26 @@ mod tests {
         assert_eq!(
             ty.risk(&serde_json::json!({"element":"s1e1","text":"x","foreground":true})),
             Risk::Destructive
+        );
+        // Not offered while an Office document is attached: Office goes through COM.
+        let registry = {
+            let mut r = oa_agent::ToolRegistry::new();
+            for t in &tools {
+                r.register(Arc::clone(t));
+            }
+            r
+        };
+        assert!(
+            registry
+                .available(Some(oa_core::AppKind::Word))
+                .iter()
+                .all(|t| !t.name().starts_with("desktop."))
+        );
+        assert!(
+            registry
+                .available(None)
+                .iter()
+                .any(|t| t.name() == "desktop.snapshot")
         );
     }
 

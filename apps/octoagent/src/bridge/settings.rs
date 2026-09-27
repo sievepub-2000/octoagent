@@ -1063,6 +1063,14 @@ pub const SPECS: &[Spec] = &[
         "For troubleshooting; normally it works without a window",
         Kind::Toggle
     ),
+    // ── operating other programs (F1) ──
+    row!(
+        "desktop.enabled",
+        "agent",
+        "Operate other programs",
+        "Let the agent read and use the windows of other programs; taking your mouse or keyboard is always asked first",
+        Kind::Toggle
+    ),
     // ── long-term memory (W1) ──
     row!(
         "memory.enabled",

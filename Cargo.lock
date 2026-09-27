@@ -4686,6 +4686,7 @@ dependencies = [
  "oa-browser",
  "oa-config",
  "oa-core",
+ "oa-desktop",
  "oa-diagram",
  "oa-dock",
  "oa-hooks",

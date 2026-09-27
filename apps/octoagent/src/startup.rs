@@ -276,6 +276,7 @@ fn new_agent_host(
         model,
         memory,
         browser,
+        desktop: settings.desktop.enabled,
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -4439,6 +4440,7 @@ impl Controller {
                 || st.settings.memory != next.memory
                 || st.settings.kb.embedding_profile != next.kb.embedding_profile
                 || st.settings.browser != next.browser
+                || st.settings.desktop != next.desktop
                 || st.settings.security.network_allowlist != next.security.network_allowlist;
             st.settings = next;
             st.dirty = true;

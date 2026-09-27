@@ -1105,6 +1105,21 @@ impl Default for BrowserSettings {
     }
 }
 
+/// `desktop.*`: operating other programs through UI Automation (`oa-desktop`, F1). On by
+/// default; taking the mouse or keyboard is confirmed every time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct DesktopSettings {
+    /// `desktop.enabled` - offer the `desktop.*` tools (default on).
+    pub enabled: bool,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// What may be written to long-term memory without the user asking (`memory.write_mode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1256,6 +1271,8 @@ pub struct Settings {
     pub memory: MemorySettings,
     /// `browser.*` group.
     pub browser: BrowserSettings,
+    /// `desktop.*` group.
+    pub desktop: DesktopSettings,
     /// `advanced.*` group.
     pub advanced: AdvancedSettings,
 }
@@ -1288,6 +1305,7 @@ impl Default for Settings {
             hooks: HooksSettings::default(),
             memory: MemorySettings::default(),
             browser: BrowserSettings::default(),
+            desktop: DesktopSettings::default(),
             advanced: AdvancedSettings::default(),
         }
     }

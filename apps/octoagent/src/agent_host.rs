@@ -84,6 +84,8 @@ pub struct HostOptions {
     pub memory: Option<oa_memory::MemoryPlugin>,
     /// The agent's own browser (`browser.enabled`); it starts on the first `browser.*` call.
     pub browser: Option<oa_browser::BrowserPlugin>,
+    /// Operating other programs (`desktop.enabled`; Windows only).
+    pub desktop: bool,
 }
 
 struct Running {
@@ -372,6 +374,10 @@ impl AgentHost {
         }
         if let Some(browser) = opts.browser {
             ctx.plugin(browser)?;
+        }
+        #[cfg(windows)]
+        if opts.desktop {
+            ctx.plugin(oa_desktop::DesktopPlugin)?;
         }
         if let Some(model) = opts.model {
             // A model the client cannot be built from leaves the plugin failed: no batches then,
