@@ -41,6 +41,7 @@ oa-hooks = { path = "crates/oa-hooks" }
 oa-diagram = { path = "crates/oa-diagram" }
 oa-image = { path = "crates/oa-image" }
 oa-memory = { path = "crates/oa-memory" }
+oa-browser = { path = "crates/oa-browser" }
 
 # third party
 anyhow = "1"
@@ -57,6 +58,9 @@ tracing-appender = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process"] }
 tokio-util = "0.7"
 futures-util = "0.3"
+# oa-browser: the DevTools protocol is a WebSocket on localhost (no TLS features).
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
+base64 = "0.22"
 # native-tls = SChannel (Windows) / Security.framework (macOS): OS certificate store, no aws-lc (CMake/NASM) build deps.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "http2", "system-proxy", "charset"] }
 eventsource-stream = "0.2"

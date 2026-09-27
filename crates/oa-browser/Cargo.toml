@@ -1,0 +1,33 @@
+[package]
+name = "oa-browser"
+description = "OctoAgent browser control: the system Edge driven over the DevTools protocol, for the agent's own use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oa-agent.workspace = true
+oa-kernel.workspace = true
+oa-llm.workspace = true
+oa-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["process", "time", "sync", "net", "macros", "fs"] }
+tokio-util.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+base64.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+oa-core.workspace = true
+oa-office.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
