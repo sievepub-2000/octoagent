@@ -208,7 +208,7 @@ mod setup {
             if let Ok(paths) = oa_config::Paths::resolve() {
                 let mut roots = vec![paths.config_dir.clone(), paths.cache_dir.clone()];
                 roots.extend(paths.data_dir.parent().map(Path::to_path_buf));
-                for root in roots {
+                for root in roots.into_iter().filter(|r| payload::is_own_data_root(r)) {
                     let _ = std::fs::remove_dir_all(root);
                 }
             }

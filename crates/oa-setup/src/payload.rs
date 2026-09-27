@@ -109,6 +109,15 @@ pub fn write_manifest(dir: &Path, files: &[PathBuf], extra: &[&str]) -> Result<(
     std::fs::write(dir.join(MANIFEST), lines.join("\n") + "\n").map_err(|e| e.to_string())
 }
 
+/// Whether `root` may be deleted wholesale as OctoAgent's own data: only a folder named
+/// `OctoAgent`. With `OA_DATA_DIR` set, the data root is whatever folder the user pointed at
+/// (a project folder, a drive), and deleting it recursively would take their files with it.
+pub fn is_own_data_root(root: &Path) -> bool {
+    root.file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("OctoAgent"))
+        && root.parent().is_some_and(|p| p.parent().is_some())
+}
+
 /// Removes what the manifest lists, then empty folders, then `dir` if nothing else is in it.
 /// Files the user put there are left alone. Returns the files that could not be removed.
 pub fn uninstall(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -141,6 +150,21 @@ pub fn uninstall(dir: &Path) -> Result<Vec<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_folders_named_octoagent_are_deleted_as_user_data() {
+        let p = |s: &str| std::path::PathBuf::from(s.replace('/', std::path::MAIN_SEPARATOR_STR));
+        assert!(is_own_data_root(&p("/Users/a/AppData/Local/OctoAgent")));
+        assert!(is_own_data_root(&p("/Users/a/AppData/Roaming/octoagent")));
+        // OA_DATA_DIR pointing at a project folder or a drive: never deleted wholesale.
+        assert!(!is_own_data_root(&p("/cc-workspace")));
+        assert!(!is_own_data_root(&p("/Users/a/AppData/Local")));
+        assert!(!is_own_data_root(&p("/")));
+        assert!(
+            !is_own_data_root(&p("/OctoAgent")),
+            "a folder right under the root"
+        );
+    }
 
     #[test]
     fn an_installer_installs_upgrades_and_uninstalls_only_its_files() {
