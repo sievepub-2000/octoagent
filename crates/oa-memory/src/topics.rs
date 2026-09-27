@@ -180,6 +180,16 @@ impl Memory {
         }
     }
 
+    /// Whether `incoming` is filed under the tracked subject `tracked`, through the whole
+    /// resolution (exact, fuzzy, then the model). For the live evaluation (`tests/live_eval.rs`)
+    /// on a fresh store; not part of the API.
+    #[doc(hidden)]
+    pub async fn eval_same_subject(&self, tracked: &str, incoming: &str) -> bool {
+        self.observe_topics(&[tracked.to_owned()]).await;
+        let resolved = self.resolve_topics(&[incoming.to_owned()]).await;
+        resolved.first().is_some_and(|r| r.canonical.is_some())
+    }
+
     /// Counts the subjects of one run and promotes those that reached the threshold.
     /// Returns the promoted labels.
     pub(crate) async fn observe_topics(&self, topics: &[String]) -> Vec<String> {
