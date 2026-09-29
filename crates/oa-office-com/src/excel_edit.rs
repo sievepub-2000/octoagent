@@ -93,7 +93,8 @@ const MSO_ELEMENT_DATA_LABEL_NONE: i32 = 200;
 /// Sheet limits since Excel 2007 (`.xlsx`): 1 048 576 rows × 16 384 columns.
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
-/// How many cells one range may contribute to an undo snapshot.
+/// How many cells one range may contribute to an undo snapshot when the caller names no limit
+/// (`office.excel_snapshot_limit` sets it per driver).
 ///
 /// A snapshot crosses the process boundary and is persisted by the caller, and `Range.Formula` of
 /// a whole-column reference is a million entries. Past this size the contents are *not* captured
@@ -114,6 +115,9 @@ pub(crate) struct Snapshot {
     ranges: Vec<RangeShot>,
     /// Human-readable reasons parts of this batch cannot be put back.
     unrestorable: Vec<String>,
+    /// Most cells one range may contribute; not part of the persisted shape.
+    #[serde(skip, default = "default_limit")]
+    limit: i64,
 }
 
 /// One range as it was before the batch touched it.
@@ -134,12 +138,24 @@ struct RangeShot {
 /// Current snapshot layout.
 const SNAPSHOT_VERSION: u32 = 1;
 
+fn default_limit() -> i64 {
+    SNAPSHOT_CELLS
+}
+
 impl Snapshot {
     fn new() -> Snapshot {
         Snapshot {
             version: SNAPSHOT_VERSION,
             ranges: Vec::new(),
             unrestorable: Vec::new(),
+            limit: SNAPSHOT_CELLS,
+        }
+    }
+
+    fn with_limit(cells: u32) -> Snapshot {
+        Snapshot {
+            limit: i64::from(cells),
+            ..Snapshot::new()
         }
     }
 }
@@ -148,7 +164,7 @@ impl Snapshot {
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
     // Screen updating is deliberately left on: the user is watching their workbook fill in, which
     // is the point of driving a live Excel instead of writing a file.
-    let mut shots = Snapshot::new();
+    let mut shots = Snapshot::with_limit(ctx.snapshot_cells);
     let mut chars = 0u64;
     let mut affected = Vec::new();
     let mut cancelled = false;
@@ -254,10 +270,15 @@ fn restore(s: &Session, shot: &Snapshot) -> Result<(), OfficeError> {
 /// execution.
 fn capture(shots: &mut Snapshot, range: &Dispatch, what: &str) {
     let cells = range.int("Count").unwrap_or(i64::MAX);
-    if cells > SNAPSHOT_CELLS {
-        shots
-            .unrestorable
-            .push(format!("{what}: {cells} cells is more than can be kept for undo"));
+    let limit = if shots.limit > 0 {
+        shots.limit
+    } else {
+        SNAPSHOT_CELLS
+    };
+    if cells > limit {
+        shots.unrestorable.push(format!(
+            "{what}: {cells} cells is more than the {limit} kept for undo (Settings → Office → Excel snapshot limit)"
+        ));
         return;
     }
     let sheet = range

@@ -76,8 +76,12 @@ fn main() -> anyhow::Result<()> {
         mode,
         office: Some(if switch {
             Arc::new(move |m| match m {
-                oa_agent::WorkMode::Foreground => oa_office_com::plugin::foreground(timeout_ms, false),
-                oa_agent::WorkMode::Background => oa_office_com::plugin::background(timeout_ms),
+                oa_agent::WorkMode::Foreground => {
+                    oa_office_com::plugin::foreground(timeout_ms, false, settings.office.excel_snapshot_limit)
+                }
+                oa_agent::WorkMode::Background => {
+                    oa_office_com::plugin::background(timeout_ms, settings.office.excel_snapshot_limit)
+                }
             })
         } else {
             Arc::new(move |_| {

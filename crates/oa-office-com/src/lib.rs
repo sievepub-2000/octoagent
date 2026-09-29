@@ -71,7 +71,10 @@ pub use driver::ComDriver;
 mod driver {
     use std::collections::HashMap;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+    /// `office.excel_snapshot_limit` default: cells one range may contribute to an Excel undo snapshot.
+    const DEFAULT_SNAPSHOT_CELLS: u32 = 200_000;
 
     use oa_core::{AppKind, DocKind};
     use oa_office::{
@@ -204,6 +207,8 @@ mod driver {
         pids: crate::watchdog::PidTable,
         /// Foreground: top-level window of each session, to notice a hung Office (see `hang`).
         hwnds: std::sync::Arc<Mutex<HashMap<DocSession, isize>>>,
+        /// Most cells one range may contribute to an Excel undo snapshot (`office.excel_snapshot_limit`).
+        snapshot_cells: AtomicU32,
     }
 
     /// The Windows COM Office driver.
@@ -248,8 +253,17 @@ mod driver {
                     background,
                     pids: std::sync::Arc::default(),
                     hwnds: std::sync::Arc::default(),
+                    snapshot_cells: AtomicU32::new(DEFAULT_SNAPSHOT_CELLS),
                 }),
             }
+        }
+
+        /// How many cells one range may contribute to an Excel undo snapshot; larger edits still run
+        /// and report that they cannot be undone (`office.excel_snapshot_limit`, 1 000–1 000 000).
+        pub fn set_snapshot_cells(&self, cells: u32) {
+            self.inner
+                .snapshot_cells
+                .store(cells.clamp(1_000, 1_000_000), Ordering::Relaxed);
         }
 
         /// True when this driver runs hidden instances in the background.
@@ -582,6 +596,7 @@ mod driver {
                             if matches!(other, OfficeRequest::Close { .. }) {
                                 this.forget_session(session);
                             }
+                            let cells = self.inner.snapshot_cells.load(Ordering::Relaxed);
                             match hwnd {
                                 // Foreground: never queue more work behind a hung Office.
                                 Some(h) if crate::hang::is_hung(h) => {
@@ -589,10 +604,12 @@ mod driver {
                                 }
                                 Some(h) => {
                                     let (itx, irx) = tokio::sync::oneshot::channel();
-                                    self.dispatch_job(key, itx, move |st| handle(st, session, other));
+                                    self.dispatch_job(key, itx, move |st| handle(st, session, other, cells));
                                     crate::hang::relay(h, irx, tx);
                                 }
-                                None => self.dispatch_job(key, tx, move |st| handle(st, session, other)),
+                                None => {
+                                    self.dispatch_job(key, tx, move |st| handle(st, session, other, cells))
+                                }
                             }
                         }
                         Err(e) => {
@@ -614,6 +631,7 @@ mod driver {
         st: &mut StaState,
         session: DocSession,
         req: OfficeRequest,
+        snapshot_cells: u32,
     ) -> Result<OfficeResponse, OfficeError> {
         let s = st.session(session)?;
         let a = adapter(s.kind);
@@ -633,6 +651,7 @@ mod driver {
                     control: &control,
                     progress: &progress,
                     label: &label,
+                    snapshot_cells,
                 };
                 Ok(OfficeResponse::Applied(a.apply(s, &ops, &ctx)?))
             }

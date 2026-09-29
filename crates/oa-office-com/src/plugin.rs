@@ -17,16 +17,16 @@
 use oa_office::kernel_plugin::{OfficeDriverPlugin, OfficeMode};
 
 /// The driver for the user's visible Office (`office.com_timeout_s` in ms, `preferred_suite`).
-pub fn foreground(com_timeout_ms: u32, prefer_wps: bool) -> OfficeDriverPlugin {
+pub fn foreground(com_timeout_ms: u32, prefer_wps: bool, snapshot_cells: u32) -> OfficeDriverPlugin {
     OfficeDriverPlugin::named("office-com:foreground", OfficeMode::Foreground, move || {
-        open(com_timeout_ms, prefer_wps, OfficeMode::Foreground)
+        open(com_timeout_ms, prefer_wps, snapshot_cells, OfficeMode::Foreground)
     })
 }
 
 /// The driver for private hidden instances (§11.3).
-pub fn background(com_timeout_ms: u32) -> OfficeDriverPlugin {
+pub fn background(com_timeout_ms: u32, snapshot_cells: u32) -> OfficeDriverPlugin {
     OfficeDriverPlugin::named("office-com:background", OfficeMode::Background, move || {
-        open(com_timeout_ms, false, OfficeMode::Background)
+        open(com_timeout_ms, false, snapshot_cells, OfficeMode::Background)
     })
 }
 
@@ -34,6 +34,7 @@ pub fn background(com_timeout_ms: u32) -> OfficeDriverPlugin {
 fn open(
     com_timeout_ms: u32,
     prefer_wps: bool,
+    snapshot_cells: u32,
     mode: OfficeMode,
 ) -> Result<oa_office::kernel_plugin::OpenedDriver, oa_office::OfficeError> {
     use std::sync::Arc;
@@ -43,9 +44,14 @@ fn open(
     use crate::ComDriver;
 
     Ok(match mode {
-        OfficeMode::Foreground => OpenedDriver::new(Arc::new(ComDriver::new(com_timeout_ms, prefer_wps))),
+        OfficeMode::Foreground => {
+            let driver = ComDriver::new(com_timeout_ms, prefer_wps);
+            driver.set_snapshot_cells(snapshot_cells);
+            OpenedDriver::new(Arc::new(driver))
+        }
         OfficeMode::Background => {
             let driver = Arc::new(ComDriver::background(com_timeout_ms));
+            driver.set_snapshot_cells(snapshot_cells);
             let quit = Arc::clone(&driver);
             OpenedDriver::new(driver).with_release(move || {
                 let spawned = std::thread::Builder::new()
@@ -63,6 +69,7 @@ fn open(
 fn open(
     _com_timeout_ms: u32,
     _prefer_wps: bool,
+    _snapshot_cells: u32,
     mode: OfficeMode,
 ) -> Result<oa_office::kernel_plugin::OpenedDriver, oa_office::OfficeError> {
     Err(oa_office::OfficeError::Unsupported(format!(
@@ -80,13 +87,13 @@ mod tests {
 
     #[test]
     fn plugins_are_named_by_mode() {
-        assert_eq!(foreground(1000, false).mode(), OfficeMode::Foreground);
-        assert_eq!(background(1000).mode(), OfficeMode::Background);
+        assert_eq!(foreground(1000, false, 200_000).mode(), OfficeMode::Foreground);
+        assert_eq!(background(1000, 200_000).mode(), OfficeMode::Background);
         let kernel = Kernel::new();
         let ctx = kernel.context();
-        let fg = ctx.plugin(foreground(1000, false)).unwrap();
+        let fg = ctx.plugin(foreground(1000, false, 200_000)).unwrap();
         assert_eq!(fg.name(), "office-com:foreground");
-        let bg = ctx.plugin(background(1000)).unwrap();
+        let bg = ctx.plugin(background(1000, 200_000)).unwrap();
         assert_eq!(bg.name(), "office-com:background");
     }
 
@@ -95,7 +102,10 @@ mod tests {
     fn off_windows_nothing_is_provided() {
         let kernel = Kernel::new();
         let ctx = kernel.context();
-        assert_eq!(ctx.plugin(background(1000)).unwrap().state(), PluginState::Failed);
+        assert_eq!(
+            ctx.plugin(background(1000, 200_000)).unwrap().state(),
+            PluginState::Failed
+        );
         assert!(ctx.get::<dyn OfficeDriver>().is_none());
     }
 
@@ -106,7 +116,7 @@ mod tests {
     fn on_windows_the_driver_is_provided_and_released() {
         let kernel = Kernel::new();
         let ctx = kernel.context();
-        let bg = ctx.plugin(background(1000)).unwrap();
+        let bg = ctx.plugin(background(1000, 200_000)).unwrap();
         assert_eq!(bg.state(), PluginState::Active);
         assert_eq!(*ctx.get::<OfficeMode>().unwrap(), OfficeMode::Background);
         assert!(ctx.get::<dyn OfficeDriver>().is_some());

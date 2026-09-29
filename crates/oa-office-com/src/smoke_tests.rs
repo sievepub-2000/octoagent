@@ -216,6 +216,7 @@ fn apply_ops(
         control: &control,
         progress: &progress,
         label: "OA test",
+        snapshot_cells: 200_000,
     };
     crate::word_edit::apply(s, &ops, &ctx)
 }
@@ -408,6 +409,7 @@ fn apply_ppt(
         control: &control,
         progress: &progress,
         label: "OA test",
+        snapshot_cells: 200_000,
     };
     crate::ppt_edit::apply(s, &ops, &ctx)
 }
@@ -616,5 +618,84 @@ fn describe_reads_excel_enums() {
             .iter()
             .any(|(n, v)| n == "xlColumnClustered" && v.contains("51")),
         "{clustered:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs Microsoft Excel"]
+fn excel_snapshot_limit_is_the_configured_one() {
+    let (summary, written) = on_sta(|| {
+        let app = crate::attach::new_instance("Excel.Application").expect("excel");
+        let document = app
+            .obj("Workbooks")
+            .expect("Workbooks")
+            .call("Add", &[])
+            .expect("Add")
+            .object("Add")
+            .expect("book");
+        let window = document
+            .obj("Windows")
+            .expect("Windows")
+            .call("Item", &[Arg::I32(1)])
+            .expect("Item")
+            .object("Item")
+            .expect("window");
+        let s = crate::session::Session {
+            id: oa_office::DocSession(4),
+            app: oa_core::AppKind::Excel,
+            kind: oa_core::DocKind::Excel,
+            application: app,
+            document,
+            window,
+        };
+        let rows: Vec<Vec<serde_json::Value>> = (0..40)
+            .map(|r| (0..40).map(|c| json!(r * 40 + c)).collect())
+            .collect();
+        let ops: Vec<oa_office::EditOp> =
+            serde_json::from_value(json!([{ "op": "write_range", "top_left": "A1", "values": rows }]))
+                .expect("ops");
+        let (mode, control) = (WriteMode::Instant, RunControl::new());
+        let progress: oa_office::ProgressSink = Arc::new(|_| {});
+        // 1 600 cells against a 1 000-cell limit: written, but reported as not undoable.
+        let ctx = crate::session::ApplyCtx {
+            mode: &mode,
+            control: &control,
+            progress: &progress,
+            label: "OA test",
+            snapshot_cells: 1_000,
+        };
+        let report = crate::excel_edit::apply(&s, &ops, &ctx).expect("write");
+        let written = s
+            .document
+            .obj("ActiveSheet")
+            .and_then(|sh| sh.obj("Range"))
+            .is_ok();
+        let last = s
+            .document
+            .obj("Worksheets")
+            .expect("ws")
+            .call("Item", &[Arg::I32(1)])
+            .expect("Item")
+            .object("Item")
+            .expect("sheet")
+            .call("Range", &[Arg::Str("AN40")])
+            .expect("Range")
+            .object("Range")
+            .expect("cell")
+            .val("Value")
+            .expect("Value");
+        let _ = s.document.call("Close", &[Arg::Bool(false)]);
+        let _ = s.application.call("Quit", &[]);
+        (report.summary, format!("{last:?}"))
+    });
+    println!("summary: {summary}");
+    println!("AN40 = {written}");
+    assert!(
+        written.contains("1599"),
+        "the values are written even when they cannot be undone: {written}"
+    );
+    assert!(
+        summary.contains("1000") || summary.contains("1 000") || summary.contains("undo"),
+        "{summary}"
     );
 }

@@ -46,6 +46,8 @@ pub(crate) struct ApplyCtx<'a> {
     pub(crate) progress: &'a ProgressSink,
     /// Undo-group label shown in Office's undo list, e.g. "OctoAgent · 改写第 3 段".
     pub(crate) label: &'a str,
+    /// Most cells one range may contribute to an Excel undo snapshot (`office.excel_snapshot_limit`).
+    pub(crate) snapshot_cells: u32,
 }
 
 /// One implementation per document family. All methods run on the session's STA thread.

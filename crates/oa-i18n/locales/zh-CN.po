@@ -1800,3 +1800,15 @@ msgstr "操作其他程序或服务"
 
 msgid "High risk: confirmed every time"
 msgstr "高风险操作，每次都要确认"
+
+msgid "Window size reset."
+msgstr "窗口大小已重置。"
+
+msgid "Office object-model cache cleared; it is rebuilt when next needed."
+msgstr "Office 对象模型缓存已清空，下次用到时会重新生成。"
+
+msgid "The Office object-model cache is already empty."
+msgstr "Office 对象模型缓存本来就是空的。"
+
+msgid "The Office object-model cache could not be cleared."
+msgstr "无法清空 Office 对象模型缓存。"

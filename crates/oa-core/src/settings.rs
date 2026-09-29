@@ -1011,9 +1011,9 @@ pub struct AdvancedSettings {
     pub show_performance_metrics: bool,
     /// `advanced.renderer` - renderer backend (restart required, default auto).
     pub renderer: Renderer,
-    /// `advanced.reset_window_positions` - one-shot flag consumed at startup.
+    /// `advanced.reset_window_positions` - unused: the Settings button resets the panel size at once (kept so old files load).
     pub reset_window_positions: bool,
-    /// `advanced.rebuild_office_cache` - one-shot flag consumed at startup.
+    /// `advanced.rebuild_office_cache` - unused: the Settings button clears `<cache>/office-types/` at once (kept so old files load).
     pub rebuild_office_cache: bool,
 }
 

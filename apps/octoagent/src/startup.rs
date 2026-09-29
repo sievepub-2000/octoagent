@@ -182,9 +182,12 @@ fn new_agent_host(
             settings.office.preferred_suite,
             oa_core::settings::PreferredSuite::Wps
         );
+        let cells = settings.office.excel_snapshot_limit;
         Some(Arc::new(move |mode| match mode {
-            oa_agent::WorkMode::Foreground => oa_office_com::plugin::foreground(timeout_ms, prefer_wps),
-            oa_agent::WorkMode::Background => oa_office_com::plugin::background(timeout_ms),
+            oa_agent::WorkMode::Foreground => {
+                oa_office_com::plugin::foreground(timeout_ms, prefer_wps, cells)
+            }
+            oa_agent::WorkMode::Background => oa_office_com::plugin::background(timeout_ms, cells),
         }))
     };
     #[cfg(not(windows))]
@@ -2591,6 +2594,13 @@ impl Controller {
             }
             this.refresh_inbox();
         });
+        // Toasts: dismissing one clears it.
+        let window = self.window.clone();
+        app.global::<oa_ui::ToastVM>().on_dismiss(move |_| {
+            if let Some(app) = window.upgrade() {
+                app.global::<oa_ui::ToastVM>().set_toasts(ModelRc::default());
+            }
+        });
         // Long-term memory page
         let this = Rc::clone(self);
         app.global::<oa_ui::MemoryVM>().on_edit(move |id| {
@@ -4441,7 +4451,9 @@ impl Controller {
                 || st.settings.kb.embedding_profile != next.kb.embedding_profile
                 || st.settings.browser != next.browser
                 || st.settings.desktop != next.desktop
-                || st.settings.security.network_allowlist != next.security.network_allowlist;
+                || st.settings.security.network_allowlist != next.security.network_allowlist
+                // The Office driver reads it when the agent is built.
+                || st.settings.office.excel_snapshot_limit != next.office.excel_snapshot_limit;
             st.settings = next;
             st.dirty = true;
         }
@@ -4492,8 +4504,60 @@ impl Controller {
                 }
             }
             "advanced.open_logs" => open_path(&self.paths.logs_dir),
+            "advanced.reset_window_positions" => {
+                let defaults = oa_core::settings::UiSettings::default();
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.settings.ui.panel_width = defaults.panel_width;
+                    st.settings.ui.panel_height = defaults.panel_height;
+                    st.dirty = true;
+                }
+                self.save();
+                if let Some(app) = self.window.upgrade() {
+                    let ui = self.settings().ui.clone();
+                    apply_panel_size(&app, ui.panel_width.max(min_content_width(&ui)), ui.panel_height);
+                }
+                self.toast("success", &self.i18n.tr("Window size reset."));
+            }
+            "advanced.rebuild_office_cache" => {
+                // The office.describe answers, cached per Office version; rebuilt on the next lookup.
+                let dir = self.paths.cache_dir.join("office-types");
+                let text = match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => self
+                        .i18n
+                        .tr("Office object-model cache cleared; it is rebuilt when next needed."),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        self.i18n.tr("The Office object-model cache is already empty.")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "clearing the Office object-model cache");
+                        self.i18n
+                            .tr("The Office object-model cache could not be cleared.")
+                    }
+                };
+                self.toast("info", &text);
+            }
             other => tracing::info!(key = other, "settings action is not implemented yet"),
         }
+    }
+
+    /// Show one short message at the bottom of the window for a few seconds.
+    fn toast(self: &Rc<Self>, kind: &str, text: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        let toast = oa_ui::Toast {
+            id: "toast".into(),
+            kind: kind.into(),
+            text: text.into(),
+            action: SharedString::default(),
+        };
+        app.global::<oa_ui::ToastVM>()
+            .set_toasts(ModelRc::from(Rc::new(VecModel::from(vec![toast]))));
+        let window = self.window.clone();
+        slint::Timer::single_shot(std::time::Duration::from_secs(4), move || {
+            if let Some(app) = window.upgrade() {
+                app.global::<oa_ui::ToastVM>().set_toasts(ModelRc::default());
+            }
+        });
     }
 
     fn refresh_settings(self: &Rc<Self>, app: &AppWindow) {
