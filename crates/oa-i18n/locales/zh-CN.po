@@ -2153,3 +2153,7 @@ msgstr "还在学习"
 
 msgid "from {} tasks"
 msgstr "依据 {} 次任务"
+
+# ── tool step titles and results ─────────────────────────────────────
+msgid "Batch job"
+msgstr "批量任务"

@@ -152,6 +152,8 @@ fn risk_follows_the_mode() {
 
 #[test]
 fn title_counts_the_jobs_and_falls_back_to_a_default_name() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let h = Harness::background(None);
     let t = submit_tool(&h, WorkMode::Background, 2);
     let args = serde_json::json!({
@@ -208,6 +210,8 @@ fn register_puts_the_tool_on_the_registry_with_the_given_mode() {
 
 #[tokio::test]
 async fn the_report_is_json_with_the_documented_fields_and_chinese_summary() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(None);
     let t = submit_tool(&h, WorkMode::Background, 2);
@@ -238,6 +242,8 @@ async fn the_report_is_json_with_the_documented_fields_and_chinese_summary() {
 
 #[tokio::test]
 async fn a_cancelled_control_ends_the_batch_within_the_timeout() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(None);
     let t = submit_tool(&h, WorkMode::Background, 2);
@@ -294,6 +300,8 @@ async fn dropping_the_submit_future_stops_the_background_batch() {
 
 #[tokio::test]
 async fn a_successful_batch_reports_done_files_and_a_chinese_summary() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background_scripted(
         None,

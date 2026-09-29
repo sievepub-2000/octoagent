@@ -2153,3 +2153,7 @@ msgstr "学習中"
 
 msgid "from {} tasks"
 msgstr "{} 回のタスクから"
+
+# ── tool step titles and results ─────────────────────────────────────
+msgid "Batch job"
+msgstr "一括タスク"

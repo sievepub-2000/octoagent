@@ -110,11 +110,13 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
 
     fn title(&self, args: &serde_json::Value) -> String {
         let n = args.get("jobs").and_then(|j| j.as_array()).map_or(0, |a| a.len());
+        // A batch without a title still gets a name, in the user's language.
+        let untitled = oa_i18n::t("Batch job");
         let title = args
             .get("title")
             .and_then(|t| t.as_str())
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or("");
+            .unwrap_or(untitled.as_str());
         oa_i18n::tf("Producing {} files: {}", &[&n.to_string(), title])
     }
 
