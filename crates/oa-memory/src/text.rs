@@ -273,6 +273,27 @@ const EXPLICIT_PREFIXES: &[&str] = &[
     "please remember: ",
     "note that ",
     "keep in mind that ",
+    // Japanese and Korean, the other built-in interface languages. Longer forms first.
+    "覚えておいてください：",
+    "覚えておいてください",
+    "覚えておいて：",
+    "覚えておいて",
+    "記憶してください：",
+    "記憶してください",
+    "記憶して：",
+    "記憶して",
+    "覚えて：",
+    "覚えて",
+    "기억해 주세요:",
+    "기억해 주세요",
+    "기억해 줘:",
+    "기억해 줘",
+    "기억해줘:",
+    "기억해줘",
+    "기억해 둬:",
+    "기억해 둬",
+    "기억해:",
+    "기억해",
 ];
 
 /// The statement of a "记住 …" / "remember that …" directive, or `None`.
@@ -573,7 +594,7 @@ pub(crate) fn render_recall(items: &[&MemoryItem]) -> String {
 }
 
 /// As Go's `html.EscapeString`.
-fn escape_html(s: &str) -> String {
+pub(crate) fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

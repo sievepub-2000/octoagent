@@ -19,7 +19,7 @@ export component MemoryView inherits Rectangle {
         PageHeader {
             title: I18n.tr("Long-term memory", I18n.rev);
             back => { Nav.back(); }
-            if MemoryVM.active.length > 0: Button {
+            if MemoryVM.active.length > 0 || MemoryVM.learned.length > 0: Button {
                 icon: "trash";
                 text: I18n.tr("Forget everything", I18n.rev);
                 variant: "ghost";
@@ -35,6 +35,7 @@ export component MemoryView inherits Rectangle {
             items: [
                 { id: "active", title: I18n.tr("Remembered", I18n.rev) + " · " + MemoryVM.active.length, icon: "book" },
                 { id: "pending", title: I18n.tr("To confirm", I18n.rev) + " · " + MemoryVM.pending.length, icon: "inbox" },
+                { id: "learned", title: I18n.tr("Habits & lessons", I18n.rev) + " · " + MemoryVM.learned.length, icon: "target" },
             ];
             selected: MemoryVM.tab;
             picked(id) => { MemoryVM.tab = id; MemoryVM.editing = ""; }
@@ -106,6 +107,30 @@ export component MemoryView inherits Rectangle {
                             Button { icon: "check"; variant: "ghost"; clicked => { MemoryVM.confirm(r.id); } }
                             Button { icon: "close"; variant: "ghost"; clicked => { MemoryVM.reject(r.id); } }
                         }
+                    }
+                }
+            }
+        }
+
+        // ── learned from tasks ─────────────────────────────────────────
+        if MemoryVM.enabled && MemoryVM.tab == "learned": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Intro { text: I18n.tr("What the agent learned from finished tasks: how you like things done, and what worked or failed. A note is used once at least two tasks back it; delete any that is wrong.", I18n.rev); }
+            if MemoryVM.learned.length == 0: EmptyState {
+                icon: "target";
+                title: I18n.tr("Nothing learned yet", I18n.rev);
+                body: I18n.tr("After a few tasks the agent sums up what they have in common. Corrections such as \"too long\" count most.", I18n.rev);
+            }
+            ScrollList {
+                for r in MemoryVM.learned: ListRow {
+                    icon: r.kind == "habit" ? "user" : "check";
+                    title: r.content;
+                    detail: r.kind-label + " · " + r.topic;
+                    note: r.time;
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { MemoryVM.forget-learned(r.id); } }
                     }
                 }
             }

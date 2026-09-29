@@ -2119,3 +2119,37 @@ msgstr "{} 個のウィンドウ"
 
 msgid "{}: {} members"
 msgstr "{}：メンバー {} 個"
+
+# ── tool step titles and results ─────────────────────────────────────
+msgid "Learn from tasks"
+msgstr "タスクから学習"
+
+msgid "Sums up your habits and what worked from finished tasks, and uses them next time; see and delete them under Remembered notes"
+msgstr "完了したタスクからあなたの習慣とうまくいったやり方をまとめ、次回から活かします。「記憶した内容」で確認・削除できます"
+
+msgid "Habits & lessons"
+msgstr "習慣と経験"
+
+msgid "What the agent learned from finished tasks: how you like things done, and what worked or failed. A note is used once at least two tasks back it; delete any that is wrong."
+msgstr "Agent が完了したタスクから学んだこと：あなたの好むやり方と、うまくいった方法・失敗した方法です。少なくとも 2 回のタスクで裏付けられたものだけが使われます。間違っているものは削除してください。"
+
+msgid "Nothing learned yet"
+msgstr "まだ何も学んでいません"
+
+msgid "After a few tasks the agent sums up what they have in common. Corrections such as \"too long\" count most."
+msgstr "いくつかのタスクの後、Agent が共通点をまとめます。「長すぎる」のような指摘が最も重視されます。"
+
+msgid "Habit"
+msgstr "習慣"
+
+msgid "Lesson"
+msgstr "経験"
+
+msgid "in use"
+msgstr "使用中"
+
+msgid "still learning"
+msgstr "学習中"
+
+msgid "from {} tasks"
+msgstr "{} 回のタスクから"

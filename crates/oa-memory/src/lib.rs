@@ -24,6 +24,7 @@
 mod consolidate;
 mod error;
 mod extract;
+mod learn;
 mod llm;
 mod memory;
 mod model;
@@ -38,6 +39,10 @@ mod topics;
 
 pub use error::MemoryError;
 pub use extract::ExtractionReport;
+pub use learn::{
+    Experience, ExperienceDraft, Observation, ObservationStatus, Outcome, ReflectionReport, Scope,
+    looks_like_correction,
+};
 pub use llm::{
     BoxFuture, Clock, Completion, Embedder, MemoryChat, ProfileChat, ProfileEmbedder, SystemClock,
     Transcript, TranscriptMessage,

@@ -271,9 +271,11 @@ export global HistoryVM {
 // Memory page (settings → 长期记忆 → 管理, or a pending note in the inbox).
 export global MemoryVM {
     in property <bool> enabled: true;
-    in-out property <string> tab: "active";                 // "active" | "pending"
+    in-out property <string> tab: "active";                 // "active" | "pending" | "learned"
     in property <[MemoryRow]> active;
     in property <[MemoryRow]> pending;
+    // Habits and lessons learned from finished tasks (kind "habit" | "lesson").
+    in property <[MemoryRow]> learned;
     in-out property <string> editing: "";                   // id of the row being edited
     in-out property <string> edit-text: "";
     callback edit(id: string);
@@ -281,6 +283,7 @@ export global MemoryVM {
     callback forget(id: string);
     callback confirm(id: string);
     callback reject(id: string);
+    callback forget-learned(id: string);
     callback clear-all();
 }
 

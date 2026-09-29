@@ -250,6 +250,11 @@ pub struct MemoryConfig {
     pub extract_instructions: String,
     /// Semantic recall when an embedder is configured.
     pub vector_recall: bool,
+    /// Learn from finished tasks: record experiences, reflect on them, keep habits and lessons
+    /// (see `learn`).
+    pub learning: bool,
+    /// Unreflected experiences that trigger a reflection.
+    pub reflect_after: usize,
 }
 
 impl Default for MemoryConfig {
@@ -264,6 +269,8 @@ impl Default for MemoryConfig {
             interest_threshold: limits::DEFAULT_INTEREST_THRESHOLD,
             extract_instructions: String::new(),
             vector_recall: true,
+            learning: true,
+            reflect_after: 3,
         }
     }
 }
@@ -284,6 +291,7 @@ impl MemoryConfig {
             self.interest_threshold = limits::DEFAULT_INTEREST_THRESHOLD;
         }
         self.interest_threshold = self.interest_threshold.min(limits::MAX_INTEREST_THRESHOLD);
+        self.reflect_after = self.reflect_after.clamp(1, 50);
         self.extract_instructions = self
             .extract_instructions
             .trim()

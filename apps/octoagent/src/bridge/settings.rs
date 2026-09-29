@@ -1102,6 +1102,13 @@ pub const SPECS: &[Spec] = &[
         Kind::Toggle
     ),
     row!(
+        "memory.learning",
+        "agent",
+        "Learn from tasks",
+        "Sums up your habits and what worked from finished tasks, and uses them next time; see and delete them under Remembered notes",
+        Kind::Toggle
+    ),
+    row!(
         "memory.manage",
         "agent",
         "Remembered notes",

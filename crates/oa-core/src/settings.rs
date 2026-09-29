@@ -1142,6 +1142,8 @@ pub struct MemorySettings {
     pub write_mode: MemoryWriteMode,
     /// `memory.confirm_extracted` - distilled notes wait in the inbox until confirmed (default on).
     pub confirm_extracted: bool,
+    /// `memory.learning` - learn habits and lessons from finished tasks (default on).
+    pub learning: bool,
 }
 
 impl Default for MemorySettings {
@@ -1150,6 +1152,7 @@ impl Default for MemorySettings {
             enabled: true,
             write_mode: MemoryWriteMode::ExplicitOnly,
             confirm_extracted: true,
+            learning: true,
         }
     }
 }

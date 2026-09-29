@@ -59,6 +59,8 @@ pub struct Memory {
     pub(crate) deps: MemoryDeps,
     /// Serialises extraction runs.
     pub(crate) extraction: tokio::sync::Mutex<()>,
+    /// One reflection at a time (see `learn`).
+    pub(crate) reflection: tokio::sync::Mutex<()>,
     pub(crate) scheduler: crate::extract::SchedulerState,
 }
 
@@ -93,6 +95,7 @@ impl Memory {
             config: RwLock::new(config.normalized()),
             deps,
             extraction: tokio::sync::Mutex::new(()),
+            reflection: tokio::sync::Mutex::new(()),
             scheduler: crate::extract::SchedulerState::default(),
         }
     }
@@ -368,6 +371,10 @@ impl Memory {
         let removed = db.delete_all_items()?;
         db.delete_all_topics()?;
         db.clear_sessions()?;
+        // Forgetting everything includes what was learned from tasks.
+        db.conn.execute_batch(
+            "DELETE FROM memory_experiences; DELETE FROM memory_observations; DELETE FROM memory_models;",
+        )?;
         Ok(removed)
     }
 

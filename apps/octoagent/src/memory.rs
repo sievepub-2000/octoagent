@@ -18,6 +18,7 @@ pub fn memory_config(settings: &Settings) -> Option<MemoryConfig> {
             MemoryWriteMode::Auto => WriteMode::Auto,
         },
         confirm_extracted: m.confirm_extracted,
+        learning: m.learning,
         ..MemoryConfig::default()
     })
 }

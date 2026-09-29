@@ -2640,6 +2640,9 @@ impl Controller {
         app.global::<oa_ui::MemoryVM>()
             .on_reject(move |id| this.memory_action(&id, "reject"));
         let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>()
+            .on_forget_learned(move |id| this.memory_action(&id, "forget-learned"));
+        let this = Rc::clone(self);
         app.global::<oa_ui::MemoryVM>().on_clear_all(move || {
             let Some(app) = this.window.upgrade() else { return };
             app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
@@ -2885,6 +2888,7 @@ impl Controller {
         let Some(memory) = memory else {
             vm.set_active(ModelRc::default());
             vm.set_pending(ModelRc::default());
+            vm.set_learned(ModelRc::default());
             return;
         };
         let now = oa_store::now_unix();
@@ -2904,6 +2908,37 @@ impl Controller {
             memory.inbox().unwrap_or_default().into_iter().map(row).collect();
         vm.set_active(ModelRc::from(Rc::new(VecModel::from(active))));
         vm.set_pending(ModelRc::from(Rc::new(VecModel::from(pending))));
+        // Habits and lessons from finished tasks, in use first; retired ones are not shown.
+        let learned: Vec<oa_ui::MemoryRow> = memory
+            .observations(None)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|o| o.status != oa_memory::ObservationStatus::Retired)
+            .map(|o| {
+                let label = match o.scope {
+                    oa_memory::Scope::Habit => "Habit",
+                    oa_memory::Scope::Lesson => "Lesson",
+                };
+                let standing = if o.status == oa_memory::ObservationStatus::Active {
+                    self.i18n.tr("in use")
+                } else {
+                    self.i18n.tr("still learning")
+                };
+                oa_ui::MemoryRow {
+                    id: o.id.into(),
+                    kind: o.scope.as_str().into(),
+                    kind_label: self.i18n.tr(label).into(),
+                    content: o.statement.into(),
+                    topic: format!(
+                        "{standing} · {}",
+                        oa_i18n::tf("from {} tasks", &[&o.proof.to_string()])
+                    )
+                    .into(),
+                    time: crate::history::when(o.updated_at / 1000, now).into(),
+                }
+            })
+            .collect();
+        vm.set_learned(ModelRc::from(Rc::new(VecModel::from(learned))));
         self.refresh_inbox();
     }
 
@@ -2919,6 +2954,7 @@ impl Controller {
             "forget" => memory.forget(id),
             "confirm" => memory.confirm(id).map(|_| ()),
             "reject" => memory.reject(id),
+            "forget-learned" => memory.forget_observation(id),
             "clear" => memory.clear().map(|_| ()),
             _ => Ok(()),
         };

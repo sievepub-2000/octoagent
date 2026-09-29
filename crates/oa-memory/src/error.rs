@@ -21,6 +21,9 @@ pub enum MemoryError {
     Conflict,
     #[error("memory store: {0}")]
     Store(#[from] rusqlite::Error),
+    /// Learning could not run: no model, or its answer could not be read.
+    #[error("learning: {0}")]
+    Learning(String),
 }
 
 impl MemoryError {
@@ -35,6 +38,7 @@ impl MemoryError {
             Self::PreviouslyForgotten => "OA-AGENT-0305",
             Self::Conflict => "OA-AGENT-0306",
             Self::Store(_) => "OA-AGENT-0307",
+            Self::Learning(_) => "OA-AGENT-0308",
         }
     }
 }

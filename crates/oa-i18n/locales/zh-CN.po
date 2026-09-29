@@ -2119,3 +2119,37 @@ msgstr "{} 个窗口"
 
 msgid "{}: {} members"
 msgstr "{}：{} 个成员"
+
+# ── tool step titles and results ─────────────────────────────────────
+msgid "Learn from tasks"
+msgstr "从任务中学习"
+
+msgid "Sums up your habits and what worked from finished tasks, and uses them next time; see and delete them under Remembered notes"
+msgstr "从完成的任务中总结你的习惯和有效的做法，下次直接用上；可在「已记住的内容」里查看和删除"
+
+msgid "Habits & lessons"
+msgstr "习惯与经验"
+
+msgid "What the agent learned from finished tasks: how you like things done, and what worked or failed. A note is used once at least two tasks back it; delete any that is wrong."
+msgstr "Agent 从完成的任务中学到的：你喜欢怎么做，以及哪些做法有效、哪些失败了。一条内容至少有两次任务佐证才会使用；不对的可以直接删除。"
+
+msgid "Nothing learned yet"
+msgstr "还没有学到内容"
+
+msgid "After a few tasks the agent sums up what they have in common. Corrections such as \"too long\" count most."
+msgstr "做过几次任务后，Agent 会总结它们的共同点。像\"太长了\"这样的纠正最有分量。"
+
+msgid "Habit"
+msgstr "习惯"
+
+msgid "Lesson"
+msgstr "经验"
+
+msgid "in use"
+msgstr "使用中"
+
+msgid "still learning"
+msgstr "还在学习"
+
+msgid "from {} tasks"
+msgstr "依据 {} 次任务"

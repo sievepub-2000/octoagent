@@ -797,9 +797,17 @@ impl AgentHost {
                 None => note.to_owned(),
             });
         }
+        // What the task was, for the experience it leaves behind (self-learning, `oa_memory::learn`).
+        let request = input.text.clone();
+        let program = input.app.map(|a| format!("{a:?}")).unwrap_or_default();
+        let started = std::time::Instant::now();
         self.rt.spawn(async move {
             let explicit = oa_memory::Memory::detect_explicit(&input.text);
             if let Some(memory) = &memory {
+                // "不对，太长了" after a task corrects it: the strongest evidence for learning.
+                if let Err(e) = memory.note_feedback(&session, &request) {
+                    tracing::debug!(error = %e, "memory: correction not noted");
+                }
                 let recall = memory.recall(&input.text).await;
                 if !recall.prompt.is_empty() {
                     cfg.extra_prompt = Some(match cfg.extra_prompt.take() {
@@ -811,24 +819,27 @@ impl AgentHost {
             let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
             let relay_tx = tx.clone();
             // Whether the model kept a note itself during this task (memory.remember succeeded).
+            // Also which tools ran and how each ended, for the experience.
             let relay = tokio::spawn(async move {
-                let mut remember_steps = std::collections::HashSet::new();
+                let mut started_tools = std::collections::HashMap::new();
+                let mut tools: Vec<(String, bool)> = Vec::new();
                 let mut remembered = false;
                 while let Some(event) = erx.recv().await {
                     match &event {
-                        oa_agent::AgentEvent::ToolStarted { step, tool, .. } if tool == "memory.remember" => {
-                            remember_steps.insert(*step);
+                        oa_agent::AgentEvent::ToolStarted { step, tool, .. } => {
+                            started_tools.insert(*step, tool.clone());
                         }
-                        oa_agent::AgentEvent::ToolFinished { step, ok: true, .. }
-                            if remember_steps.contains(step) =>
-                        {
-                            remembered = true;
+                        oa_agent::AgentEvent::ToolFinished { step, ok, .. } => {
+                            if let Some(tool) = started_tools.remove(step) {
+                                remembered |= *ok && tool == "memory.remember";
+                                tools.push((tool, *ok));
+                            }
                         }
                         _ => {}
                     }
                     let _ = relay_tx.send(UiMsg::Agent { task, event });
                 }
-                remembered
+                (remembered, tools)
             });
             let result = {
                 let mut conv = conversation.lock().await;
@@ -837,20 +848,47 @@ impl AgentHost {
             };
             // The sender went away with `run_task`; wait for the relay to flush every event so
             // `Ended` is really the last message of the task.
-            let remembered = relay.await.unwrap_or(false);
+            let (remembered, tools) = relay.await.unwrap_or_default();
             // "记住……" the model did not act on is kept as said: a fallback, so one request is
             // not stored twice (the model's notes are sharper and carry a topic).
-            if let (Some(memory), Some(content), false) = (memory, explicit, remembered) {
+            if let (Some(memory), Some(content), false) = (&memory, explicit, remembered) {
                 let mut draft =
                     oa_memory::MemoryDraft::explicit(oa_memory::Memory::infer_kind(&content), content);
                 draft.topic = oa_memory::Memory::infer_topic(&draft.content);
-                draft.source_session = session;
+                draft.source_session = session.clone();
                 draft.source_message = format!("task:{task}");
                 if let Err(e) = memory.remember(draft).await {
                     tracing::info!(error = %e, "memory: explicit note not kept");
                 }
             }
+            // The agent's own experience of this task; reflection turns several into habits and
+            // lessons (Hindsight-style self-learning, `oa_memory::learn`).
+            if let Some(memory) = &memory {
+                let outcome = match result.reason {
+                    oa_agent::FinishReason::Answered if result.ok => oa_memory::Outcome::Done,
+                    oa_agent::FinishReason::Cancelled => oa_memory::Outcome::Stopped,
+                    _ => oa_memory::Outcome::Failed,
+                };
+                let draft = oa_memory::ExperienceDraft {
+                    session_id: session.clone(),
+                    request,
+                    outcome: Some(outcome),
+                    steps: result.steps,
+                    tools,
+                    app: program,
+                    duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                };
+                if let Err(e) = memory.record_experience(draft) {
+                    tracing::debug!(error = %e, "memory: experience not recorded");
+                }
+            }
             let _ = tx.send(UiMsg::Ended { task, result });
+            // After the task, off the user's path: reflect once enough experiences gathered.
+            if let Some(memory) = &memory
+                && let Some(report) = memory.reflect_if_due().await
+            {
+                tracing::info!(?report, "memory: reflected on recent tasks");
+            }
         });
         *self.running.borrow_mut() = Some(Running {
             task,

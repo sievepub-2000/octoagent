@@ -202,7 +202,12 @@ impl Memory {
             })
             .await;
         let matched_refs: Vec<&MemoryItem> = matched.iter().collect();
-        let prompt = text::wrap_for_prompt(&block, &text::render_recall(&matched_refs));
+        // What was learned from earlier tasks goes with what was remembered about the user.
+        let prompt = format!(
+            "{}{}",
+            text::wrap_for_prompt(&block, &text::render_recall(&matched_refs)),
+            self.learned_block()
+        );
         if prompt.is_empty() {
             return Recall::default();
         }
