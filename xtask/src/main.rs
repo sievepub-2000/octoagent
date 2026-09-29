@@ -1,17 +1,21 @@
 //! Build tasks. `cargo xtask dist [--target <triple>]` builds OctoAgent and its installer in
 //! release mode and writes `dist/OctoAgent-Setup-<version>.exe`: the setup program with the
 //! program's files appended as a zip (see `oa-setup`). Pure Rust; no WiX, no Inno Setup.
+//! `cargo xtask icon` renders `assets/brand/octoagent.svg` into `assets/brand/octoagent.ico`.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod icon;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("dist") => dist(&args[1..]),
+        Some("icon") => icon::generate(&workspace_root()),
         _ => {
-            eprintln!("usage: cargo xtask dist [--target <triple>]");
+            eprintln!("usage: cargo xtask dist [--target <triple>] | cargo xtask icon");
             return ExitCode::from(2);
         }
     };
