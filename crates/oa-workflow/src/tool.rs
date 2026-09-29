@@ -114,8 +114,8 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
             .get("title")
             .and_then(|t| t.as_str())
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or("批量任务");
-        format!("批量生成 {n} 个文件：{title}")
+            .unwrap_or("");
+        oa_i18n::tf("Producing {} files: {}", &[&n.to_string(), title])
     }
 
     fn run<'a>(
@@ -211,7 +211,10 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
             };
             Ok(ToolOutput {
                 content: serde_json::to_string(&report).unwrap_or_else(|_| "{}".into()),
-                summary: format!("完成 {} 个，失败 {} 个", report.done, report.failed),
+                summary: oa_i18n::tf(
+                    "{} done, {} failed",
+                    &[&report.done.to_string(), &report.failed.to_string()],
+                ),
                 undo: None,
                 snapshot: None,
             })

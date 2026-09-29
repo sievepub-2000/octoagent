@@ -151,9 +151,9 @@ impl Tool for KbSearch {
         Risk::Read
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!(
-            "查知识库：{}",
-            args.get("query").and_then(|q| q.as_str()).unwrap_or("")
+        oa_i18n::tf(
+            "Searching the knowledge base: {}",
+            &[args.get("query").and_then(|q| q.as_str()).unwrap_or("")],
         )
     }
     fn untrusted(&self) -> bool {
@@ -180,7 +180,7 @@ impl Tool for KbSearch {
             let n = list.len();
             Ok(ToolOutput {
                 content: serde_json::json!({ "hits": list }).to_string(),
-                summary: format!("找到 {n} 条"),
+                summary: oa_i18n::tf("Found {}", &[&n.to_string()]),
                 undo: None,
                 snapshot: None,
             })
@@ -207,7 +207,7 @@ impl Tool for KbLint {
         Risk::Read
     }
     fn title(&self, _args: &serde_json::Value) -> String {
-        "检查知识库".into()
+        oa_i18n::t("Checking the knowledge base")
     }
     fn untrusted(&self) -> bool {
         true
@@ -234,7 +234,10 @@ impl Tool for KbLint {
                     "not_listed": report.issues.len().saturating_sub(MAX_FINDINGS),
                 })
                 .to_string(),
-                summary: format!("{} 分，{} 个问题", report.score, report.issues.len()),
+                summary: oa_i18n::tf(
+                    "Score {}, {} issues",
+                    &[&report.score.to_string(), &report.issues.len().to_string()],
+                ),
                 undo: None,
                 snapshot: None,
             })
@@ -259,9 +262,9 @@ impl Tool for KbRead {
         Risk::Read
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!(
-            "读知识库页面 {}",
-            args.get("path").and_then(|q| q.as_str()).unwrap_or("")
+        oa_i18n::tf(
+            "Reading the knowledge base page {}",
+            &[args.get("path").and_then(|q| q.as_str()).unwrap_or("")],
         )
     }
     fn untrusted(&self) -> bool {
@@ -283,7 +286,7 @@ impl Tool for KbRead {
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
             Ok(ToolOutput {
                 content: text,
-                summary: "已读取".into(),
+                summary: oa_i18n::t("Read"),
                 undo: None,
                 snapshot: None,
             })

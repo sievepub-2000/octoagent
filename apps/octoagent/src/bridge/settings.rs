@@ -1576,8 +1576,6 @@ mod tests {
     /// letters and symbol units (px, KB, MB, %) need none.
     #[test]
     fn every_settings_text_has_a_chinese_translation() {
-        let po = oa_i18n::po::parse_po(include_str!("../../../../crates/oa-i18n/locales/zh-CN.po")).unwrap();
-        let catalog = oa_i18n::Catalog::from_po(&po);
         let mut texts: Vec<&str> = GROUPS.iter().map(|g| g.title).collect();
         for spec in SPECS {
             texts.extend([spec.label, spec.desc]);
@@ -1593,12 +1591,20 @@ mod tests {
             }
         }
         // Texts without any Latin letter (already Chinese, or symbols) need none; mixed ones do.
-        let missing: Vec<&str> = texts
-            .into_iter()
-            .filter(|s| s.chars().any(|c| c.is_ascii_alphabetic()))
-            .filter(|s| catalog.get(None, s).is_none_or(str::is_empty))
-            .collect();
-        assert!(missing.is_empty(), "no zh-CN translation for: {missing:#?}");
+        // Every built-in language (Chinese, Japanese, Korean) is checked.
+        for (locale, _, _, text) in oa_i18n::BUILTINS {
+            let po = oa_i18n::po::parse_po(text).unwrap();
+            let lang = oa_i18n::Catalog::from_po(&po);
+            let missing: Vec<&str> = texts
+                .iter()
+                .copied()
+                .filter(|s| s.chars().any(|c| c.is_ascii_alphabetic()))
+                .filter(|s| lang.get(None, s).is_none_or(str::is_empty))
+                .collect();
+            assert!(missing.is_empty(), "no {locale} translation for: {missing:#?}");
+        }
+        let po = oa_i18n::po::parse_po(oa_i18n::BUILTIN_ZH_PO).unwrap();
+        let catalog = oa_i18n::Catalog::from_po(&po);
         // A label that shares its msgid with a product name is not translated as a word.
         assert_eq!(catalog.get(None, "By word"), Some("逐词"));
     }

@@ -37,9 +37,9 @@ fn repair_text(issues: &[crate::Issue]) -> String {
 
 fn kind_name(args: &serde_json::Value) -> &'static str {
     match args.pointer("/spec/kind").and_then(|v| v.as_str()) {
-        Some("sequence") => "时序图",
-        Some("chart") => "图表",
-        _ => "示意图",
+        Some("sequence") => "sequence diagram",
+        Some("chart") => "chart",
+        _ => "diagram",
     }
 }
 
@@ -73,12 +73,14 @@ impl Tool for DiagramRender {
 
     fn title(&self, args: &serde_json::Value) -> String {
         match args.pointer("/spec/title").and_then(|v| v.as_str()) {
-            Some(title) => format!(
-                "绘制{}：{}",
-                kind_name(args),
-                title.chars().take(30).collect::<String>()
+            Some(title) => oa_i18n::tf(
+                "Drawing a {}: {}",
+                &[
+                    &oa_i18n::t(kind_name(args)),
+                    &title.chars().take(30).collect::<String>(),
+                ],
             ),
-            None => format!("绘制{}", kind_name(args)),
+            None => oa_i18n::tf("Drawing a {}", &[&oa_i18n::t(kind_name(args))]),
         }
     }
 
@@ -115,7 +117,14 @@ impl Tool for DiagramRender {
                     "height": saved.height,
                 })
                 .to_string(),
-                summary: format!("已生成图片 {}×{}：{file}", saved.width, saved.height),
+                summary: oa_i18n::tf(
+                    "Drew a {}×{} picture: {}",
+                    &[
+                        &saved.width.to_string(),
+                        &saved.height.to_string(),
+                        &file.to_string(),
+                    ],
+                ),
                 undo: None,
                 snapshot: None,
             })

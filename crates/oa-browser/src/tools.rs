@@ -152,12 +152,12 @@ impl Tool for BrowserTool {
         let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let n = args.get("index").and_then(serde_json::Value::as_u64).unwrap_or(0);
         match self.kind {
-            Kind::Open => format!("打开网页 {}", s("url")),
-            Kind::Read => "读取网页".into(),
-            Kind::Click => format!("点击网页元素 {n}"),
-            Kind::Type => format!("在网页元素 {n} 输入"),
-            Kind::Screenshot => "查看网页截图".into(),
-            Kind::Close => "关闭浏览器".into(),
+            Kind::Open => oa_i18n::tf("Opening the web page {}", &[&s("url")]),
+            Kind::Read => oa_i18n::t("Reading the web page"),
+            Kind::Click => oa_i18n::tf("Clicking page element {}", &[&n.to_string()]),
+            Kind::Type => oa_i18n::tf("Typing into page element {}", &[&n.to_string()]),
+            Kind::Screenshot => oa_i18n::t("Looking at the web page"),
+            Kind::Close => oa_i18n::t("Closing the browser"),
         }
     }
     fn untrusted(&self) -> bool {
@@ -171,17 +171,20 @@ impl Tool for BrowserTool {
                 Kind::Open => {
                     let a: OpenArgs = parse(args)?;
                     let page = b.open(&a.url).await.map_err(tool_error)?;
-                    Ok(page_output(&page, format!("已打开：{}", page.title)))
+                    Ok(page_output(&page, oa_i18n::tf("Opened: {}", &[&page.title])))
                 }
                 Kind::Read => {
                     parse::<NoArgs>(args)?;
                     let page = b.read().await.map_err(tool_error)?;
-                    Ok(page_output(&page, format!("已读取：{}", page.title)))
+                    Ok(page_output(&page, oa_i18n::tf("Read: {}", &[&page.title])))
                 }
                 Kind::Click => {
                     let a: ClickArgs = parse(args)?;
                     let page = b.click(a.index).await.map_err(tool_error)?;
-                    Ok(page_output(&page, format!("已点击，现在是：{}", page.title)))
+                    Ok(page_output(
+                        &page,
+                        oa_i18n::tf("Clicked; now on: {}", &[&page.title]),
+                    ))
                 }
                 Kind::Type => {
                     let a: TypeArgs = parse(args)?;
@@ -189,7 +192,7 @@ impl Tool for BrowserTool {
                         .type_text(a.index, &a.text, a.submit)
                         .await
                         .map_err(tool_error)?;
-                    Ok(page_output(&page, "已输入".into()))
+                    Ok(page_output(&page, oa_i18n::t("Typed")))
                 }
                 Kind::Screenshot => {
                     let a: ScreenshotArgs = parse(args)?;
@@ -201,7 +204,7 @@ impl Tool for BrowserTool {
                     b.close().await;
                     Ok(ToolOutput {
                         content: "closed".into(),
-                        summary: "已关闭浏览器".into(),
+                        summary: oa_i18n::t("Closed the browser"),
                         undo: None,
                         snapshot: None,
                     })
@@ -265,7 +268,7 @@ impl BrowserTool {
         }
         Ok(ToolOutput {
             content,
-            summary: "已查看截图".into(),
+            summary: oa_i18n::t("Looked at the screenshot"),
             undo: None,
             snapshot: None,
         })

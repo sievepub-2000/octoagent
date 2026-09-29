@@ -1,0 +1,2121 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: OctoAgent 1.0\n"
+"Language: ja-JP\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+# ── shell ────────────────────────────────────────────────────────────
+msgid "Main menu"
+msgstr "メインメニュー"
+
+msgid "Model: {0}"
+msgstr "モデル：{0}"
+
+msgid "Keep on top"
+msgstr "常に手前に表示"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Close"
+msgstr "閉じる"
+
+msgid "Back to the conversation"
+msgstr "会話に戻る"
+
+msgid "Settings"
+msgstr "設定"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Search"
+msgstr "検索"
+
+msgid "Quick settings"
+msgstr "クイック設定"
+
+msgid "Files"
+msgstr "ファイル"
+
+msgid "Mobile"
+msgstr "スマホ連携"
+
+msgid "Inbox"
+msgstr "受信箱"
+
+msgid "History"
+msgstr "履歴"
+
+msgid "Knowledge base"
+msgstr "ナレッジベース"
+
+msgid "Skills"
+msgstr "スキル"
+
+msgid "Skills & templates"
+msgstr "スキルとテンプレート"
+
+msgid "About OctoAgent"
+msgstr "OctoAgent について"
+
+msgid "Show / hide panel"
+msgstr "パネルの表示 / 非表示"
+
+msgid "New panel"
+msgstr "新しいパネル"
+
+msgid "Dock to current window"
+msgstr "現在のウィンドウにドッキング"
+
+msgid "Pause all agents"
+msgstr "すべての Agent を一時停止"
+
+msgid "Resume all agents"
+msgstr "すべての Agent を再開"
+
+msgid "Theme"
+msgstr "テーマ"
+
+msgid "Glass · Dark"
+msgstr "ガラス・ダーク"
+
+msgid "Glass · Light"
+msgstr "ガラス・ライト"
+
+msgid "Solid · Dark"
+msgstr "ソリッド・ダーク"
+
+msgid "Solid · Light"
+msgstr "ソリッド・ライト"
+
+msgid "High contrast"
+msgstr "ハイコントラスト"
+
+msgid "Follow system"
+msgstr "システムに従う"
+
+msgid "More themes…"
+msgstr "その他のテーマ…"
+
+msgid "Settings…"
+msgstr "設定…"
+
+msgid "Check for updates"
+msgstr "更新を確認"
+
+msgid "Quit"
+msgstr "終了"
+
+# ── dock strip ───────────────────────────────────────────────────────
+msgid "Not docked · drag to a window edge or click Dock"
+msgstr "未ドッキング · ウィンドウの端にドラッグするか「ドッキング」をクリック"
+
+msgid "Docked: {0} · {1}"
+msgstr "ドッキング中：{0} · {1}"
+
+msgid "Docked: {0}"
+msgstr "ドッキング中：{0}"
+
+msgid "Target minimized"
+msgstr "対象が最小化されています"
+
+msgid "Reading document…"
+msgstr "文書を読み取り中…"
+
+msgid "Read-only · {0}"
+msgstr "読み取り専用 · {0}"
+
+msgid "Click the target window… {0}"
+msgstr "ドッキングするウィンドウをクリック… {0}"
+
+msgid "Dock"
+msgstr "ドッキング"
+
+msgid "Docked"
+msgstr "ドッキング中"
+
+msgid "Undock"
+msgstr "ドッキング解除"
+
+msgid "Switch side"
+msgstr "反対側に移動"
+
+msgid "Re-read document"
+msgstr "文書を再読み込み"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+# ── tiles ────────────────────────────────────────────────────────────
+msgid "{0}: new or open document"
+msgstr "{0}：新規作成または開く"
+
+msgid "Word"
+msgstr "Word"
+
+# ── conversation ─────────────────────────────────────────────────────
+msgid "How can I help you today?"
+msgstr "今日は何をお手伝いしましょうか？"
+
+msgid "You"
+msgstr "あなた"
+
+msgid "Agent"
+msgstr "Agent"
+
+msgid "Copy"
+msgstr "コピー"
+
+msgid "More"
+msgstr "その他"
+
+msgid "Undo"
+msgstr "元に戻す"
+
+msgid "Locate"
+msgstr "場所を表示"
+
+msgid "Details"
+msgstr "詳細"
+
+msgid "Pause"
+msgstr "一時停止"
+
+msgid "Resume"
+msgstr "再開"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Retry"
+msgstr "再試行"
+
+msgid "Open settings"
+msgstr "設定を開く"
+
+msgid "Needs your confirmation"
+msgstr "確認が必要です"
+
+msgid "Allow once"
+msgstr "今回のみ許可"
+
+msgid "Allow for this session"
+msgstr "このセッション中は許可"
+
+msgid "Deny"
+msgstr "拒否"
+
+msgid "Allowed"
+msgstr "許可しました"
+
+msgid "Allowed for this session"
+msgstr "このセッション中は許可済み"
+
+msgid "Denied"
+msgstr "拒否しました"
+
+msgid "Plan"
+msgstr "実行計画"
+
+msgid "Start"
+msgstr "実行開始"
+
+msgid "Edit plan"
+msgstr "計画を修正"
+
+msgid "Continue"
+msgstr "続行"
+
+msgid "Jump to the latest message"
+msgstr "最新のメッセージへ移動"
+
+msgid "Show {n} earlier message"
+msgid_plural "Show {n} earlier messages"
+msgstr[0] "以前のメッセージを {n} 件表示"
+
+msgid "The agent is not connected yet (milestone M4)."
+msgstr "Agent はまだ接続されていません（マイルストーン M4）。"
+
+msgid "Summarize the open document"
+msgstr "開いている文書を要約"
+
+msgid "Fix the formatting of this file"
+msgstr "このファイルの書式を整える"
+
+msgid "Build a table from these notes"
+msgstr "このメモを表にまとめる"
+
+# ── composer ─────────────────────────────────────────────────────────
+msgid "Type an instruction…"
+msgstr "指示を入力…"
+
+msgid "Send"
+msgstr "送信"
+
+msgctxt "menu"
+msgid "Send"
+msgstr "送信"
+
+msgid "Attach"
+msgstr "添付"
+
+msgid "Reference"
+msgstr "参照"
+
+msgid "Skill"
+msgstr "スキル"
+
+msgid "Typed · {0}/s"
+msgstr "タイピング · {0} 文字/秒"
+
+msgid "Instant"
+msgstr "即時"
+
+msgid "Remove"
+msgstr "削除"
+
+msgid "OK"
+msgstr "OK"
+
+# ── settings: groups ─────────────────────────────────────────────────
+msgid "General"
+msgstr "一般"
+
+msgid "Appearance"
+msgstr "外観"
+
+msgid "Docking"
+msgstr "ドッキング"
+
+msgid "Models"
+msgstr "モデル"
+
+msgid "Typing"
+msgstr "タイピング"
+
+msgid "Office"
+msgstr "Office"
+
+msgid "Shortcuts"
+msgstr "ショートカット"
+
+msgid "Privacy & security"
+msgstr "プライバシーとセキュリティ"
+
+msgid "Data & storage"
+msgstr "データとストレージ"
+
+msgid "Updates"
+msgstr "更新"
+
+msgid "Advanced & diagnostics"
+msgstr "詳細設定と診断"
+
+# ── settings: general ────────────────────────────────────────────────
+msgid "Start with Windows"
+msgstr "Windows 起動時に開始"
+
+msgid "Start in the tray only"
+msgstr "起動時はトレイアイコンのみ表示"
+
+msgid "System notifications"
+msgstr "システム通知"
+
+msgid "All"
+msgstr "すべて"
+
+msgid "Only approvals and errors"
+msgstr "承認とエラーのみ"
+
+msgid "Off"
+msgstr "オフ"
+
+msgid "On"
+msgstr "オン"
+
+msgid "Close button"
+msgstr "閉じるボタンの動作"
+
+msgid "Hide to tray"
+msgstr "トレイに隠す"
+
+msgid "Quit OctoAgent"
+msgstr "OctoAgent を終了"
+
+msgid "Maximum open panels"
+msgstr "同時に開けるパネル数"
+
+msgid "Keep undocked panel on top"
+msgstr "ドッキングしていないときは手前に表示"
+
+msgid "Show model badge in the title bar"
+msgstr "タイトルバーにモデルを表示"
+
+# ── settings: appearance ─────────────────────────────────────────────
+msgid "Follow system light / dark"
+msgstr "システムのライト / ダークに従う"
+
+msgid "Switches between Glass · Dark and Glass · Light automatically"
+msgstr "「ガラス・ダーク / ライト」を自動で切り替えます"
+
+msgid "Backdrop effect"
+msgstr "背景効果"
+
+msgid "Automatic"
+msgstr "自動"
+
+msgid "Acrylic"
+msgstr "アクリル"
+
+msgid "Blur"
+msgstr "ぼかし"
+
+msgid "Mica (Windows 11)"
+msgstr "マイカ（Windows 11）"
+
+msgid "None"
+msgstr "なし"
+
+msgid "Glass transparency"
+msgstr "ガラスの透明度"
+
+msgid "0% = opaque, 100% = clearest. Applies to every theme, including installed ones"
+msgstr "0% = 不透明、100% = 最も透明。インストールしたテーマを含むすべてのテーマに適用されます"
+
+msgid "Use the theme's own transparency"
+msgstr "テーマ固有の透明度を使う"
+
+msgid "Accent color"
+msgstr "アクセントカラー"
+
+msgid "Amber"
+msgstr "アンバー"
+
+msgid "Sky blue"
+msgstr "スカイブルー"
+
+msgid "Emerald"
+msgstr "エメラルド"
+
+msgid "Rose"
+msgstr "ローズ"
+
+msgid "Violet"
+msgstr "バイオレット"
+
+msgid "Text size"
+msgstr "文字サイズ"
+
+msgid "90%"
+msgstr "90%"
+
+msgid "100%"
+msgstr "100%"
+
+msgid "110%"
+msgstr "110%"
+
+msgid "125%"
+msgstr "125%"
+
+msgid "Density"
+msgstr "表示密度"
+
+msgid "Comfortable"
+msgstr "ゆったり"
+
+msgid "Compact"
+msgstr "コンパクト"
+
+msgid "Reduce motion"
+msgstr "動きを減らす"
+
+msgid "App tiles"
+msgstr "アプリタイル"
+
+msgid "Which tiles are shown and in what order"
+msgstr "表示するタイルとその順序"
+
+# ── settings: docking ────────────────────────────────────────────────
+msgid "Snap distance"
+msgstr "吸着距離"
+
+msgid "Drag-away distance to undock"
+msgstr "ドッキング解除のドラッグ距離"
+
+msgid "Default side"
+msgstr "既定のドッキング側"
+
+msgid "Right"
+msgstr "右"
+
+msgid "Left"
+msgstr "左"
+
+msgid "When the target is maximized"
+msgstr "対象が最大化されているとき"
+
+msgid "Float over it"
+msgstr "上に重ねて表示"
+
+msgid "Make room beside it"
+msgstr "横にスペースを空ける"
+
+msgid "Dock automatically"
+msgstr "自動でドッキング"
+
+msgid "When an Office document opens"
+msgstr "Office 文書を開いたとき"
+
+msgid "Only listed programs"
+msgstr "指定したプログラムのみ"
+
+msgid "Hide during full screen or slide show"
+msgstr "全画面表示やスライドショー中は隠す"
+
+msgid "\"Click target\" countdown"
+msgstr "「対象をクリック」のカウントダウン"
+
+msgid "Other dockable programs"
+msgstr "その他のドッキング可能なプログラム"
+
+msgid "Process names and what OctoAgent may do with them"
+msgstr "プロセス名と、OctoAgent に許可する操作"
+
+# ── settings: agent ──────────────────────────────────────────────────
+msgid "Approval policy"
+msgstr "承認ポリシー"
+
+msgid "Confirm every step"
+msgstr "すべての手順を確認"
+
+msgid "Confirm dangerous operations only"
+msgstr "危険な操作のみ確認"
+
+msgid "Fully automatic (in-document edits only)"
+msgstr "全自動（文書内の編集のみ）"
+
+msgid "Planning"
+msgstr "計画モード"
+
+msgid "Plan complex tasks first"
+msgstr "複雑なタスクは先に計画する"
+
+msgid "Always plan"
+msgstr "常に先に計画する"
+
+msgid "Never plan"
+msgstr "計画しない"
+
+msgid "Maximum tool steps per task"
+msgstr "タスクあたりの最大ツール手順数"
+
+msgid "Context budget"
+msgstr "コンテキスト上限"
+
+msgid "Document read limit per call"
+msgstr "1 回の文書読み取り上限"
+
+msgid "Maximum attachment size"
+msgstr "添付ファイルのサイズ上限"
+
+msgid "Load automatically"
+msgstr "自動で読み込む"
+
+msgid "Choose manually"
+msgstr "手動で選ぶ"
+
+msgid "Reply language"
+msgstr "返答の言語"
+
+msgid "Same as my message"
+msgstr "入力と同じ言語"
+
+msgid "Same as the interface"
+msgstr "画面表示と同じ言語"
+
+msgid "Fixed"
+msgstr "指定の言語"
+
+msgid "Extra instructions"
+msgstr "追加の指示"
+
+msgid "Appended to the system prompt of every task"
+msgstr "すべてのタスクのシステムプロンプトの末尾に追加されます"
+
+msgid "External MCP servers"
+msgstr "外部 MCP サーバー"
+
+msgid "Offer OctoAgent tools over MCP"
+msgstr "OctoAgent のツールを MCP で提供"
+
+msgid "Local named pipe, token required"
+msgstr "ローカル名前付きパイプ、トークンが必要"
+
+# ── settings: models ─────────────────────────────────────────────────
+msgid "Model profiles"
+msgstr "モデル設定"
+
+msgid "Name, provider, base URL, model, API key, limits"
+msgstr "名前、プロバイダー、Base URL、モデル、API キー、各種上限"
+
+msgid "Default model"
+msgstr "既定のモデル"
+
+msgid "Request timeout"
+msgstr "リクエストのタイムアウト"
+
+msgid "Retries"
+msgstr "再試行回数"
+
+msgid "Proxy"
+msgstr "プロキシ"
+
+msgid "Empty = follow system"
+msgstr "空欄 = システムに従う"
+
+msgid "Test connection"
+msgstr "接続テスト"
+
+msgid "Sends a minimal request and reports latency and tool support"
+msgstr "最小限のリクエストを送り、遅延とツール呼び出し対応を報告します"
+
+msgid "Test"
+msgstr "テスト"
+
+# ── settings: typing ─────────────────────────────────────────────────
+msgid "Default write mode"
+msgstr "既定の書き込み方法"
+
+msgid "Human-like typing"
+msgstr "人間らしいタイピング"
+
+msgid "Typing speed"
+msgstr "入力速度"
+
+msgid "Rhythm naturalness"
+msgstr "リズムの自然さ"
+
+msgid "Output granularity"
+msgstr "出力の単位"
+
+msgid "Character"
+msgstr "1 文字ずつ"
+
+msgid "Sentence"
+msgstr "1 文ずつ"
+
+msgid "By word"
+msgstr "1 語ずつ"
+
+msgid "Switch to instant above"
+msgstr "この文字数を超えたら即時書き込み"
+
+msgid "Pause when I type or click in the document"
+msgstr "文書で操作したら一時停止"
+
+msgid "Show \"OctoAgent is typing\" in the Office status bar"
+msgstr "Office のステータスバーに「OctoAgent が入力中」と表示"
+
+msgid "Allow simulated keyboard input"
+msgstr "キーボード入力のシミュレーションを許可"
+
+msgid "Used only when the object model is unavailable; briefly takes focus"
+msgstr "オブジェクトモデルが使えないときのみ使用。対象ウィンドウのフォーカスを一時的に奪います"
+
+# ── settings: office ─────────────────────────────────────────────────
+msgid "New documents use"
+msgstr "新しい文書で使うアプリ"
+
+msgid "Microsoft Office"
+msgstr "Microsoft Office"
+
+msgid "WPS Office"
+msgstr "WPS Office"
+
+msgid "Edit Word documents with track changes"
+msgstr "Word 文書を変更履歴付きで編集"
+
+msgid "Ask every time"
+msgstr "毎回確認"
+
+msgid "Undo granularity"
+msgstr "元に戻す単位"
+
+msgid "Per step"
+msgstr "手順ごと"
+
+msgid "Per task"
+msgstr "タスクごと"
+
+msgid "Excel snapshot limit"
+msgstr "Excel スナップショットの上限"
+
+msgid "Saving"
+msgstr "保存方法"
+
+msgid "Never save automatically"
+msgstr "自動保存しない"
+
+msgid "Ask after each task"
+msgstr "タスク完了後に確認"
+
+msgid "Save automatically"
+msgstr "自動保存"
+
+msgid "Documents in Protected View"
+msgstr "保護ビューの文書"
+
+msgid "Analyze read-only"
+msgstr "読み取り専用で分析"
+
+msgid "Ask to enable editing"
+msgstr "編集を有効にするか確認"
+
+msgid "Office call timeout"
+msgstr "Office 呼び出しのタイムアウト"
+
+msgid "Refresh context when returning to the document"
+msgstr "文書に戻ったときにコンテキストを更新"
+
+msgid "Send with"
+msgstr "送信キー"
+
+msgid "Enter"
+msgstr "Enter"
+
+msgid "Ctrl+Enter"
+msgstr "Ctrl+Enter"
+
+# ── settings: shortcuts ──────────────────────────────────────────────
+msgid "Capture and recognize text"
+msgstr "画面の文字を認識"
+
+msgid "Stop current task"
+msgstr "現在のタスクを停止"
+
+msgid "Undo last agent change"
+msgstr "Agent の直前の変更を元に戻す"
+
+msgid "Global search"
+msgstr "全体検索"
+
+# ── settings: privacy ────────────────────────────────────────────────
+msgid "Anonymous usage statistics"
+msgstr "匿名の使用統計"
+
+msgid "Crash reports"
+msgstr "クラッシュレポート"
+
+msgid "Keep on this computer"
+msgstr "このコンピューターにのみ保存"
+
+msgid "Ask before sending"
+msgstr "送信前に確認"
+
+msgid "Send automatically"
+msgstr "自動送信"
+
+msgid "Redact logs"
+msgstr "ログを匿名化"
+
+msgid "Document content is always redacted"
+msgstr "文書の内容は常に匿名化されます"
+
+msgid "Confirm before saving or overwriting"
+msgstr "保存・上書きの前に確認"
+
+msgid "Confirm before moving or deleting files"
+msgstr "ファイルの移動・削除の前に確認"
+
+msgid "Deleted files always go to the Recycle Bin"
+msgstr "削除したファイルは必ずごみ箱に移動します"
+
+msgid "Folders the agent may access"
+msgstr "Agent がアクセスできるフォルダー"
+
+msgid "Network addresses the agent may access"
+msgstr "Agent がアクセスできるネットワークアドレス"
+
+msgid "Clear all local data"
+msgstr "ローカルデータをすべて消去"
+
+msgid "History, snapshots, caches and settings"
+msgstr "履歴、スナップショット、キャッシュ、設定"
+
+msgid "Clear…"
+msgstr "消去…"
+
+# ── settings: data / update / advanced ───────────────────────────────
+msgid "Keep history for"
+msgstr "履歴の保存期間"
+
+msgid "0 = forever"
+msgstr "0 = 無期限"
+
+msgid "Keep snapshots for"
+msgstr "スナップショットの保存期間"
+
+msgid "Data folder"
+msgstr "データフォルダー"
+
+msgid "Open data folder"
+msgstr "データフォルダーを開く"
+
+msgid "Open"
+msgstr "開く"
+
+msgid "Disk usage"
+msgstr "ディスク使用量"
+
+msgid "Export all conversations"
+msgstr "すべての会話をエクスポート"
+
+msgid "Export…"
+msgstr "エクスポート…"
+
+msgid "Check for updates automatically"
+msgstr "更新を自動で確認"
+
+msgid "Update channel"
+msgstr "更新チャネル"
+
+msgid "Stable"
+msgstr "安定版"
+
+msgid "Preview"
+msgstr "プレビュー版"
+
+msgid "Install downloaded updates when quitting"
+msgstr "終了時にダウンロード済みの更新をインストール"
+
+msgid "Current version"
+msgstr "現在のバージョン"
+
+msgid "Check now"
+msgstr "今すぐ確認"
+
+msgid "Check"
+msgstr "確認"
+
+msgid "Diagnostic mode"
+msgstr "診断モード"
+
+msgid "Detailed logs for 24 hours"
+msgstr "詳細ログ（24 時間後に自動でオフ）"
+
+msgid "Show performance metrics"
+msgstr "パフォーマンス指標を表示"
+
+msgid "Renderer"
+msgstr "レンダラー"
+
+msgid "Takes effect after restart"
+msgstr "再起動後に反映"
+
+msgid "OpenGL"
+msgstr "OpenGL"
+
+msgid "Software"
+msgstr "ソフトウェア"
+
+msgid "Open log folder"
+msgstr "ログフォルダーを開く"
+
+msgid "Export diagnostic package"
+msgstr "診断パッケージをエクスポート"
+
+msgid "Redacted"
+msgstr "匿名化済み"
+
+msgid "Reset window positions"
+msgstr "ウィンドウの位置をリセット"
+
+msgid "Reset"
+msgstr "リセット"
+
+msgid "Rebuild Office object-model cache"
+msgstr "Office オブジェクトモデルのキャッシュを再構築"
+
+msgid "Rebuild"
+msgstr "再構築"
+
+# ── settings: knowledge base ─────────────────────────────────────────
+msgid "Let the agent search and maintain local knowledge bases"
+msgstr "Agent によるローカルナレッジベースの検索と管理を許可"
+
+msgid "Default location for new knowledge bases"
+msgstr "新しいナレッジベースの既定の場所"
+
+msgid "Empty = Documents\\OctoAgent\\KB"
+msgstr "空欄 = ドキュメント\\OctoAgent\\KB"
+
+msgid "Compile wiki pages after adding sources"
+msgstr "資料を追加したら wiki ページを自動作成"
+
+msgid "Download images of web pages"
+msgstr "Web ページの画像もダウンロード"
+
+msgid "Maximum file size"
+msgstr "ファイルサイズの上限"
+
+msgid "Maximum web page size"
+msgstr "Web ページサイズの上限"
+
+msgid "Intranet hosts allowed for fetching"
+msgstr "取得を許可するイントラネットのホスト"
+
+msgid "Local and private addresses are blocked otherwise"
+msgstr "それ以外のローカル・プライベートアドレスは拒否されます"
+
+msgid "Embedding model"
+msgstr "埋め込みモデル"
+
+msgid "Empty = full-text search only"
+msgstr "空欄 = 全文検索のみ"
+
+msgid "Chunk size"
+msgstr "チャンクサイズ"
+
+msgid "External converter command"
+msgstr "外部変換コマンド"
+
+msgid "For example markitdown"
+msgstr "例：markitdown"
+
+msgid "External knowledge bases (MCP)"
+msgstr "外部ナレッジベース（MCP）"
+
+msgid "RAGFlow, Dify, SiYuan …"
+msgstr "RAGFlow、Dify、SiYuan など"
+
+msgid "Scholarly search"
+msgstr "学術検索"
+
+msgid "Search OpenAlex and Crossref and check citations; queries are sent to these services"
+msgstr "OpenAlex と Crossref で論文を検索し、引用を確認します。検索内容はこれらのサービスに送信されます"
+
+msgid "Contact e-mail for scholarly search"
+msgstr "学術検索の連絡先メールアドレス"
+
+msgid "Long-term memory"
+msgstr "長期記憶"
+
+msgid "Remember what you ask it to, and recall it in later conversations"
+msgstr "頼んだことを記憶し、後の会話で思い出します"
+
+msgid "What is remembered"
+msgstr "記憶する内容"
+
+msgid "Only what I ask it to remember"
+msgstr "頼んだことだけ"
+
+msgid "Also what it learns from conversations"
+msgstr "会話から学んだことも"
+
+msgid "Confirm learned notes first"
+msgstr "学んだ内容は先に確認する"
+
+msgid "Notes it learns on its own wait in the inbox until you confirm them"
+msgstr "会話から自分で学んだ記憶は、確認するまで受信箱で待機します"
+
+msgid "Remembered notes"
+msgstr "記憶した内容"
+
+msgid "See, change or forget what it remembers"
+msgstr "記憶した内容の確認・変更・削除"
+
+msgid "Manage…"
+msgstr "管理…"
+
+msgid "Forget everything"
+msgstr "すべて忘れる"
+
+msgid "Long-term memory is off"
+msgstr "長期記憶はオフです"
+
+msgid "Turn it on in Settings → Agent."
+msgstr "設定 → Agent でオンにできます。"
+
+msgid "Remembered"
+msgstr "記憶済み"
+
+msgid "To confirm"
+msgstr "確認待ち"
+
+msgid "What the agent remembers about you. Click a note to change it."
+msgstr "Agent が記憶しているあなたについての内容です。クリックすると変更できます。"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Nothing remembered yet"
+msgstr "まだ何も記憶していません"
+
+msgid "Say \"记住……\" in a conversation and it is kept here."
+msgstr "会話で「記憶して…」と言うと、ここに保存されます。"
+
+msgid "Notes the agent learned from your conversations. They are used only after you keep them."
+msgstr "Agent が会話から学んだ内容です。残すと決めたものだけが使われます。"
+
+msgid "Nothing to confirm"
+msgstr "確認待ちの内容はありません"
+
+msgid "Learned notes appear here when \"What is remembered\" includes what it learns."
+msgstr "「記憶する内容」に会話から学んだことを含めると、ここに表示されます。"
+
+msgid "Forget everything?"
+msgstr "すべて忘れますか？"
+
+msgid "Every remembered note is deleted, and the same things will not be learned again on their own."
+msgstr "記憶した内容はすべて削除され、同じ内容を自動で学び直すこともありません。"
+
+msgid "Learned from a conversation — keep it?"
+msgstr "会話から学んだ内容です — 残しますか？"
+
+msgid "About you"
+msgstr "あなたについて"
+
+msgid "Preference"
+msgstr "好み"
+
+msgid "Fact"
+msgstr "事実"
+
+msgid "Ongoing task"
+msgstr "進行中のタスク"
+
+msgid "Interest"
+msgstr "関心のあるテーマ"
+
+msgid "Health check"
+msgstr "健康チェック"
+
+msgid "Checks the wiki pages: links to missing pages, pages nothing links to, mentions of another page without a link, near-empty pages and pages that may cover the same subject. Fixing adds the missing links and turns links to missing pages into plain text."
+msgstr "wiki ページを点検します：存在しないページへのリンク、どこからもリンクされていないページ、リンクなしで他のページに触れている箇所、ほぼ空のページ、同じテーマを扱っている可能性のあるページ。自動修正では不足しているリンクを追加し、存在しないページへのリンクを通常の文字に変えます。"
+
+msgid "Fix automatically"
+msgstr "自動修正"
+
+msgid "No problems found"
+msgstr "問題は見つかりませんでした"
+
+msgid "Fixing…"
+msgstr "修正中…"
+
+msgid "Checking…"
+msgstr "点検中…"
+
+msgid "Links to a missing page:"
+msgstr "リンク先のページが存在しません："
+
+msgid "No other page links here"
+msgstr "このページにリンクしているページはありません"
+
+msgid "No source is cited"
+msgstr "出典が記載されていません"
+
+msgid "Not listed in index.md"
+msgstr "index.md に載っていません"
+
+msgid "Same title"
+msgstr "タイトルが同じです"
+
+msgid "Almost empty"
+msgstr "ほぼ空です"
+
+msgid "Mentions another page without a link:"
+msgstr "リンクなしで他のページに触れています："
+
+msgid "May cover the same subject as"
+msgstr "次のページとテーマが重複している可能性があります："
+
+msgid "Health score"
+msgstr "健康スコア"
+
+msgid "findings"
+msgstr "件の問題"
+
+msgid "Links added:"
+msgstr "追加したリンク："
+
+msgid "broken links removed:"
+msgstr "削除した切れたリンク："
+
+msgid "OpenAlex API key"
+msgstr "OpenAlex API キー"
+
+msgid "Optional; without a key OpenAlex allows about a hundred searches a day"
+msgstr "任意。キーがない場合、OpenAlex の検索は 1 日約 100 回までです"
+
+msgid "Planning…"
+msgstr "計画中…"
+
+msgid "Thinking…"
+msgstr "考え中…"
+
+msgid "Planned"
+msgstr "計画しました"
+
+msgid "Thought"
+msgstr "考えました"
+
+msgid "Hide the reasoning"
+msgstr "思考過程を隠す"
+
+msgid "Show the reasoning"
+msgstr "思考過程を表示"
+
+msgid "Web browsing"
+msgstr "Web 閲覧"
+
+msgid "Let the agent open web pages in a browser of its own, separate from yours"
+msgstr "Agent 専用のブラウザーで Web ページを開かせます（あなたのブラウザーとは別です）"
+
+msgid "Browser program"
+msgstr "ブラウザープログラム"
+
+msgid "Empty finds Microsoft Edge, then Google Chrome"
+msgstr "空欄の場合は Microsoft Edge、見つからなければ Google Chrome を使います"
+
+msgid "Show the agent's browser window"
+msgstr "Agent のブラウザーウィンドウを表示"
+
+msgid "For troubleshooting; normally it works without a window"
+msgstr "トラブルシューティング用。通常はウィンドウを表示せずに動作します"
+
+msgid "Another program already uses the shortcut"
+msgstr "このショートカットは別のプログラムが使用しています"
+
+msgid "No text was found in the selected area."
+msgstr "選択した範囲に文字が見つかりませんでした。"
+
+msgid "Reading text from the screen failed:"
+msgstr "画面の文字認識に失敗しました："
+
+msgid "Operate other programs"
+msgstr "他のプログラムを操作"
+
+msgid "Let the agent read and use the windows of other programs; taking your mouse or keyboard is always asked first"
+msgstr "Agent が他のプログラムのウィンドウを読み取り・操作できるようにします。マウスやキーボードを使うときは毎回先に確認します"
+
+msgid "Diagrams and charts"
+msgstr "図とグラフ"
+
+msgid "Let the agent draw flowcharts, architecture diagrams and charts as pictures, made on this computer"
+msgstr "Agent がフローチャート、構成図、グラフを画像として描けるようにします（このコンピューター上で作成）"
+
+msgid "Image generation"
+msgstr "画像生成"
+
+msgid "Let the agent create pictures with an online image service; prompts are sent to that service"
+msgstr "Agent がオンラインの画像生成サービスで画像を作れるようにします。プロンプトはそのサービスに送信されます"
+
+msgid "Image service"
+msgstr "画像生成サービス"
+
+msgid "Tongyi Wanx"
+msgstr "通義万相"
+
+msgid "Doubao Seedream"
+msgstr "Doubao Seedream"
+
+msgid "Image model"
+msgstr "画像生成モデル"
+
+msgid "Empty = the service's default; Seedream needs its model or endpoint id"
+msgstr "空欄 = サービスの既定モデル。Seedream ではモデル ID またはエンドポイント ID が必要です"
+
+msgid "API key for images"
+msgstr "画像生成用の API キー"
+
+msgid "Uses the API key saved with this model profile"
+msgstr "このモデル設定に保存された API キーを使います"
+
+msgid "Tool rules"
+msgstr "ツールルール"
+
+msgid "Check every tool call against your rules file; rules can block a call or ask first, never skip approval"
+msgstr "ツールを呼び出すたびにルールファイルで確認します。ルールは呼び出しを止めたり事前確認を求めたりできますが、承認を省略することはできません"
+
+msgid "Rules file"
+msgstr "ルールファイル"
+
+msgid "Empty = hooks.toml in the data folder"
+msgstr "空欄 = データフォルダーの hooks.toml"
+
+msgid "Optional; gives faster service and open-access links"
+msgstr "任意。入力すると応答が速くなり、オープンアクセスの全文リンクも見つかります"
+
+# ── misc ─────────────────────────────────────────────────────────────
+msgid "file"
+msgid_plural "files"
+msgstr[0] "個のファイル"
+
+msgid "{n} page"
+msgid_plural "{n} pages"
+msgstr[0] "{n} ページ"
+
+msgid "No such key"
+msgstr "No such key"
+
+# ── settings page chrome ─────────────────────────────────────────────
+msgid "Search settings"
+msgstr "設定を検索"
+
+msgid "Import…"
+msgstr "インポート…"
+
+msgid "Restore defaults"
+msgstr "既定に戻す"
+
+msgid "Edit…"
+msgstr "編集…"
+
+msgid "Change"
+msgstr "変更"
+
+msgid "Interface language"
+msgstr "表示言語"
+
+msgid "Install language pack…"
+msgstr "言語パックをインストール…"
+
+msgid "Install theme…"
+msgstr "テーマをインストール…"
+
+msgid "Panel width"
+msgstr "パネルの幅"
+
+msgid "Also set by dragging the panel edge; the size is remembered between runs"
+msgstr "パネルの端をドラッグしても変更できます。サイズは次回起動時も保持されます"
+
+msgid "Panel height"
+msgstr "パネルの高さ"
+
+msgid "Used when the panel is not docked (docked panels follow the target window)"
+msgstr "ドッキングしていないときに使われます（ドッキング中は対象ウィンドウに合わせます）"
+
+msgid "Writing into {doc}"
+msgstr "{doc} に書き込み中"
+
+msgid "{done}/{total} characters"
+msgstr "{done}/{total} 文字"
+
+msgid "{n} characters written"
+msgstr "{n} 文字を書き込みました"
+
+msgid "Stopped after {done} of {total} characters"
+msgstr "{total} 文字中 {done} 文字で停止しました"
+
+msgid "Paused: you are editing the document. Continue?"
+msgstr "一時停止中：文書が編集されています。続行しますか？"
+
+msgid "Dock to a document window first — then a message is typed into it."
+msgstr "先に文書ウィンドウにドッキングしてください。その後、送信したメッセージがそこに入力されます。"
+
+msgid "Detached: the document window is yours again."
+msgstr "ドッキングを解除しました。文書ウィンドウはあなたの操作に戻りました。"
+
+msgid "Detach from this window"
+msgstr "このウィンドウから切り離す"
+
+msgid "Collapse the panel"
+msgstr "パネルを折りたたむ"
+
+msgid "Expand the panel"
+msgstr "パネルを展開"
+
+msgid "Creating a document…"
+msgstr "文書を作成中…"
+
+msgid "That tile is not connected yet."
+msgstr "このタイルはまだ機能がありません。"
+
+msgid "The application did not answer in time."
+msgstr "アプリケーションが時間内に応答しませんでした。"
+
+msgid "The document was created, but its window could not be found."
+msgstr "文書は作成されましたが、そのウィンドウが見つかりませんでした。"
+
+# ── 主菜单：透明度滑块 ──────────────────────────────────────────────
+msgid "Transparency"
+msgstr "透明度"
+
+# ── 吸附后读取文档 ──────────────────────────────────────────────────
+msgid "Reading {0}…"
+msgstr "{0} を読み取り中…"
+
+msgid "Reading the document — one moment…"
+msgstr "文書を読み取っています。少々お待ちください…"
+
+msgid "Read {0} — {1} characters attached."
+msgstr "{0} を読み取りました。{1} 文字をコンテキストとして添付しました。"
+
+msgid "Read {0} — the first {1} characters are attached."
+msgstr "{0} を読み取りました。長いため最初の {1} 文字だけ添付しました。"
+
+msgid "{0} is empty — anything written goes in at the cursor."
+msgstr "{0} は空です。書き込む内容はカーソル位置から入ります。"
+
+msgid "Could not read {0}: {1}"
+msgstr "{0} を読み取れませんでした：{1}"
+
+msgid "Could not start {0}."
+msgstr "{0} を起動できませんでした。"
+
+msgid "Background"
+msgstr "バックグラウンド"
+
+msgid "Foreground"
+msgstr "フォアグラウンド"
+
+msgid "Batch started: {0} ({1} files)"
+msgstr "一括作成を開始：{0}（{1} 個のファイル）"
+
+msgid "✓ {0}"
+msgstr "✓ {0}"
+
+msgid "✓ {0} (could not be fully checked)"
+msgstr "✓ {0}（完全には確認できませんでした）"
+
+msgid "✗ {0}: {1}"
+msgstr "✗ {0}：{1}"
+
+msgid "Batch finished: {0} done, {1} failed"
+msgstr "一括作成が完了：成功 {0} 件、失敗 {1} 件"
+
+msgid "Switch to background mode?"
+msgstr "バックグラウンドモードに切り替えますか？"
+
+msgid "The agent restarts and then only produces files in the output folder, in hidden Office instances. Your open windows are not touched."
+msgstr "Agent が再起動し、以降は非表示の Office インスタンスでファイルを作成して出力フォルダーに保存します。開いているウィンドウには触れません。"
+
+msgid "Switch to foreground mode?"
+msgstr "フォアグラウンドモードに切り替えますか？"
+
+msgid "The agent restarts and then works in the Office window the panel is docked to, where you can watch and edit at the same time."
+msgstr "Agent が再起動し、以降はパネルがドッキングしている Office ウィンドウで直接作業します。作業を見ながら同時に編集できます。"
+
+msgid "The running task will be stopped."
+msgstr "実行中のタスクは停止されます。"
+
+msgid "Restart the agent"
+msgstr "Agent を再起動"
+
+msgid "Background mode: files go to the output folder."
+msgstr "バックグラウンドモードに切り替えました：ファイルは出力フォルダーに保存されます。"
+
+msgid "Foreground mode: the agent works in the docked window."
+msgstr "フォアグラウンドモードに切り替えました：Agent はドッキング中のウィンドウで作業します。"
+
+msgid "Window"
+msgstr "ウィンドウ"
+
+msgid "Program"
+msgstr "プログラム"
+
+msgid "Product"
+msgstr "製品"
+
+msgid "Version"
+msgstr "バージョン"
+
+msgid "License"
+msgstr "ライセンス"
+
+msgid "Bitness"
+msgstr "ビット数"
+
+msgid "Installed as"
+msgstr "インストール形態"
+
+msgid "Document"
+msgstr "文書"
+
+msgid "The panel docks to Office, WPS, PDF and text-editor windows. Other programs can be added under Settings → Docking → custom programs."
+msgstr "パネルは Office、WPS、PDF、テキストエディターのウィンドウにドッキングします。その他のプログラムは「設定 → ドッキング → カスタムプログラム」で追加できます。"
+
+msgid "Collapse sidebar"
+msgstr "サイドバーを折りたたむ"
+
+msgid "Expand sidebar"
+msgstr "サイドバーを展開"
+
+msgid "{0} is showing “{1}” and waits for you — answer it and the agent continues."
+msgstr "{0} が「{1}」を表示して応答を待っています。対応すると Agent が続行します。"
+
+msgid "dialog"
+msgstr "ダイアログ"
+
+msgid "Background (produce files)"
+msgstr "バックグラウンド（ファイルを作成）"
+
+msgid "Background mode"
+msgstr "バックグラウンドモード"
+
+msgid "Background output folder"
+msgstr "バックグラウンドの出力フォルダー"
+
+msgid "Click the window to dock to…"
+msgstr "ドッキングするウィンドウをクリック…"
+
+msgid "Collapse history"
+msgstr "会話一覧を折りたたむ"
+
+msgid "Conversations"
+msgstr "会話"
+
+msgid "Delete"
+msgstr "削除"
+
+msgid "Delete conversation"
+msgstr "会話を削除"
+
+msgid "Delete this conversation?"
+msgstr "この会話を削除しますか？"
+
+msgid "Describe the files to produce — several at once is fine…"
+msgstr "作成するファイルを説明してください（複数まとめても構いません）…"
+
+msgid "Empty = Desktop\\OctoAgent 输出\\<date>"
+msgstr "空欄 = デスクトップ\\OctoAgent 输出\\<日付>"
+
+msgid "Files produced at once"
+msgstr "同時に作成するファイル数"
+
+msgid "Foreground (in the window)"
+msgstr "フォアグラウンド（ウィンドウ内で作業）"
+
+msgid "Foreground works in the window in front of you; background produces files without opening them"
+msgstr "フォアグラウンドは目の前のウィンドウで作業し、バックグラウンドはウィンドウを開かずにファイルを作成します"
+
+msgid "Its messages are removed from this computer. Documents the agent edited are not affected."
+msgstr "会話の内容はこのコンピューターから削除されます。Agent が編集した文書には影響しません。"
+
+msgid "New chat"
+msgstr "新しい会話"
+
+msgid "No conversations yet"
+msgstr "まだ会話はありません"
+
+msgid "No dockable window found"
+msgstr "ドッキングできるウィンドウが見つかりません"
+
+msgid "No model is configured. Add one in Settings → Models."
+msgstr "モデルが設定されていません。設定 → モデル で追加してください。"
+
+msgid "Open windows"
+msgstr "開いているウィンドウ"
+
+msgid "Show conversations"
+msgstr "会話一覧を表示"
+
+msgid "Sidebar width"
+msgstr "サイドバーの幅"
+
+msgid "Stopped."
+msgstr "停止しました。"
+
+msgid "The agent could not start; see the log for details."
+msgstr "Agent を起動できませんでした。詳細はログを確認してください。"
+
+msgid "The agent is still working — stop it first or wait for it to finish."
+msgstr "Agent はまだ作業中です。先に停止するか、完了するまでお待ちください。"
+
+msgid "Work mode"
+msgstr "作業モード"
+
+msgid "Add files…"
+msgstr "ファイルを追加…"
+
+msgid "Add pictures, Word / Excel / PowerPoint files, PDFs or text files."
+msgstr "画像、Word / Excel / PowerPoint ファイル、PDF、テキストファイルを追加できます。"
+
+msgid "As template"
+msgstr "テンプレートとして保存"
+
+msgid "Attach files"
+msgstr "ファイルを添付"
+
+msgid "Attachments"
+msgstr "添付ファイル"
+
+msgid "Chat"
+msgstr "会話"
+
+msgid "Delete this template?"
+msgstr "このテンプレートを削除しますか？"
+
+msgid "Documents"
+msgstr "文書"
+
+msgid "Extract a template from a document"
+msgstr "文書からテンプレートを抽出"
+
+msgid "Extract from a document…"
+msgstr "文書から抽出…"
+
+msgid "Files for this conversation: pictures are shown to the model, documents are read as text. They go with your next message."
+msgstr "この会話で使うファイルです。画像はモデルに見せ、文書はテキストとして読み取ります。次のメッセージと一緒に送信されます。"
+
+msgid "Hide conversations"
+msgstr "会話一覧を隠す"
+
+msgid "Hide sidebar"
+msgstr "サイドバーを隠す"
+
+msgid "Import"
+msgstr "インポート"
+
+msgid "Import a document and OctoAgent works out its template: format (page, fonts, styles, layouts) and content (structure, tone). Saved templates stay until you delete them."
+msgstr "文書をインポートすると、OctoAgent がそのテンプレートをまとめます：書式（ページ、フォント、スタイル、レイアウト）と内容（構成、語調）。保存したテンプレートは削除するまで使えます。"
+
+msgid "In use"
+msgstr "使用中"
+
+msgid "It goes to the Recycle Bin, where it can be restored."
+msgstr "ごみ箱に移動し、そこから元に戻せます。"
+
+msgid "Markdown, text, PDF"
+msgstr "Markdown、テキスト、PDF"
+
+msgid "No attachments"
+msgstr "添付ファイルはありません"
+
+msgid "No templates yet"
+msgstr "まだテンプレートはありません"
+
+msgid "Office documents and templates"
+msgstr "Office 文書とテンプレート"
+
+msgid "Pictures"
+msgstr "画像"
+
+msgid "Pictures and documents"
+msgstr "画像と文書"
+
+msgid "Sent"
+msgstr "送信済み"
+
+msgid "Show sidebar"
+msgstr "サイドバーを表示"
+
+msgid "Template:"
+msgstr "テンプレート："
+
+msgid "Templates"
+msgstr "テンプレート"
+
+msgid "this kind of file cannot be attached"
+msgstr "この種類のファイルは添付できません"
+
+msgid "Use"
+msgstr "使用"
+
+msgid "Word, Excel and PowerPoint files (templates or finished documents), Markdown, text or PDF."
+msgstr "Word、Excel、PowerPoint ファイル（テンプレートまたは完成した文書）、Markdown、テキスト、PDF。"
+
+msgid "Working out the template of"
+msgstr "テンプレートをまとめています："
+
+msgid "A plugin folder has skills/, commands/ and/or .mcp.json."
+msgstr "プラグインフォルダーには skills/、commands/、.mcp.json のいずれかが含まれます。"
+
+msgid "Add links"
+msgstr "リンクを追加"
+
+msgid "Add material"
+msgstr "資料を追加"
+
+msgid "Add one above, or install a plugin that brings its own."
+msgstr "上で追加するか、サーバーを含むプラグインをインストールしてください。"
+
+msgid "Add server"
+msgstr "サーバーを追加"
+
+msgid "Add to the knowledge base"
+msgstr "ナレッジベースに追加"
+
+msgid "Added by you"
+msgstr "手動で追加"
+
+msgid "Adding"
+msgstr "追加中"
+
+msgid "All caught up"
+msgstr "新着はありません"
+
+msgid "All settings"
+msgstr "すべての設定"
+
+msgid "Automatic updates are not set up in this build; new versions come with the installer."
+msgstr "このビルドでは自動更新は有効ではありません。新しいバージョンはインストーラーで提供されます。"
+
+msgid "Background: produces files without opening windows"
+msgstr "バックグラウンド：ウィンドウを開かずにファイルを作成"
+
+msgid "Command, e.g. npx -y @modelcontextprotocol/server-filesystem D:\\Docs"
+msgstr "起動コマンド（例：npx -y @modelcontextprotocol/server-filesystem D:\\Docs）"
+
+msgid "commands"
+msgstr "個のコマンド"
+
+msgid "Conversations are saved on this computer as soon as you send a message."
+msgstr "最初のメッセージを送信すると、会話はこのコンピューターに保存されます。"
+
+msgid "Delete this plugin?"
+msgstr "このプラグインを削除しますか？"
+
+msgid "Delete this skill?"
+msgstr "このスキルを削除しますか？"
+
+msgid "Desktop, Documents and the output folder — last 30 days"
+msgstr "デスクトップ、ドキュメント、出力フォルダー — 過去 30 日間"
+
+msgid "Dock the panel to a document first; its text is added once it has been read."
+msgstr "先にパネルを文書にドッキングしてください。読み取りが終わるとその文字を追加できます。"
+
+msgid "Documents you and the agent work on (last 30 days) appear here."
+msgstr "あなたと Agent が扱った文書（過去 30 日間）がここに表示されます。"
+
+msgid "done"
+msgstr "完了"
+
+msgid "Done."
+msgstr "完了しました。"
+
+msgid "Earlier"
+msgstr "それ以前"
+
+msgid "failed:"
+msgstr "失敗："
+
+msgid "Files (Word, Excel, PowerPoint, PDF, Markdown…) and web pages are converted to Markdown pages and indexed; the agent can look things up in them."
+msgstr "ファイル（Word、Excel、PowerPoint、PDF、Markdown など）と Web ページは Markdown ページに変換されて索引が作られ、Agent がそこから調べられます。"
+
+msgid "Finished tasks, failures and approvals show up here."
+msgstr "完了したタスク、失敗、承認待ちの操作がここに表示されます。"
+
+msgid "Foreground: works in the window in front of you"
+msgstr "フォアグラウンド：目の前のウィンドウで作業"
+
+msgid "From plugin"
+msgstr "プラグインから"
+
+msgid "Import a plugin: its plugin.json or a .zip"
+msgstr "プラグインをインポート：plugin.json または .zip を選択"
+
+msgid "Import a skill folder, its SKILL.md, or a .zip. Skills inside plugins appear here too."
+msgstr "スキルフォルダー（SKILL.md を選択）または .zip をインポートします。プラグインに含まれるスキルもここに表示されます。"
+
+msgid "Import a skill: its SKILL.md or a .zip"
+msgstr "スキルをインポート：SKILL.md または .zip を選択"
+
+msgid "Import plugin…"
+msgstr "プラグインをインポート…"
+
+msgid "Import skill…"
+msgstr "スキルをインポート…"
+
+msgid "Its folder goes to the Recycle Bin, where it can be restored."
+msgstr "フォルダーはごみ箱に移動し、そこから元に戻せます。"
+
+msgid "Licences"
+msgstr "ライセンス"
+
+msgid "Log folder"
+msgstr "ログフォルダー"
+
+msgid "Mark all read"
+msgstr "すべて既読にする"
+
+msgid "MCP servers are external programs that give the agent more tools (files, calendars, databases…). Each call asks for your approval."
+msgstr "MCP サーバーは Agent にツール（ファイル、カレンダー、データベースなど）を追加する外部プログラムです。呼び出すたびに承認を求めます。"
+
+msgid "Model"
+msgstr "モデル"
+
+msgid "Name, e.g. filesystem"
+msgstr "名前（例：filesystem）"
+
+msgid "No MCP servers"
+msgstr "MCP サーバーはありません"
+
+msgid "No pages yet"
+msgstr "まだページはありません"
+
+msgid "No plugin was found in it."
+msgstr "プラグインが見つかりませんでした。"
+
+msgid "No plugins yet"
+msgstr "まだプラグインはありません"
+
+msgid "No recent files"
+msgstr "最近のファイルはありません"
+
+msgid "No SKILL.md was found in it."
+msgstr "SKILL.md が見つかりませんでした。"
+
+msgid "No skills yet"
+msgstr "まだスキルはありません"
+
+msgid "Nothing added yet"
+msgstr "まだ資料は追加されていません"
+
+msgid "Nothing found"
+msgstr "見つかりませんでした"
+
+msgid "only stdio servers (a command) are supported"
+msgstr "コマンドで起動する stdio サーバーのみ対応しています"
+
+msgid "Open a conversation to continue it: the chat and the agent's context come back. Search looks inside the messages too."
+msgstr "会話を開くと続きから再開できます：チャット履歴と Agent のコンテキストが戻ります。検索はメッセージの中身も対象です。"
+
+msgid "Open document"
+msgstr "開いている文書"
+
+msgid "Open Manage"
+msgstr "管理を開く"
+
+msgid "Output folder"
+msgstr "出力フォルダー"
+
+msgid "Pages"
+msgstr "ページ"
+
+msgid "Phone link is coming"
+msgstr "スマホ連携は近日提供予定です"
+
+msgid "plugin"
+msgstr "プラグイン"
+
+msgid "Plugin (plugin.json, .zip)"
+msgstr "プラグイン（plugin.json、.zip）"
+
+msgid "Plugins"
+msgstr "プラグイン"
+
+msgid "Plugins bundle skills, slash commands (type / in the composer) and MCP servers — e.g. the knowledge-work plugins. Import a plugin folder or .zip."
+msgstr "プラグインにはスキル、スラッシュコマンド（入力欄で / を入力）、MCP サーバーがまとめられています（例：knowledge-work プラグイン）。プラグインフォルダーまたは .zip をインポートできます。"
+
+msgid "Program and document"
+msgstr "プログラムと文書"
+
+msgid "Search conversations — words from any message"
+msgstr "会話を検索 — メッセージ内の任意の言葉"
+
+msgid "Search the knowledge base"
+msgstr "ナレッジベースを検索"
+
+msgid "Send tasks from your phone to this computer and get the finished files back. Not available in this version yet."
+msgstr "スマホからこのコンピューターにタスクを送り、完成したファイルを受け取れます。このバージョンではまだ利用できません。"
+
+msgid "Skill (SKILL.md, .zip)"
+msgstr "スキル（SKILL.md、.zip）"
+
+msgid "skills"
+msgstr "個のスキル"
+
+msgid "Skills are folders with a SKILL.md (the open Agent Skills format). The agent sees their names and loads one when a task needs it. Nothing in a skill is run."
+msgstr "スキルは SKILL.md を含むフォルダーです（オープンな Agent Skills 形式）。Agent は名前を見て、タスクに必要なときに読み込みます。スキルの中身が実行されることはありません。"
+
+msgid "Skills, templates and plugins live in Manage"
+msgstr "スキル、テンプレート、プラグインは「管理」にあります"
+
+msgid "Switch"
+msgstr "切り替え"
+
+msgid "testing…"
+msgstr "テスト中…"
+
+msgid "The licence file ships with the installer."
+msgstr "ライセンスファイルはインストーラーに同梱されています。"
+
+msgid "This theme is solid."
+msgstr "このテーマは不透明です。"
+
+msgid "Today"
+msgstr "今日"
+
+msgid "tools:"
+msgstr "ツール数："
+
+msgid "Try fewer or different words."
+msgstr "言葉を減らすか、別の言葉で試してください。"
+
+msgid "Type to search. Results open the conversation they come from."
+msgstr "入力すると検索します。結果をクリックすると元の会話が開きます。"
+
+msgid "Waiting for your approval in the conversation"
+msgstr "会話内であなたの承認を待っています"
+
+msgid "Web links, one per line"
+msgstr "Web リンク（1 行に 1 つ）"
+
+msgid "Yesterday"
+msgstr "昨日"
+
+# ── settings: units and brand names (G3) ─────────────────────────────
+msgid "chars"
+msgstr "文字"
+
+msgid "chars/s"
+msgstr "文字/秒"
+
+msgid "cells"
+msgstr "セル"
+
+msgid "days"
+msgstr "日"
+
+msgid "s"
+msgstr "秒"
+
+msgid "OpenAI"
+msgstr "OpenAI"
+
+# ── approval cards: what the risk means (G3) ─────────────────────────
+msgid "Only reads"
+msgstr "読み取りのみ"
+
+msgid "Changes the document"
+msgstr "文書を変更"
+
+msgid "Saves a file"
+msgstr "ファイルを保存"
+
+msgid "Works with files on this computer"
+msgstr "このコンピューターのファイルを操作"
+
+msgid "Goes on the internet"
+msgstr "インターネットにアクセス"
+
+msgid "Acts in another program or service"
+msgstr "他のプログラムやサービスで操作"
+
+msgid "High risk: confirmed every time"
+msgstr "高リスク：毎回確認します"
+
+msgid "Window size reset."
+msgstr "ウィンドウサイズをリセットしました。"
+
+msgid "Office object-model cache cleared; it is rebuilt when next needed."
+msgstr "Office オブジェクトモデルのキャッシュを消去しました。次に必要になったときに再作成されます。"
+
+msgid "The Office object-model cache is already empty."
+msgstr "Office オブジェクトモデルのキャッシュはすでに空です。"
+
+msgid "The Office object-model cache could not be cleared."
+msgstr "Office オブジェクトモデルのキャッシュを消去できませんでした。"
+
+# ── tool step titles and results ─────────────────────────────────────
+msgid "Calling MCP: {} · {}"
+msgstr "MCP を呼び出し中：{} · {}"
+
+msgid "Checking a citation: {}"
+msgstr "引用を確認中：{}"
+
+msgid "Checking the knowledge base"
+msgstr "ナレッジベースを点検中"
+
+msgid "Clicked; now on: {}"
+msgstr "クリックしました。現在のページ：{}"
+
+msgid "Clicking page element {}"
+msgstr "ページ要素 {} をクリック中"
+
+msgid "Closed the browser"
+msgstr "ブラウザーを閉じました"
+
+msgid "Closing the browser"
+msgstr "ブラウザーを閉じています"
+
+msgid "Copied to"
+msgstr "コピー先"
+
+msgid "Copying a file"
+msgstr "ファイルをコピー中"
+
+msgid "Copying {} → {}"
+msgstr "コピー中 {} → {}"
+
+msgid "Created {}"
+msgstr "{} を作成しました"
+
+msgid "Deleting a file"
+msgstr "ファイルを削除中"
+
+msgid "Done"
+msgstr "完了"
+
+msgid "Drawing a {}"
+msgstr "{}を作成中"
+
+msgid "Drawing a {}: {}"
+msgstr "{}を作成中：{}"
+
+msgid "Drew a {}×{} picture: {}"
+msgstr "{}×{} の画像を作成しました：{}"
+
+msgid "Editing the document"
+msgstr "文書を編集中"
+
+msgid "Editing the document ({} changes)"
+msgstr "文書を編集中（{} 件の変更）"
+
+msgid "Exporting a PDF: {}"
+msgstr "PDF を書き出し中：{}"
+
+msgid "Forgetting a memory"
+msgstr "記憶を 1 件削除中"
+
+msgid "Forgot a memory"
+msgstr "記憶を 1 件削除しました"
+
+msgid "Found {}"
+msgstr "{} 件見つかりました"
+
+msgid "Found {} memories"
+msgstr "記憶が {} 件見つかりました"
+
+msgid "Found {} works, {} with free full text"
+msgstr "{} 件見つかりました（うち {} 件は全文を無料で読めます）"
+
+msgid "Generated {} pictures ({})"
+msgstr "画像を {} 枚生成しました（{}）"
+
+msgid "Generating a picture: {}"
+msgstr "画像を生成中：{}"
+
+msgid "Going to the change"
+msgstr "変更箇所へ移動中"
+
+msgid "Listed"
+msgstr "一覧を取得しました"
+
+msgid "Listing a folder"
+msgstr "フォルダーを表示中"
+
+msgid "Listing the MCP servers"
+msgstr "MCP サーバーを確認中"
+
+msgid "Listing the MCP tools of {}"
+msgstr "{} の MCP ツールを確認中"
+
+msgid "Listing the folder {}"
+msgstr "フォルダー {} を表示中"
+
+msgid "Listing the windows"
+msgstr "ウィンドウの一覧を取得中"
+
+msgid "Loaded the skill {}"
+msgstr "スキル {} を読み込みました"
+
+msgid "Loading the skill {}"
+msgstr "スキル {} を読み込み中"
+
+msgid "Looked at the screenshot"
+msgstr "スクリーンショットを確認しました"
+
+msgid "Looking at the web page"
+msgstr "Web ページの画面を確認中"
+
+msgid "Looking at the window {}"
+msgstr "ウィンドウ {} の画面を確認中"
+
+msgid "Looking up an object's members"
+msgstr "オブジェクトのメンバーを調べています"
+
+msgid "Looking up memories: {}"
+msgstr "記憶を検索中：{}"
+
+msgid "Looking up the enumeration {}"
+msgstr "列挙型 {} を調べています"
+
+msgid "Moved to"
+msgstr "移動先"
+
+msgid "Moved to the Recycle Bin: {}"
+msgstr "ごみ箱に移動しました：{}"
+
+msgid "Moving a file"
+msgstr "ファイルを移動中"
+
+msgid "Moving to the Recycle Bin: {}"
+msgstr "ごみ箱に移動中：{}"
+
+msgid "Moving {} → {}"
+msgstr "移動中 {} → {}"
+
+msgid "New document"
+msgstr "新しい文書"
+
+msgid "New document “{}”"
+msgstr "新しい文書「{}」"
+
+msgid "New {} document"
+msgstr "新しい {} 文書"
+
+msgid "New {} document “{}”"
+msgstr "新しい {} 文書「{}」"
+
+msgid "Not certain; check it by hand"
+msgstr "確認できません。手動で確認してください"
+
+msgid "Not found; it may be made up"
+msgstr "見つかりません。架空の文献かもしれません"
+
+msgid "Opened: {}"
+msgstr "開きました：{}"
+
+msgid "Opening the web page {}"
+msgstr "Web ページ {} を開いています"
+
+msgid "Producing {} files: {}"
+msgstr "{} 個のファイルを一括作成：{}"
+
+msgid "Read"
+msgstr "読み取りました"
+
+msgid "Read (the result was cut short; read a smaller part for the rest)"
+msgstr "読み取りました（結果が途中で切れています。範囲を狭めて残りを読んでください）"
+
+msgid "Read {}"
+msgstr "{} を読み取りました"
+
+msgid "Read: {}"
+msgstr "読み取りました：{}"
+
+msgid "Reading skill material {}"
+msgstr "スキル資料 {} を読み取り中"
+
+msgid "Reading the document"
+msgstr "文書を読み取り中"
+
+msgid "Reading the document: {}"
+msgstr "文書を読み取り中：{}"
+
+msgid "Reading the knowledge base page {}"
+msgstr "ナレッジベースのページ {} を読み取り中"
+
+msgid "Reading the web page"
+msgstr "Web ページを読み取り中"
+
+msgid "Reading the window {}"
+msgstr "ウィンドウ {} を読み取り中"
+
+msgid "Remembered: {}"
+msgstr "記憶しました：{}"
+
+msgid "Remembering: {}"
+msgstr "記憶中：{}"
+
+msgid "Renamed to {}"
+msgstr "{} に名前を変更しました"
+
+msgid "Renaming the document"
+msgstr "文書の名前を変更中"
+
+msgid "Renaming to {}"
+msgstr "{} に名前を変更中"
+
+msgid "Saved"
+msgstr "保存しました"
+
+msgid "Saving as {}"
+msgstr "{} として保存中"
+
+msgid "Saving the document"
+msgstr "文書を保存中"
+
+msgid "Score {}, {} issues"
+msgstr "スコア {}、問題 {} 件"
+
+msgid "Searching the knowledge base: {}"
+msgstr "ナレッジベースを検索中：{}"
+
+msgid "Searching the literature: {}"
+msgstr "文献を検索中：{}"
+
+msgid "Shown"
+msgstr "表示しました"
+
+msgid "The citation checks out"
+msgstr "引用は正しいことを確認しました"
+
+msgid "The citation does not match the registered record"
+msgstr "引用が登録情報と一致しません"
+
+msgid "Typed"
+msgstr "入力しました"
+
+msgid "Typing into page element {}"
+msgstr "ページ要素 {} に入力中"
+
+msgid "Typing into the element {}"
+msgstr "要素 {} に入力中"
+
+msgid "Untitled"
+msgstr "無題"
+
+msgid "Using the element {} ({})"
+msgstr "要素 {} を操作中（{}）"
+
+msgid "Writing a file"
+msgstr "ファイルを書き込み中"
+
+msgid "Writing {}"
+msgstr "{} を書き込み中"
+
+msgid "Wrote {}"
+msgstr "{} を書き込みました"
+
+msgid "chart"
+msgstr "グラフ"
+
+msgid "contents"
+msgstr "内容"
+
+msgid "diagram"
+msgstr "図"
+
+msgid "finding “{}”"
+msgstr "「{}」を検索"
+
+msgid "paragraphs {}–{}"
+msgstr "第 {}〜{} 段落"
+
+msgid "range {}"
+msgstr "範囲 {}"
+
+msgid "sequence diagram"
+msgstr "シーケンス図"
+
+msgid "slide {}"
+msgstr "スライド {}"
+
+msgid "structure and text"
+msgstr "構成と本文"
+
+msgid "{} done, {} failed"
+msgstr "完了 {} 件、失敗 {} 件"
+
+msgid "{} elements"
+msgstr "{} 個の要素"
+
+msgid "{} items"
+msgstr "{} 項目"
+
+msgid "{} returned {} characters"
+msgstr "{} が {} 文字を返しました"
+
+msgid "{} windows"
+msgstr "{} 個のウィンドウ"
+
+msgid "{}: {} members"
+msgstr "{}：メンバー {} 個"

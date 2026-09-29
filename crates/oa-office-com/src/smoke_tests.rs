@@ -665,11 +665,6 @@ fn excel_snapshot_limit_is_the_configured_one() {
             snapshot_cells: 1_000,
         };
         let report = crate::excel_edit::apply(&s, &ops, &ctx).expect("write");
-        let written = s
-            .document
-            .obj("ActiveSheet")
-            .and_then(|sh| sh.obj("Range"))
-            .is_ok();
         let last = s
             .document
             .obj("Worksheets")

@@ -11,7 +11,7 @@ use resvg::{tiny_skia, usvg};
 /// Sizes in an icon Windows picks from; 256 is Explorer's largest view.
 const SIZES: &[u32] = &[16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 
-pub fn generate(root: &Path) -> Result<(), String> {
+pub(crate) fn generate(root: &Path) -> Result<(), String> {
     let brand = root.join("assets").join("brand");
     let svg =
         std::fs::read(brand.join("octoagent.svg")).map_err(|e| format!("reading the brand SVG: {e}"))?;

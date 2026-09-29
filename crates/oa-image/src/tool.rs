@@ -98,7 +98,7 @@ impl Tool for ImageGenerate {
 
     fn title(&self, args: &serde_json::Value) -> String {
         let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-        format!("生成图片：{}", clip(prompt, 24))
+        oa_i18n::tf("Generating a picture: {}", &[&clip(prompt, 24)])
     }
 
     fn run<'a>(
@@ -140,7 +140,10 @@ impl Tool for ImageGenerate {
             );
             Ok(ToolOutput {
                 content: serde_json::json!({ "provider": provider, "files": saved }).to_string(),
-                summary: format!("已生成 {} 张图片（{provider}）", saved.len()),
+                summary: oa_i18n::tf(
+                    "Generated {} pictures ({})",
+                    &[&saved.len().to_string(), &provider.to_string()],
+                ),
                 undo: None,
                 snapshot: None,
             })

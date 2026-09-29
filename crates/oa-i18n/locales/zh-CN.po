@@ -1812,3 +1812,310 @@ msgstr "Office 对象模型缓存本来就是空的。"
 
 msgid "The Office object-model cache could not be cleared."
 msgstr "无法清空 Office 对象模型缓存。"
+
+# ── tool step titles and results ─────────────────────────────────────
+msgid "Calling MCP: {} · {}"
+msgstr "调用 MCP：{} · {}"
+
+msgid "Checking a citation: {}"
+msgstr "核验引文：{}"
+
+msgid "Checking the knowledge base"
+msgstr "检查知识库"
+
+msgid "Clicked; now on: {}"
+msgstr "已点击，现在是：{}"
+
+msgid "Clicking page element {}"
+msgstr "点击网页元素 {}"
+
+msgid "Closed the browser"
+msgstr "已关闭浏览器"
+
+msgid "Closing the browser"
+msgstr "关闭浏览器"
+
+msgid "Copied to"
+msgstr "已复制到"
+
+msgid "Copying a file"
+msgstr "复制文件"
+
+msgid "Copying {} → {}"
+msgstr "复制 {} → {}"
+
+msgid "Created {}"
+msgstr "已新建 {}"
+
+msgid "Deleting a file"
+msgstr "删除文件"
+
+msgid "Done"
+msgstr "已操作"
+
+msgid "Drawing a {}"
+msgstr "绘制{}"
+
+msgid "Drawing a {}: {}"
+msgstr "绘制{}：{}"
+
+msgid "Drew a {}×{} picture: {}"
+msgstr "已生成图片 {}×{}：{}"
+
+msgid "Editing the document"
+msgstr "编辑文档"
+
+msgid "Editing the document ({} changes)"
+msgstr "编辑文档（{} 项操作）"
+
+msgid "Exporting a PDF: {}"
+msgstr "导出 PDF {}"
+
+msgid "Forgetting a memory"
+msgstr "删除一条记忆"
+
+msgid "Forgot a memory"
+msgstr "已删除一条记忆"
+
+msgid "Found {}"
+msgstr "找到 {} 条"
+
+msgid "Found {} memories"
+msgstr "找到 {} 条记忆"
+
+msgid "Found {} works, {} with free full text"
+msgstr "找到 {} 篇，其中 {} 篇可免费获取全文"
+
+msgid "Generated {} pictures ({})"
+msgstr "已生成 {} 张图片（{}）"
+
+msgid "Generating a picture: {}"
+msgstr "生成图片：{}"
+
+msgid "Going to the change"
+msgstr "定位到修改位置"
+
+msgid "Listed"
+msgstr "已列出"
+
+msgid "Listing a folder"
+msgstr "查看文件夹"
+
+msgid "Listing the MCP servers"
+msgstr "查看 MCP 服务"
+
+msgid "Listing the MCP tools of {}"
+msgstr "查看 MCP 工具：{}"
+
+msgid "Listing the folder {}"
+msgstr "查看文件夹 {}"
+
+msgid "Listing the windows"
+msgstr "列出窗口"
+
+msgid "Loaded the skill {}"
+msgstr "已加载技能 {}"
+
+msgid "Loading the skill {}"
+msgstr "加载技能 {}"
+
+msgid "Looked at the screenshot"
+msgstr "已查看截图"
+
+msgid "Looking at the web page"
+msgstr "查看网页截图"
+
+msgid "Looking at the window {}"
+msgstr "查看窗口截图 {}"
+
+msgid "Looking up an object's members"
+msgstr "查询对象成员"
+
+msgid "Looking up memories: {}"
+msgstr "查找记忆：{}"
+
+msgid "Looking up the enumeration {}"
+msgstr "查询枚举 {}"
+
+msgid "Moved to"
+msgstr "已移动到"
+
+msgid "Moved to the Recycle Bin: {}"
+msgstr "已移到回收站：{}"
+
+msgid "Moving a file"
+msgstr "移动文件"
+
+msgid "Moving to the Recycle Bin: {}"
+msgstr "删除到回收站 {}"
+
+msgid "Moving {} → {}"
+msgstr "移动 {} → {}"
+
+msgid "New document"
+msgstr "新建文档"
+
+msgid "New document “{}”"
+msgstr "新建文档「{}」"
+
+msgid "New {} document"
+msgstr "新建 {} 文档"
+
+msgid "New {} document “{}”"
+msgstr "新建 {} 文档「{}」"
+
+msgid "Not certain; check it by hand"
+msgstr "无法确认，需人工核对"
+
+msgid "Not found; it may be made up"
+msgstr "未找到，可能是编造的"
+
+msgid "Opened: {}"
+msgstr "已打开：{}"
+
+msgid "Opening the web page {}"
+msgstr "打开网页 {}"
+
+msgid "Producing {} files: {}"
+msgstr "批量生成 {} 个文件：{}"
+
+msgid "Read"
+msgstr "已读取"
+
+msgid "Read (the result was cut short; read a smaller part for the rest)"
+msgstr "已读取（结果被截断，可缩小范围再读）"
+
+msgid "Read {}"
+msgstr "已读取 {}"
+
+msgid "Read: {}"
+msgstr "已读取：{}"
+
+msgid "Reading skill material {}"
+msgstr "读取技能资料 {}"
+
+msgid "Reading the document"
+msgstr "读取文档"
+
+msgid "Reading the document: {}"
+msgstr "读取文档：{}"
+
+msgid "Reading the knowledge base page {}"
+msgstr "读知识库页面 {}"
+
+msgid "Reading the web page"
+msgstr "读取网页"
+
+msgid "Reading the window {}"
+msgstr "查看窗口 {}"
+
+msgid "Remembered: {}"
+msgstr "已记住：{}"
+
+msgid "Remembering: {}"
+msgstr "记住：{}"
+
+msgid "Renamed to {}"
+msgstr "已重命名为 {}"
+
+msgid "Renaming the document"
+msgstr "重命名文档"
+
+msgid "Renaming to {}"
+msgstr "重命名为 {}"
+
+msgid "Saved"
+msgstr "已保存"
+
+msgid "Saving as {}"
+msgstr "另存为 {}"
+
+msgid "Saving the document"
+msgstr "保存文档"
+
+msgid "Score {}, {} issues"
+msgstr "{} 分，{} 个问题"
+
+msgid "Searching the knowledge base: {}"
+msgstr "查知识库：{}"
+
+msgid "Searching the literature: {}"
+msgstr "学术检索：{}"
+
+msgid "Shown"
+msgstr "已定位"
+
+msgid "The citation checks out"
+msgstr "引文已核实"
+
+msgid "The citation does not match the registered record"
+msgstr "引文与登记信息不符"
+
+msgid "Typed"
+msgstr "已输入"
+
+msgid "Typing into page element {}"
+msgstr "在网页元素 {} 输入"
+
+msgid "Typing into the element {}"
+msgstr "在界面元素 {} 输入"
+
+msgid "Untitled"
+msgstr "未命名"
+
+msgid "Using the element {} ({})"
+msgstr "操作界面元素 {}（{}）"
+
+msgid "Writing a file"
+msgstr "写入文件"
+
+msgid "Writing {}"
+msgstr "写入 {}"
+
+msgid "Wrote {}"
+msgstr "已写入 {}"
+
+msgid "chart"
+msgstr "图表"
+
+msgid "contents"
+msgstr "内容"
+
+msgid "diagram"
+msgstr "示意图"
+
+msgid "finding “{}”"
+msgstr "查找「{}」"
+
+msgid "paragraphs {}–{}"
+msgstr "第 {}–{} 段"
+
+msgid "range {}"
+msgstr "区域 {}"
+
+msgid "sequence diagram"
+msgstr "时序图"
+
+msgid "slide {}"
+msgstr "第 {} 张幻灯片"
+
+msgid "structure and text"
+msgstr "结构与正文"
+
+msgid "{} done, {} failed"
+msgstr "完成 {} 个，失败 {} 个"
+
+msgid "{} elements"
+msgstr "{} 个元素"
+
+msgid "{} items"
+msgstr "{} 项"
+
+msgid "{} returned {} characters"
+msgstr "{} 返回 {} 字"
+
+msgid "{} windows"
+msgstr "{} 个窗口"
+
+msgid "{}: {} members"
+msgstr "{}：{} 个成员"

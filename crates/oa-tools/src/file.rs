@@ -245,8 +245,8 @@ impl Tool for FileWrite {
             .and_then(|n| n.as_str())
             .filter(|n| !n.trim().is_empty())
         {
-            Some(n) => format!("写入 {n}"),
-            None => "写入文件".into(),
+            Some(n) => oa_i18n::tf("Writing {}", &[n]),
+            None => oa_i18n::t("Writing a file"),
         }
     }
 
@@ -301,7 +301,7 @@ impl Tool for FileWrite {
                     "verified": true,
                 })
                 .to_string(),
-                summary: format!("已写入 {name}"),
+                summary: oa_i18n::tf("Wrote {}", &[&name]),
                 undo: None,
                 snapshot: None,
             })

@@ -201,8 +201,8 @@ impl Tool for OfficeDescribe {
 
     fn title(&self, args: &serde_json::Value) -> String {
         match args.get("enum").and_then(|v| v.as_str()) {
-            Some(e) => format!("查询枚举 {e}"),
-            None => "查询对象成员".into(),
+            Some(e) => oa_i18n::tf("Looking up the enumeration {}", &[e]),
+            None => oa_i18n::t("Looking up an object's members"),
         }
     }
 
@@ -242,7 +242,10 @@ impl Tool for OfficeDescribe {
             };
             Ok(ToolOutput {
                 content: render(&described, args.filter.as_deref()),
-                summary: format!("{}：{} 个成员", described.type_name, described.members.len()),
+                summary: oa_i18n::tf(
+                    "{}: {} members",
+                    &[&described.type_name, &described.members.len().to_string()],
+                ),
                 undo: None,
                 snapshot: None,
             })

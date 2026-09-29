@@ -374,8 +374,8 @@ impl Tool for McpList {
     }
     fn title(&self, args: &serde_json::Value) -> String {
         match args.get("server").and_then(|s| s.as_str()) {
-            Some(s) => format!("查看 MCP 工具：{s}"),
-            None => "查看 MCP 服务".into(),
+            Some(s) => oa_i18n::tf("Listing the MCP tools of {}", &[s]),
+            None => oa_i18n::t("Listing the MCP servers"),
         }
     }
     fn run<'a>(
@@ -398,7 +398,7 @@ impl Tool for McpList {
             };
             Ok(ToolOutput {
                 content: content.to_string(),
-                summary: "已列出".into(),
+                summary: oa_i18n::t("Listed"),
                 undo: None,
                 snapshot: None,
             })
@@ -424,10 +424,12 @@ impl Tool for McpCall {
         Risk::External
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!(
-            "调用 MCP：{} · {}",
-            args.get("server").and_then(|s| s.as_str()).unwrap_or(""),
-            args.get("tool").and_then(|s| s.as_str()).unwrap_or("")
+        oa_i18n::tf(
+            "Calling MCP: {} · {}",
+            &[
+                args.get("server").and_then(|s| s.as_str()).unwrap_or(""),
+                args.get("tool").and_then(|s| s.as_str()).unwrap_or(""),
+            ],
         )
     }
     fn untrusted(&self) -> bool {
@@ -451,7 +453,10 @@ impl Tool for McpCall {
                 .call(&args.server, &args.tool, arguments)
                 .await
                 .map_err(ToolError::Retryable)?;
-            let summary = format!("{} 返回 {} 字", args.tool, text.chars().count());
+            let summary = oa_i18n::tf(
+                "{} returned {} characters",
+                &[&args.tool, &text.chars().count().to_string()],
+            );
             Ok(ToolOutput {
                 content: text,
                 summary,

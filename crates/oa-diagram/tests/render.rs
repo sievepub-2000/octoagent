@@ -248,6 +248,8 @@ fn ctx() -> ToolContext {
 
 #[tokio::test]
 async fn the_tool_saves_a_file_or_returns_repair_hints() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let dir = tempfile::tempdir().unwrap();
     let tool = DiagramRender(Arc::new(Diagrams::new(DiagramConfig {
         output_dir: dir.path().to_path_buf(),

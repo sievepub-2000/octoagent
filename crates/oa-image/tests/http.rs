@@ -446,6 +446,8 @@ fn ctx() -> ToolContext {
 
 #[tokio::test]
 async fn the_tool_checks_arguments_and_reports_files() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let (base, _server) = serve().await;
     let dir = tempfile::tempdir().unwrap();
     let tool = ImageGenerate(Arc::new(images(

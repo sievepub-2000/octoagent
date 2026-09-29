@@ -49,6 +49,18 @@ pub struct Catalog {
 
 /// The built-in Simplified Chinese catalog, compiled into the binary.
 pub const BUILTIN_ZH_PO: &str = include_str!("../locales/zh-CN.po");
+/// Built-in Japanese catalog.
+pub const BUILTIN_JA_PO: &str = include_str!("../locales/ja-JP.po");
+/// Built-in Korean catalog.
+pub const BUILTIN_KO_PO: &str = include_str!("../locales/ko-KR.po");
+
+/// Catalogs shipped with the program: `(locale, English name, native name, PO text)`. English is
+/// the source language and needs none.
+pub const BUILTINS: &[(&str, &str, &str, &str)] = &[
+    ("zh-CN", "Chinese (Simplified)", "简体中文", BUILTIN_ZH_PO),
+    ("ja-JP", "Japanese", "日本語", BUILTIN_JA_PO),
+    ("ko-KR", "Korean", "한국어", BUILTIN_KO_PO),
+];
 
 impl Catalog {
     /// Build a catalog; fuzzy and empty-translation entries are dropped.
@@ -129,28 +141,29 @@ impl I18n {
         let mut catalogs: BTreeMap<String, Catalog> = BTreeMap::new();
         let mut infos: BTreeMap<String, LangInfo> = BTreeMap::new();
 
-        let zh_po = BUILTIN_ZH_PO;
-        match parse_po(zh_po) {
-            Ok(po) => {
-                let completeness = completeness_of(&po);
-                let catalog = Catalog::from_po(&po);
-                debug!(entries = catalog.len(), "builtin zh-CN catalog loaded");
-                catalogs.insert("zh-CN".to_string(), catalog);
-                infos.insert(
-                    "zh-CN".to_string(),
-                    LangInfo {
-                        locale: "zh-CN".to_string(),
-                        name: "Chinese (Simplified)".to_string(),
-                        native_name: "简体中文".to_string(),
-                        builtin: true,
-                        version: None,
-                        completeness,
-                    },
-                );
-            }
-            Err(e) => {
-                // Should never happen: the file ships with the binary.
-                error_log(&format!("builtin zh-CN.po is broken: {e}"));
+        for (locale, name, native_name, po_text) in BUILTINS {
+            match parse_po(po_text) {
+                Ok(po) => {
+                    let completeness = completeness_of(&po);
+                    let catalog = Catalog::from_po(&po);
+                    debug!(locale, entries = catalog.len(), "builtin catalog loaded");
+                    catalogs.insert((*locale).to_string(), catalog);
+                    infos.insert(
+                        (*locale).to_string(),
+                        LangInfo {
+                            locale: (*locale).to_string(),
+                            name: (*name).to_string(),
+                            native_name: (*native_name).to_string(),
+                            builtin: true,
+                            version: None,
+                            completeness,
+                        },
+                    );
+                }
+                Err(e) => {
+                    // Should never happen: the files ship with the binary.
+                    error_log(&format!("builtin {locale}.po is broken: {e}"));
+                }
             }
         }
         // en-US is the identity fallback: an empty catalog plus metadata.
@@ -180,12 +193,12 @@ impl I18n {
         }
     }
 
-    /// Available languages: built-ins (zh-CN, en-US) first, then installed
+    /// Available languages: built-ins (zh-CN, en-US, ja-JP, ko-KR) first, then installed
     /// packs sorted by locale.
     pub fn available(&self) -> Vec<LangInfo> {
         let st = self.read();
         let mut out: Vec<LangInfo> = Vec::with_capacity(st.infos.len());
-        for locale in ["zh-CN", "en-US"] {
+        for locale in ["zh-CN", "en-US", "ja-JP", "ko-KR"] {
             if let Some(info) = st.infos.get(locale) {
                 out.push(info.clone());
             }
@@ -511,4 +524,46 @@ pub fn normalize_locale(s: &str) -> String {
         region
     };
     format!("{lang}-{region}")
+}
+
+/// The program's translator, for code that has no handle to it (tool step titles, library
+/// messages). Set once at start-up; before that, and in tests, [`t`] returns the English source.
+static GLOBAL: std::sync::OnceLock<std::sync::Arc<I18n>> = std::sync::OnceLock::new();
+
+/// Makes `i18n` the translator [`t`] uses. Later calls are ignored.
+pub fn set_global(i18n: std::sync::Arc<I18n>) {
+    let _ = GLOBAL.set(i18n);
+}
+
+/// Translates `msgid` into the current language with the global translator (English when none).
+pub fn t(msgid: &str) -> String {
+    GLOBAL
+        .get()
+        .map_or_else(|| msgid.to_owned(), |i18n| i18n.tr(msgid))
+}
+
+/// Translates `template` with [`t`], then fills its `{}` placeholders with `args` in order
+/// (`tf("Reading the document: {}", &[&part])`). Extra placeholders stay empty.
+pub fn tf(template: &str, args: &[&str]) -> String {
+    let translated = t(template);
+    let mut out = String::with_capacity(translated.len() + args.iter().map(|a| a.len()).sum::<usize>());
+    let mut args = args.iter();
+    let mut rest = translated.as_str();
+    while let Some(at) = rest.find("{}") {
+        out.push_str(&rest[..at]);
+        out.push_str(args.next().copied().unwrap_or(""));
+        rest = &rest[at + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Makes a built-in language the global translator's (tests of code that translates through
+/// [`t`]; the program sets its own at start-up). The first call in a process decides.
+pub fn use_builtin_globally(locale: &str) {
+    let i18n = I18n::new(std::env::temp_dir().join("oa-i18n-no-packs"));
+    if let Err(e) = i18n.set_locale(locale) {
+        tracing::warn!(locale, error = %e, "unknown built-in language");
+    }
+    set_global(std::sync::Arc::new(i18n));
 }

@@ -39,7 +39,9 @@ fn parse<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T, Tool
 }
 
 fn tool_error(e: ResearchError) -> ToolError {
-    ToolError::Retryable(format!("学术数据库暂时不可用：{e}"))
+    ToolError::Retryable(format!(
+        "the scholarly catalogues are not available right now: {e}"
+    ))
 }
 
 fn arg<'a>(args: &'a serde_json::Value, key: &str) -> &'a str {
@@ -81,7 +83,7 @@ impl Tool for ResearchSearch {
         Risk::Network
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!("学术检索：{}", clip(arg(args, "query"), 40))
+        oa_i18n::tf("Searching the literature: {}", &[&clip(arg(args, "query"), 40)])
     }
     fn untrusted(&self) -> bool {
         true
@@ -109,7 +111,10 @@ impl Tool for ResearchSearch {
             let open = works.iter().filter(|w| w.oa_url.is_some()).count();
             Ok(ToolOutput {
                 content: serde_json::json!({ "works": works }).to_string(),
-                summary: format!("找到 {n} 篇，其中 {open} 篇可免费获取全文"),
+                summary: oa_i18n::tf(
+                    "Found {} works, {} with free full text",
+                    &[&n.to_string(), &open.to_string()],
+                ),
                 undo: None,
                 snapshot: None,
             })
@@ -138,7 +143,7 @@ impl Tool for ResearchVerify {
         Risk::Network
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!("核验引文：{}", clip(arg(args, "citation"), 40))
+        oa_i18n::tf("Checking a citation: {}", &[&clip(arg(args, "citation"), 40)])
     }
     fn untrusted(&self) -> bool {
         true
@@ -155,15 +160,15 @@ impl Tool for ResearchVerify {
             }
             let v = self.0.verify(&args.citation).await.map_err(tool_error)?;
             let summary = match v.verdict {
-                Verdict::Verified => "引文已核实",
-                Verdict::Mismatch => "引文与登记信息不符",
-                Verdict::Uncertain => "无法确认，需人工核对",
-                Verdict::NotFound => "未找到，可能是编造的",
+                Verdict::Verified => "The citation checks out",
+                Verdict::Mismatch => "The citation does not match the registered record",
+                Verdict::Uncertain => "Not certain; check it by hand",
+                Verdict::NotFound => "Not found; it may be made up",
             };
             let content = serde_json::to_string(&v).map_err(|e| ToolError::Fatal(e.to_string()))?;
             Ok(ToolOutput {
                 content,
-                summary: summary.into(),
+                summary: oa_i18n::t(summary),
                 undo: None,
                 snapshot: None,
             })

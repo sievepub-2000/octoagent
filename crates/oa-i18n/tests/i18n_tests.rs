@@ -96,3 +96,23 @@ fn catalog_from_po_skips_fuzzy_and_empty() {
     assert!(!cat.is_empty());
     assert_eq!(cat.get(None, "C"), Some("c"));
 }
+
+#[test]
+fn japanese_and_korean_are_built_in_and_complete() {
+    let (_dir, i18n) = temp_i18n();
+    let langs: Vec<String> = i18n.available().into_iter().map(|l| l.locale).collect();
+    assert_eq!(&langs[..4], ["zh-CN", "en-US", "ja-JP", "ko-KR"]);
+    for (locale, saved, settings) in [
+        ("ja-JP", "保存しました", "設定"),
+        ("ko-KR", "저장했습니다", "설정"),
+        ("zh-CN", "已保存", "设置"),
+    ] {
+        i18n.set_locale(locale).unwrap();
+        assert_eq!(i18n.tr("Saved"), saved, "{locale}");
+        assert_eq!(i18n.tr("Settings"), settings, "{locale}");
+        let info = i18n.available().into_iter().find(|l| l.locale == locale).unwrap();
+        assert!(info.completeness > 0.99, "{locale} is {}", info.completeness);
+    }
+    assert_eq!(normalize_locale("ja"), "ja-JP");
+    assert_eq!(normalize_locale("ko_KR.UTF-8"), "ko-KR");
+}

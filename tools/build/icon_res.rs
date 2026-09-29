@@ -23,7 +23,9 @@ pub(crate) fn embed(ico: &Path) {
         println!("cargo:warning={} is not a valid .ico", ico.display());
         return;
     };
-    let Some(out_dir) = std::env::var_os("OUT_DIR") else { return };
+    let Some(out_dir) = std::env::var_os("OUT_DIR") else {
+        return;
+    };
     let out = Path::new(&out_dir).join("octoagent-icon.res");
     if std::fs::write(&out, res).is_ok() {
         println!("cargo:rustc-link-arg-bins={}", out.display());

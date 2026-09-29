@@ -218,7 +218,11 @@ fn copy_move(ctx: &ToolContext, args: &CopyMoveArgs, moving: bool) -> Result<Too
         serde_json::json!({ verb: true, "from": from.display().to_string(), "to": to.display().to_string() }),
         format!(
             "{} {}",
-            if moving { "已移动到" } else { "已复制到" },
+            if moving {
+                oa_i18n::t("Moved to")
+            } else {
+                oa_i18n::t("Copied to")
+            },
             to.display()
         ),
     ))
@@ -252,8 +256,8 @@ impl Tool for FileCopy {
     }
     fn title(&self, args: &serde_json::Value) -> String {
         match decode::<CopyMoveArgs>(args.clone()) {
-            Ok(a) => format!("复制 {} → {}", a.from, a.to),
-            Err(_) => "复制文件".into(),
+            Ok(a) => oa_i18n::tf("Copying {} → {}", &[&a.from, &a.to]),
+            Err(_) => oa_i18n::t("Copying a file"),
         }
     }
     fn run<'a>(
@@ -291,8 +295,8 @@ impl Tool for FileMove {
     }
     fn title(&self, args: &serde_json::Value) -> String {
         match decode::<CopyMoveArgs>(args.clone()) {
-            Ok(a) => format!("移动 {} → {}", a.from, a.to),
-            Err(_) => "移动文件".into(),
+            Ok(a) => oa_i18n::tf("Moving {} → {}", &[&a.from, &a.to]),
+            Err(_) => oa_i18n::t("Moving a file"),
         }
     }
     fn run<'a>(
@@ -338,8 +342,8 @@ impl Tool for FileDelete {
     }
     fn title(&self, args: &serde_json::Value) -> String {
         match decode::<DeleteArgs>(args.clone()) {
-            Ok(a) => format!("删除到回收站 {}", a.path),
-            Err(_) => "删除文件".into(),
+            Ok(a) => oa_i18n::tf("Moving to the Recycle Bin: {}", &[&a.path]),
+            Err(_) => oa_i18n::t("Deleting a file"),
         }
     }
     fn run<'a>(
@@ -359,7 +363,7 @@ impl Tool for FileDelete {
             }
             Ok(out(
                 serde_json::json!({ "recycled": true, "path": path.display().to_string() }),
-                format!("已移到回收站：{}", path.display()),
+                oa_i18n::tf("Moved to the Recycle Bin: {}", &[&path.display().to_string()]),
             ))
         })
     }
@@ -397,8 +401,8 @@ impl Tool for FileList {
     }
     fn title(&self, args: &serde_json::Value) -> String {
         match decode::<ListArgs>(args.clone()) {
-            Ok(a) if !a.folder.trim().is_empty() => format!("查看文件夹 {}", a.folder),
-            _ => "查看文件夹".into(),
+            Ok(a) if !a.folder.trim().is_empty() => oa_i18n::tf("Listing the folder {}", &[&a.folder]),
+            _ => oa_i18n::t("Listing a folder"),
         }
     }
     fn run<'a>(
@@ -428,7 +432,7 @@ impl Tool for FileList {
             let n = files.len() + folders.len();
             Ok(out(
                 serde_json::json!({ "folder": dir.display().to_string(), "files": files, "folders": folders }),
-                format!("{} 项", n),
+                oa_i18n::tf("{} items", &[&n.to_string()]),
             ))
         })
     }

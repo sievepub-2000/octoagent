@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+oa-i18n.workspace = true
 oa-agent.workspace = true
 oa-kernel.workspace = true
 oa-llm.workspace = true

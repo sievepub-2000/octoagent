@@ -111,7 +111,7 @@ impl Tool for MemorySearch {
         Risk::Read
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!("查找记忆：{}", clip(arg(args, "query"), 30))
+        oa_i18n::tf("Looking up memories: {}", &[&clip(arg(args, "query"), 30)])
     }
     fn run<'a>(&'a self, _: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
         Box::pin(async move {
@@ -123,7 +123,7 @@ impl Tool for MemorySearch {
             Ok(ToolOutput {
                 content: serde_json::json!({ "memories": items.iter().map(view).collect::<Vec<_>>() })
                     .to_string(),
-                summary: format!("找到 {} 条记忆", items.len()),
+                summary: oa_i18n::tf("Found {} memories", &[&items.len().to_string()]),
                 undo: None,
                 snapshot: None,
             })
@@ -151,7 +151,7 @@ impl Tool for MemoryRemember {
         Risk::EditDoc
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!("记住：{}", clip(arg(args, "content"), 30))
+        oa_i18n::tf("Remembering: {}", &[&clip(arg(args, "content"), 30)])
     }
     fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
         Box::pin(async move {
@@ -171,7 +171,7 @@ impl Tool for MemoryRemember {
             let item = self.0.remember(draft).await.map_err(tool_error)?;
             Ok(ToolOutput {
                 content: view(&item).to_string(),
-                summary: format!("已记住：{}", clip(&item.content, 40)),
+                summary: oa_i18n::tf("Remembered: {}", &[&clip(&item.content, 40)]),
                 undo: None,
                 snapshot: None,
             })
@@ -199,7 +199,7 @@ impl Tool for MemoryForget {
         Risk::Destructive
     }
     fn title(&self, _: &serde_json::Value) -> String {
-        "删除一条记忆".into()
+        oa_i18n::t("Forgetting a memory")
     }
     fn run<'a>(&'a self, _: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
         Box::pin(async move {
@@ -207,7 +207,7 @@ impl Tool for MemoryForget {
             self.0.forget(&args.id).map_err(tool_error)?;
             Ok(ToolOutput {
                 content: "forgotten".into(),
-                summary: "已删除一条记忆".into(),
+                summary: oa_i18n::t("Forgot a memory"),
                 undo: None,
                 snapshot: None,
             })

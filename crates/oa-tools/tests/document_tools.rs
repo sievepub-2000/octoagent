@@ -410,6 +410,8 @@ async fn locate_without_a_document_is_retryable() {
 
 #[tokio::test]
 async fn read_returns_valid_json_carrying_the_truncation_flag() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let h = Harness::with_doc(vec![read_reply(serde_json::json!({ "text": "正文" }), false)]);
     let out = ok(DocumentRead
         .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
@@ -424,6 +426,8 @@ async fn read_returns_valid_json_carrying_the_truncation_flag() {
 
 #[tokio::test]
 async fn a_truncated_read_tells_the_model_to_narrow_the_query() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let h = Harness::with_doc(vec![read_reply(serde_json::json!([]), true)]);
     let out = ok(DocumentRead
         .run(&h.ctx, serde_json::json!({ "query": { "query": "summary" } }))
@@ -433,6 +437,8 @@ async fn a_truncated_read_tells_the_model_to_narrow_the_query() {
 
 #[tokio::test]
 async fn read_titles_name_the_query_in_chinese() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let t = |args: serde_json::Value| DocumentRead.title(&args);
     assert_eq!(
         t(serde_json::json!({ "query": { "query": "summary" } })),
@@ -492,6 +498,8 @@ fn an_ordinary_edit_is_edit_doc() {
 
 #[test]
 fn the_edit_title_prefers_the_label() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     assert_eq!(DocumentEdit.title(&write_text_op("hi")), "写入开头");
     let no_label = serde_json::json!({ "ops": [{ "op": "delete", "target": { "target": "selection" } }, { "op": "delete", "target": { "target": "selection" } }], "label": "  " });
     assert_eq!(DocumentEdit.title(&no_label), "编辑文档（2 项操作）");
@@ -570,6 +578,8 @@ async fn a_scratch_document_is_not_saved() {
 
 #[tokio::test]
 async fn a_titled_document_is_created_then_saved_to_the_desktop() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let h = Harness::empty(vec![created(AppKind::Word, "文档1", true), saved()]);
     let out = ok(DocumentCreate
         .run(
@@ -637,6 +647,8 @@ fn create_risk_depends_on_writing_a_named_file() {
 
 #[test]
 fn create_titles_name_the_kind_and_the_title() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     assert_eq!(
         DocumentCreate.title(&serde_json::json!({ "kind": "word", "title": "历史漫谈" })),
         "新建 Word 文档「历史漫谈」"
@@ -750,6 +762,8 @@ async fn keeping_the_original_of_a_saved_file_copies_it_first() {
 
 #[test]
 fn save_titles_follow_the_target() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     assert_eq!(
         DocumentSave.title(&serde_json::json!({ "where": "in_place" })),
         "保存文档"
@@ -786,6 +800,8 @@ fn every_save_writes_a_file() {
 
 #[tokio::test]
 async fn locate_selects_the_target() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let h = Harness::with_doc(vec![selected()]);
     let out = ok(DocumentLocate
         .run(
@@ -1088,6 +1104,8 @@ async fn background_create_is_invisible_and_never_docks() {
 
 #[tokio::test]
 async fn background_create_without_a_title_still_saves_as_unnamed() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let out = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(out.path(), vec![created(AppKind::Word, "文档1", false), saved()]);
     let o = ok(DocumentCreate

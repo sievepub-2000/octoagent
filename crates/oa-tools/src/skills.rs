@@ -495,9 +495,9 @@ impl Tool for SkillLoad {
         Risk::Read
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!(
-            "加载技能 {}",
-            args.get("name").and_then(|n| n.as_str()).unwrap_or("")
+        oa_i18n::tf(
+            "Loading the skill {}",
+            &[args.get("name").and_then(|n| n.as_str()).unwrap_or("")],
         )
     }
     fn run<'a>(
@@ -517,7 +517,7 @@ impl Tool for SkillLoad {
                 serde_json::json!({ "name": skill.name, "instructions": cap(body), "files": files });
             Ok(ToolOutput {
                 content: content.to_string(),
-                summary: format!("已加载技能 {}", skill.name),
+                summary: oa_i18n::tf("Loaded the skill {}", &[&skill.name]),
                 undo: None,
                 snapshot: None,
             })
@@ -543,9 +543,9 @@ impl Tool for SkillRead {
         Risk::Read
     }
     fn title(&self, args: &serde_json::Value) -> String {
-        format!(
-            "读取技能资料 {}",
-            args.get("path").and_then(|n| n.as_str()).unwrap_or("")
+        oa_i18n::tf(
+            "Reading skill material {}",
+            &[args.get("path").and_then(|n| n.as_str()).unwrap_or("")],
         )
     }
     fn run<'a>(
@@ -564,7 +564,7 @@ impl Tool for SkillRead {
                 .map_err(|_| ToolError::InvalidArgs(format!("{} is not a text file", rel.display())))?;
             Ok(ToolOutput {
                 content: serde_json::json!({ "path": args.path, "text": cap(text) }).to_string(),
-                summary: format!("已读取 {}", args.path),
+                summary: oa_i18n::tf("Read {}", &[&args.path]),
                 undo: None,
                 snapshot: None,
             })

@@ -199,11 +199,13 @@ impl Tool for DesktopTool {
             None => format!("{id}"),
         });
         match (self.kind, window) {
-            (Kind::Snapshot, None) => "列出窗口".into(),
-            (Kind::Snapshot, Some(w)) => format!("查看窗口 {w}"),
-            (Kind::Act, _) => format!("操作界面元素 {}（{}）", s("element"), s("action")),
-            (Kind::Type, _) => format!("在界面元素 {} 输入", s("element")),
-            (Kind::Screenshot, w) => format!("查看窗口截图 {}", w.unwrap_or_default()),
+            (Kind::Snapshot, None) => oa_i18n::t("Listing the windows"),
+            (Kind::Snapshot, Some(w)) => oa_i18n::tf("Reading the window {}", &[&w.to_string()]),
+            (Kind::Act, _) => oa_i18n::tf("Using the element {} ({})", &[&s("element"), &s("action")]),
+            (Kind::Type, _) => oa_i18n::tf("Typing into the element {}", &[&s("element")]),
+            (Kind::Screenshot, w) => {
+                oa_i18n::tf("Looking at the window {}", &[&w.unwrap_or_default().to_string()])
+            }
         }
     }
     fn untrusted(&self) -> bool {
@@ -232,12 +234,15 @@ impl Tool for DesktopTool {
                                 };
                                 text.push_str(&format!("{} \"{}\" ({}){note}\n", w.id.0, w.title, w.process));
                             }
-                            Ok(out(text, format!("{} 个窗口", windows.len())))
+                            Ok(out(
+                                text,
+                                oa_i18n::tf("{} windows", &[&windows.len().to_string()]),
+                            ))
                         }
                         Some(window) => {
                             let snap = blocking(move || d.snapshot(window)).await?;
                             let n = snap.elements.len();
-                            Ok(out(snap.render(), format!("{n} 个元素")))
+                            Ok(out(snap.render(), oa_i18n::tf("{} elements", &[&n.to_string()])))
                         }
                     }
                 }
@@ -246,7 +251,7 @@ impl Tool for DesktopTool {
                     let action = Action::parse(&a.action)
                         .ok_or_else(|| ToolError::InvalidArgs(format!("unknown action “{}”", a.action)))?;
                     let done = blocking(move || d.act(&a.element, action)).await?;
-                    Ok(out(done, "已操作"))
+                    Ok(out(done, oa_i18n::t("Done")))
                 }
                 Kind::Type => {
                     let a: TypeArgs = parse(args)?;
@@ -255,7 +260,7 @@ impl Tool for DesktopTool {
                         _ => TypeMode::Replace,
                     };
                     let done = blocking(move || d.type_text(&a.element, &a.text, mode, a.foreground)).await?;
-                    Ok(out(done, "已输入"))
+                    Ok(out(done, oa_i18n::t("Typed")))
                 }
                 Kind::Screenshot => {
                     let a: ScreenshotArgs = parse(args)?;
@@ -328,7 +333,7 @@ impl DesktopTool {
         if let Some(path) = &saved {
             content.push_str(&format!("\n\n(screenshot saved: {})", path.display()));
         }
-        Ok(out(content, "已查看截图"))
+        Ok(out(content, oa_i18n::t("Looked at the screenshot")))
     }
 }
 

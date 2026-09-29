@@ -261,6 +261,8 @@ fn overwrite_is_destructive_a_new_file_is_a_save() {
 
 #[test]
 fn titles_and_meta_name_the_file() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     assert_eq!(FileWrite.title(&args("sales.csv", "x")), "写入 sales.csv");
     assert_eq!(FileWrite.title(&serde_json::json!({})), "写入文件");
     assert_eq!(FileWrite.apps(), AppMask::ALWAYS);

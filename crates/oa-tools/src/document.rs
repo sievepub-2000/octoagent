@@ -552,15 +552,17 @@ fn kind_name(kind: DocKind) -> &'static str {
 /// What a read query is about, in the user's language, for the step card.
 fn query_label(query: &ReadQuery) -> String {
     match query {
-        ReadQuery::Summary => "结构与正文".into(),
-        ReadQuery::Paragraphs { from, to, .. } => format!("第 {from}–{to} 段"),
+        ReadQuery::Summary => oa_i18n::t("structure and text"),
+        ReadQuery::Paragraphs { from, to, .. } => {
+            oa_i18n::tf("paragraphs {}–{}", &[&from.to_string(), &to.to_string()])
+        }
         ReadQuery::Range { sheet, address, .. } => match sheet {
-            Some(s) => format!("区域 {s}!{address}"),
-            None => format!("区域 {address}"),
+            Some(s) => oa_i18n::tf("range {}", &[&format!("{s}!{address}")]),
+            None => oa_i18n::tf("range {}", &[address]),
         },
-        ReadQuery::Slide { index } => format!("第 {index} 张幻灯片"),
-        ReadQuery::Find { text, .. } => format!("查找「{text}」"),
-        _ => "内容".into(),
+        ReadQuery::Slide { index } => oa_i18n::tf("slide {}", &[&index.to_string()]),
+        ReadQuery::Find { text, .. } => oa_i18n::tf("finding “{}”", &[text]),
+        _ => oa_i18n::t("contents"),
     }
 }
 
@@ -627,8 +629,8 @@ impl Tool for DocumentRead {
         // The attached document's label is not reachable here (see the module docs), so the
         // document is named generically and the query says what the card is about.
         match decode::<ReadArgs>(args.clone()) {
-            Ok(a) => format!("读取文档：{}", query_label(&a.query)),
-            Err(_) => "读取文档".into(),
+            Ok(a) => oa_i18n::tf("Reading the document: {}", &[&query_label(&a.query)]),
+            Err(_) => oa_i18n::t("Reading the document"),
         }
     }
 
@@ -652,9 +654,9 @@ impl Tool for DocumentRead {
                 OfficeResponse::Read(r) => Ok(ToolOutput {
                     content: serde_json::json!({ "truncated": r.truncated, "data": r.data }).to_string(),
                     summary: if r.truncated {
-                        "已读取（结果被截断，可缩小范围再读）".into()
+                        oa_i18n::t("Read (the result was cut short; read a smaller part for the rest)")
                     } else {
-                        "已读取".into()
+                        oa_i18n::t("Read")
                     },
                     undo: None,
                     snapshot: None,
@@ -697,8 +699,8 @@ impl Tool for DocumentEdit {
     fn title(&self, args: &serde_json::Value) -> String {
         match decode::<EditArgs>(args.clone()) {
             Ok(a) if !a.label.trim().is_empty() => a.label,
-            Ok(a) => format!("编辑文档（{} 项操作）", a.ops.len()),
-            Err(_) => "编辑文档".into(),
+            Ok(a) => oa_i18n::tf("Editing the document ({} changes)", &[&a.ops.len().to_string()]),
+            Err(_) => oa_i18n::t("Editing the document"),
         }
     }
 
@@ -776,11 +778,11 @@ impl Tool for DocumentSave {
     fn title(&self, args: &serde_json::Value) -> String {
         match decode::<SaveArgs>(args.clone()) {
             Ok(a) => match &a.target {
-                SaveWhere::InPlace => "保存文档".into(),
-                SaveWhere::As { path } => format!("另存为 {path}"),
-                SaveWhere::Pdf { path } => format!("导出 PDF {path}"),
+                SaveWhere::InPlace => oa_i18n::t("Saving the document"),
+                SaveWhere::As { path } => oa_i18n::tf("Saving as {}", &[path]),
+                SaveWhere::Pdf { path } => oa_i18n::tf("Exporting a PDF: {}", &[path]),
             },
-            Err(_) => "保存文档".into(),
+            Err(_) => oa_i18n::t("Saving the document"),
         }
     }
 
@@ -832,7 +834,7 @@ impl Tool for DocumentSave {
                     "backup": backup,
                 })
                 .to_string(),
-                summary: "已保存".into(),
+                summary: oa_i18n::t("Saved"),
                 undo: None,
                 snapshot: None,
             })
@@ -886,10 +888,10 @@ impl Tool for DocumentCreate {
             .and_then(|t| t.as_str())
             .filter(|t| !t.trim().is_empty());
         match (kind, title) {
-            (Some(k), Some(t)) => format!("新建 {} 文档「{t}」", kind_name(k)),
-            (Some(k), None) => format!("新建 {} 文档", kind_name(k)),
-            (None, Some(t)) => format!("新建文档「{t}」"),
-            (None, None) => "新建文档".into(),
+            (Some(k), Some(t)) => oa_i18n::tf("New {} document “{}”", &[kind_name(k), t]),
+            (Some(k), None) => oa_i18n::tf("New {} document", &[kind_name(k)]),
+            (None, Some(t)) => oa_i18n::tf("New document “{}”", &[t]),
+            (None, None) => oa_i18n::t("New document"),
         }
     }
 
@@ -940,11 +942,13 @@ impl Tool for DocumentCreate {
             // Background artefacts are files: a background create without a title still saves,
             // under a default name.
             let save_now = args.save_now || background;
+            // The default name is in the user's language, like the rest of what they see.
+            let untitled = oa_i18n::t("Untitled");
             let title = args
                 .title
                 .as_deref()
                 .filter(|t| !t.trim().is_empty())
-                .or(if save_now { Some("未命名") } else { None });
+                .or(if save_now { Some(untitled.as_str()) } else { None });
             let mut saved_to: Option<String> = None;
             if let Some(t) = title {
                 // A named document goes to the Desktop (foreground) or the output folder
@@ -1002,7 +1006,7 @@ impl Tool for DocumentCreate {
                     "mode": if background { "background" } else { "foreground" },
                 })
                 .to_string(),
-                summary: format!("已新建 {name}"),
+                summary: oa_i18n::tf("Created {}", &[&name]),
                 undo: None,
                 snapshot: None,
             })
@@ -1046,8 +1050,8 @@ impl Tool for DocumentRename {
 
     fn title(&self, args: &serde_json::Value) -> String {
         match decode::<RenameArgs>(args.clone()) {
-            Ok(a) => format!("重命名为 {}", a.name),
-            Err(_) => "重命名文档".into(),
+            Ok(a) => oa_i18n::tf("Renaming to {}", &[&a.name]),
+            Err(_) => oa_i18n::t("Renaming the document"),
         }
     }
 
@@ -1146,7 +1150,7 @@ impl Tool for DocumentRename {
                     "old_file_recycled": recycled,
                 })
                 .to_string(),
-                summary: format!("已重命名为 {name}"),
+                summary: oa_i18n::tf("Renamed to {}", &[&name]),
                 undo: None,
                 snapshot: None,
             })
@@ -1180,7 +1184,7 @@ impl Tool for DocumentLocate {
     }
 
     fn title(&self, _args: &serde_json::Value) -> String {
-        "定位到修改位置".into()
+        oa_i18n::t("Going to the change")
     }
 
     fn run<'a>(
@@ -1208,7 +1212,7 @@ impl Tool for DocumentLocate {
             .await?;
             Ok(ToolOutput {
                 content: "{\"selected\":true}".into(),
-                summary: "已定位".into(),
+                summary: oa_i18n::t("Shown"),
                 undo: None,
                 snapshot: None,
             })

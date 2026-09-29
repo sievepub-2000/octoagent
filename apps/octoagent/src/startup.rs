@@ -89,6 +89,8 @@ fn start(args: Args) -> Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), data = %paths.data_dir.display(), "OctoAgent starting");
 
     let i18n = Arc::new(I18n::new(paths.languages_dir.clone()));
+    // Tool step titles and library messages translate through the global translator.
+    oa_i18n::set_global(Arc::clone(&i18n));
     let locale = apply_language(&i18n, &settings.general.language);
     tracing::info!(%locale, "language selected");
 

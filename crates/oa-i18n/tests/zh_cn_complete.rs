@@ -54,19 +54,25 @@ fn literal(text: &str, start: usize) -> Option<String> {
     None
 }
 
-/// Literal first arguments of `tr(` calls (`I18n.tr("…"`, `.tr("…"`, `tr("…"`).
+/// Literal first arguments of `tr(` calls (`I18n.tr("…"`, `.tr("…"`, `tr("…"`) and of the global
+/// translator (`oa_i18n::t("…"`, `oa_i18n::tf("…"`).
 fn tr_literals(text: &str) -> Vec<String> {
     let mut found = Vec::new();
-    for (i, _) in text.match_indices("tr(") {
-        let before = text[..i].chars().next_back();
-        // `tr(` as its own word: not `str(`, `attr(`, `ptr(`.
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-            continue;
-        }
-        let rest = &text[i + 3..];
+    let calls = text
+        .match_indices("tr(")
+        .filter(|(i, _)| {
+            // `tr(` as its own word: not `str(`, `attr(`, `ptr(`.
+            let before = text[..*i].chars().next_back();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+        .map(|(i, m)| i + m.len())
+        .chain(text.match_indices("oa_i18n::t(").map(|(i, m)| i + m.len()))
+        .chain(text.match_indices("oa_i18n::tf(").map(|(i, m)| i + m.len()));
+    for start in calls {
+        let rest = &text[start..];
         let skipped = rest.len() - rest.trim_start().len();
         if rest.trim_start().starts_with('"') {
-            if let Some(s) = literal(text, i + 3 + skipped + 1) {
+            if let Some(s) = literal(text, start + skipped + 1) {
                 // Texts without any Latin letter (already Chinese, or symbols) need no
                 // translation; mixed ones like "Empty = Desktop\\OctoAgent 输出" do.
                 if s.chars().any(|c| c.is_ascii_alphabetic()) {
@@ -80,7 +86,14 @@ fn tr_literals(text: &str) -> Vec<String> {
 
 #[test]
 fn every_literal_tr_text_has_a_chinese_translation() {
-    let po = std::fs::read_to_string(repo().join("crates/oa-i18n/locales/zh-CN.po")).unwrap();
+    // Every built-in language: Chinese, Japanese and Korean.
+    for locale in ["zh-CN", "ja-JP", "ko-KR"] {
+        every_literal_tr_text_is_translated_into(locale);
+    }
+}
+
+fn every_literal_tr_text_is_translated_into(locale: &str) {
+    let po = std::fs::read_to_string(repo().join(format!("crates/oa-i18n/locales/{locale}.po"))).unwrap();
     let catalog = Catalog::from_po(&parse_po(&po).unwrap());
     let mut sources = Vec::new();
     for dir in ["apps", "crates"] {
