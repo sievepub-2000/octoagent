@@ -44,14 +44,16 @@ pub fn format_file_version(ms: u32, ls: u32) -> String {
 }
 
 /// Pick the first language/code-page pair from the raw `Translation` value returned by
-/// `VerQueryValueW("\\VarFileInfo\\Translation")`: 4 bytes of (lang, codepage) in
-/// *network* byte order, formatted the way `StringFileInfo` keys expect ("080404b0").
+/// `VerQueryValueW("\\VarFileInfo\\Translation")`: two little-endian WORDs (language, code page),
+/// as Windows stores them, formatted the way `StringFileInfo` keys expect ("080404b0").
 pub fn first_translation(raw: &[u8]) -> Option<String> {
     if raw.len() < 4 {
         return None;
     }
-    let lang = u16::from_be_bytes([raw[0], raw[1]]);
-    let cp = u16::from_be_bytes([raw[2], raw[3]]);
+    // Little-endian, like every WORD in a version resource (big-endian read 0x0409 as 0x0904, and
+    // no string table matched, so no product name was ever found).
+    let lang = u16::from_le_bytes([raw[0], raw[1]]);
+    let cp = u16::from_le_bytes([raw[2], raw[3]]);
     Some(format!("{lang:04x}{cp:04x}"))
 }
 
@@ -499,13 +501,31 @@ mod win {
 
     /// `VerQueryValueW` for one string of the block for the first translation.
     fn query_string(data: &[u8], root: &str, name: &str) -> Option<String> {
+        // `root` is "\": joined as-is it made "\\VarFileInfo…", which VerQueryValueW refuses, so
+        // the product name was never found.
+        let root = root.trim_end_matches('\\');
         let raw = query_block(data, &format!("{root}\\VarFileInfo\\Translation"))?;
         let lang = super::first_translation(raw)?;
         let block = query_block(data, &format!("{root}\\StringFileInfo\\{lang}\\{name}"))?;
+        // For strings VerQueryValueW reports the length in characters, not bytes: the block
+        // above holds only the first half of the string's bytes. Read the whole string (the
+        // pointer points into `data`, NUL-terminated there).
+        let block = whole_string(data, block);
         let units: Vec<u16> = raw_chunks_u16(block);
         let end = units.iter().position(|c| *c == 0).unwrap_or(units.len());
         let s = String::from_utf16_lossy(&units[..end]);
         if s.is_empty() { None } else { Some(s) }
+    }
+
+    /// `block` (a string value found inside `data`, `len` characters reported as bytes) widened
+    /// to its full length in bytes, still within `data`.
+    fn whole_string<'a>(data: &'a [u8], block: &'a [u8]) -> &'a [u8] {
+        let start = (block.as_ptr() as usize).wrapping_sub(data.as_ptr() as usize);
+        if start > data.len() {
+            return block;
+        }
+        let end = start.saturating_add(block.len().saturating_mul(2)).min(data.len());
+        &data[start..end]
     }
 
     fn raw_chunks_u16(bytes: &[u8]) -> Vec<u16> {
@@ -633,13 +653,13 @@ mod tests {
 
     #[test]
     fn translation_first_pair() {
-        // 0x0804 0x04b0 → "080404b0" (zh-CN, GBK) — network byte order on disk.
+        // 0x0804 0x04b0 → "080404b0": little-endian WORDs on disk.
         assert_eq!(
-            first_translation(&[0x08, 0x04, 0x04, 0xb0]).as_deref(),
+            first_translation(&[0x04, 0x08, 0xb0, 0x04]).as_deref(),
             Some("080404b0")
         );
         assert_eq!(
-            first_translation(&[0x04, 0x09, 0x04, 0xe4]).as_deref(),
+            first_translation(&[0x09, 0x04, 0xe4, 0x04]).as_deref(),
             Some("040904e4")
         );
         assert_eq!(first_translation(&[0x04, 0x09]), None);
@@ -879,6 +899,19 @@ mod tests {
     #[test]
     fn msi_product_by_major() {
         assert_eq!(msi_product_name("16.0"), "Office 2016/2019（MSI）");
+    }
+
+    /// Version strings used to come back half as long: VerQueryValueW reports string lengths in
+    /// characters and they were read as bytes. Checked against a program every Windows has.
+    #[cfg(windows)]
+    #[test]
+    fn version_strings_are_read_whole() {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let exe = format!(r"{root}\System32\notepad.exe");
+        let res = win::version_resource(&exe).unwrap_or_else(|e| panic!("{e}"));
+        // "Microsoft® Windows® Operating System" in every language edition.
+        assert!(res.product_name.contains("Windows"), "{:?}", res.product_name);
+        assert!(res.product_name.chars().count() > 20, "{:?}", res.product_name);
         assert_eq!(msi_product_name("15.0"), "Office 2013（MSI）");
         assert_eq!(msi_product_name(""), "");
     }
