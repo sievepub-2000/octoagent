@@ -64,9 +64,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| -> Result<PathBuf, String> {
-            it.next()
-                .map(PathBuf::from)
-                .ok_or_else(|| format!("{name} needs a value"))
+            match it.next() {
+                // `--data-dir --show` is a forgotten value, not a folder named "--show".
+                Some(v) if v.starts_with("--") => Err(format!("{name} needs a value (got the option {v})")),
+                Some(v) if v.trim().is_empty() => Err(format!("{name} needs a value")),
+                Some(v) => Ok(PathBuf::from(v)),
+                None => Err(format!("{name} needs a value")),
+            }
         };
         match a.as_str() {
             "--autostart" => {
@@ -116,6 +120,13 @@ mod tests {
 
     fn parse_str(s: &str) -> Args {
         parse(s.split_whitespace().map(str::to_owned)).expect("parses")
+    }
+
+    #[test]
+    fn a_forgotten_value_is_an_error_not_the_next_option() {
+        let e = parse(["--data-dir", "--show"].map(str::to_owned));
+        assert!(e.is_err_and(|m| m.contains("--data-dir needs a value")));
+        assert!(parse(["--set-key".to_owned()]).is_err());
     }
 
     #[test]

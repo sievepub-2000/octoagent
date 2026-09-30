@@ -23,6 +23,8 @@ use oa_typing::Chunk;
 /// Beat period: one frame at 60 Hz. Also the worst-case latency of "pause when the user types",
 /// comfortably inside the 50 ms the spec asks for (§9.4).
 pub const BEAT_MS: u64 = 16;
+/// How long after a resume the focus is not judged (the activation is posted, not immediate).
+const FOCUS_GRACE_MS: u64 = 700;
 
 /// Where a session is in its life cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +223,9 @@ pub struct Writer {
     report: Box<dyn Fn(Progress)>,
     /// Counts beats that produced nothing, only to keep the log readable.
     idle_beats: Cell<u32>,
+    /// Until this session time the focus is not judged: bringing the document to the front is only
+    /// *posted* to Windows, so right after a resume the panel may still be in front for a moment.
+    focus_grace_until_ms: Cell<u64>,
 }
 
 /// Everything one writing session needs to start.
@@ -279,6 +284,7 @@ impl Writer {
             started: std::time::Instant::now(),
             report,
             idle_beats: Cell::new(0),
+            focus_grace_until_ms: Cell::new(0),
         });
         let this = Rc::clone(&writer);
         let timer = slint::Timer::default();
@@ -312,13 +318,15 @@ impl Writer {
     /// Treat it exactly like the user typing: pause and wait.
     fn lost_focus(&self) -> bool {
         // Before the first chunk the target is not in front yet: `type_text` brings it there.
-        if self.session.borrow().typed() == 0 {
+        if self.session.borrow().typed() == 0 || self.now_ms() < self.focus_grace_until_ms.get() {
             return false;
         }
         match self.windows.foreground() {
             Ok(Some(w)) => w.id != self.target,
+            // No foreground window for a moment (Windows switching between windows).
             Ok(None) => false,
-            Err(_) => false,
+            // Where the keys would go cannot be checked: stop rather than type blind.
+            Err(_) => true,
         }
     }
 
@@ -379,8 +387,13 @@ impl Writer {
             tracing::warn!("could not focus the document to resume: {e}");
         }
         self.touched.store(false, Ordering::Relaxed);
+        let was_paused = self.state() == SessionState::Paused;
         self.session.borrow_mut().resume(self.now_ms());
-        (self.report)(Progress::Resumed);
+        if was_paused && self.state() == SessionState::Running {
+            self.focus_grace_until_ms
+                .set(self.now_ms().saturating_add(FOCUS_GRACE_MS));
+            (self.report)(Progress::Resumed);
+        }
     }
 
     /// Cancel the rest of the plan (step card "stop" / the composer's stop button).

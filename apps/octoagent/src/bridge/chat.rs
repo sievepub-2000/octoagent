@@ -243,7 +243,9 @@ impl ChatModel {
     }
 
     /// Between steps the model works again: count quiet time from now ("Thinking…").
-    fn quiet_again(&mut self) {
+    fn quiet_again(&mut self, t: &dyn Translator) {
+        // A row still shown from before this step is closed, not left spinning.
+        self.end_thinking(t);
         let Some(task) = self.running else { return };
         self.thinking = Some(Thinking {
             task,
@@ -478,7 +480,7 @@ impl ChatModel {
                 summary,
                 undoable,
             } => {
-                self.quiet_again();
+                self.quiet_again(t);
                 let st = step_status(*status);
                 let (summary, undoable) = (summary.clone(), *undoable);
                 self.update(&step_id(*step), |it| {
@@ -541,6 +543,8 @@ impl ChatModel {
                 true
             }
             Event::Error { error } => {
+                // A request that fails while the model is still planning: stop the "Planning…" row.
+                self.end_thinking(t);
                 let code = error.code.to_string();
                 let text = localized_or(t.trc("error", &code), &code, &error.message);
                 let hint = localized_or(t.trc("error-hint", &code), &code, "");

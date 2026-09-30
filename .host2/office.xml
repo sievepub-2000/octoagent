@@ -1,0 +1,10 @@
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="PerpetualVL2021">
+    <Product ID="ProPlus2021Volume"><Language ID="zh-cn"/><Language ID="en-us"/></Product>
+    <Product ID="VisioPro2021Volume"><Language ID="zh-cn"/><Language ID="en-us"/></Product>
+    <Product ID="ProjectPro2021Volume"><Language ID="zh-cn"/><Language ID="en-us"/></Product>
+  </Add>
+  <Display Level="None" AcceptEULA="TRUE"/>
+  <Logging Level="Standard" Path="D:\cc-workspace\_setup\log"/>
+  <Property Name="AUTOACTIVATE" Value="0"/>
+</Configuration>

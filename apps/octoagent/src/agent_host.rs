@@ -632,11 +632,13 @@ impl AgentHost {
             mode_plugins,
             ..
         } = self;
-        rt.shutdown_timeout(std::time::Duration::from_secs(3));
+        // Plugins first, while the runtime can still run their clean-up (the scheduler draining,
+        // relays ending); then the runtime.
         for handle in mode_plugins.into_inner().into_iter().rev() {
             handle.dispose();
         }
         drop(kernel);
+        rt.shutdown_timeout(std::time::Duration::from_secs(3));
     }
 
     /// A task is running.
@@ -747,8 +749,11 @@ impl AgentHost {
     /// The panel left its document. A running task keeps its document until it ends.
     pub fn detach(&self) {
         if self.busy() {
+            // Undocked during a task: do not switch to the window docked to meanwhile either.
+            self.pending_attach.borrow_mut().take();
             return;
         }
+        self.pending_attach.borrow_mut().take();
         self.doc.set(None);
     }
 
