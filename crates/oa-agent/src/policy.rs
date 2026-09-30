@@ -65,9 +65,10 @@ impl SessionGrants {
 
     /// Grant a risk class for a scope (typically the document path).
     pub fn grant(&self, risk: Risk, scope: &str) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.insert((risk, scope.to_string()));
-        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((risk, scope.to_string()));
     }
 
     /// True when this exact (risk, scope) pair was granted before.
@@ -80,9 +81,9 @@ impl SessionGrants {
 
     /// Drop all grants (session close).
     pub fn clear(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.clear();
-        }
+        // A poisoned lock still has to be emptied: leaving the grants behind would let the next
+        // session act without asking.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
@@ -110,16 +111,14 @@ impl ApprovalBroker {
     ) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut map) = self.inner.lock() {
-            map.insert(id, tx);
-        }
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
         (id, rx)
     }
 
     /// Resolve a pending request; false when the id is unknown (already
     /// resolved or cancelled).
     pub fn resolve(&self, id: u64, d: oa_core::bus::ApprovalDecision) -> bool {
-        let tx = self.inner.lock().ok().and_then(|mut m| m.remove(&id));
+        let tx = self.inner.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         match tx {
             Some(tx) => tx.send(d).is_ok(),
             None => false,
@@ -129,9 +128,7 @@ impl ApprovalBroker {
     /// Drop all pending requests; each waiting receiver gets `Err` and the
     /// engine treats that as a denial.
     pub fn cancel_all(&self) {
-        if let Ok(mut m) = self.inner.lock() {
-            m.clear();
-        }
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 

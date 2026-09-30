@@ -278,10 +278,22 @@ fn hook_thread(
             SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0),
         )
     };
+    let mut msg = MSG::default();
+    // A thread only has a message queue once it has asked for a message. Without one, the WM_QUIT
+    // a quickly dropped guard posts is lost and its join would wait for ever.
+    // SAFETY: peeks this thread's own queue without removing anything.
+    let _ = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
+            &raw mut msg,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::WM_USER,
+            windows::Win32::UI::WindowsAndMessaging::WM_USER,
+            windows::Win32::UI::WindowsAndMessaging::PM_NOREMOVE,
+        )
+    };
     // SAFETY: no arguments.
     let _ = tx.send(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() });
 
-    let mut msg = MSG::default();
     // SAFETY: GetMessageW writes into our MSG; it returns 0 on WM_QUIT and -1 on error.
     while !stop.load(Ordering::Relaxed) && unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.0 > 0 {}
 

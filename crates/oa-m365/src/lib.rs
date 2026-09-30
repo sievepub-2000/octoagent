@@ -128,6 +128,9 @@ pub struct M365 {
     http: reqwest::Client,
     store: Arc<dyn TokenStore>,
     access: tokio::sync::Mutex<Option<Access>>,
+    /// Serialises token refreshes: Microsoft rotates the refresh token, so two refreshes at once
+    /// could leave the store holding the one that was just retired.
+    refresh: tokio::sync::Mutex<()>,
     state: Mutex<SignInState>,
 }
 
@@ -213,6 +216,7 @@ impl M365 {
             http,
             store,
             access: tokio::sync::Mutex::new(None),
+            refresh: tokio::sync::Mutex::new(()),
             state: Mutex::new(state),
         }))
     }
@@ -360,6 +364,17 @@ impl M365 {
         if self.cfg.client_id.is_empty() {
             return Err(M365Error::NotConfigured);
         }
+        let _one_at_a_time = self.refresh.lock().await;
+        // Another call may have refreshed while this one waited.
+        if let Some(a) = self
+            .access
+            .lock()
+            .await
+            .as_ref()
+            .filter(|a| a.until > Instant::now())
+        {
+            return Ok(a.token.clone());
+        }
         let refresh = self.store.load().ok_or(M365Error::NotSignedIn)?;
         let t: TokenReply = self
             .http
@@ -417,10 +432,14 @@ impl M365 {
         let mut waited = false;
         loop {
             let token = self.token().await?;
-            let mut req = self
-                .http
-                .request(method.clone(), self.url(path))
-                .bearer_auth(&token);
+            let url = self.url(path);
+            let mut req = self.http.request(method.clone(), &url);
+            // The token belongs to Graph only: an absolute link to any other host (a file's
+            // pre-authenticated download address, a next-page link from a hostile reply) gets
+            // none.
+            if url.starts_with(&self.cfg.graph_base) {
+                req = req.bearer_auth(&token);
+            }
             if let Some(tag) = if_match {
                 req = req.header("If-Match", tag);
             }
@@ -514,7 +533,9 @@ impl M365 {
     pub async fn get_all(&self, path: &str, limit: usize) -> Result<Vec<Value>, M365Error> {
         let mut out = Vec::new();
         let mut next = Some(path.to_owned());
-        while let Some(p) = next.take() {
+        // A reply that keeps pointing at another (empty) page must not keep us here for ever.
+        for _ in 0..200 {
+            let Some(p) = next.take() else { break };
             let page = self.get(&p).await?;
             if let Some(items) = page["value"].as_array() {
                 for item in items {

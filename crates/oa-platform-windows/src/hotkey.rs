@@ -9,7 +9,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
     UnregisterHotKey,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PostThreadMessageW, WM_HOTKEY, WM_QUIT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT, WM_USER,
+};
 
 use crate::shortcut::Shortcut;
 
@@ -50,8 +52,13 @@ impl Hotkeys {
                         taken.push(*id);
                     }
                 }
-                let _ = ready_tx.send((me, taken));
                 let mut msg = MSG::default();
+                // A thread only has a message queue once it has asked for a message; without one
+                // the WM_QUIT posted by a quick `drop` is lost and the join below would wait for
+                // ever.
+                // SAFETY: peeks this thread's own queue without removing anything.
+                let _ = unsafe { PeekMessageW(&raw mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
+                let _ = ready_tx.send((me, taken));
                 // SAFETY: standard message loop on this thread; ends at WM_QUIT (or an error).
                 while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.as_bool() {
                     if msg.message == WM_HOTKEY {

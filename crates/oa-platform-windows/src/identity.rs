@@ -489,8 +489,9 @@ mod win {
         // plus the byte length of the block we asked for.
         if let Some(block) = query_block(&data, "\\") {
             if block.len() >= size_of::<VS_FIXEDFILEINFO>() {
-                // SAFETY: length checked above; alignment comes from the OS-written blob.
-                let info = unsafe { &*(block.as_ptr() as *const VS_FIXEDFILEINFO) };
+                // SAFETY: length checked above; read unaligned because nothing promises the blob's
+                // offset is 4-byte aligned for a reference.
+                let info = unsafe { std::ptr::read_unaligned(block.as_ptr().cast::<VS_FIXEDFILEINFO>()) };
                 out.file_version = super::format_file_version(info.dwFileVersionMS, info.dwFileVersionLS);
             }
         }

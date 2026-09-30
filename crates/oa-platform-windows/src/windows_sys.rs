@@ -578,6 +578,15 @@ pub fn recycle(path: &std::path::Path) -> Result<(), String> {
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
         SHFileOperationW,
     };
+    // `pFrom` takes wildcards: a pattern like `C:\work\*.docx` would send every match to the bin.
+    // One exact, absolute path is all this function is for.
+    let text = path.as_os_str().to_string_lossy();
+    if !path.is_absolute() || text.contains(['*', '?', '\u{fffd}']) {
+        return Err(format!(
+            "{} is not one exact absolute path; nothing was moved to the Recycle Bin",
+            path.display()
+        ));
+    }
     // pFrom is a list of NUL-terminated paths ending with an extra NUL.
     let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
     from.push(0);

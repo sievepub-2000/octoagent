@@ -17,12 +17,13 @@
 //! Aero Snap working.
 
 use oa_core::WindowId;
+use windows::core::w;
 use oa_platform::{PResult, PlatformError};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    GetPropW, SetPropW, RemovePropW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, IsWindow, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_ENTERSIZEMOVE,
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
@@ -115,7 +116,8 @@ fn clear_chrome(window: WindowId) {
 
 /// Take over the non-client area of `window` so Windows never paints a frame or caption.
 ///
-/// Idempotent: installing twice replaces the same subclass entry.
+/// Idempotent and cheap when the frame is already ours: the panel re-checks every few hundred
+/// milliseconds, and `SWP_FRAMECHANGED` makes Windows recompute and repaint the frame each time.
 pub fn install_frameless(window: WindowId) -> PResult<()> {
     let hwnd = hwnd_of(window);
     // SAFETY: IsWindow validates the handle; SetWindowSubclass is the documented API for adding a
@@ -124,9 +126,15 @@ pub fn install_frameless(window: WindowId) -> PResult<()> {
         if !IsWindow(Some(hwnd)).as_bool() {
             return Err(PlatformError::WindowGone(window));
         }
+        // A window property records the install: it dies with the window, so a recreated window
+        // (even one that reuses the handle value) is subclassed again.
+        if !GetPropW(hwnd, w!("OctoAgentFrameless")).0.is_null() {
+            return Ok(());
+        }
         if !SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0).as_bool() {
             return Err(PlatformError::Os("SetWindowSubclass failed".into()));
         }
+        let _ = SetPropW(hwnd, w!("OctoAgentFrameless"), Some(windows::Win32::Foundation::HANDLE(1 as *mut _)));
         // Ask Windows to recompute the frame with the new WM_NCCALCSIZE answer.
         let _ = SetWindowPos(
             hwnd,
@@ -148,6 +156,7 @@ pub fn remove_frameless(window: WindowId) {
     // SAFETY: removing a subclass we installed; a missing entry simply returns false.
     unsafe {
         let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
+        let _ = RemovePropW(hwnd, w!("OctoAgentFrameless"));
     }
 }
 

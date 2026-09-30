@@ -194,15 +194,14 @@ fn parse_args(raw: &str) -> Result<serde_json::Value, String> {
         return Ok(v);
     }
     let mut fixed = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
+    // By character, not by byte: a byte cast to `char` turns every Chinese or accented letter
+    // into mojibake, and this path is exactly where models put non-ASCII document text.
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
         if c == ',' {
             // Drop a comma whose next non-space character closes the value.
             let rest = s[i + 1..].trim_start();
             if rest.starts_with('}') || rest.starts_with(']') {
-                i += 1;
                 continue;
             }
         } else if c == '\'' {
@@ -221,13 +220,16 @@ fn parse_args(raw: &str) -> Result<serde_json::Value, String> {
                     fixed.push('"');
                     fixed.push_str(&tok.replace('"', "\\\""));
                     fixed.push('"');
-                    i += end + 2;
+                    // Skip the token and its closing quote.
+                    let resume = i + end + 2;
+                    while chars.clone().next().is_some_and(|(j, _)| j < resume) {
+                        chars.next();
+                    }
                     continue;
                 }
             }
         }
         fixed.push(c);
-        i += 1;
     }
     serde_json::from_str::<serde_json::Value>(&fixed).map_err(|e| format!("{e}; resend the call"))
 }
@@ -805,4 +807,16 @@ enum CallOutcome {
     StepLimited,
     /// A guard stopped the task.
     Tripped(crate::guard::GuardTrip),
+}
+
+#[cfg(test)]
+mod parse_args_tests {
+    use super::parse_args;
+
+    #[test]
+    fn repairs_keep_non_ascii_text_intact() {
+        let v = parse_args("{'text': \"季度报告 – café\", \"n\": 1,}").expect("repaired");
+        assert_eq!(v["text"], "季度报告 – café");
+        assert_eq!(v["n"], 1);
+    }
 }

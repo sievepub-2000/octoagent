@@ -32,7 +32,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, SendMessageW, WM_GETTEXT, WM_GETTEXTLENGTH,
+    EnumChildWindows, GetClassNameW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT, WM_GETTEXTLENGTH,
 };
 use windows::core::Interface;
 
@@ -222,9 +222,26 @@ fn value_pattern(element: &IUIAutomationElement, limit_chars: usize) -> Option<T
 /// Returns `None` rather than an empty snapshot when the window reports no text, so the caller can
 /// tell "nothing readable here" from "an empty document".
 fn window_message_text(hwnd: HWND, limit_chars: usize) -> Option<TextSnapshot> {
-    // SAFETY: WM_GETTEXTLENGTH takes no parameters and returns the length in characters.
-    let len = unsafe { SendMessageW(hwnd, WM_GETTEXTLENGTH, None, None) }.0;
-    let len = usize::try_from(len).ok()?;
+    // A window that has stopped answering must not hang the reading thread (and with it the
+    // panel's locked composer): the message is sent with a time limit.
+    let ask = |msg: u32, wparam: Option<WPARAM>, lparam: Option<LPARAM>| -> Option<isize> {
+        let mut result = 0usize;
+        // SAFETY: `lparam`, when given, points at a buffer that outlives this synchronous call;
+        // `result` is our own local.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                msg,
+                wparam.unwrap_or_default(),
+                lparam.unwrap_or_default(),
+                SMTO_ABORTIFHUNG,
+                2000,
+                Some(&raw mut result),
+            )
+        };
+        (sent.0 != 0).then_some(result as isize)
+    };
+    let len = usize::try_from(ask(WM_GETTEXTLENGTH, None, None)?).ok()?;
     if len == 0 {
         return None;
     }
@@ -232,9 +249,9 @@ fn window_message_text(hwnd: HWND, limit_chars: usize) -> Option<TextSnapshot> {
     let mut buf = vec![0u16; len + 1];
     let wparam = WPARAM(buf.len());
     let lparam = LPARAM(buf.as_mut_ptr() as isize);
-    // SAFETY: `wparam` is the buffer size in characters and `lparam` points at a buffer of exactly
-    // that size, which is what WM_GETTEXT requires.
-    let written = unsafe { SendMessageW(hwnd, WM_GETTEXT, Some(wparam), Some(lparam)) }.0;
+    // `wparam` is the buffer size in characters and `lparam` points at a buffer of exactly that
+    // size, which is what WM_GETTEXT requires.
+    let written = ask(WM_GETTEXT, Some(wparam), Some(lparam))?;
     let written = usize::try_from(written).unwrap_or(0).min(len);
     if written == 0 {
         return None;

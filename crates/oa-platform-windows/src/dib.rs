@@ -31,11 +31,13 @@ pub(crate) fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         3 => 0,
         _ => return None,
     };
-    let offset = header + masks + colors_used * 4;
+    // The header comes from the clipboard, i.e. from any program: sizes are checked, not trusted.
+    let offset = header.checked_add(masks)?.checked_add(colors_used.checked_mul(4)?)?;
     let (w, h) = (width as usize, height.unsigned_abs() as usize);
-    let stride = (w * bits as usize / 8).div_ceil(4) * 4;
-    let pixels = dib.get(offset..offset + stride * h)?;
-    let mut out = vec![0u8; w * h * 4];
+    let stride = w.checked_mul(bits as usize / 8)?.div_ceil(4).checked_mul(4)?;
+    let end = offset.checked_add(stride.checked_mul(h)?)?;
+    let pixels = dib.get(offset..end)?;
+    let mut out = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
     for y in 0..h {
         // Positive height: the rows are stored bottom-up.
         let src_row = if height > 0 { h - 1 - y } else { y };
@@ -91,5 +93,7 @@ mod tests {
             "palette images are not read"
         );
         assert!(dib_to_rgba(&[1, 2, 3]).is_none());
+        let huge = dib(i32::MAX, i32::MAX, 32, &[&[0, 0, 0, 0]]);
+        assert!(dib_to_rgba(&huge).is_none(), "a lying header must not overflow or allocate");
     }
 }

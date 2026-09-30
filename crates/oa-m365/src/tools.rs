@@ -360,12 +360,17 @@ pub(crate) fn safe_name(name: &str) -> String {
             }
         })
         .collect();
-    let cleaned = cleaned.trim().trim_matches('.').to_owned();
+    let cleaned = cleaned.trim().trim_matches('.').trim().to_owned();
     if cleaned.is_empty() {
-        "download".into()
-    } else {
-        cleaned
+        return "download".into();
     }
+    // `CON.docx`, `nul.txt`, ... name devices on Windows, in any folder.
+    let stem = cleaned.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
+    if reserved { format!("_{cleaned}") } else { cleaned }
 }
 
 fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
@@ -811,6 +816,9 @@ mod tests {
     fn downloaded_names_are_safe_and_never_overwrite() {
         assert_eq!(safe_name("a/b:c?.docx"), "a_b_c_.docx");
         assert_eq!(safe_name("  ..  "), "download");
+        assert_eq!(safe_name("CON.docx"), "_CON.docx");
+        assert_eq!(safe_name("com1"), "_com1");
+        assert_eq!(safe_name("console.docx"), "console.docx");
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let first = unique_path(dir.path(), "r.docx");
         std::fs::write(&first, b"x").unwrap_or_else(|e| panic!("{e}"));

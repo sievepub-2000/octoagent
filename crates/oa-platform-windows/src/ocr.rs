@@ -43,7 +43,10 @@ fn on_mta<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'sta
             // SAFETY: joins the MTA for this thread; it is never left (see above).
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             for job in rx {
-                job();
+                // A panic in one recognition must not end the thread for good: every later call
+                // would then fail with "the OCR thread is not running". The caller of the lost job
+                // sees its reply channel close.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
             }
         });
         if let Err(e) = spawned {
