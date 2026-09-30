@@ -76,6 +76,9 @@ fn normalize_locale_variants() {
     assert_eq!(normalize_locale("ja_JP"), "ja-JP");
     assert_eq!(normalize_locale("C"), "en-US");
     assert_eq!(normalize_locale(""), "");
+    // Non-ASCII subtags from a pack's manifest must not panic (4 bytes, 2 characters).
+    assert_eq!(normalize_locale("éé"), "éé-XX");
+    assert_eq!(normalize_locale("xx-éé"), "xx-éé");
 }
 
 #[test]

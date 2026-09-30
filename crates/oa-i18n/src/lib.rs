@@ -431,7 +431,11 @@ fn unpack_pack(pack_path: &Path, dest: &Path) -> Result<(), I18nError> {
         if name.starts_with('.') {
             continue; // hidden junk at the archive root
         }
-        let out = dest.join(&name);
+        // Joined through the archive's own check as well: nothing may land outside `dest`.
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(I18nError::InvalidPack(format!("unsafe path in archive: {name}")));
+        };
+        let out = dest.join(rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out)?;
         } else {
@@ -482,10 +486,12 @@ pub fn normalize_locale(s: &str) -> String {
             // Region subtags are uppercase, script/language lowercase.
             p if p.len() == 2 => p.to_ascii_uppercase(),
             p if p.len() == 4 => {
+                // By characters, not bytes: a pack's locale may be anything, and `p[1..]` on
+                // "éé" (four bytes) would cut a character in half and panic.
                 let mut c = p.chars();
                 let first = c.next().map(|x| x.to_ascii_uppercase().to_string());
                 let first = first.unwrap_or_default();
-                format!("{first}{}", p[1..].to_ascii_lowercase())
+                format!("{first}{}", c.as_str().to_ascii_lowercase())
             }
             p => p.to_ascii_lowercase(),
         })

@@ -82,7 +82,8 @@ fn rgba_parse_three_formats() {
 
 #[test]
 fn rgba_parse_errors() {
-    for bad in ["", "#", "#12345", "#GGGGGG", "#1234567", "hello"] {
+    // "中中" is six bytes: it used to be sliced mid-character (panic) instead of rejected.
+    for bad in ["", "#", "#12345", "#GGGGGG", "#1234567", "hello", "#中中", "中ab"] {
         assert!(Rgba::parse(bad).is_err(), "should reject '{bad}'");
     }
 }
@@ -398,4 +399,17 @@ fn validate_flags_low_contrast_text() {
 fn system_theme_id_maps_to_glass() {
     assert_eq!(system_theme_id(true), "glass-dark");
     assert_eq!(system_theme_id(false), "glass-light");
+}
+
+/// A pack entry named `\evil.txt` joins to the root of the drive on Windows: it must be refused,
+/// and nothing may be written outside the themes folder.
+#[test]
+fn a_pack_cannot_write_outside_its_folder() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut reg = registry_in(tmp.path());
+    for evil in [r"\evil.txt", "/evil.txt", "C:evil.txt", r"a\..\..\evil.txt"] {
+        let bytes = build_theme_zip(&[("theme.toml", OCEAN_TOML.as_bytes()), (evil, b"x")]);
+        let pack = write_pack(tmp.path(), "evil.octheme", &bytes);
+        assert!(reg.install(&pack).is_err(), "{evil} must be refused");
+    }
 }

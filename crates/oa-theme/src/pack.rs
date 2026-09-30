@@ -122,15 +122,9 @@ pub(crate) fn check_no_zip_slip<R: Read + std::io::Seek>(
 
 /// True when an archive entry escapes the installation directory.
 pub(crate) fn is_unsafe_path(name: &str) -> bool {
-    if name.contains('\\') {
-        return name
-            .split(['/', '\\'])
-            .any(|seg| seg == ".." || seg.contains(':'));
-    }
-    if name.starts_with('/') || name.as_bytes().get(1) == Some(&b':') {
-        return true;
-    }
-    name.split('/').any(|seg| seg == "..")
+    // Rooted in either separator style (`\evil` joins to the root of the drive on Windows),
+    // drive-qualified (`C:x`, a colon never belongs in a file name there), or climbing (`..`).
+    name.starts_with(['/', '\\']) || name.contains(':') || name.split(['/', '\\']).any(|seg| seg == "..")
 }
 
 /// Extract a validated pack into `dest`.
@@ -148,7 +142,11 @@ pub(crate) fn unpack_pack(pack_path: &Path, dest: &Path) -> Result<(), ThemeErro
         if name.starts_with('.') {
             continue; // hidden junk at the archive root
         }
-        let out = dest.join(&name);
+        // Joined through the archive's own check as well: nothing may land outside `dest`.
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(ThemeError::InvalidPack(format!("unsafe path in archive: {name}")));
+        };
+        let out = dest.join(rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out)?;
         } else {

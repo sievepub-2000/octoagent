@@ -21,12 +21,15 @@ impl Rgba {
     /// Parse `#RGB`, `#RRGGBB` or `#RRGGBBAA` (case-insensitive, `#` optional).
     pub fn parse(hex: &str) -> Result<Rgba, ThemeError> {
         let s = hex.trim().trim_start_matches('#');
+        // The length checks below count bytes: only ASCII makes the slices land on characters
+        // ("中中" is six bytes and would otherwise be cut mid-character).
+        if !s.is_ascii() {
+            return Err(ThemeError::Parse(format!("invalid hex color '{hex}'")));
+        }
         let byte = |i: usize| -> Result<u8, ThemeError> {
             u8::from_str_radix(&s[i..i + 2], 16)
                 .map_err(|_| ThemeError::Parse(format!("invalid hex color '{hex}'")))
         };
-        // Safe: length checks below guarantee these slices are on char bounds
-        // (hex digits are ASCII), so byte indexing cannot panic.
         match s.len() {
             3 => {
                 let nib = |i: usize| -> Result<u8, ThemeError> {

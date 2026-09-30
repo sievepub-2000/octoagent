@@ -78,6 +78,11 @@ pub fn build_pack(locale: &str, version: &str, app_version: &str, po: &str) -> V
 
 /// Build an archive whose entries escape the install directory (zip-slip).
 pub fn build_zipslip_pack(locale: &str) -> Vec<u8> {
+    build_zipslip_pack_named(locale, "../evil.txt")
+}
+
+/// Like [`build_zipslip_pack`] with a chosen escaping entry name.
+pub fn build_zipslip_pack_named(locale: &str, evil: &str) -> Vec<u8> {
     let mut zip = new_zip();
     add_file(
         &mut zip,
@@ -89,7 +94,7 @@ pub fn build_zipslip_pack(locale: &str) -> Vec<u8> {
         "messages/octoagent.po",
         sample_po(locale, "x", "y").as_bytes(),
     );
-    add_file(&mut zip, "../evil.txt", b"pwned");
+    add_file(&mut zip, evil, b"pwned");
     finish(zip)
 }
 

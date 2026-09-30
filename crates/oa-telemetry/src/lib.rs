@@ -179,7 +179,9 @@ fn parse_log_date(name: &str) -> Option<(i32, u32, u32)> {
 /// Proleptic Gregorian day count for a civil date (Howard Hinnant's algorithm).
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
+    // Parenthesised: without them `/ 400` bound to the `else` block only, so every year after 0
+    // was its own "era" and a log from 31 December looked 146 097 days old on 1 January.
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
     let yoe = y - era * 400; // [0, 399]
     let mp = (i64::from(m) + 9) % 12; // [0, 11]
     let doy = (153 * mp + 2) / 5 + i64::from(d) - 1; // [0, 365]
@@ -238,7 +240,10 @@ pub fn redact_path(path: &str) -> String {
     if home.is_empty() || path.len() < home.len() {
         return path.to_string();
     }
-    if eq_ignore_ascii_case_prefix(path, home) {
+    // A sibling folder that merely starts the same (`alice2` next to `alice`) is not the home
+    // folder: the prefix must end the path or be followed by a separator.
+    let at_boundary = path.len() == home.len() || matches!(path.as_bytes()[home.len()], b'\\' | b'/');
+    if at_boundary && eq_ignore_ascii_case_prefix(path, home) {
         let rest = &path[home.len()..];
         let mut out = String::with_capacity(replacement.len() + rest.len());
         out.push_str(replacement);
@@ -493,6 +498,29 @@ mod tests {
         assert!(dir.path().join("octoagent.2026-01-11.log").exists());
         assert!(dir.path().join("other.2025-12-01.log").exists());
         assert!(dir.path().join("octoagent.log").exists());
+    }
+
+    #[test]
+    fn day_counts_are_right_across_years() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2026, 1, 1) - days_from_civil(2025, 12, 31), 1);
+        assert_eq!(days_from_civil(2026, 9, 25), 20_721, "agrees with civil_from_days");
+    }
+
+    #[test]
+    fn a_recent_log_survives_new_year() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("octoagent.2025-12-31.log"), b"x").expect("write");
+        let deleted = prune_logs(dir.path(), 7, (2026, 1, 2)).expect("prune");
+        assert_eq!(deleted, 0, "two days old");
+    }
+
+    #[test]
+    fn a_sibling_of_the_home_folder_is_not_redacted() {
+        let Some(home) = home_prefix() else { return };
+        let sibling = format!("{home}2{}x.txt", std::path::MAIN_SEPARATOR);
+        assert_eq!(redact_path(&sibling), sibling);
+        assert!(redact_path(home).starts_with(if cfg!(windows) { "%USERPROFILE%" } else { "~" }));
     }
 
     #[test]

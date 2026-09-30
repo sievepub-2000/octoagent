@@ -96,8 +96,13 @@ pub(crate) fn read_zip_entry<R: Read + std::io::Seek>(
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(I18nError::Zip(e.to_string())),
     };
+    // The sizes `check_no_zip_slip` adds up are the ones the archive declares: read no more than
+    // the limit whatever the entry really expands to.
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
+    (&mut file).take(MAX_PACK_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_PACK_BYTES {
+        return Err(I18nError::InvalidPack(format!("{name} expands beyond {MAX_PACK_BYTES} bytes")));
+    }
     Ok(Some(buf))
 }
 
@@ -126,16 +131,9 @@ pub(crate) fn check_no_zip_slip<R: Read + std::io::Seek>(
 
 /// True when an archive entry escapes the installation directory.
 pub(crate) fn is_unsafe_path(name: &str) -> bool {
-    if name.contains('\\') {
-        // Windows separators are also a traversal vector.
-        return name
-            .split(['/', '\\'])
-            .any(|seg| seg == ".." || seg.contains(':'));
-    }
-    if name.starts_with('/') || name.as_bytes().get(1) == Some(&b':') {
-        return true;
-    }
-    name.split('/').any(|seg| seg == "..")
+    // Rooted in either separator style (`\evil` joins to the root of the drive on Windows),
+    // drive-qualified (`C:x`, a colon never belongs in a file name there), or climbing (`..`).
+    name.starts_with(['/', '\\']) || name.contains(':') || name.split(['/', '\\']).any(|seg| seg == "..")
 }
 
 /// Build a [`LangInfo`] from a manifest plus measured completeness.
