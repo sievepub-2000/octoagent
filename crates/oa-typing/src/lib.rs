@@ -39,7 +39,7 @@ pub fn profile_of(s: &TypingSettings) -> TypingProfile {
     };
     TypingProfile {
         cps: s.cps,
-        jitter: f32::from(s.jitter) / 100.0,
+        jitter: f32::from(s.jitter.min(100)) / 100.0,
         chunk,
         instant_threshold: s.instant_threshold as usize,
         pause_on_user_input: s.pause_on_user_input,
@@ -72,9 +72,7 @@ fn normal(state: &mut u64) -> f64 {
     let v = unit(state);
     // Two normals exist; we only need one, so use cos(2πv).
     let radius = f64::sqrt(-2.0 * u.ln());
-    let (sin_v, cos_v) = (std::f64::consts::TAU * v).sin_cos();
-    let _ = sin_v;
-    radius * cos_v
+    radius * (std::f64::consts::TAU * v).cos()
 }
 
 // ---------------------------------------------------------------------------
@@ -127,9 +125,37 @@ fn is_combining_mark(c: char) -> bool {
 }
 
 /// True for characters that extend the previous cluster: ZWJ, variation selectors, combining
-/// marks. They are never allowed to start a chunk.
+/// marks (the common blocks), emoji skin-tone modifiers, the keycap mark and the tag characters
+/// of subdivision flags. They are never allowed to start a chunk.
 fn is_joiner(c: char) -> bool {
-    matches!(c, '\u{200D}' | '\u{FE00}'..='\u{FE0F}') || is_combining_mark(c)
+    matches!(c,
+        '\u{200D}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{1AB0}'..='\u{1AFF}'   // combining diacritical marks extended
+        | '\u{1DC0}'..='\u{1DFF}'   // combining diacritical marks supplement
+        | '\u{20D0}'..='\u{20FF}'   // combining marks for symbols (U+20E3 keycap)
+        | '\u{FE20}'..='\u{FE2F}'   // combining half marks
+        | '\u{1F3FB}'..='\u{1F3FF}' // emoji skin-tone modifiers
+        | '\u{E0020}'..='\u{E007F}') // tag characters (subdivision flags)
+        || is_combining_mark(c)
+}
+
+/// Regional indicator letters: two of them make one flag.
+fn is_regional_indicator(c: char) -> bool {
+    matches!(c, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
+/// True when `c` continues the cluster in `buf`: a joiner, the character a trailing ZWJ waits
+/// for, or the second regional indicator of a flag. A lone `\n` never takes anything.
+fn continues_cluster(buf: &str, c: char) -> bool {
+    if buf.is_empty() || buf == "\n" {
+        return false;
+    }
+    if is_joiner(c) || buf.ends_with('\u{200D}') {
+        return true;
+    }
+    let mut chars = buf.chars();
+    is_regional_indicator(c) && chars.next().is_some_and(is_regional_indicator) && chars.next().is_none()
 }
 
 /// True for code-style symbols that mark a line as "code" (typed per character).
@@ -147,9 +173,9 @@ fn is_code_symbol(c: char) -> bool {
 /// except after a newline, where the newline itself is a hard break (a `\n` chunk must stay a
 /// single character so frame alignment can never swallow it and lose the paragraph pause).
 fn push_char(buf: &mut String, out: &mut Vec<String>, c: char) {
-    if !buf.is_empty() && buf != "\n" && (is_joiner(c) || buf.ends_with('\u{200D}')) {
-        // Either this character joins the cluster, or the cluster ends in a zero-width joiner and
-        // is therefore still waiting for the character it joins to (emoji sequences).
+    if continues_cluster(buf, c) {
+        // This character joins the cluster, the cluster ends in a zero-width joiner and is still
+        // waiting for the character it joins to (emoji sequences), or it completes a flag.
         buf.push(c);
         return;
     }
@@ -177,18 +203,20 @@ fn split_clusters(text: &str) -> Vec<String> {
     out
 }
 
-/// True when a line looks like code: it contains `{ } ; =` and no CJK characters.
+/// True when a line looks like code: no CJK characters, and either it ends like a statement or a
+/// block (`;` `{` `}`) or it has three or more of `{ } ; =`. A single `;` or `=` inside prose
+/// ("ship it; then revisit", "a = b is fine") does not make a line code.
 fn line_is_code(line: &str) -> bool {
-    let mut has_symbol = false;
+    let mut symbols = 0usize;
     for c in line.chars() {
         if is_cjk(c) {
             return false;
         }
         if is_code_symbol(c) {
-            has_symbol = true;
+            symbols += 1;
         }
     }
-    has_symbol
+    symbols >= 3 || line.trim_end().ends_with([';', '{', '}'])
 }
 
 /// Word-granularity split: latin words keep their trailing whitespace, CJK runs group two
@@ -269,17 +297,20 @@ fn split_sentences(text: &str) -> Vec<String> {
     let mut buf = String::new();
     let mut after_break = false; // true right after 。！？.!?, while trailing blanks/quotes accumulate
     for c in text.chars() {
-        if is_joiner(c) && !buf.is_empty() && buf != "\n" {
+        if continues_cluster(&buf, c) {
             buf.push(c);
             continue;
         }
         if after_break {
             // Absorb the trailing whitespace / quotes that belong to the finished sentence,
             // but never a newline (it is a hard break of its own).
+            // A straight `"` closes a quote only when one is open in this sentence; otherwise it
+            // opens the next sentence's quote and must go with it.
+            let closes_straight_quote = c == '"' && buf.matches('"').count() % 2 == 1;
             if (c.is_whitespace() && c != '\n')
                 || c == '\u{201D}'
                 || c == '\u{2019}'
-                || c == '"'
+                || closes_straight_quote
                 || c == '」'
                 || c == '』'
                 || c == '”'
@@ -310,7 +341,6 @@ const FRAME_MS: u32 = 16;
 /// Upper bound of a single beat, so a pathological profile cannot stall the writer.
 const MAX_DELAY_MS: u32 = 1500;
 /// The speed the spec's pause values are calibrated for (40 cps → scale 1.0).
-#[allow(dead_code)]
 const REFERENCE_CPS: u32 = 40;
 
 /// Effective cps: `0` is treated as `1`, absurd values are capped.
@@ -321,7 +351,7 @@ fn effective_cps(cps: u32) -> u32 {
 /// Pause scale: `clamp(40 / cps, 0.25, 2.0)` — faster typing, shorter pauses.
 fn pause_scale(cps: u32) -> f64 {
     let cps = i64::from(effective_cps(cps));
-    let scaled = 40i64 * 1000 / cps; // permille, keeps the division exact enough
+    let scaled = i64::from(REFERENCE_CPS) * 1000 / cps; // permille, keeps the division exact enough
     let clamped = scaled.clamp(250, 2000);
     f64::from(u32::try_from(clamped).unwrap_or(250)) / 1000.0
 }
@@ -398,9 +428,10 @@ pub fn plan(text: &str, profile: &TypingProfile, seed: u64) -> Vec<Chunk> {
         }
         let chars = u32::try_from(unit.chars().count()).unwrap_or(1).max(1);
         let base = per_char.saturating_mul(chars).max(1);
-        let delay = jitter_delay(base, jitter, &mut state)
-            .saturating_add(punctuation_pause(&unit, scale))
-            .min(MAX_DELAY_MS);
+        let delay = beat(
+            jitter_delay(base, jitter, &mut state),
+            punctuation_pause(&unit, scale),
+        );
         chunks.push(Chunk {
             text: unit,
             delay_ms: delay,
@@ -409,32 +440,40 @@ pub fn plan(text: &str, profile: &TypingProfile, seed: u64) -> Vec<Chunk> {
     align_frames(chunks)
 }
 
+/// One chunk's pause: the jittered typing time plus the punctuation pause, capped at
+/// [`MAX_DELAY_MS`] — room for the punctuation pause is reserved first, so a slow profile never
+/// loses the pause that makes a paragraph break or a full stop audible.
+fn beat(typing_ms: u32, pause_ms: u32) -> u32 {
+    let pause = pause_ms.min(MAX_DELAY_MS / 2);
+    typing_ms.min(MAX_DELAY_MS - pause).saturating_add(pause).max(1)
+}
+
 /// Merge adjacent chunks until every beat is at least one frame long (§9.3 frame alignment).
 ///
 /// A chunk that ends in a sentence pause is never merged into (the pause would be lost), and a
-/// `\n` chunk is never merged with its neighbours (the paragraph pause must survive). The last
-/// chunk may stay below the frame floor — there is nothing left to merge with.
+/// `\n` chunk is never merged with its neighbours (the paragraph pause must survive). A beat
+/// that cannot be merged for those reasons is lengthened to one frame instead, so every beat but
+/// the last is at least [`FRAME_MS`] long.
 fn align_frames(chunks: Vec<Chunk>) -> Vec<Chunk> {
     let mut out: Vec<Chunk> = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
-        let mut pending = Some(chunk);
-        while let Some(cur) = pending.take() {
-            match out.last_mut() {
-                // The previous beat is too fast and the merge would not swallow a newline or a
-                // sentence pause → glue the current chunk onto it.
-                Some(last)
-                    if last.delay_ms < FRAME_MS
-                        && !last.text.ends_with('\n')
-                        && !cur.text.ends_with('\n')
-                        && !ends_with_pause(&cur.text) =>
-                {
-                    last.text.push_str(&cur.text);
-                    last.delay_ms = last.delay_ms.saturating_add(cur.delay_ms);
+    for cur in chunks {
+        match out.last_mut() {
+            // The previous beat is too fast and the merge would not swallow a newline or a
+            // sentence pause → glue the current chunk onto it.
+            Some(last)
+                if last.delay_ms < FRAME_MS
+                    && !last.text.ends_with('\n')
+                    && !cur.text.ends_with('\n')
+                    && !ends_with_pause(&cur.text) =>
+            {
+                last.text.push_str(&cur.text);
+                last.delay_ms = last.delay_ms.saturating_add(cur.delay_ms);
+            }
+            last => {
+                if let Some(last) = last {
+                    last.delay_ms = last.delay_ms.max(FRAME_MS);
                 }
-                _ => {
-                    out.push(cur);
-                    break;
-                }
+                out.push(cur);
             }
         }
     }
@@ -461,15 +500,19 @@ pub fn estimate_duration_ms(text: &str, profile: &TypingProfile) -> u64 {
         return 0; // written in one go
     }
     let cps = effective_cps(profile.cps);
-    let per_char = u64::from(1000u32 / cps);
+    let per_char = 1000u32 / cps;
     let scale = pause_scale(profile.cps);
-    let mut total: u64 = 0;
-    for unit in segment(text, profile.chunk) {
-        let chars = u64::try_from(unit.chars().count()).unwrap_or(1);
-        total += per_char.saturating_mul(chars).max(1);
-        total += u64::from(punctuation_pause(&unit, scale));
-    }
-    total
+    // The same per-chunk beat as `plan` (without jitter), so slow profiles are not overestimated.
+    segment(text, profile.chunk)
+        .iter()
+        .map(|unit| {
+            let chars = u32::try_from(unit.chars().count()).unwrap_or(u32::MAX).max(1);
+            u64::from(beat(
+                per_char.saturating_mul(chars).max(1),
+                punctuation_pause(unit, scale),
+            ))
+        })
+        .sum()
 }
 
 #[cfg(test)]
@@ -533,6 +576,57 @@ mod tests {
     }
 
     #[test]
+    fn skin_tones_flags_keycaps_and_tag_flags_are_one_cluster() {
+        for (text, n) in [
+            ("👍🏽", 1),
+            ("🇨🇳🇯🇵", 2),
+            ("1\u{FE0F}\u{20E3}", 1),
+            ("🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}", 1),
+            ("a\u{1DC4}b", 2),
+        ] {
+            let parts = segment(text, TypingChunk::Char);
+            assert_eq!(parts.len(), n, "{text:?} → {parts:?}");
+            assert_eq!(parts.concat(), text);
+        }
+    }
+
+    #[test]
+    fn prose_with_one_semicolon_or_equals_sign_is_not_code() {
+        assert!(!line_is_code("TODO: ship it; then revisit"));
+        assert!(!line_is_code("a = b is fine"));
+        assert!(line_is_code("let x = 1;"));
+        assert!(line_is_code("fn main() {"));
+        assert!(line_is_code("a=1 b=2 c=3"));
+    }
+
+    #[test]
+    fn slow_profiles_keep_the_paragraph_pause_and_the_estimate_matches() {
+        let p = profile(TypingChunk::Sentence, 1, 0.0);
+        let chunks = plan("一二三四五。\n下", &p, 7);
+        let sentence = chunks
+            .iter()
+            .find(|c| c.text.starts_with('一'))
+            .map_or(0, |c| c.delay_ms);
+        assert_eq!(sentence, MAX_DELAY_MS, "capped, pause included: {chunks:?}");
+        assert!(beat(5000, 200) == MAX_DELAY_MS && beat(100, 200) == 300);
+        assert!(
+            beat(5000, 350) - 350 < MAX_DELAY_MS,
+            "room is reserved for the pause"
+        );
+        let estimate = estimate_duration_ms("一二三", &p);
+        assert_eq!(estimate, u64::from(MAX_DELAY_MS), "estimate uses the same cap");
+    }
+
+    #[test]
+    fn out_of_range_jitter_settings_are_clamped_once() {
+        let s = TypingSettings {
+            jitter: 255,
+            ..TypingSettings::default()
+        };
+        assert!((profile_of(&s).jitter - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn emoji_zwj_sequences_stay_in_one_chunk() {
         const FAMILY: &str = "👨‍👩‍👧‍👦";
         for kind in [TypingChunk::Char, TypingChunk::Word, TypingChunk::Sentence] {
@@ -561,11 +655,13 @@ mod tests {
             texts(&plan("第一句。第二句！尾巴", &p, 1)),
             ["第一句。", "第二句！", "尾巴"]
         );
-        // Trailing blanks and quotes join the finished sentence.
+        // Trailing blanks and closing quotes join the finished sentence; an opening quote goes
+        // with the sentence it opens.
         assert_eq!(
             segment("hi. \"done\"", TypingChunk::Sentence),
-            ["hi. \"", "done\""]
+            ["hi. ", "\"done\""]
         );
+        assert_eq!(segment("\"hi.\" ok", TypingChunk::Sentence), ["\"hi.\" ", "ok"]);
     }
 
     #[test]
@@ -748,9 +844,9 @@ mod tests {
                 let last = chunks.len().saturating_sub(1);
                 for (i, c) in chunks.iter().enumerate() {
                     prop_assert!(c.delay_ms <= MAX_DELAY_MS, "delay {} over cap", c.delay_ms);
-                    if i != last && c.delay_ms < FRAME_MS {
-                        // Only allowed when merging was impossible (newline neighbours).
-                        prop_assert!(c.text.ends_with('\n') || text.contains('\n'), "sub-frame beat {:?}", c.text);
+                    if i != last {
+                        // Unmergeable fast beats are lengthened to one frame.
+                        prop_assert!(c.delay_ms >= FRAME_MS, "sub-frame beat {:?}", c.text);
                     }
                 }
             }
