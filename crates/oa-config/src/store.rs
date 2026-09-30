@@ -30,17 +30,25 @@ impl SettingsStore {
     ///   (falling back to any free suffix on collision), return defaults plus a warning.
     /// - Otherwise → parse, run [`Settings::validate`]; its corrections are returned as warnings.
     pub fn load(&self) -> Result<(Settings, Vec<String>), ConfigError> {
-        let raw = match std::fs::read_to_string(&self.path) {
+        let raw = match read_with_retries(&self.path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok((Settings::default(), Vec::new()));
             }
-            Err(e) => {
-                let backup = self.quarantine();
-                let warning = match backup {
-                    Some(b) => format!("settings file unreadable ({}); backed up to {}", e, b.display()),
-                    None => format!("settings file unreadable ({e}); could not back it up"),
+            // Not UTF-8: the content itself is damaged, as with a parse error.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let warning = match self.quarantine() {
+                    Some(b) => format!("settings file corrupt ({e}); backed up to {}", b.display()),
+                    None => format!("settings file corrupt ({e}); could not back it up"),
                 };
+                tracing::error!("{warning}");
+                return Ok((Settings::default(), vec![warning]));
+            }
+            Err(e) => {
+                // Unreadable is not corrupt: an antivirus scan or another program holding the file
+                // passes. The file is left where it is — quarantining it would make the next save
+                // replace the user's settings with the defaults for a moment's lock.
+                let warning = format!("settings file unreadable ({e}); using defaults for now, the file is kept");
                 tracing::error!("{warning}");
                 return Ok((Settings::default(), vec![warning]));
             }
@@ -74,7 +82,12 @@ impl SettingsStore {
             })?;
         }
         let tmp = tmp_path(&self.path);
-        std::fs::write(&tmp, text.as_bytes()).map_err(|e| ConfigError::Io {
+        // Flushed to disk before the rename: otherwise a power cut can leave the renamed file empty.
+        let written = std::fs::File::create(&tmp).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, text.as_bytes())?;
+            f.sync_all()
+        });
+        written.map_err(|e| ConfigError::Io {
             path: tmp.clone(),
             source: e,
         })?;
@@ -122,6 +135,26 @@ impl SettingsStore {
         }
         None
     }
+}
+
+/// Reads `path`, retrying briefly when another program holds it (sharing violations pass).
+fn read_with_retries(path: &Path) -> std::io::Result<String> {
+    let mut last = None;
+    for attempt in 0..3 {
+        match std::fs::read_to_string(path) {
+            Ok(text) => return Ok(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(e);
+            }
+            Err(e) => {
+                last = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("unreadable")))
 }
 
 /// Temp file used for the atomic write: `<name>.tmp` next to the target.

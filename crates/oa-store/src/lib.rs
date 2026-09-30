@@ -606,7 +606,9 @@ impl Store {
     /// Delete every row (sessions, messages, tool calls, snapshots, approvals,
     /// usage). The schema itself is kept.
     pub fn clear_all(&self) -> Result<(), StoreError> {
-        self.conn.execute_batch(
+        // One transaction: a failure part-way must not leave a half-cleared history.
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(
             "DELETE FROM snapshots;
              DELETE FROM tool_calls;
              DELETE FROM messages;
@@ -615,6 +617,7 @@ impl Store {
              DELETE FROM sessions;
              INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');",
         )?;
+        tx.commit()?;
         Ok(())
     }
 }
