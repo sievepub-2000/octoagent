@@ -8,8 +8,19 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+sha2.workspace = true
+uuid.workspace = true
+# The cabinet inside the Windows Installer package (the package itself is written by msi.dll).
+cab = "0.6"
 oa-setup.workspace = true
 resvg.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_ApplicationInstallationAndServicing", # msi.dll: writing the .msi
+] }
 
 [lints]
 workspace = true

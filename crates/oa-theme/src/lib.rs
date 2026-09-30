@@ -250,7 +250,7 @@ impl ThemeRegistry {
         let mut out = file.clone();
         if let Some(m) = out.meta.as_mut() {
             if m.app_version.is_empty() {
-                m.app_version = ">=1.0".to_string();
+                m.app_version = ">=0.1".to_string();
             }
         }
         let bytes = pack::build_pack_bytes(&out)?;

@@ -2,12 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-/// The default folder: `D:\Program Files\octoagent` when there is a D: drive (the 1.0
+/// The default folder: `D:\Program Files\OctoAgent` when there is a D: drive (the 1.0
 /// requirement), else `<ProgramFiles>\OctoAgent`, else `C:\Program Files\OctoAgent`.
 #[must_use]
 pub fn default_dir(d_drive: bool, program_files: Option<&Path>) -> PathBuf {
     if d_drive {
-        return PathBuf::from(r"D:\Program Files\octoagent");
+        return PathBuf::from(r"D:\Program Files\OctoAgent");
     }
     program_files.map_or_else(
         || PathBuf::from(r"C:\Program Files\OctoAgent"),
@@ -48,13 +48,13 @@ mod tests {
     fn the_d_drive_is_preferred() {
         assert_eq!(
             default_dir(true, None),
-            PathBuf::from(r"D:\Program Files\octoagent")
+            PathBuf::from(r"D:\Program Files\OctoAgent")
         );
         assert_eq!(
             default_dir(false, Some(Path::new(r"C:\Program Files"))),
             PathBuf::from(r"C:\Program Files").join("OctoAgent")
         );
-        assert!(under_program_files(Path::new(r"D:\Program Files\octoagent")) || cfg!(not(windows)));
+        assert!(under_program_files(Path::new(r"D:\Program Files\OctoAgent")) || cfg!(not(windows)));
     }
 
     #[test]

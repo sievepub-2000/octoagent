@@ -32,7 +32,7 @@ const OCEAN_TOML: &str = concat!(
     "author = \"tester\"\n",
     "version = \"1.0.0\"\n",
     "base = \"glass-dark\"\n",
-    "app_version = \">=1.0\"\n",
+    "app_version = \">=0.1\"\n",
     "license = \"MIT\"\n",
     "\n",
     "[color]\n",
@@ -335,7 +335,7 @@ fn broken_installed_pack_is_skipped_with_warn() {
 fn incompatible_app_version_is_rejected() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     let mut reg = registry_in(tmp.path());
-    let toml = OCEAN_TOML.replace("app_version = \">=1.0\"", "app_version = \"<0.1\"");
+    let toml = OCEAN_TOML.replace("app_version = \">=0.1\"", "app_version = \"<0.1\"");
     let bytes = build_theme_zip(&[("theme.toml", toml.as_bytes())]);
     let pack = write_pack(tmp.path(), "old.octheme", &bytes);
     let e = reg.install(&pack).expect_err("must reject incompatible");

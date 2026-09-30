@@ -1,6 +1,8 @@
 //! Build tasks. `cargo xtask dist [--target <triple>]` builds OctoAgent and its installer in
 //! release mode and writes `dist/OctoAgent-Setup-<version>.exe`: the setup program with the
 //! program's files appended as a zip (see `oa-setup`). Pure Rust; no WiX, no Inno Setup.
+//! The program goes in `dist/OctoAgent-<version>.msi` (Windows Installer, see `msipkg`), and the
+//! setup program carries that package and runs `msiexec` (see `oa-setup`).
 //! `cargo xtask icon` renders `assets/brand/octoagent.svg` into `assets/brand/octoagent.ico`.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
@@ -8,14 +10,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod icon;
+mod msipkg;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("dist") => dist(&args[1..]),
         Some("icon") => icon::generate(&workspace_root()),
+        // Package an existing program without a release build (installer tests, upgrade tests).
+        Some("msi") => msi_only(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask dist [--target <triple>] | cargo xtask icon");
+            eprintln!(
+                "usage: cargo xtask dist [--target <triple>] | cargo xtask icon | \
+                 cargo xtask msi --exe <octoagent.exe> --out <file.msi> [--version a.b.c]"
+            );
             return ExitCode::from(2);
         }
     };
@@ -32,6 +40,61 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+fn msi_only(args: &[String]) -> Result<(), String> {
+    let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    let exe = arg("--exe").ok_or("--exe <octoagent.exe> is required")?;
+    let out = arg("--out").ok_or("--out <file.msi> is required")?;
+    let version = arg("--version").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    let bytes = std::fs::read(&exe).map_err(|e| format!("{exe}: {e}"))?;
+    let icon = std::fs::read(workspace_root().join("assets/brand/octoagent.ico"))
+        .map_err(|e| format!("icon: {e}"))?;
+    msipkg::build(Path::new(&out), &version, &bytes, &icon)?;
+    println!(
+        "{out} (version {version}, ProductCode {})",
+        msipkg::product_code(&version)?
+    );
+    // --setup <file.exe>: also wrap it in a setup program (the oa-setup binary next to xtask).
+    if let Some(setup) = arg("--setup") {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let stub_path = me.with_file_name("oa-setup.exe");
+        let stub = std::fs::read(&stub_path)
+            .map_err(|e| format!("{} (cargo build -p oa-setup): {e}", stub_path.display()))?;
+        let msi_name = format!("OctoAgent-{version}.msi");
+        let msi_bytes = std::fs::read(&out).map_err(|e| format!("{out}: {e}"))?;
+        write_setup(Path::new(&setup), &stub, &version, msi_name, msi_bytes)?;
+    }
+    Ok(())
+}
+
+/// The setup program: `stub` (oa-setup) with the package and its ProductCode appended.
+fn write_setup(
+    file: &Path,
+    stub: &[u8],
+    version: &str,
+    msi_name: String,
+    msi_bytes: Vec<u8>,
+) -> Result<(), String> {
+    let product_code = msipkg::product_code(version)?;
+    let payload = oa_setup::payload::build(
+        &[
+            (msi_name, msi_bytes),
+            (
+                oa_setup::payload::PRODUCT_CODE_ENTRY.to_owned(),
+                product_code.into_bytes(),
+            ),
+        ],
+        version,
+    )?;
+    let installer = oa_setup::payload::installer(stub, &payload);
+    std::fs::write(file, &installer).map_err(|e| format!("{}: {e}", file.display()))?;
+    println!(
+        "{} ({:.1} MB)",
+        file.display(),
+        installer.len() as f64 / 1_048_576.0
+    );
+    Ok(())
 }
 
 fn dist(args: &[String]) -> Result<(), String> {
@@ -67,16 +130,19 @@ fn dist(args: &[String]) -> Result<(), String> {
         std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
     let version = env!("CARGO_PKG_VERSION");
-    let payload = oa_setup::payload::build(&[(oa_setup::MAIN_EXE.to_owned(), read("octoagent")?)], version)?;
     let out = root.join("dist");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let file = out.join(format!("OctoAgent-Setup-{version}.exe"));
-    let installer = oa_setup::payload::installer(&read("oa-setup")?, &payload);
-    std::fs::write(&file, &installer).map_err(|e| format!("{}: {e}", file.display()))?;
+    // The Windows Installer package, then the setup program that carries and runs it.
+    let msi_name = format!("OctoAgent-{version}.msi");
+    let msi_path = out.join(&msi_name);
+    let icon = std::fs::read(root.join("assets/brand/octoagent.ico")).map_err(|e| format!("icon: {e}"))?;
+    msipkg::build(&msi_path, version, &read("octoagent")?, &icon)?;
+    let msi_bytes = std::fs::read(&msi_path).map_err(|e| format!("{}: {e}", msi_path.display()))?;
     println!(
         "{} ({:.1} MB)",
-        file.display(),
-        installer.len() as f64 / 1_048_576.0
+        msi_path.display(),
+        msi_bytes.len() as f64 / 1_048_576.0
     );
-    Ok(())
+    let file = out.join(format!("OctoAgent-Setup-{version}.exe"));
+    write_setup(&file, &read("oa-setup")?, version, msi_name, msi_bytes)
 }

@@ -8,8 +8,8 @@ use oa_core::error::HasErrorCode;
 use oa_i18n::{I18n, I18nError, pack::read_pack};
 
 fn current_version_req() -> String {
-    // Matches the running crate version (workspace version 1.0.0).
-    "^1.0".to_string()
+    // Matches the running crate version (workspace version 0.1.x).
+    "^0.1".to_string()
 }
 
 fn setup() -> (tempfile::TempDir, I18n, std::path::PathBuf) {

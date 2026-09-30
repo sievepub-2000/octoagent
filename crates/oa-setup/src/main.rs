@@ -93,6 +93,9 @@ mod setup {
     fn install(o: &Options, me: &Path) -> Result<(), String> {
         let mut archive = payload::open(me)?;
         let version = payload::version(&mut archive).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        if let Some(msi) = payload::msi_entry(&archive) {
+            return install_msi(o, me, &mut archive, &msi, &version);
+        }
         let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
         let mut dir = o
             .dir
@@ -165,6 +168,111 @@ mod setup {
             win::run(&main);
         }
         Ok(())
+    }
+
+    /// 0.1.8 and later: the payload is a Windows Installer package, and Windows Installer does the
+    /// installing, repairing, upgrading and uninstalling. This program only unpacks it, removes an
+    /// OctoAgent the old setup program installed (a different mechanism, so the MSI cannot), and
+    /// runs `msiexec` with a log.
+    fn install_msi(
+        o: &Options,
+        me: &Path,
+        archive: &mut zip::ZipArchive<std::fs::File>,
+        msi_name: &str,
+        version: &str,
+    ) -> Result<(), String> {
+        if let Some(old) = win::legacy_install_dir() {
+            if !win::can_write(&old) && !o.elevated {
+                let dir = o
+                    .dir
+                    .as_ref()
+                    .map(|d| format!(" /D=\"{}\"", d.display()))
+                    .unwrap_or_default();
+                let args = format!("/elevated{dir}{}", o.passthrough());
+                return if win::run_elevated(me, &args) {
+                    Ok(())
+                } else {
+                    Err("移除旧版 OctoAgent 需要管理员权限。".into())
+                };
+            }
+            remove_legacy(&old);
+        }
+        let bytes = payload::read_entry(archive, msi_name).ok_or("the setup program's package is damaged")?;
+        let product_code = payload::read_entry(archive, payload::PRODUCT_CODE_ENTRY)
+            .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
+            .unwrap_or_default();
+        let temp = std::env::temp_dir().join(format!("OctoAgent-Setup-{version}-{}", std::process::id()));
+        std::fs::create_dir_all(&temp).map_err(|e| format!("{}: {e}", temp.display()))?;
+        let msi = temp.join(msi_name);
+        std::fs::write(&msi, &bytes).map_err(|e| format!("{}: {e}", msi.display()))?;
+        let log = std::env::temp_dir().join(format!("OctoAgent-install-{version}.log"));
+
+        let system =
+            std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let mut cmd = std::process::Command::new(system.join("System32").join("msiexec.exe"));
+        {
+            use std::os::windows::process::CommandExt as _;
+            cmd.raw_arg(format!("/i \"{}\" /l*v \"{}\"", msi.display(), log.display()));
+            if o.silent {
+                cmd.raw_arg("/qn");
+            }
+            if let Some(dir) = &o.dir {
+                // No trailing backslash before the closing quote: msiexec would read it as an escape.
+                let dir = dir.display().to_string();
+                cmd.raw_arg(format!("INSTALLDIR=\"{}\"", dir.trim_end_matches('\\')));
+            }
+            // The same version again: reinstall every file (a repair), not an empty "configure".
+            let installed =
+                !product_code.is_empty() && win::uninstall_value(&product_code, "DisplayVersion").is_some();
+            if installed {
+                cmd.raw_arg("REINSTALL=ALL REINSTALLMODE=vamus");
+            }
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("cannot start Windows Installer: {e}"));
+        let _ = std::fs::remove_dir_all(&temp);
+        let code = status?.code().unwrap_or(-1);
+        match code {
+            // 3010: done, a restart finishes replacing files in use.
+            0 | 3010 => {}
+            // The user cancelled in the progress window.
+            1602 => return Ok(()),
+            1638 => {
+                return Err(
+                    "已经安装了另一个版本的 OctoAgent。请先在“设置 → 应用”中卸载它，再运行本安装程序。"
+                        .into(),
+                );
+            }
+            other => {
+                return Err(format!(
+                    "Windows Installer 未能完成安装（错误 {other}）。\n详细日志：{}",
+                    log.display()
+                ));
+            }
+        }
+        if !o.silent {
+            let location = win::uninstall_value(&product_code, "InstallLocation").map(PathBuf::from);
+            if let Some(main) = location.map(|d| d.join(MAIN_EXE)).filter(|p| p.exists()) {
+                if win::ask("OctoAgent 已安装。现在启动吗？") {
+                    win::run(&main);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes an installation made by the old setup program: exactly the files its record
+    /// lists, its Start-menu shortcut and its "Apps & features" entry. User data stays.
+    fn remove_legacy(dir: &Path) {
+        // Without its record nothing can be deleted safely; the entry and shortcut still go.
+        let _ = payload::uninstall(dir);
+        for all_users in [true, false] {
+            if let Some(menu) = win::start_menu(all_users) {
+                let _ = std::fs::remove_file(menu.join("OctoAgent.lnk"));
+            }
+        }
+        win::delete_uninstall_entry();
     }
 
     fn uninstall(o: &Options, me: &Path, dir: &Path) -> Result<(), String> {

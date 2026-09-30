@@ -29,6 +29,26 @@ pub fn build(files: &[(String, Vec<u8>)], version: &str) -> Result<Vec<u8>, Stri
     Ok(out.into_inner())
 }
 
+/// Entry holding the Windows Installer ProductCode of the MSI in the payload.
+pub const PRODUCT_CODE_ENTRY: &str = "product-code.txt";
+
+/// Name of the Windows Installer package in the payload, when it carries one (0.1.8 and later:
+/// the setup program is then only a bootstrapper for `msiexec`).
+pub fn msi_entry<R: Read + Seek>(archive: &zip::ZipArchive<R>) -> Option<String> {
+    archive
+        .file_names()
+        .find(|n| n.to_ascii_lowercase().ends_with(".msi") && !n.contains('/'))
+        .map(str::to_owned)
+}
+
+/// The bytes of one payload entry.
+pub fn read_entry<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
+    let mut entry = archive.by_name(name).ok()?;
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 /// The installer: the setup program with the payload appended.
 #[must_use]
 pub fn installer(stub: &[u8], payload: &[u8]) -> Vec<u8> {

@@ -244,6 +244,49 @@ pub fn write_uninstall_entry(all_users: bool, e: &UninstallEntry<'_>) -> Result<
     }
 }
 
+/// A string value of an "Apps & features" entry (`key` under `...\Uninstall`), everyone's first.
+pub fn uninstall_value(key: &str, value: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
+    let subkey = HSTRING::from(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}"
+    ));
+    let name = HSTRING::from(value);
+    for all_users in [true, false] {
+        let mut buf = vec![0u16; 1024];
+        let mut bytes = u32::try_from(buf.len() * 2).unwrap_or(0);
+        // SAFETY: `buf` holds `bytes` writable bytes and outlives the call.
+        let status = unsafe {
+            RegGetValueW(
+                root(all_users),
+                &subkey,
+                &name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&raw mut bytes),
+            )
+        };
+        if status == ERROR_SUCCESS {
+            let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            let text = String::from_utf16_lossy(&buf[..len]);
+            if !text.trim().is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+/// The folder of an OctoAgent installed by the old setup program (before 0.1.8: its own
+/// "Apps & features" entry named `OctoAgent` and an `uninstall.exe`), if there is one.
+pub fn legacy_install_dir() -> Option<PathBuf> {
+    let uninstall = uninstall_value("OctoAgent", "UninstallString")?;
+    if !uninstall.to_ascii_lowercase().contains("uninstall.exe") {
+        return None;
+    }
+    uninstall_value("OctoAgent", "InstallLocation").map(PathBuf::from)
+}
+
 pub fn delete_uninstall_entry() {
     for all_users in [true, false] {
         // SAFETY: deletes our own key; a missing key is fine.

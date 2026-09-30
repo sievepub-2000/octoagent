@@ -5,7 +5,7 @@ name = "高对比度"
 author = "OctoAgent Team"
 version = "1.0.0"
 base = ""
-app_version = ">=1.0"
+app_version = ">=0.1"
 license = "LicenseRef-OctoAgent-Proprietary"
 dark = true
 is_glass = false
