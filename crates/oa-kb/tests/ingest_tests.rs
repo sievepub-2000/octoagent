@@ -313,3 +313,55 @@ async fn ingest_unsupported_content_type_fails_with_progress() {
         "no Failed state: {states:?}"
     );
 }
+
+/// IPv4 addresses dressed as IPv6, IPv6 link-local and the whole carrier-grade NAT range are
+/// internal addresses too.
+#[tokio::test]
+async fn disguised_internal_addresses_are_blocked() {
+    let policy = FetchPolicy::default();
+    for url in [
+        "http://[::ffff:127.0.0.1]/x",
+        "http://[::ffff:c0a8:0101]/x",
+        "http://[fe80::1]/x",
+        "http://100.100.1.1/x",
+        "http://0.1.2.3/x",
+    ] {
+        match check_url_allowed(url, &policy).await {
+            Err(KbError::Blocked(_)) => {}
+            other => panic!("{url}: expected Blocked, got {other:?}"),
+        }
+    }
+}
+
+/// A page on an allowed host that redirects to an internal address (here the cloud metadata
+/// address) must not be followed there.
+#[tokio::test]
+async fn a_redirect_to_an_internal_address_is_refused() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::create(&dir.path().join("kb"), profile("t")).unwrap();
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let res = ingest(
+        &vault,
+        &Converters::builtin(),
+        Source::Url(format!("{base}/page.html")),
+        &local_policy(),
+        &http,
+        &|_| {},
+    )
+    .await;
+    assert!(matches!(res, Err(KbError::Blocked(_))), "got {res:?}");
+}

@@ -85,18 +85,27 @@ impl Default for FetchPolicy {
 fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_multicast()
-                // 100.64.0.0/10 carrier-grade NAT treated as private-ish.
-                || (v4.octets()[0] == 100 && v4.octets()[1] == 64)
+                || v4.is_broadcast()
+                // 0.0.0.0/8 ("this network") and 100.64.0.0/10 (carrier-grade NAT).
+                || a == 0
+                || (a == 100 && (b & 0xC0) == 64)
         }
         IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unspecified() || v6.to_bits() >> 104 == 0xff02
-            // ff02::/16 is link-local multicast; unique-local fc00::/7:
-            || (v6.to_bits() >> 121 == 0x7e) // fc00::/7 prefix check
+            let bits = v6.to_bits();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // fc00::/7 unique local, fe80::/10 link local.
+                || bits >> 121 == 0x7e
+                || bits >> 118 == 0x3fa
+                // ::ffff:127.0.0.1 and friends are IPv4 addresses in disguise.
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_blocked_ip(IpAddr::V4(v4)))
         }
     }
 }
@@ -146,16 +155,50 @@ pub async fn check_url_allowed(url: &str, policy: &FetchPolicy) -> Result<(), Kb
     Ok(())
 }
 
+/// Redirects followed for one fetch.
+const MAX_REDIRECTS: usize = 5;
+
+/// GET `url` under the SSRF guard: every hop is checked with [`check_url_allowed`] before it is
+/// requested — the page itself, each redirect (a public page may redirect to the router or to
+/// 127.0.0.1) and the pictures a page embeds. Needs a client that does not follow redirects on
+/// its own (`redirect::Policy::none()`); with one that does, the final address is still checked,
+/// but only after the request.
 async fn fetch_url(
     url: &str,
     policy: &FetchPolicy,
     http: &reqwest::Client,
 ) -> Result<(Vec<u8>, String), KbError> {
-    let resp = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| KbError::Http(format!("GET {url} failed: {e}")))?;
+    let mut current =
+        url::Url::parse(url.trim()).map_err(|e| KbError::Invalid(format!("bad URL {url:?}: {e}")))?;
+    let mut hops = 0;
+    let resp = loop {
+        check_url_allowed(current.as_str(), policy).await?;
+        let resp = http
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|e| KbError::Http(format!("GET {current} failed: {e}")))?;
+        // A client that followed redirects itself: the final address must pass too.
+        if resp.url() != &current {
+            check_url_allowed(resp.url().as_str(), policy).await?;
+        }
+        if !resp.status().is_redirection() {
+            break resp;
+        }
+        hops += 1;
+        if hops > MAX_REDIRECTS {
+            return Err(KbError::Http(format!("{url}: more than {MAX_REDIRECTS} redirects")));
+        }
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| KbError::Http(format!("{current} redirected without a Location")))?;
+        current = current
+            .join(location)
+            .map_err(|e| KbError::Http(format!("{current} redirected to a bad address: {e}")))?;
+    };
+    let url = current.as_str();
     let status = resp.status();
     if !status.is_success() {
         return Err(KbError::Http(format!("GET {url} returned {status}")));

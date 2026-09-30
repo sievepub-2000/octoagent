@@ -103,6 +103,8 @@ impl KnowledgeBase {
     /// [`KnowledgeBase::ingest_simple`] with the caller's converters (e.g. with PDF OCR).
     pub async fn ingest_with(&self, conv: &Converters, src: Source) -> Result<IngestStatus, KbError> {
         let http = reqwest::Client::builder()
+            // Redirects are followed by the fetcher, which checks every hop against the SSRF guard.
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .user_agent(concat!("OctoAgent/", env!("CARGO_PKG_VERSION")))
             .build()
