@@ -117,42 +117,47 @@ fn main() -> anyhow::Result<()> {
         app_skills: Vec::new(),
     })?;
 
-    for prompt in prompts {
-        println!("\n==================== USER: {prompt}");
-        let llm = &settings.llm;
-        let profile = chat_profile(llm).ok_or_else(|| anyhow::anyhow!("no profile"))?;
-        let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))?;
-        let config = model_config(profile, llm, key);
-        host.set_job_model(config.clone());
-        let model = oa_llm::client(config)?;
-        let today = time::OffsetDateTime::now_utc();
-        let doc = host.document();
-        let input = oa_agent::engine::TaskInput {
-            text: prompt,
-            images_png: Vec::new(),
-            app: doc.as_ref().map(|d| d.app),
-            doc_label: doc.as_ref().map(|d| d.label.clone()),
-            doc_summary: None,
-            scope: doc.as_ref().map_or_else(|| "smoke".into(), |d| d.label.clone()),
-            today: format!(
-                "{:04}-{:02}-{:02}",
-                today.year(),
-                u8::from(today.month()),
-                today.day()
-            ),
-            year: today.year(),
-        };
-        host.send(model, agent_config(&settings.agent, "zh-CN"), input)
-            .ok_or_else(|| anyhow::anyhow!("busy"))?;
-        run_until_ended(&host)?;
-    }
-    if switch {
-        check_mode_switch(&host)?;
-    }
+    // The prompts run in a closure so a failing step still reaches the clean-up below: the hidden
+    // Office instances are only quit by `shutdown`, and leaked ones would poison later runs.
+    let outcome = (|| -> anyhow::Result<()> {
+        for prompt in prompts {
+            println!("\n==================== USER: {prompt}");
+            let llm = &settings.llm;
+            let profile = chat_profile(llm).ok_or_else(|| anyhow::anyhow!("no profile"))?;
+            let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))?;
+            let config = model_config(profile, llm, key);
+            host.set_job_model(config.clone());
+            let model = oa_llm::client(config)?;
+            let today = time::OffsetDateTime::now_utc();
+            let doc = host.document();
+            let input = oa_agent::engine::TaskInput {
+                text: prompt,
+                images_png: Vec::new(),
+                app: doc.as_ref().map(|d| d.app),
+                doc_label: doc.as_ref().map(|d| d.label.clone()),
+                doc_summary: None,
+                scope: doc.as_ref().map_or_else(|| "smoke".into(), |d| d.label.clone()),
+                today: format!(
+                    "{:04}-{:02}-{:02}",
+                    today.year(),
+                    u8::from(today.month()),
+                    today.day()
+                ),
+                year: today.year(),
+            };
+            host.send(model, agent_config(&settings.agent, "zh-CN"), input)
+                .ok_or_else(|| anyhow::anyhow!("busy"))?;
+            run_until_ended(&host)?;
+        }
+        if switch {
+            check_mode_switch(&host)?;
+        }
+        Ok(())
+    })();
     host.shutdown();
     // Quit the hidden instances here, not on a detached thread: the process is about to exit.
     quit.shutdown();
-    Ok(())
+    outcome
 }
 
 fn run_until_ended(host: &AgentHost) -> anyhow::Result<()> {

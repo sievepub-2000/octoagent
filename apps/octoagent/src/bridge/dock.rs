@@ -133,8 +133,14 @@ pub fn short(s: &str, max: usize) -> String {
     if chars.len() <= max {
         return s.to_owned();
     }
-    let head: String = chars.iter().take(max / 2).collect();
-    let tail: String = chars.iter().skip(chars.len() - (max / 2 - 1)).collect();
+    if max == 0 {
+        return String::new();
+    }
+    // `max` characters in all: the head gets the larger half of what the ellipsis leaves.
+    let keep = max - 1;
+    let head_len = keep.div_ceil(2);
+    let head: String = chars.iter().take(head_len).collect();
+    let tail: String = chars.iter().skip(chars.len() - (keep - head_len)).collect();
     format!("{head}…{tail}")
 }
 
@@ -234,5 +240,11 @@ mod tests {
         assert!(s.chars().count() <= 12, "{s}");
         assert!(s.contains('…'));
         assert_eq!(short("short", 12), "short");
+        // Tiny budgets used to underflow (and panic in debug builds).
+        assert_eq!(short("abcdef", 0), "");
+        assert_eq!(short("abcdef", 1), "…");
+        assert_eq!(short("abcdef", 2), "a…");
+        assert_eq!(short("abcdef", 3), "a…f");
+        assert_eq!(short("abcdef", 4), "ab…f");
     }
 }

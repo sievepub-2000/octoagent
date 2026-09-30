@@ -316,6 +316,9 @@ pub fn install(src: &Path, dest_root: &Path) -> Result<PathBuf, String> {
             }
         })
         .collect();
+    if src.is_dir() {
+        check_importable(src)?;
+    }
     let mut dest = dest_root.join(&name);
     let mut n = 2;
     while dest.exists() {
@@ -361,6 +364,48 @@ pub fn install(src: &Path, dest_root: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+/// Most a skill or plugin folder may hold: a SKILL.md picked in the wrong place (a drive root,
+/// the Documents folder) must not copy that whole tree into the agent's reach.
+const MAX_IMPORT_FILES: usize = 5_000;
+const MAX_IMPORT_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Refuses a folder that cannot be a skill: a drive root, or one over the size limits.
+/// Links are not followed (they are not copied either).
+fn check_importable(src: &Path) -> Result<(), String> {
+    if src.parent().is_none() {
+        return Err(format!("{} is a whole drive, not a skill folder", src.display()));
+    }
+    let (mut files, mut bytes) = (0usize, 0u64);
+    let mut stack = vec![(src.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 12 {
+            continue;
+        }
+        for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                if e.file_name() != ".git" && e.file_name() != "node_modules" {
+                    stack.push((e.path(), depth + 1));
+                }
+            } else {
+                files += 1;
+                bytes += e.metadata().map_or(0, |m| m.len());
+                if files > MAX_IMPORT_FILES || bytes > MAX_IMPORT_BYTES {
+                    return Err(format!(
+                        "{} holds more than {MAX_IMPORT_FILES} files or {} MB: pick the skill's own folder",
+                        src.display(),
+                        MAX_IMPORT_BYTES / 1024 / 1024
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn copy_dir(from: &Path, to: &Path, depth: usize) -> Result<(), String> {
     if depth > 12 {
         return Ok(());
@@ -368,6 +413,10 @@ fn copy_dir(from: &Path, to: &Path, depth: usize) -> Result<(), String> {
     for e in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
         let p = e.path();
         let target = to.join(e.file_name());
+        // Links are left out: they could point anywhere on the computer.
+        if e.file_type().is_ok_and(|k| k.is_symlink()) {
+            continue;
+        }
         if p.is_dir() {
             if e.file_name() == ".git" || e.file_name() == "node_modules" {
                 continue;

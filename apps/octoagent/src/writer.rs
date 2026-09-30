@@ -60,6 +60,9 @@ pub struct WriteSession {
     /// Clock reading at which the next chunk becomes due.
     due_ms: u64,
     state: SessionState,
+    /// `(idx, typed, due_ms)` before the last `Write` beat, so a write that did not land can be
+    /// taken back (see [`WriteSession::unwrite`]).
+    before_last: Option<(usize, usize, u64)>,
 }
 
 impl WriteSession {
@@ -78,6 +81,7 @@ impl WriteSession {
             total,
             due_ms: now_ms,
             state,
+            before_last: None,
         }
     }
 
@@ -119,6 +123,7 @@ impl WriteSession {
             self.due_ms = self.due_ms.max(now_ms);
             return Beat::Idle;
         }
+        let before = (self.idx, self.typed, self.due_ms);
         let mut out = String::new();
         while self.idx < self.chunks.len() && self.due_ms <= now_ms {
             let chunk = &self.chunks[self.idx];
@@ -130,10 +135,24 @@ impl WriteSession {
             return Beat::Idle;
         }
         self.typed += out.chars().count();
+        self.before_last = Some(before);
         if self.idx >= self.chunks.len() {
             self.state = SessionState::Done;
         }
         Beat::Write(out)
+    }
+
+    /// The last `Write` beat did not reach the document (typing failed): take its progress back,
+    /// so `typed()` counts only what landed and what is left still includes it.
+    pub fn unwrite(&mut self) {
+        if let Some((idx, typed, due_ms)) = self.before_last.take() {
+            self.idx = idx;
+            self.typed = typed;
+            self.due_ms = due_ms;
+            if self.state == SessionState::Done {
+                self.state = SessionState::Running;
+            }
+        }
     }
 
     /// Hold the session without cancelling it (the step card's "pause" button).
@@ -319,6 +338,8 @@ impl Writer {
                 let chars = text.chars().count();
                 if let Err(e) = self.input.type_text(self.target, &text) {
                     tracing::warn!("type_text failed: {e}");
+                    // What was reported as typed must be what is in the document.
+                    self.session.borrow_mut().unwrite();
                     self.session.borrow_mut().stop();
                     self.finish(false, Some(e.to_string()));
                     return;
@@ -402,6 +423,23 @@ mod tests {
                 delay_ms: *d,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_write_that_did_not_land_is_taken_back() {
+        let mut s = WriteSession::new(chunks(&[("ab", 10), ("cd", 10)]), 0);
+        assert_eq!(s.beat(0, false, false), Beat::Write("ab".into()));
+        assert_eq!(s.typed(), 2);
+        assert_eq!(s.beat(10, false, false), Beat::Write("cd".into()));
+        assert!(s.finished());
+        s.unwrite();
+        assert_eq!(s.typed(), 2, "only the first beat landed");
+        assert!(!s.finished());
+        assert_eq!(
+            s.beat(10, false, false),
+            Beat::Write("cd".into()),
+            "retried as it was"
+        );
     }
 
     #[test]

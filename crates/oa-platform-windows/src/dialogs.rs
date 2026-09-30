@@ -15,6 +15,15 @@ use windows::Win32::UI::Shell::{
 };
 use windows_core::{HSTRING, PCWSTR};
 
+/// A plain error message box with no owner window (start-up failures, before any window exists).
+pub fn error_box(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    // SAFETY: modal message box with owned strings and no owner window.
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONERROR);
+    }
+}
+
 /// One filter row: a label and `;`-separated patterns, e.g. ("Documents", "*.docx;*.pdf").
 pub struct Filter<'a> {
     pub label: &'a str,

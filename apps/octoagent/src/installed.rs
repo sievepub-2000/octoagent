@@ -15,7 +15,9 @@ pub fn installed() -> &'static Installed {
     FOUND.get_or_init(oa_platform_windows::installed::detect)
 }
 
-/// The STA host shared by the app tools and the app tiles.
+/// The STA host shared by the app tools and the app tiles. Created on first use with that
+/// `timeout_ms` (the COM timeout at start-up) and shared for the whole run, like the Office
+/// driver; later calls reuse it whatever they pass.
 pub fn app_host(timeout_ms: u32) -> Arc<AppHost> {
     static HOST: OnceLock<Arc<AppHost>> = OnceLock::new();
     Arc::clone(HOST.get_or_init(|| AppHost::new(timeout_ms)))

@@ -201,6 +201,8 @@ impl ChatModel {
 
     fn add_reasoning(&mut self, task: TaskId, text: &str, t: &dyn Translator) {
         if self.thinking.as_ref().is_none_or(|th| th.task != task) {
+            // Another task's row is closed, not left spinning.
+            self.end_thinking(t);
             self.thinking = Some(Thinking {
                 task,
                 since: Instant::now(),
@@ -523,9 +525,14 @@ impl ChatModel {
                 });
                 true
             }
-            Event::TaskFinished { .. } => {
-                self.running = None;
-                self.end_thinking(t);
+            Event::TaskFinished { task, .. } => {
+                // Only this task's state: a late event of an older task must not end a newer one.
+                if self.running.is_none_or(|r| r == *task) {
+                    self.running = None;
+                }
+                if self.thinking.as_ref().is_some_and(|th| th.task == *task) {
+                    self.end_thinking(t);
+                }
                 self.close_bubble();
                 false
             }

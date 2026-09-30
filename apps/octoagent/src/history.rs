@@ -63,12 +63,18 @@ impl ConversationLog {
         self.current
     }
 
-    fn append(&mut self, role: Role, content: &str, meta: Option<&str>) {
+    /// Saves one message; false when it could not be saved (no store, no conversation yet, or
+    /// the store refused), so a caller holding text back can keep it for the next try.
+    fn append(&mut self, role: Role, content: &str, meta: Option<&str>) -> bool {
         let (Some(store), Some(id)) = (self.store.as_ref(), self.current) else {
-            return;
+            return false;
         };
-        if let Err(e) = store.append_message(id, role, content, meta) {
-            tracing::warn!(error = %e, "saving a conversation message failed");
+        match store.append_message(id, role, content, meta) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "saving a conversation message failed");
+                false
+            }
         }
     }
 
@@ -96,8 +102,11 @@ impl ConversationLog {
             self.agent_text.clear();
             return;
         }
+        // Kept when it cannot be saved yet: the next flush tries again instead of losing it.
         let text = std::mem::take(&mut self.agent_text);
-        self.append(Role::Assistant, &text, None);
+        if !self.append(Role::Assistant, &text, None) && self.store.is_some() && self.current.is_some() {
+            self.agent_text = text;
+        }
     }
 
     /// A step card opened: the agent bubble before it is complete.
@@ -189,7 +198,9 @@ impl ConversationLog {
     pub fn delete(&mut self, id: SessionId) -> bool {
         if let Some(store) = self.store.as_ref() {
             if let Err(e) = store.delete_session(id) {
+                // Still there: keep showing it rather than orphaning it.
                 tracing::warn!(error = %e, "deleting a conversation failed");
+                return false;
             }
         }
         let was_current = self.current == Some(id);

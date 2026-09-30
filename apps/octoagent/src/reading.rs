@@ -99,12 +99,17 @@ fn read_office(
             session,
             query: ReadQuery::Summary,
         })
-        .blocking_recv()
+        .blocking_recv();
+    // Let the application go whatever the read produced — a failed read included: a session left
+    // open keeps the COM object alive and can stop the user from closing the document.
+    match driver.submit(OfficeRequest::Detach { session }).blocking_recv() {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("detaching after the read: {e}"),
+        Err(_) => tracing::warn!("detaching after the read: the Office driver stopped answering"),
+    }
+    let read = read
         .map_err(|_| "the Office driver stopped answering".to_string())?
         .map_err(|e| e.to_string())?;
-    // Let the application go whatever the read produced: a session left open keeps the COM object
-    // alive and can stop the user from closing the document.
-    let _ = driver.submit(OfficeRequest::Detach { session }).blocking_recv();
 
     let OfficeResponse::Read(result) = read else {
         return Err("the Office driver answered something other than Read".into());
@@ -161,6 +166,8 @@ pub fn start(
         cancel: Arc::clone(&cancel),
     };
     let (tx, rx) = std::sync::mpsc::channel();
+    // Kept here: when the thread cannot start, the UI still gets its terminal event.
+    let spawn_failed = tx.clone();
 
     std::thread::Builder::new()
         .name("oa-read".into())
@@ -213,7 +220,10 @@ pub fn start(
             }
         })
         .map_or_else(
-            |e| tracing::error!("could not start the reading thread: {e}"),
+            |e| {
+                tracing::error!("could not start the reading thread: {e}");
+                let _ = spawn_failed.send(ReadEvent::Failed(format!("could not start reading: {e}")));
+            },
             |_| (),
         );
     (handle, rx)

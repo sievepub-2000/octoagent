@@ -275,6 +275,8 @@ pub struct AgentHost {
     broker: Arc<ApprovalBroker>,
     doc: DocSlot,
     conversation: Arc<tokio::sync::Mutex<Conversation>>,
+    /// A reset / restore the UI asked for, applied by whoever takes the conversation lock next.
+    conversation_change: Arc<Mutex<Option<ConversationChange>>>,
     session: SessionId,
     services: Arc<UiServices>,
     /// Model the batch workers use: the one of the last task, so they follow profile edits.
@@ -454,6 +456,7 @@ impl AgentHost {
             broker: Arc::new(ApprovalBroker::new()),
             doc: DocSlot::new(None),
             conversation: Arc::new(tokio::sync::Mutex::new(Conversation::new(AgentConfig::default()))),
+            conversation_change: Arc::new(Mutex::new(None)),
             session: SessionId::new(),
             services,
             job_model: Arc::new(Mutex::new(None)),
@@ -558,25 +561,9 @@ impl AgentHost {
         self.pending_attach.borrow_mut().take();
         self.doc.set(None);
         self.grants.clear();
-        // Reset the conversation before the next task can start: a reset merely spawned could run
-        // after a message sent right after the switch, which would then see the old mode's context.
-        // The stopped task may still hold the conversation while it winds down, so wait a little,
-        // and fall back to resetting it in the background.
-        let conversation = Arc::clone(&self.conversation);
-        let reset = self.rt.block_on(async {
-            match tokio::time::timeout(std::time::Duration::from_secs(3), conversation.lock()).await {
-                Ok(mut c) => {
-                    *c = Conversation::new(AgentConfig::default());
-                    true
-                }
-                Err(_) => false,
-            }
-        });
-        if !reset {
-            self.rt.spawn(async move {
-                *conversation.lock().await = Conversation::new(AgentConfig::default());
-            });
-        }
+        // The next task must start from a fresh context, and the stopped task may still hold the
+        // conversation while it winds down: the reset is applied by whoever takes it next.
+        self.change_conversation(ConversationChange::Fresh);
         self.load_mode(mode)
     }
 
@@ -677,7 +664,10 @@ impl AgentHost {
             }
             // The task is over: now switch to the window the panel was docked to meanwhile.
             if finished {
-                if let Some(window) = self.pending_attach.borrow_mut().take() {
+                // Take it out first: the borrow of an `if let` scrutinee lives through the block,
+                // and `attach` borrows `pending_attach` again (a double borrow would panic).
+                let pending = self.pending_attach.borrow_mut().take();
+                if let Some(window) = pending {
                     self.attach(&window);
                 }
             }
@@ -792,6 +782,7 @@ impl AgentHost {
             },
         };
         let (conversation, tx, token) = (Arc::clone(&self.conversation), self.tx.clone(), cancel.clone());
+        let pending_change = Arc::clone(&self.conversation_change);
         let memory = self.memory().filter(|m| m.enabled());
         let session = self.session.to_string();
         let mut cfg = cfg;
@@ -810,6 +801,11 @@ impl AgentHost {
         let program = input.app.map(|a| format!("{a:?}")).unwrap_or_default();
         let started = std::time::Instant::now();
         self.rt.spawn(async move {
+            let mut end_guard = EndGuard {
+                tx: tx.clone(),
+                task,
+                armed: true,
+            };
             let explicit = oa_memory::Memory::detect_explicit(&input.text);
             if let Some(memory) = &memory {
                 // "不对，太长了" after a task corrects it: the strongest evidence for learning.
@@ -851,12 +847,17 @@ impl AgentHost {
             });
             let result = {
                 let mut conv = conversation.lock().await;
+                // A reset or restore asked for before this task started goes first.
+                apply_change(&mut conv, &pending_change);
                 conv.set_config(cfg);
                 conv.run_task(input, &deps, token, etx).await
             };
             // The sender went away with `run_task`; wait for the relay to flush every event so
             // `Ended` is really the last message of the task.
-            let (remembered, tools) = relay.await.unwrap_or_default();
+            let (remembered, tools) = relay.await.unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "the event relay of the task stopped unexpectedly");
+                (false, Vec::new())
+            });
             // "记住……" the model did not act on is kept as said: a fallback, so one request is
             // not stored twice (the model's notes are sharper and carry a topic).
             if let (Some(memory), Some(content), false) = (&memory, explicit, remembered) {
@@ -890,6 +891,7 @@ impl AgentHost {
                     tracing::debug!(error = %e, "memory: experience not recorded");
                 }
             }
+            end_guard.armed = false;
             let _ = tx.send(UiMsg::Ended { task, result });
             // After the task, off the user's path: reflect once enough experiences gathered.
             if let Some(memory) = &memory
@@ -952,11 +954,23 @@ impl AgentHost {
     pub fn load_conversation(&self, messages: Vec<oa_llm::ChatMessage>) {
         self.stop();
         self.grants.clear();
-        let conversation = Arc::clone(&self.conversation);
+        self.change_conversation(ConversationChange::Restore(messages));
+    }
+
+    /// Queue `change` and apply it as soon as the conversation is free. A task that takes the
+    /// conversation first applies it before it runs, so a reset can never land in (and wipe) a
+    /// conversation that started after it was asked for.
+    fn change_conversation(&self, change: ConversationChange) {
+        if let Ok(mut slot) = self.conversation_change.lock() {
+            *slot = Some(change);
+        }
+        let (conversation, pending) = (
+            Arc::clone(&self.conversation),
+            Arc::clone(&self.conversation_change),
+        );
         self.rt.spawn(async move {
             let mut conv = conversation.lock().await;
-            *conv = Conversation::new(AgentConfig::default());
-            conv.restore(messages);
+            apply_change(&mut conv, &pending);
         });
     }
 
@@ -974,10 +988,53 @@ impl AgentHost {
     pub fn reset(&self) {
         self.stop();
         self.grants.clear();
-        let conversation = Arc::clone(&self.conversation);
-        self.rt.spawn(async move {
-            *conversation.lock().await = Conversation::new(AgentConfig::default());
-        });
+        self.change_conversation(ConversationChange::Fresh);
+    }
+}
+
+/// What [`AgentHost::change_conversation`] queued.
+enum ConversationChange {
+    /// A new, empty conversation.
+    Fresh,
+    /// A saved conversation continued.
+    Restore(Vec<oa_llm::ChatMessage>),
+}
+
+/// Applies the queued change, if any, to the locked conversation.
+fn apply_change(conv: &mut Conversation, pending: &Mutex<Option<ConversationChange>>) {
+    let change = pending.lock().ok().and_then(|mut slot| slot.take());
+    match change {
+        Some(ConversationChange::Fresh) => *conv = Conversation::new(AgentConfig::default()),
+        Some(ConversationChange::Restore(messages)) => {
+            *conv = Conversation::new(AgentConfig::default());
+            conv.restore(messages);
+        }
+        None => {}
+    }
+}
+
+/// Sends [`UiMsg::Ended`] if a task's future goes away without sending it itself — a panic in a
+/// tool or the model client unwinds the future — so the host never stays busy for good.
+struct EndGuard {
+    tx: std::sync::mpsc::Sender<UiMsg>,
+    task: TaskId,
+    armed: bool,
+}
+
+impl Drop for EndGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            tracing::error!(task = %self.task, "the task stopped unexpectedly");
+            let _ = self.tx.send(UiMsg::Ended {
+                task: self.task,
+                result: AgentRunResult {
+                    ok: false,
+                    text: String::new(),
+                    reason: oa_agent::FinishReason::Error,
+                    steps: 0,
+                },
+            });
+        }
     }
 }
 
@@ -1017,24 +1074,69 @@ pub fn research_client(settings: &oa_core::settings::Settings) -> Option<Arc<oa_
 
 /// The Microsoft 365 refresh token in the Windows credential store. Entra refresh tokens can be
 /// longer than one credential holds (2,560 bytes), so it is kept in numbered parts.
-struct M365TokenStore;
+///
+/// The parts of one token belong to a generation (`m365/refresh/<generation>/<part>`), and the
+/// pointer `m365/refresh` = `<generation>:<parts>` names the current one. A new token is written
+/// completely under the next generation before the pointer moves, and only then is the old
+/// generation deleted: a failure part-way leaves the previous sign-in intact.
+struct M365TokenStore<B = CredentialStore>(B);
 
-impl M365TokenStore {
-    const PART: usize = 1000;
-    const MAX_PARTS: usize = 16;
+/// Where secrets live: the Windows credential store (or a map in tests).
+trait SecretBackend {
+    fn get(&self, account: &str) -> Result<Option<String>, String>;
+    fn set(&self, account: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, account: &str);
+}
 
-    fn account(i: usize) -> String {
-        format!("m365/refresh/{i}")
+/// The Windows credential store.
+struct CredentialStore;
+
+impl SecretBackend for CredentialStore {
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        oa_config::Secrets::get(account).map_err(|e| e.to_string())
+    }
+    fn set(&self, account: &str, value: &str) -> Result<(), String> {
+        oa_config::Secrets::set(account, value).map_err(|e| e.to_string())
+    }
+    fn delete(&self, account: &str) {
+        let _ = oa_config::Secrets::delete(account);
     }
 }
 
-impl oa_m365::TokenStore for M365TokenStore {
+impl<B: SecretBackend> M365TokenStore<B> {
+    const POINTER: &'static str = "m365/refresh";
+    const PART: usize = 1000;
+    const MAX_PARTS: usize = 16;
+
+    fn part(generation: u32, i: usize) -> String {
+        format!("{}/{generation}/{i}", Self::POINTER)
+    }
+
+    /// `(generation, parts)` of the current token.
+    fn current(&self) -> Option<(u32, usize)> {
+        let pointer = self.0.get(Self::POINTER).ok().flatten()?;
+        let (generation, parts) = pointer.split_once(':')?;
+        Some((generation.parse().ok()?, parts.parse().ok()?))
+    }
+
+    fn delete_generation(&self, generation: u32, parts: usize) {
+        for i in 0..parts {
+            self.0.delete(&Self::part(generation, i));
+        }
+    }
+}
+
+impl<B: SecretBackend + Send + Sync> oa_m365::TokenStore for M365TokenStore<B> {
     fn load(&self) -> Option<String> {
+        let (generation, parts) = self.current()?;
         let mut token = String::new();
-        for i in 0..Self::MAX_PARTS {
-            match oa_config::Secrets::get(&Self::account(i)) {
+        for i in 0..parts.min(Self::MAX_PARTS) {
+            match self.0.get(&Self::part(generation, i)) {
                 Ok(Some(part)) => token.push_str(&part),
-                Ok(None) => break,
+                Ok(None) => {
+                    tracing::warn!("the saved Microsoft 365 sign-in is incomplete; sign in again");
+                    return None;
+                }
                 Err(e) => {
                     tracing::warn!("reading the Microsoft 365 sign-in: {e}");
                     return None;
@@ -1045,21 +1147,40 @@ impl oa_m365::TokenStore for M365TokenStore {
     }
 
     fn save(&self, refresh_token: Option<&str>) {
-        for i in 0..Self::MAX_PARTS {
-            let _ = oa_config::Secrets::delete(&Self::account(i));
-        }
-        let Some(token) = refresh_token else { return };
+        let old = self.current();
+        let Some(token) = refresh_token.filter(|t| !t.is_empty()) else {
+            // Sign-out: forget the pointer first, then the parts.
+            self.0.delete(Self::POINTER);
+            if let Some((generation, parts)) = old {
+                self.delete_generation(generation, parts);
+            }
+            return;
+        };
         let chars: Vec<char> = token.chars().collect();
         if chars.len() > Self::PART * Self::MAX_PARTS {
             tracing::warn!("the Microsoft 365 sign-in is too long to keep; it lasts until the app closes");
             return;
         }
-        for (i, part) in chars.chunks(Self::PART).enumerate() {
-            let part: String = part.iter().collect();
-            if let Err(e) = oa_config::Secrets::set(&Self::account(i), &part) {
+        let generation = old.map_or(0, |(g, _)| g.wrapping_add(1));
+        let parts: Vec<String> = chars.chunks(Self::PART).map(|p| p.iter().collect()).collect();
+        for (i, part) in parts.iter().enumerate() {
+            if let Err(e) = self.0.set(&Self::part(generation, i), part) {
                 tracing::warn!("keeping the Microsoft 365 sign-in: {e}");
+                // Undo the half-written generation; the previous token stays as it was.
+                self.delete_generation(generation, i);
                 return;
             }
+        }
+        if let Err(e) = self
+            .0
+            .set(Self::POINTER, &format!("{generation}:{}", parts.len()))
+        {
+            tracing::warn!("keeping the Microsoft 365 sign-in: {e}");
+            self.delete_generation(generation, parts.len());
+            return;
+        }
+        if let Some((old_generation, old_parts)) = old.filter(|(g, _)| *g != generation) {
+            self.delete_generation(old_generation, old_parts);
         }
     }
 }
@@ -1088,7 +1209,7 @@ pub fn m365_client(
         download_dir,
     );
     cfg.proxy = settings.llm.proxy.clone().filter(|p| !p.trim().is_empty());
-    match oa_m365::M365::new(cfg, Arc::new(M365TokenStore)) {
+    match oa_m365::M365::new(cfg, Arc::new(M365TokenStore(CredentialStore))) {
         Ok(m) => Some(m),
         Err(e) => {
             tracing::warn!("Microsoft 365 is off: {e}");
@@ -1265,6 +1386,84 @@ pub fn risk_name(r: oa_agent::Risk) -> &'static str {
         R::Network => "network",
         R::External => "external",
         R::Destructive => "destructive",
+    }
+}
+
+#[cfg(test)]
+mod token_store_tests {
+    use std::collections::HashMap;
+
+    use oa_m365::TokenStore as _;
+
+    use super::*;
+
+    /// Secrets in a map; `fail_after` makes the n-th write from now on fail.
+    #[derive(Default)]
+    struct Map {
+        values: Mutex<HashMap<String, String>>,
+        fail_after: Mutex<Option<usize>>,
+    }
+
+    impl SecretBackend for Map {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .values
+                .lock()
+                .map_err(|e| e.to_string())?
+                .get(account)
+                .cloned())
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            let mut fail = self.fail_after.lock().map_err(|e| e.to_string())?;
+            if let Some(n) = fail.as_mut() {
+                if *n == 0 {
+                    return Err("credential store refused".into());
+                }
+                *n -= 1;
+            }
+            self.values
+                .lock()
+                .map_err(|e| e.to_string())?
+                .insert(account.to_owned(), value.to_owned());
+            Ok(())
+        }
+        fn delete(&self, account: &str) {
+            if let Ok(mut v) = self.values.lock() {
+                v.remove(account);
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_token_round_trips_and_a_new_one_replaces_it_completely() {
+        let store = M365TokenStore(Map::default());
+        let long: String = "x".repeat(2500);
+        store.save(Some(&long));
+        assert_eq!(store.load().as_deref(), Some(long.as_str()));
+        store.save(Some("short"));
+        assert_eq!(store.load().as_deref(), Some("short"));
+        let keys = store.0.values.lock().map(|v| v.len()).unwrap_or(0);
+        assert_eq!(keys, 2, "pointer + one part: the old generation is gone");
+        store.save(None);
+        assert_eq!(store.load(), None);
+        assert_eq!(store.0.values.lock().map(|v| v.len()).unwrap_or(9), 0);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_previous_sign_in() {
+        let store = M365TokenStore(Map::default());
+        store.save(Some(&"a".repeat(1500)));
+        // The second part of the new token cannot be written.
+        if let Ok(mut f) = store.0.fail_after.lock() {
+            *f = Some(1);
+        }
+        store.save(Some(&"b".repeat(2500)));
+        assert_eq!(store.load(), Some("a".repeat(1500)), "old token intact");
+        if let Ok(mut f) = store.0.fail_after.lock() {
+            *f = None;
+        }
+        let parts = store.0.values.lock().map(|v| v.len()).unwrap_or(0);
+        assert_eq!(parts, 3, "pointer + the two old parts; nothing half-written left");
     }
 }
 

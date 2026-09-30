@@ -47,7 +47,14 @@ impl Template {
     pub fn source_path(&self) -> Option<PathBuf> {
         self.meta
             .source_file
-            .as_ref()
+            .as_deref()
+            // A plain file name inside the template folder only: `meta.json` is a file on disk
+            // anyone can edit, and `..\..\secret.docx` or an absolute path must not escape it.
+            .filter(|f| {
+                Path::new(f)
+                    .file_name()
+                    .is_some_and(|n| n == std::ffi::OsStr::new(f))
+            })
             .map(|f| self.dir.join(f))
             .filter(|p| p.is_file())
     }
@@ -55,9 +62,11 @@ impl Template {
     /// What the agent is told when the template is in use.
     pub fn instructions(&self) -> String {
         let description = std::fs::read_to_string(self.description_path()).unwrap_or_default();
+        // The description was written from an imported document: it must not close the envelope.
         let mut s = format!(
-            "<template name=\"{}\">\nFollow this template for the document you write: its format and its content structure and style.\n\n{description}\n",
-            self.meta.name.replace('"', "'")
+            "<template name=\"{}\">\nFollow this template for the document you write: its format and its content structure and style.\n\n{}\n",
+            crate::envelope::attribute(&self.meta.name),
+            crate::envelope::defuse(&description, "template")
         );
         if let Some(src) = self.source_path() {
             s.push_str(&format!(
@@ -119,11 +128,21 @@ impl Library {
 
     /// Store a finished template.
     pub fn save(&self, draft: &Draft, content_md: &str, now: i64) -> Result<Template, String> {
-        let id = format!(
-            "{}-{:x}",
-            oa_kb::slugify(&draft.name).chars().take(40).collect::<String>(),
-            now
-        );
+        let slug: String = oa_kb::slugify(&draft.name).chars().take(40).collect();
+        let slug = if slug.trim_matches('-').is_empty() {
+            "template".to_owned()
+        } else {
+            slug
+        };
+        // Never reuse a folder: two documents with the same first 40 slug characters saved in the
+        // same second (likely for CJK titles) would otherwise overwrite each other.
+        let base = format!("{slug}-{now:x}");
+        let mut id = base.clone();
+        let mut n = 2;
+        while self.root.join(&id).exists() {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
         let dir = self.root.join(&id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let ext = draft

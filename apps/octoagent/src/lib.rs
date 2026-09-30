@@ -9,6 +9,7 @@ pub mod agent_host;
 pub mod attachments;
 pub mod bridge;
 pub mod cli;
+pub mod envelope;
 pub mod extensions;
 pub mod history;
 pub mod i18n;
