@@ -2368,3 +2368,15 @@ msgstr "Planner のタスクを作成"
 
 msgid "Updating a Planner task"
 msgstr "Planner のタスクを更新"
+
+msgid "Theme installed: {0}"
+msgstr "テーマをインストールしました：{0}"
+
+msgid "Could not install the theme: {0}"
+msgstr "テーマをインストールできません：{0}"
+
+msgid "Language pack installed: {0}"
+msgstr "言語パックをインストールしました：{0}"
+
+msgid "Could not install the language pack: {0}"
+msgstr "言語パックをインストールできません：{0}"

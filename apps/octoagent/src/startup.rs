@@ -55,7 +55,58 @@ pub fn run() -> Result<()> {
     start(args)
 }
 
+/// Requests this launch passes to an already running instance (none: just bring it forward).
+fn ipc_requests(args: &Args) -> Vec<oa_ipc::IpcRequest> {
+    use oa_ipc::IpcRequest;
+    let mut out = Vec::new();
+    if args.quit {
+        out.push(IpcRequest::Quit);
+        return out;
+    }
+    if args.new_panel {
+        out.push(IpcRequest::NewPanel);
+    }
+    if args.dock_foreground {
+        out.push(IpcRequest::DockForeground);
+    }
+    if let Some(path) = &args.install_theme {
+        out.push(IpcRequest::InstallTheme { path: path.clone() });
+    }
+    if let Some(path) = &args.install_language {
+        out.push(IpcRequest::InstallLanguage { path: path.clone() });
+    }
+    out.extend(args.files.iter().map(|path| IpcRequest::Open { path: path.clone() }));
+    out
+}
+
+/// One instance per user and data folder: a run with its own `--data-dir` (portable mode, tests)
+/// never talks to the installed one.
+fn ipc_app_id(args: &Args) -> String {
+    match &args.data_dir {
+        None => "OctoAgent".to_owned(),
+        Some(dir) => {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            dir.to_string_lossy().to_lowercase().hash(&mut h);
+            format!("OctoAgent-{:016x}", h.finish())
+        }
+    }
+}
+
 fn start(args: Args) -> Result<()> {
+    // A second launch hands its request to the running one and exits (§4.3).
+    let ipc = match oa_ipc::acquire(&ipc_app_id(&args), &ipc_requests(&args)) {
+        Ok(oa_ipc::Instance::Secondary) => return Ok(()),
+        Ok(oa_ipc::Instance::Primary(p)) => Some(p),
+        Err(e) => {
+            // Better a second panel than none: the program still works without the lock.
+            tracing::warn!("single-instance lock unavailable: {e}");
+            None
+        }
+    };
+    if args.quit {
+        return Ok(()); // nothing was running
+    }
     let paths = match &args.data_dir {
         Some(dir) => Paths::under(dir), // portable mode / tests (same layout as OA_DATA_DIR)
         None => Paths::resolve().context("resolving the data directories")?,
@@ -153,7 +204,25 @@ fn start(args: Args) -> Result<()> {
         timer
     };
 
+    // Requests from later launches (open a file, install a pack, bring the panel forward). The
+    // listener thread cannot touch the UI, so the timer that owns the instance lock picks them up.
+    let ipc_poll = ipc.map(|primary| {
+        let timer = slint::Timer::default();
+        let ctl = Rc::clone(&ctl);
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(250),
+            move || {
+                while let Ok(req) = primary.requests().try_recv() {
+                    ctl.on_ipc(req);
+                }
+            },
+        );
+        timer
+    });
+
     slint::run_event_loop_until_quit().context("running the event loop")?;
+    drop(ipc_poll);
     #[cfg(windows)]
     drop(caption_watch);
     tracing::info!("event loop finished");
@@ -4490,6 +4559,47 @@ impl Controller {
             if let Err(e) = app.hide() {
                 tracing::warn!("could not hide the panel: {e}");
             }
+        }
+    }
+
+    /// A request from another launch of the program.
+    fn on_ipc(self: &Rc<Self>, req: oa_ipc::IpcRequest) {
+        use oa_ipc::IpcRequest as R;
+        tracing::info!(?req, "request from another launch");
+        let Some(app) = self.window.upgrade() else { return };
+        match req {
+            // One panel per instance: another panel and "dock to the foreground window" both
+            // come down to showing the panel, where the dock button does the rest.
+            R::Show | R::NewPanel | R::DockForeground => {
+                if let Err(e) = app.show() {
+                    tracing::warn!("could not show the panel: {e}");
+                }
+            }
+            R::InstallTheme { path } => {
+                let result = self.state.borrow_mut().themes.install(&path);
+                let note = match result {
+                    Ok(meta) => tr1(&self.i18n, "Theme installed: {0}", &meta.name),
+                    Err(e) => tr1(&self.i18n, "Could not install the theme: {0}", &e.to_string()),
+                };
+                let _ = app.show();
+                self.chat.borrow_mut().push_system(&note, "", "");
+                self.apply_theme(&app);
+            }
+            R::InstallLanguage { path } => {
+                let note = match self.i18n.install_pack(&path) {
+                    Ok(info) => tr1(&self.i18n, "Language pack installed: {0}", &info.name),
+                    Err(e) => tr1(&self.i18n, "Could not install the language pack: {0}", &e.to_string()),
+                };
+                let _ = app.show();
+                self.chat.borrow_mut().push_system(&note, "", "");
+            }
+            R::Open { path } => {
+                let _ = app.show();
+                app.global::<ManageVM>().set_tab("attachments".into());
+                app.global::<Nav>().invoke_go(SharedString::from("manage"));
+                self.add_attachments(vec![path]);
+            }
+            R::Quit => self.quit(),
         }
     }
 

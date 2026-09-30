@@ -2368,3 +2368,15 @@ msgstr "Planner 작업 만들기"
 
 msgid "Updating a Planner task"
 msgstr "Planner 작업 업데이트"
+
+msgid "Theme installed: {0}"
+msgstr "테마를 설치했습니다: {0}"
+
+msgid "Could not install the theme: {0}"
+msgstr "테마를 설치할 수 없습니다: {0}"
+
+msgid "Language pack installed: {0}"
+msgstr "언어 팩을 설치했습니다: {0}"
+
+msgid "Could not install the language pack: {0}"
+msgstr "언어 팩을 설치할 수 없습니다: {0}"

@@ -20,6 +20,7 @@ oa-core.workspace = true
 oa-config.workspace = true
 oa-i18n.workspace = true
 oa-theme.workspace = true
+oa-ipc.workspace = true
 oa-platform.workspace = true
 raw-window-handle.workspace = true
 

@@ -2368,3 +2368,15 @@ msgstr "新建 Planner 任务"
 
 msgid "Updating a Planner task"
 msgstr "更新 Planner 任务"
+
+msgid "Theme installed: {0}"
+msgstr "主题已安装：{0}"
+
+msgid "Could not install the theme: {0}"
+msgstr "无法安装主题：{0}"
+
+msgid "Language pack installed: {0}"
+msgstr "语言包已安装：{0}"
+
+msgid "Could not install the language pack: {0}"
+msgstr "无法安装语言包：{0}"

@@ -299,13 +299,16 @@ fn listener_thread(
         }
         match conn {
             Ok(conn) => {
-                // A panic while handling one connection must not kill the listener.
+                // One thread per connection: a client that connects and never sends a newline
+                // would otherwise block every later launch behind its blocking read. A panic
+                // in a handler only ends that handler thread.
                 let tx = tx.clone();
                 let waker = Arc::clone(&waker);
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle_conn(conn, tx, waker)));
-                if result.is_err() {
-                    tracing::error!("oa-ipc: panic while handling a connection");
+                let spawned = std::thread::Builder::new()
+                    .name("oa-ipc-conn".to_string())
+                    .spawn(move || handle_conn(conn, tx, waker));
+                if let Err(e) = spawned {
+                    tracing::error!("oa-ipc: cannot spawn a connection handler: {e}");
                 }
             }
             Err(e) => tracing::warn!("oa-ipc: incoming connection failed: {e}"),
