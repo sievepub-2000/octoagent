@@ -130,7 +130,10 @@ impl ThinkSplitter {
 fn partial_suffix_len(s: &str, tag: &str) -> usize {
     let max = s.len().min(tag.len() - 1);
     for k in (1..=max).rev() {
-        if tag.starts_with(&s[s.len() - k..]) {
+        // Only on character boundaries: reasoning in Chinese ends in multi-byte characters, and
+        // slicing into one panics (the tag itself is ASCII, so a partial tag starts on a boundary).
+        let at = s.len() - k;
+        if s.is_char_boundary(at) && tag.starts_with(&s[at..]) {
             return k;
         }
     }
@@ -172,6 +175,20 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Chinese reasoning streamed in pieces used to panic: the partial-tag check sliced into
+    /// multi-byte characters.
+    #[test]
+    fn chinese_reasoning_streams_without_panicking() {
+        let mut s = ThinkSplitter::new();
+        let mut d = s.push(ot!());
+        for piece in ["让我先", "想一想这个", "问题。", ct!(), "答案是", "四十二"] {
+            d.extend(s.push(piece));
+        }
+        d.extend(s.finish());
+        assert_eq!(reasonings(&d), "让我先想一想这个问题。");
+        assert_eq!(texts(&d), "答案是四十二");
     }
 
     #[test]

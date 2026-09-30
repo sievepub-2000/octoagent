@@ -305,10 +305,13 @@ fn make_snippet(body: &str, query: &str) -> String {
         })
         .filter(|w| !w.is_empty())
         .collect();
-    let lower = body.to_lowercase();
+    // ASCII case folding keeps every byte where it was, so an index found in `lower` is valid in
+    // `body`; full Unicode lowercasing changes lengths (the Kelvin sign, dotted capital I …) and
+    // the slices below would land mid-character or on the wrong words.
+    let lower = body.to_ascii_lowercase();
     let mut best: Option<usize> = None;
     for w in &words {
-        let wl = w.to_lowercase();
+        let wl = w.to_ascii_lowercase();
         if wl.is_empty() {
             continue;
         }
@@ -324,7 +327,7 @@ fn make_snippet(body: &str, query: &str) -> String {
             let wlen = words
                 .iter()
                 .map(|w| {
-                    let wl = w.to_lowercase();
+                    let wl = w.to_ascii_lowercase();
                     if lower[b..].starts_with(&wl) { wl.len() } else { 0 }
                 })
                 .find(|n| *n > 0)
@@ -616,4 +619,23 @@ impl Index {
 fn in_folder(path: &str, folder: &str) -> bool {
     let f = folder.trim_matches('/');
     f.is_empty() || path == f || path.starts_with(&format!("{f}/"))
+}
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::make_snippet;
+
+    #[test]
+    fn a_word_is_marked_where_it_is() {
+        assert_eq!(make_snippet("The Budget for 2026", "budget"), "The «Budget» for 2026");
+        assert_eq!(make_snippet("年度预算说明", "预算"), "年度«预算»说明");
+    }
+
+    /// Characters whose lowercase has another length (the Kelvin sign is three bytes, "k" one)
+    /// used to shift the index and slice mid-character.
+    #[test]
+    fn length_changing_case_does_not_break_the_slices() {
+        let s = make_snippet("\u{212A}elvin \u{130}stanbul budget", "budget");
+        assert!(s.contains("«budget»"), "{s}");
+    }
 }

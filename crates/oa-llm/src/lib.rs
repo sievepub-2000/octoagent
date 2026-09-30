@@ -61,34 +61,58 @@ pub async fn collect(
             ChatDelta::Text(t) => resp.text.push_str(&t),
             ChatDelta::Reasoning(t) => resp.reasoning.push_str(&t),
             ChatDelta::ToolCallStart { index, id, name } => {
-                let slot = index as usize;
-                if partial.len() <= slot {
-                    partial.resize(slot + 1, (String::new(), String::new(), String::new()));
-                }
-                if !id.is_empty() {
-                    partial[slot].0 = id;
-                }
-                if !name.is_empty() {
-                    partial[slot].1 = name;
+                if let Some(slot) = tool_slot(&mut partial, index) {
+                    if !id.is_empty() {
+                        slot.0 = id;
+                    }
+                    if !name.is_empty() {
+                        slot.1 = name;
+                    }
                 }
             }
             ChatDelta::ToolCallArgs { index, fragment } => {
-                let slot = index as usize;
-                if partial.len() <= slot {
-                    partial.resize(slot + 1, (String::new(), String::new(), String::new()));
+                if let Some(slot) = tool_slot(&mut partial, index) {
+                    slot.2.push_str(&fragment);
                 }
-                partial[slot].2.push_str(&fragment);
             }
             ChatDelta::Usage(u) => resp.usage = u,
             ChatDelta::Done(s) => resp.stop = Some(s),
         }
     }
 
-    resp.tool_calls = partial
-        .into_iter()
-        .map(|(id, name, arguments)| ToolCall { id, name, arguments })
-        .collect();
+    resp.tool_calls = finish_tool_calls(partial);
     Ok(resp)
+}
+
+/// Most tool calls one model turn may carry. The slot index comes from the provider's JSON:
+/// a garbled `"index": 4000000000` must not make the collector allocate that many slots.
+pub const MAX_TOOL_CALLS_PER_TURN: usize = 64;
+
+/// `(id, name, arguments)` being assembled from streamed fragments.
+pub type PartialToolCall = (String, String, String);
+
+/// The slot for streamed tool call `index`, grown on demand; `None` (the fragment is dropped)
+/// past [`MAX_TOOL_CALLS_PER_TURN`].
+pub fn tool_slot(partial: &mut Vec<PartialToolCall>, index: u32) -> Option<&mut PartialToolCall> {
+    let slot = usize::try_from(index).ok().filter(|s| *s < MAX_TOOL_CALLS_PER_TURN);
+    let Some(slot) = slot else {
+        tracing::warn!(index, "tool call index out of range; fragment dropped");
+        return None;
+    };
+    if partial.len() <= slot {
+        partial.resize(slot + 1, (String::new(), String::new(), String::new()));
+    }
+    partial.get_mut(slot)
+}
+
+/// The assembled calls; slots that never received a name (indices the provider skipped) are
+/// left out rather than run as nameless tools.
+pub fn finish_tool_calls(partial: Vec<PartialToolCall>) -> Vec<ToolCall> {
+    partial
+        .into_iter()
+        .filter(|(_, name, _)| !name.is_empty())
+        .map(|(id, name, arguments)| ToolCall { id, name, arguments })
+        .collect()
 }
 
 /// Build the right client for a config.
@@ -305,6 +329,33 @@ mod tests {
         assert_eq!(resp.stop, Some(StopReason::EndTurn));
         assert!(resp.ttft_ms.is_some());
         assert_eq!(*seen.lock().unwrap_or_else(|e| e.into_inner()), 5);
+    }
+
+    /// A garbled index must not allocate billions of slots, and a skipped index must not become
+    /// a nameless call.
+    #[tokio::test]
+    async fn absurd_or_skipped_tool_call_indices_are_harmless() {
+        let deltas = vec![
+            Ok(ChatDelta::ToolCallStart {
+                index: 4_000_000_000,
+                id: "x".into(),
+                name: "evil".into(),
+            }),
+            Ok(ChatDelta::ToolCallArgs {
+                index: 4_000_000_000,
+                fragment: "{}".into(),
+            }),
+            Ok(ChatDelta::ToolCallStart {
+                index: 2,
+                id: "c".into(),
+                name: "word.read".into(),
+            }),
+            Ok(ChatDelta::Done(StopReason::ToolCalls)),
+        ];
+        let stream: DeltaStream = Box::pin(futures_util::stream::iter(deltas));
+        let resp = collect(stream, |_| {}).await.expect("collect ok");
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].name, "word.read");
     }
 
     #[tokio::test]

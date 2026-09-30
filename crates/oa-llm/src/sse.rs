@@ -143,7 +143,13 @@ fn find_line_end(buf: &str) -> Option<(usize, usize)> {
         match bytes[i] {
             b'\n' => return Some((i, 1)),
             b'\r' => {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                // A `\r` at the very end may be the first half of a `\r\n` split across network
+                // chunks: wait for the next byte, or the `\n` would read as an empty line and end
+                // the event early.
+                if i + 1 == bytes.len() {
+                    return None;
+                }
+                if bytes[i + 1] == b'\n' {
                     return Some((i, 2));
                 }
                 return Some((i, 1));
@@ -165,6 +171,16 @@ pub fn parse_all(text: &str) -> Vec<SseEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crlf_split_across_chunks_does_not_end_the_event_early() {
+        let mut p = SseParser::new();
+        p.push_str("data: a\r");
+        p.push_str("\ndata: b\r\n\r\n");
+        let evs = p.drain();
+        assert_eq!(evs.len(), 1, "{evs:?}");
+        assert_eq!(evs[0].data, "a\nb");
+    }
 
     #[test]
     fn single_data_event() {

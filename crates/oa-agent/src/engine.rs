@@ -305,32 +305,25 @@ async fn collect_stream_inner(
                 resp.reasoning.push_str(t);
             }
             ChatDelta::ToolCallStart { index, id, name } => {
-                let slot = *index as usize;
-                if partial.len() <= slot {
-                    partial.resize(slot + 1, (String::new(), String::new(), String::new()));
-                }
-                if !id.is_empty() {
-                    partial[slot].0 = id.clone();
-                }
-                if !name.is_empty() {
-                    partial[slot].1 = name.clone();
+                if let Some(slot) = oa_llm::tool_slot(&mut partial, *index) {
+                    if !id.is_empty() {
+                        slot.0 = id.clone();
+                    }
+                    if !name.is_empty() {
+                        slot.1 = name.clone();
+                    }
                 }
             }
             ChatDelta::ToolCallArgs { index, fragment } => {
-                let slot = *index as usize;
-                if partial.len() <= slot {
-                    partial.resize(slot + 1, (String::new(), String::new(), String::new()));
+                if let Some(slot) = oa_llm::tool_slot(&mut partial, *index) {
+                    slot.2.push_str(fragment);
                 }
-                partial[slot].2.push_str(fragment);
             }
             ChatDelta::Usage(u) => resp.usage = u.clone(),
             ChatDelta::Done(s) => resp.stop = Some(s.clone()),
         }
     }
-    resp.tool_calls = partial
-        .into_iter()
-        .map(|(id, name, arguments)| ToolCall { id, name, arguments })
-        .collect();
+    resp.tool_calls = oa_llm::finish_tool_calls(partial);
     Ok(resp)
 }
 
