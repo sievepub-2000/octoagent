@@ -42,6 +42,7 @@ oa-image.workspace = true
 oa-memory.workspace = true
 oa-browser.workspace = true
 oa-desktop.workspace = true
+oa-m365.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 

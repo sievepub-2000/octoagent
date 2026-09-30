@@ -68,7 +68,8 @@ export struct DockInfo {
 
 export struct DocDetails { labels: [string], values: [string] /* same length */ }
 
-export struct Tile { id: string, label: string, glyph: string, windows: int, active: bool, visible: bool }
+// `missing`: the program is not installed on this computer; the tile is greyed out and inert.
+export struct Tile { id: string, label: string, glyph: string, windows: int, active: bool, visible: bool, missing: bool }
 
 export struct MenuEntry {
     id: string,            // action id sent back via menu-activated(id)

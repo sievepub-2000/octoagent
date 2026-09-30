@@ -71,6 +71,13 @@ impl OwnedVariant {
         Self::with(VARENUM(VT_I4.0 | VT_BYREF.0), |u| u.plVal = p)
     }
 
+    /// `VT_BYREF | VT_BSTR` pointing at `p`, for string out-parameters (OneNote `GetHierarchy`).
+    /// `p` must outlive the call. The callee stores a new BSTR there, which the owner of `p`
+    /// frees; `VariantClear` never touches by-reference payloads.
+    pub(crate) fn byref_bstr(p: *mut BSTR) -> Self {
+        Self::with(VARENUM(VT_BSTR.0 | VT_BYREF.0), |u| u.pbstrVal = p)
+    }
+
     pub(crate) fn from_f64(f: f64) -> Self {
         Self::with(VT_R8, |u| u.dblVal = f)
     }

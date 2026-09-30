@@ -113,6 +113,8 @@ fn main() -> anyhow::Result<()> {
         }),
         browser: None,
         desktop: false,
+        app_tools: Vec::new(),
+        app_skills: Vec::new(),
     })?;
 
     for prompt in prompts {

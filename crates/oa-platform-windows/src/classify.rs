@@ -17,6 +17,8 @@ pub fn classify_app(process: &str, class: &str) -> AppKind {
         "onenote.exe" => AppKind::OneNote,
         "mspub.exe" => AppKind::Publisher,
         "spdesign.exe" => AppKind::SharePointDesigner,
+        "msaccess.exe" => AppKind::Access,
+        "winproj.exe" => AppKind::Project,
         "wps.exe" | "wpsoffice.exe" => match c.as_str() {
             "xlmain" | "et" => AppKind::WpsSheets,
             "pptframeclass" | "wpp" => AppKind::WpsPresentation,
@@ -104,6 +106,11 @@ mod tests {
         assert_eq!(classify_app("onenote.exe", "NoteWindowClass"), AppKind::OneNote);
         assert_eq!(classify_app("mspub.exe", "PubFrame"), AppKind::Publisher);
         assert_eq!(classify_app("spdesign.exe", ""), AppKind::SharePointDesigner);
+        assert_eq!(classify_app("MSACCESS.EXE", "OMain"), AppKind::Access);
+        assert_eq!(
+            classify_app("WINPROJ.EXE", "JWinproj-WhimperMainClass"),
+            AppKind::Project
+        );
     }
 
     #[test]
@@ -121,7 +128,14 @@ mod tests {
 
     #[test]
     fn reserved_plugin_apps_are_dockable() {
-        for exe in ["visio.exe", "onenote.exe", "mspub.exe", "spdesign.exe"] {
+        for exe in [
+            "visio.exe",
+            "onenote.exe",
+            "mspub.exe",
+            "spdesign.exe",
+            "msaccess.exe",
+            "winproj.exe",
+        ] {
             assert!(is_dockable(classify_app(exe, "")), "{exe} should be dockable");
         }
     }

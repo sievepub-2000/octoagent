@@ -2157,3 +2157,214 @@ msgstr "작업 {}회 근거"
 # ── tool step titles and results ─────────────────────────────────────
 msgid "Batch job"
 msgstr "일괄 작업"
+
+# ── other Office programs: tiles and app tools ──────────────────────
+
+msgid "{0}: not installed on this computer"
+msgstr "{0}: 이 컴퓨터에 설치되어 있지 않음"
+
+msgid "{0} is not installed on this computer."
+msgstr "이 컴퓨터에는 {0}이(가) 설치되어 있지 않습니다."
+
+msgid "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here."
+msgstr "새 Outlook만 설치되어 있으며 자동화할 수 없습니다. 여기에서 사용하려면 클래식 Outlook을 설치하세요."
+
+msgid "{0} could not create a document: {1}"
+msgstr "{0}에서 문서를 만들 수 없습니다: {1}"
+
+msgid "Created in {0}: {1}"
+msgstr "{0}에서 만들었습니다: {1}"
+
+msgid "Listing Access tables"
+msgstr "Access 테이블 목록 보기"
+
+msgid "Reading an Access table's columns"
+msgstr "Access 테이블 열 읽기"
+
+msgid "Querying an Access database"
+msgstr "Access 데이터베이스 조회"
+
+msgid "Changing an Access database"
+msgstr "Access 데이터베이스 변경"
+
+msgid "Creating an Access database"
+msgstr "Access 데이터베이스 만들기"
+
+msgid "Listing OneNote notebooks"
+msgstr "OneNote 전자 필기장 목록 보기"
+
+msgid "Reading a OneNote page"
+msgstr "OneNote 페이지 읽기"
+
+msgid "Searching OneNote"
+msgstr "OneNote 검색"
+
+msgid "Creating a OneNote page"
+msgstr "OneNote 페이지 만들기"
+
+msgid "Writing to a OneNote page"
+msgstr "OneNote 페이지에 쓰기"
+
+msgid "Showing a OneNote page"
+msgstr "OneNote 페이지 표시"
+
+msgid "Exporting from OneNote"
+msgstr "OneNote에서 내보내기"
+
+msgid "Listing Outlook mail"
+msgstr "Outlook 메일 목록 보기"
+
+msgid "Reading an Outlook mail"
+msgstr "Outlook 메일 읽기"
+
+msgid "Searching Outlook mail"
+msgstr "Outlook 메일 검색"
+
+msgid "Writing an Outlook draft"
+msgstr "Outlook 임시 보관 메일 작성"
+
+msgid "Sending an Outlook mail"
+msgstr "Outlook 메일 보내기"
+
+msgid "Reading the Outlook calendar"
+msgstr "Outlook 일정 읽기"
+
+msgid "Adding an Outlook event"
+msgstr "Outlook 일정 추가"
+
+msgid "Finding Outlook contacts"
+msgstr "Outlook 연락처 찾기"
+
+msgid "Creating a Publisher publication"
+msgstr "Publisher 출판물 만들기"
+
+msgid "Opening a Publisher file"
+msgstr "Publisher 파일 열기"
+
+msgid "Reading a Publisher publication"
+msgstr "Publisher 출판물 읽기"
+
+msgid "Adding text in Publisher"
+msgstr "Publisher에 텍스트 추가"
+
+msgid "Adding a picture in Publisher"
+msgstr "Publisher에 그림 추가"
+
+msgid "Adding a Publisher page"
+msgstr "Publisher 페이지 추가"
+
+msgid "Exporting from Publisher"
+msgstr "Publisher에서 내보내기"
+
+msgid "Saving a Publisher publication"
+msgstr "Publisher 출판물 저장"
+
+msgid "Creating a Project plan"
+msgstr "Project 계획 만들기"
+
+msgid "Opening a Project file"
+msgstr "Project 파일 열기"
+
+msgid "Reading Project tasks"
+msgstr "Project 작업 읽기"
+
+msgid "Adding a Project task"
+msgstr "Project 작업 추가"
+
+msgid "Updating a Project task"
+msgstr "Project 작업 업데이트"
+
+msgid "Reading Project resources"
+msgstr "Project 리소스 읽기"
+
+msgid "Adding a Project resource"
+msgstr "Project 리소스 추가"
+
+msgid "Saving a Project plan"
+msgstr "Project 계획 저장"
+
+msgid "Creating a Visio drawing"
+msgstr "Visio 드로잉 만들기"
+
+msgid "Opening a Visio file"
+msgstr "Visio 파일 열기"
+
+msgid "Reading Visio shapes"
+msgstr "Visio 도형 읽기"
+
+msgid "Adding a Visio shape"
+msgstr "Visio 도형 추가"
+
+msgid "Connecting Visio shapes"
+msgstr "Visio 도형 연결"
+
+msgid "Changing Visio text"
+msgstr "Visio 텍스트 변경"
+
+msgid "Exporting from Visio"
+msgstr "Visio에서 내보내기"
+
+msgid "Saving a Visio drawing"
+msgstr "Visio 드로잉 저장"
+
+# ── Microsoft 365: SharePoint and Planner ──────────────────────────
+
+msgid "Microsoft 365 (SharePoint, Planner)"
+msgstr "Microsoft 365(SharePoint, Planner)"
+
+msgid "Let the agent use SharePoint files and lists and Planner tasks with your work or school account"
+msgstr "회사 또는 학교 계정으로 에이전트가 SharePoint 파일·목록과 Planner 작업을 사용할 수 있게 합니다"
+
+msgid "Microsoft 365 app client id"
+msgstr "Microsoft 365 앱 클라이언트 ID"
+
+msgid "Application (client) id of an app registered in your organization's Microsoft Entra ID, with device-code sign-in allowed"
+msgstr "조직의 Microsoft Entra ID에 등록한 앱의 애플리케이션(클라이언트) ID이며, 디바이스 코드 로그인이 허용되어 있어야 합니다"
+
+msgid "Microsoft 365 organization"
+msgstr "Microsoft 365 조직"
+
+msgid "Tenant id or domain, e.g. contoso.onmicrosoft.com; empty = any work or school account"
+msgstr "테넌트 ID 또는 도메인(예: contoso.onmicrosoft.com). 비워 두면 모든 회사 또는 학교 계정"
+
+msgid "Signing in to Microsoft 365"
+msgstr "Microsoft 365에 로그인"
+
+msgid "Checking the Microsoft 365 sign-in"
+msgstr "Microsoft 365 로그인 상태 확인"
+
+msgid "Signing out of Microsoft 365"
+msgstr "Microsoft 365에서 로그아웃"
+
+msgid "Searching SharePoint sites"
+msgstr "SharePoint 사이트 검색"
+
+msgid "Listing SharePoint files"
+msgstr "SharePoint 파일 목록 보기"
+
+msgid "Downloading from SharePoint"
+msgstr "SharePoint에서 다운로드"
+
+msgid "Uploading to SharePoint"
+msgstr "SharePoint에 업로드"
+
+msgid "Listing SharePoint lists"
+msgstr "SharePoint 목록 보기"
+
+msgid "Reading a SharePoint list"
+msgstr "SharePoint 목록 읽기"
+
+msgid "Listing Planner plans"
+msgstr "Planner 계획 목록 보기"
+
+msgid "Reading Planner tasks"
+msgstr "Planner 작업 읽기"
+
+msgid "Reading my Planner tasks"
+msgstr "내 Planner 작업 읽기"
+
+msgid "Creating a Planner task"
+msgstr "Planner 작업 만들기"
+
+msgid "Updating a Planner task"
+msgstr "Planner 작업 업데이트"

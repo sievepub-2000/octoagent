@@ -69,6 +69,8 @@ pub fn program_display_name(app: AppKind) -> &'static str {
         AppKind::OneNote => "Microsoft OneNote",
         AppKind::Publisher => "Microsoft Publisher",
         AppKind::SharePointDesigner => "SharePoint Designer",
+        AppKind::Access => "Microsoft Access",
+        AppKind::Project => "Microsoft Project",
         AppKind::PdfViewer | AppKind::Browser | AppKind::TextEditor | AppKind::Other => "",
     }
 }
@@ -199,6 +201,7 @@ fn split_year(id: &str) -> Option<(&str, &'static str)> {
 pub fn pick_release_id<'a>(ids: &'a [&'a str], app: AppKind) -> Option<&'a str> {
     let wanted_prefix: &[&str] = match app {
         AppKind::Visio => &["Visio"],
+        AppKind::Project => &["Project"],
         _ => &[],
     };
     for p in wanted_prefix {
@@ -338,6 +341,8 @@ fn is_office_app(app: AppKind) -> bool {
             | AppKind::OneNote
             | AppKind::Publisher
             | AppKind::SharePointDesigner
+            | AppKind::Access
+            | AppKind::Project
     )
 }
 

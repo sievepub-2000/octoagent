@@ -1082,6 +1082,20 @@ pub struct ResearchSettings {
     pub openalex_api_key: Option<String>,
 }
 
+/// `m365.*`: SharePoint and Planner through Microsoft Graph (§11.7, `oa-m365`). Off by default;
+/// it also needs the client id of an app registration in the user's Microsoft Entra tenant.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct M365Settings {
+    /// `m365.enabled` - offer the `sharepoint.*` / `planner.*` tools (default off).
+    pub enabled: bool,
+    /// `m365.client_id` - Application (client) id of the Entra app registration (public client,
+    /// device-code flow allowed).
+    pub client_id: Option<String>,
+    /// `m365.tenant` - tenant id or domain; empty = any work or school account (`organizations`).
+    pub tenant: Option<String>,
+}
+
 /// `browser.*`: the agent's own web browser (`oa-browser`, E1; user decision #6 of 2026-09-25).
 /// On by default; it starts only when the agent first opens a page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1272,6 +1286,8 @@ pub struct Settings {
     pub hooks: HooksSettings,
     /// `memory.*` group.
     pub memory: MemorySettings,
+    /// `m365.*` group.
+    pub m365: M365Settings,
     /// `browser.*` group.
     pub browser: BrowserSettings,
     /// `desktop.*` group.
@@ -1307,6 +1323,7 @@ impl Default for Settings {
             image: ImageSettings::default(),
             hooks: HooksSettings::default(),
             memory: MemorySettings::default(),
+            m365: M365Settings::default(),
             browser: BrowserSettings::default(),
             desktop: DesktopSettings::default(),
             advanced: AdvancedSettings::default(),

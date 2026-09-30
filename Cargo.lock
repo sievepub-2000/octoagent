@@ -4093,6 +4093,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-m365"
+version = "1.0.0"
+dependencies = [
+ "oa-agent",
+ "oa-i18n",
+ "parking_lot",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "oa-memory"
 version = "1.0.0"
 dependencies = [
@@ -4138,11 +4155,15 @@ dependencies = [
 name = "oa-office-com"
 version = "1.0.0"
 dependencies = [
+ "oa-agent",
  "oa-core",
+ "oa-i18n",
  "oa-kernel",
  "oa-office",
  "oa-typing",
  "parking_lot",
+ "roxmltree 0.21.1",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -4704,6 +4725,7 @@ dependencies = [
  "oa-kb",
  "oa-kernel",
  "oa-llm",
+ "oa-m365",
  "oa-memory",
  "oa-office",
  "oa-office-com",

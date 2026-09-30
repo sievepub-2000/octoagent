@@ -1,0 +1,703 @@
+//! Office programs beyond Word / Excel / PowerPoint: OneNote, Outlook (classic), Access,
+//! Publisher, Project and Visio (§11.7).
+//!
+//! These programs do not fit the `document.*` contract (a notebook, a mailbox or a database is not
+//! a document with paragraphs), so each gets its own small tool set — `onenote.*`, `outlook.*`,
+//! `access.*`, `publisher.*`, `project.*`, `visio.*` — modelled on the mature MCP servers for the
+//! same programs (see docs/调研-Office扩展应用-2026-09-30.md). The app registers a program's tools
+//! only when the program is installed (`oa_platform_windows::installed`).
+//!
+//! All calls run on one STA thread of their own ([`AppHost`]), separate from the Word / Excel /
+//! PowerPoint workers, and every tool is a row in a table ([`Spec`]): a name, a JSON schema, a risk
+//! and a function that runs on that thread with the program's `Application` object.
+//!
+//! What is attached to:
+//! - OneNote, Outlook, Project, Visio, Publisher: the running instance if there is one (the user's
+//!   notebooks, mailbox, plan or drawing are the point), otherwise a new one that is made visible
+//!   — nothing is ever quit, the program stays the user's;
+//! - Access: always a private hidden instance, used only for its database engine (`DBEngine`), so
+//!   a database the user has open in Access is never switched or closed. Each call opens the
+//!   database file and closes it again.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use oa_agent::{AppMask, Risk, Tool, ToolContext, ToolError, ToolOutput};
+use oa_office::OfficeError;
+use parking_lot::Mutex;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::dispatch::{Arg, Dispatch, Out};
+use crate::session::StaState;
+use crate::sta::StaWorker;
+
+pub(crate) mod access;
+#[cfg(test)]
+mod live_tests;
+pub(crate) mod onenote;
+pub(crate) mod outlook;
+pub(crate) mod project;
+pub(crate) mod publisher;
+pub(crate) mod visio;
+
+/// A program with its own tool set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ExtApp {
+    OneNote,
+    /// Classic Outlook. The new Outlook for Windows has no object model.
+    Outlook,
+    Access,
+    Publisher,
+    Project,
+    Visio,
+}
+
+impl ExtApp {
+    /// Every program, in tile order.
+    pub const ALL: [ExtApp; 6] = [
+        ExtApp::OneNote,
+        ExtApp::Outlook,
+        ExtApp::Access,
+        ExtApp::Publisher,
+        ExtApp::Project,
+        ExtApp::Visio,
+    ];
+
+    /// Automation ProgID.
+    pub fn prog_id(self) -> &'static str {
+        match self {
+            ExtApp::OneNote => "OneNote.Application",
+            ExtApp::Outlook => "Outlook.Application",
+            ExtApp::Access => "Access.Application",
+            ExtApp::Publisher => "Publisher.Application",
+            ExtApp::Project => "MSProject.Application",
+            ExtApp::Visio => "Visio.Application",
+        }
+    }
+
+    /// Tile id and tool namespace.
+    pub fn key(self) -> &'static str {
+        match self {
+            ExtApp::OneNote => "onenote",
+            ExtApp::Outlook => "outlook",
+            ExtApp::Access => "access",
+            ExtApp::Publisher => "publisher",
+            ExtApp::Project => "project",
+            ExtApp::Visio => "visio",
+        }
+    }
+
+    /// Product name (not translated).
+    pub fn name(self) -> &'static str {
+        match self {
+            ExtApp::OneNote => "OneNote",
+            ExtApp::Outlook => "Outlook",
+            ExtApp::Access => "Access",
+            ExtApp::Publisher => "Publisher",
+            ExtApp::Project => "Project",
+            ExtApp::Visio => "Visio",
+        }
+    }
+
+    /// From a tile id.
+    pub fn from_key(key: &str) -> Option<ExtApp> {
+        ExtApp::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    fn specs(self) -> &'static [Spec] {
+        match self {
+            ExtApp::OneNote => onenote::SPECS,
+            ExtApp::Outlook => outlook::SPECS,
+            ExtApp::Access => access::SPECS,
+            ExtApp::Publisher => publisher::SPECS,
+            ExtApp::Project => project::SPECS,
+            ExtApp::Visio => visio::SPECS,
+        }
+    }
+
+    /// When the model is offered these tools: mail and databases are sources for any document;
+    /// the document programs only when the panel is not docked to Word / Excel / PowerPoint (their
+    /// own windows count as "other"), so the tool list stays short while editing there.
+    pub fn mask(self) -> AppMask {
+        match self {
+            ExtApp::Outlook | ExtApp::Access => AppMask::ALWAYS,
+            ExtApp::OneNote | ExtApp::Publisher | ExtApp::Project | ExtApp::Visio => AppMask::OTHER,
+        }
+    }
+
+    /// What the skill index tells the model about this program's tools.
+    pub fn skill_line(self) -> &'static str {
+        match self {
+            ExtApp::OneNote => {
+                "OneNote notebooks - onenote.list to find sections and pages, onenote.read_page, onenote.search, onenote.create_page / onenote.append to write"
+            }
+            ExtApp::Outlook => {
+                "Outlook mail, calendar and contacts - outlook.list_mail / read_mail / search_mail, outlook.draft_mail (sending is a separate outlook.send_mail the user approves), outlook.list_events / create_event, outlook.find_contacts"
+            }
+            ExtApp::Access => {
+                "Access databases (.accdb/.mdb) - access.list_tables, access.describe_table, access.query (SELECT only), access.execute for changes, access.create_database"
+            }
+            ExtApp::Publisher => {
+                "Publisher publications - publisher.new / open / read, add_text, add_picture, add_page, export (PDF/XPS), save"
+            }
+            ExtApp::Project => {
+                "Project plans - project.new / open, list_tasks, add_task, update_task, list_resources, add_resource, save"
+            }
+            ExtApp::Visio => {
+                "Visio drawings - visio.new / open, list_shapes, add_shape, connect, set_text, export (PNG/SVG/PDF), save"
+            }
+        }
+    }
+}
+
+/// What a tool function hands back: the JSON for the model, and an item count for the step card.
+pub(crate) struct Done {
+    pub(crate) content: Value,
+    pub(crate) count: Option<usize>,
+}
+
+impl Done {
+    pub(crate) fn new(content: Value) -> Self {
+        Self { content, count: None }
+    }
+
+    pub(crate) fn counted(content: Value, count: usize) -> Self {
+        Self {
+            content,
+            count: Some(count),
+        }
+    }
+}
+
+/// Runs on the STA thread with the program's `Application` object.
+pub(crate) type RunFn = fn(&Dispatch, &Value) -> Result<Done, OfficeError>;
+
+/// One tool, as data.
+pub(crate) struct Spec {
+    pub(crate) name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) schema: fn() -> Value,
+    pub(crate) risk: fn(&Value) -> Risk,
+    /// English msgid of the step-card title (translated when shown).
+    pub(crate) title: &'static str,
+    pub(crate) run: RunFn,
+    /// Output carries text from outside the user's control (mail, shared notebooks).
+    pub(crate) untrusted: bool,
+}
+
+/// JSON schema of an args type.
+pub(crate) fn schema_of<T: schemars::JsonSchema>() -> Value {
+    serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default()
+}
+
+/// Risk that does not depend on the arguments.
+pub(crate) fn read(_: &Value) -> Risk {
+    Risk::Read
+}
+pub(crate) fn edit(_: &Value) -> Risk {
+    Risk::EditDoc
+}
+pub(crate) fn save(_: &Value) -> Risk {
+    Risk::SaveFile
+}
+pub(crate) fn destructive(_: &Value) -> Risk {
+    Risk::Destructive
+}
+
+/// Parse tool arguments, naming the problem for the model.
+pub(crate) fn args<T: DeserializeOwned>(v: &Value) -> Result<T, OfficeError> {
+    serde_json::from_value(v.clone()).map_err(|e| {
+        OfficeError::InvalidArgument(format!("{e}. Check field names and values against the schema."))
+    })
+}
+
+// ---- small object-model helpers shared by the programs -------------------------------------
+
+/// `obj.Item(i)` as an object; `None` for an empty slot (Project's blank task rows).
+pub(crate) fn item(collection: &Dispatch, index: Arg<'_>) -> Result<Option<Dispatch>, OfficeError> {
+    Ok(match collection.call("Item", &[index])? {
+        Out::Object(d) => Some(d),
+        Out::Value(_) => None,
+    })
+}
+
+/// A property as display text: strings as they are, numbers without a trailing `.0`.
+pub(crate) fn text_of(d: &Dispatch, name: &str) -> Result<String, OfficeError> {
+    Ok(match d.val(name)? {
+        Value::String(s) => s,
+        Value::Null => String::new(),
+        Value::Number(n) => n.as_i64().map_or_else(|| n.to_string(), |i| i.to_string()),
+        other => other.to_string(),
+    })
+}
+
+/// A property that some versions lack: `None` instead of an error.
+pub(crate) fn optional(d: &Dispatch, name: &str) -> Option<Value> {
+    d.val(name).ok()
+}
+
+/// Cap text for the model, on a character boundary, saying so when it was cut.
+pub(crate) fn cap(text: &str, max_chars: usize) -> (String, bool) {
+    match text.char_indices().nth(max_chars) {
+        Some((i, _)) => (text[..i].to_owned(), true),
+        None => (text.to_owned(), false),
+    }
+}
+
+/// OLE Automation date (days since 1899-12-30, time as the fraction) → `YYYY-MM-DD HH:MM`, in the
+/// program's local time as Office stores it. Negative dates (before 1899) and the Outlook "none"
+/// date 4501-01-01 come back empty.
+pub(crate) fn ole_date(v: &Value) -> String {
+    let Some(days) = v.as_f64() else {
+        return v.as_str().unwrap_or_default().to_owned();
+    };
+    if !(0.0..949_998.0).contains(&days) {
+        return String::new();
+    }
+    // Round to the minute first so 23:59:59.9 does not print as 23:59 of the wrong day.
+    let total_min = (days * 1440.0).round() as i64;
+    let (day, min) = (total_min.div_euclid(1440), total_min.rem_euclid(1440));
+    // 1899-12-30 is day 0; civil-from-days on the 1970 epoch (day 25569).
+    let z = day - 25_569 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    if y >= 4501 {
+        return String::new();
+    }
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", min / 60, min % 60)
+}
+
+/// Checks a date the model wrote (`YYYY-MM-DD` or `YYYY-MM-DD HH:MM`) and returns it in the form
+/// Office parses in every locale.
+pub(crate) fn check_date(s: &str) -> Result<String, OfficeError> {
+    let s = s.trim().replace('T', " ");
+    let bad = || {
+        OfficeError::InvalidArgument(format!(
+            "date '{s}' must look like 2026-10-01 or 2026-10-01 09:30"
+        ))
+    };
+    let (date, time) = s
+        .split_once(' ')
+        .map_or((s.as_str(), None), |(d, t)| (d, Some(t.trim())));
+    let parts: Vec<&str> = date.split('-').collect();
+    let [y, m, d] = parts.as_slice() else {
+        return Err(bad());
+    };
+    let (y, m, d): (u32, u32, u32) = (
+        y.parse().map_err(|_| bad())?,
+        m.parse().map_err(|_| bad())?,
+        d.parse().map_err(|_| bad())?,
+    );
+    if !(1900..=4000).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return Err(bad());
+    }
+    let time = match time {
+        None | Some("") => "00:00".to_owned(),
+        Some(t) => {
+            let hm: Vec<&str> = t.split(':').collect();
+            let (h, mi): (u32, u32) = match hm.as_slice() {
+                [h, mi] | [h, mi, _] => (h.parse().map_err(|_| bad())?, mi.parse().map_err(|_| bad())?),
+                _ => return Err(bad()),
+            };
+            if h > 23 || mi > 59 {
+                return Err(bad());
+            }
+            format!("{h:02}:{mi:02}")
+        }
+    };
+    Ok(format!("{y:04}-{m:02}-{d:02} {time}"))
+}
+
+/// An absolute Windows path the model gave for a file to create or open.
+pub(crate) fn check_path(p: &str, extensions: &[&str]) -> Result<String, OfficeError> {
+    let path = std::path::Path::new(p.trim());
+    if !path.is_absolute() {
+        return Err(OfficeError::InvalidArgument(format!(
+            "path '{p}' must be absolute, e.g. C:\\Users\\me\\Documents\\file.{}",
+            extensions.first().copied().unwrap_or("ext")
+        )));
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !extensions.is_empty() && !extensions.contains(&ext.as_str()) {
+        return Err(OfficeError::InvalidArgument(format!(
+            "path '{p}' must end in .{}",
+            extensions.join(" / .")
+        )));
+    }
+    Ok(path.display().to_string())
+}
+
+// ---- the STA host --------------------------------------------------------------------------
+
+/// The STA thread every app tool runs on, started on first use.
+pub struct AppHost {
+    worker: Mutex<Option<StaWorker>>,
+    timeout_ms: u32,
+}
+
+/// How long a tool waits for its program before giving up (cold starts of Project or Visio take
+/// a while; the message filter already retries "busy" answers inside this).
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+impl AppHost {
+    /// `timeout_ms`: how long a busy program is retried (`office.com_timeout_s`).
+    pub fn new(timeout_ms: u32) -> Arc<Self> {
+        Arc::new(Self {
+            worker: Mutex::new(None),
+            timeout_ms,
+        })
+    }
+
+    /// Queue `job` on the STA thread; the answer comes back through the returned channel.
+    fn submit<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut StaState) -> Result<T, OfficeError> + Send + 'static,
+    ) -> tokio::sync::oneshot::Receiver<Result<T, OfficeError>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut slot = self.worker.lock();
+        if slot.is_none() {
+            match StaWorker::spawn("oa-office-apps".into(), self.timeout_ms) {
+                Ok(w) => *slot = Some(w),
+                Err(e) => {
+                    let _ = tx.send(Err(OfficeError::Com(format!("cannot start the COM thread: {e}"))));
+                    return rx;
+                }
+            }
+        }
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let reply = Arc::clone(&tx);
+        let sent = slot.as_ref().is_some_and(|w| {
+            w.run(Box::new(move |st| {
+                let result = job(st);
+                if let Some(tx) = reply.lock().take() {
+                    let _ = tx.send(result);
+                }
+            }))
+        });
+        if !sent {
+            // The thread is gone (it only stops when dropped, so this is a crash): start over next time.
+            *slot = None;
+            if let Some(tx) = tx.lock().take() {
+                let _ = tx.send(Err(OfficeError::Disconnected));
+            }
+        }
+        rx
+    }
+
+    /// Run a tool function against `app`, reconnecting once when the program was closed since.
+    fn call(
+        &self,
+        app: ExtApp,
+        run: RunFn,
+        args: Value,
+    ) -> tokio::sync::oneshot::Receiver<Result<Done, OfficeError>> {
+        self.submit(move |st| {
+            let first = application(st, app).and_then(|d| run(&d, &args));
+            match first {
+                Err(OfficeError::Disconnected) => {
+                    st.ext_apps.remove(app.key());
+                    application(st, app).and_then(|d| run(&d, &args))
+                }
+                other => other,
+            }
+        })
+    }
+
+    /// Create a blank document in `app` and show it (the app tile). Returns what was created.
+    pub fn create_blank(&self, app: ExtApp) -> tokio::sync::oneshot::Receiver<Result<String, OfficeError>> {
+        self.submit(move |st| match blank(st, app) {
+            Err(OfficeError::Disconnected) => {
+                st.ext_apps.remove(app.key());
+                blank(st, app)
+            }
+            other => other,
+        })
+    }
+}
+
+fn blank(st: &mut StaState, app: ExtApp) -> Result<String, OfficeError> {
+    if app == ExtApp::Access {
+        // A database needs a file: a new, visible Access of its own opens one in Documents.
+        return access::create_blank();
+    }
+    let d = application(st, app)?;
+    match app {
+        ExtApp::OneNote => onenote::create_blank(&d),
+        ExtApp::Outlook => outlook::create_blank(&d),
+        ExtApp::Publisher => publisher::create_blank(&d),
+        ExtApp::Project => project::create_blank(&d),
+        ExtApp::Visio => visio::create_blank(&d),
+        ExtApp::Access => access::create_blank(),
+    }
+}
+
+/// The program's `Application`, cached on the STA thread.
+fn application(st: &mut StaState, app: ExtApp) -> Result<Dispatch, OfficeError> {
+    if let Some(d) = st.ext_apps.get(app.key()) {
+        return Ok(d.clone());
+    }
+    let d = match app {
+        // A private hidden instance: the user's open database is never touched.
+        ExtApp::Access => crate::attach::new_instance(app.prog_id())?,
+        _ => crate::attach::application(app.prog_id())?,
+    };
+    match app {
+        // Programs whose documents the user works in: a freshly started one must be seen.
+        ExtApp::Project | ExtApp::Visio => {
+            let _ = d.put("Visible", Arg::Bool(true));
+        }
+        _ => {}
+    }
+    st.ext_apps.insert(app.key(), d.clone());
+    Ok(d)
+}
+
+/// Office error → tool error: argument problems go back to the model to fix.
+fn tool_error(e: OfficeError) -> ToolError {
+    match e {
+        OfficeError::InvalidArgument(m) => ToolError::InvalidArgs(m),
+        OfficeError::Busy(_) | OfficeError::NotResponding | OfficeError::Disconnected => {
+            ToolError::Retryable(e.to_string())
+        }
+        OfficeError::Com(m) | OfficeError::UnknownMember(m) => ToolError::Retryable(m),
+        other => ToolError::Fatal(other.to_string()),
+    }
+}
+
+/// One [`Spec`] bound to the host.
+struct AppTool {
+    app: ExtApp,
+    spec: &'static Spec,
+    host: Arc<AppHost>,
+}
+
+impl Tool for AppTool {
+    fn name(&self) -> &'static str {
+        self.spec.name
+    }
+
+    fn description(&self) -> &'static str {
+        self.spec.description
+    }
+
+    fn schema(&self) -> Value {
+        (self.spec.schema)()
+    }
+
+    fn apps(&self) -> AppMask {
+        self.app.mask()
+    }
+
+    fn risk(&self, args: &Value) -> Risk {
+        (self.spec.risk)(args)
+    }
+
+    fn title(&self, _args: &Value) -> String {
+        oa_i18n::t(self.spec.title)
+    }
+
+    fn untrusted(&self) -> bool {
+        self.spec.untrusted
+    }
+
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        args: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let rx = self.host.call(self.app, self.spec.run, args);
+            let done = match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+                Err(_) => {
+                    return Err(ToolError::Retryable(format!(
+                        "{} did not answer within {} s",
+                        self.app.name(),
+                        CALL_TIMEOUT.as_secs()
+                    )));
+                }
+                Ok(Err(_)) => return Err(ToolError::Fatal("the COM thread stopped".into())),
+                Ok(Ok(result)) => result.map_err(tool_error)?,
+            };
+            let title = oa_i18n::t(self.spec.title);
+            Ok(ToolOutput {
+                content: done.content.to_string(),
+                summary: match done.count {
+                    Some(n) => format!("{title} · {n}"),
+                    None => title,
+                },
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+/// The tools of every program in `apps`, all on one shared host.
+pub fn tools(host: &Arc<AppHost>, apps: &[ExtApp]) -> Vec<Arc<dyn Tool>> {
+    let mut out: Vec<Arc<dyn Tool>> = Vec::new();
+    for app in apps {
+        for spec in app.specs() {
+            out.push(Arc::new(AppTool {
+                app: *app,
+                spec,
+                host: Arc::clone(host),
+            }));
+        }
+    }
+    out
+}
+
+/// Tool names per program (tests, the manual).
+pub fn tool_names(app: ExtApp) -> Vec<&'static str> {
+    app.specs().iter().map(|s| s.name).collect()
+}
+
+/// Every step-card title msgid (the translation completeness test reads these).
+pub fn title_msgids() -> Vec<&'static str> {
+    ExtApp::ALL
+        .into_iter()
+        .flat_map(|a| a.specs().iter().map(|s| s.title))
+        .collect()
+}
+
+#[allow(dead_code)] // kept for future per-program settings; referenced by tests
+fn registry_by_name() -> HashMap<&'static str, ExtApp> {
+    ExtApp::ALL
+        .into_iter()
+        .flat_map(|a| a.specs().iter().map(move |s| (s.name, a)))
+        .collect()
+}
+
+/// Shorthand for building a JSON object from a program's answer.
+pub(crate) fn obj(pairs: &[(&str, Value)]) -> Value {
+    let mut m = serde_json::Map::new();
+    for (k, v) in pairs {
+        m.insert((*k).to_owned(), v.clone());
+    }
+    Value::Object(m)
+}
+
+/// `{"ok": true, ...}` answers for tools that change something.
+pub(crate) fn ok(pairs: &[(&str, Value)]) -> Value {
+    let mut v = obj(pairs);
+    if let Value::Object(m) = &mut v {
+        m.insert("ok".into(), json!(true));
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_is_namespaced_by_its_program_and_unique() {
+        let by_name = registry_by_name();
+        let total: usize = ExtApp::ALL.iter().map(|a| a.specs().len()).sum();
+        assert_eq!(by_name.len(), total, "duplicate tool names");
+        for (name, app) in by_name {
+            assert!(
+                name.starts_with(&format!("{}.", app.key())),
+                "{name} should start with {}.",
+                app.key()
+            );
+        }
+    }
+
+    #[test]
+    fn every_tool_has_an_object_schema_and_an_example() {
+        for app in ExtApp::ALL {
+            for s in app.specs() {
+                let schema = (s.schema)();
+                assert_eq!(schema["type"], "object", "{}: schema must be an object", s.name);
+                assert!(
+                    s.description.len() > 40,
+                    "{}: describe the tool for the model",
+                    s.name
+                );
+                assert!(!s.title.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn sending_mail_and_changing_databases_always_ask() {
+        let find = |name: &str| {
+            ExtApp::ALL
+                .iter()
+                .flat_map(|a| a.specs().iter())
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{name} missing"))
+        };
+        assert_eq!((find("outlook.send_mail").risk)(&json!({})), Risk::Destructive);
+        assert_eq!((find("access.execute").risk)(&json!({})), Risk::Destructive);
+        assert_eq!((find("access.query").risk)(&json!({})), Risk::Read);
+        assert_eq!((find("outlook.read_mail").risk)(&json!({})), Risk::Read);
+        assert!(find("outlook.read_mail").untrusted, "mail is outside text");
+    }
+
+    #[test]
+    fn ole_dates_print_as_local_minutes() {
+        assert_eq!(ole_date(&json!(0.0)), "1899-12-30 00:00");
+        assert_eq!(ole_date(&json!(46_296.375)), "2026-10-01 09:00");
+        assert_eq!(
+            ole_date(&json!(46_296.999_999)),
+            "2026-10-02 00:00",
+            "rounds to the minute"
+        );
+        assert_eq!(ole_date(&json!(949_998.0)), "", "Outlook's 'none' date");
+        assert_eq!(ole_date(&json!(-1.0)), "");
+        assert_eq!(ole_date(&json!("x")), "x");
+    }
+
+    #[test]
+    fn dates_from_the_model_are_normalized_or_refused() {
+        assert_eq!(check_date("2026-10-01").ok().as_deref(), Some("2026-10-01 00:00"));
+        assert_eq!(
+            check_date("2026-10-1T9:05").ok().as_deref(),
+            Some("2026-10-01 09:05")
+        );
+        assert_eq!(
+            check_date("2026-10-01 09:05:30").ok().as_deref(),
+            Some("2026-10-01 09:05")
+        );
+        assert!(check_date("10/01/2026").is_err());
+        assert!(check_date("2026-13-01").is_err());
+        assert!(check_date("2026-10-01 25:00").is_err());
+    }
+
+    #[test]
+    fn paths_must_be_absolute_with_a_known_extension() {
+        assert!(check_path(r"C:\x\a.accdb", &["accdb", "mdb"]).is_ok());
+        assert!(check_path(r"C:\x\a.ACCDB", &["accdb"]).is_ok());
+        assert!(check_path("a.accdb", &["accdb"]).is_err());
+        assert!(check_path(r"C:\x\a.txt", &["accdb", "mdb"]).is_err());
+        assert!(check_path(r"C:\x\a", &[]).is_ok());
+    }
+
+    #[test]
+    fn capping_keeps_whole_characters() {
+        assert_eq!(cap("中文abc", 2), ("中文".to_owned(), true));
+        assert_eq!(cap("ab", 5), ("ab".to_owned(), false));
+    }
+
+    #[test]
+    fn tile_ids_round_trip() {
+        for app in ExtApp::ALL {
+            assert_eq!(ExtApp::from_key(app.key()), Some(app));
+        }
+        assert_eq!(ExtApp::from_key("word"), None);
+    }
+}

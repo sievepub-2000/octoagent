@@ -1046,6 +1046,28 @@ pub const SPECS: &[Spec] = &[
         "Optional; without a key OpenAlex allows about a hundred searches a day",
         Kind::OptText
     ),
+    // ── Microsoft 365 through Graph: SharePoint and Planner (§11.7) ──
+    row!(
+        "m365.enabled",
+        "kb",
+        "Microsoft 365 (SharePoint, Planner)",
+        "Let the agent use SharePoint files and lists and Planner tasks with your work or school account",
+        Kind::Toggle
+    ),
+    row!(
+        "m365.client_id",
+        "kb",
+        "Microsoft 365 app client id",
+        "Application (client) id of an app registered in your organization's Microsoft Entra ID, with device-code sign-in allowed",
+        Kind::OptText
+    ),
+    row!(
+        "m365.tenant",
+        "kb",
+        "Microsoft 365 organization",
+        "Tenant id or domain, e.g. contoso.onmicrosoft.com; empty = any work or school account",
+        Kind::OptText
+    ),
     // ── the agent's own browser (E1) ──
     row!(
         "browser.enabled",

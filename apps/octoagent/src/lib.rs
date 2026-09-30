@@ -12,6 +12,8 @@ pub mod cli;
 pub mod extensions;
 pub mod history;
 pub mod i18n;
+#[cfg(windows)]
+pub mod installed;
 pub mod knowledge;
 pub mod memory;
 pub mod reading;

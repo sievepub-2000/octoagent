@@ -3,9 +3,9 @@
 //! Every Office-family program is one [`OfficeAppPlugin`] entry: what processes it
 //! shows up as, which ProgID drives it, which document extensions belong to it, and
 //! whether OctoAgent implements full editing for it yet. Word / Excel / PowerPoint
-//! and the three WPS counterparts ship as `Implemented`; Visio, OneNote, Publisher,
-//! SharePoint Designer and Outlook are `Planned` — recognized and dockable, with
-//! editing arriving together with their plugin.
+//! and the three WPS counterparts ship as `Implemented`; Visio, OneNote, Publisher, Outlook,
+//! Access and Project are `AppTools` — driven by their own tool set (`visio.*`, `outlook.*` …)
+//! in `oa-office-com::apps`, not by `document.*`; SharePoint Designer stays `Planned`.
 
 use oa_core::AppKind;
 
@@ -26,6 +26,10 @@ pub struct OfficeAppPlugin {
 pub enum PluginStatus {
     /// Full `document.*` tool support through the object model.
     Implemented,
+    /// Its own tool set through the object model (`oa-office-com::apps`), registered only when
+    /// the program is installed. Built without the program at hand: not yet verified on a real
+    /// install.
+    AppTools,
     /// Recognized and dockable; editing needs the plugin that has not shipped yet.
     Planned,
 }
@@ -33,7 +37,7 @@ pub enum PluginStatus {
 /// The registry, in display order. Exactly one entry per [`AppKind`] that belongs to
 /// the Office family; non-Office kinds (browser, text editor, …) have no plugin.
 pub fn plugins() -> &'static [OfficeAppPlugin] {
-    use PluginStatus::{Implemented, Planned};
+    use PluginStatus::{AppTools, Implemented, Planned};
     &[
         OfficeAppPlugin {
             app: AppKind::Word,
@@ -83,14 +87,14 @@ pub fn plugins() -> &'static [OfficeAppPlugin] {
             extensions: &["pptx", "ppt", "dps"],
             status: Implemented,
         },
-        // ---- Planned: recognized + dockable + version read; editing awaits the plugin. ----
+        // ---- AppTools: own tool set per program (oa-office-com::apps). ----
         OfficeAppPlugin {
             app: AppKind::Visio,
             display_name: "Microsoft Visio",
             process_names: &["visio.exe"],
             prog_id: Some("Visio.Application"),
             extensions: &["vsdx", "vsd", "vstx"],
-            status: Planned,
+            status: AppTools,
         },
         OfficeAppPlugin {
             app: AppKind::OneNote,
@@ -98,7 +102,7 @@ pub fn plugins() -> &'static [OfficeAppPlugin] {
             process_names: &["onenote.exe"],
             prog_id: Some("OneNote.Application"),
             extensions: &["one"],
-            status: Planned,
+            status: AppTools,
         },
         OfficeAppPlugin {
             app: AppKind::Publisher,
@@ -106,7 +110,7 @@ pub fn plugins() -> &'static [OfficeAppPlugin] {
             process_names: &["mspub.exe"],
             prog_id: Some("Publisher.Application"),
             extensions: &["pub"],
-            status: Planned,
+            status: AppTools,
         },
         OfficeAppPlugin {
             app: AppKind::SharePointDesigner,
@@ -122,7 +126,23 @@ pub fn plugins() -> &'static [OfficeAppPlugin] {
             process_names: &["outlook.exe"],
             prog_id: Some("Outlook.Application"),
             extensions: &["msg", "eml"],
-            status: Planned,
+            status: AppTools,
+        },
+        OfficeAppPlugin {
+            app: AppKind::Access,
+            display_name: "Microsoft Access",
+            process_names: &["msaccess.exe"],
+            prog_id: Some("Access.Application"),
+            extensions: &["accdb", "mdb"],
+            status: AppTools,
+        },
+        OfficeAppPlugin {
+            app: AppKind::Project,
+            display_name: "Microsoft Project",
+            process_names: &["winproj.exe"],
+            prog_id: Some("MSProject.Application"),
+            extensions: &["mpp", "mpt", "xml"],
+            status: AppTools,
         },
     ]
 }
@@ -174,7 +194,7 @@ mod tests {
         );
         assert_eq!(
             plugin_for(AppKind::Visio).map(|p| p.status),
-            Some(PluginStatus::Planned)
+            Some(PluginStatus::AppTools)
         );
         assert_eq!(
             plugin_for(AppKind::SharePointDesigner).map(|p| p.display_name),
@@ -194,16 +214,37 @@ mod tests {
             .filter(|p| p.status == PluginStatus::Planned)
             .map(|p| p.app)
             .collect();
+        assert_eq!(planned, vec![AppKind::SharePointDesigner]);
+    }
+
+    #[test]
+    fn app_tool_programs_have_a_prog_id_and_no_document_tools() {
+        let with_tools: Vec<AppKind> = plugins()
+            .iter()
+            .filter(|p| p.status == PluginStatus::AppTools)
+            .map(|p| p.app)
+            .collect();
         assert_eq!(
-            planned,
+            with_tools,
             vec![
                 AppKind::Visio,
                 AppKind::OneNote,
                 AppKind::Publisher,
-                AppKind::SharePointDesigner,
-                AppKind::Outlook
+                AppKind::Outlook,
+                AppKind::Access,
+                AppKind::Project
             ]
         );
+        for p in plugins().iter().filter(|p| p.status == PluginStatus::AppTools) {
+            assert!(p.prog_id.is_some(), "{} needs a ProgID", p.display_name);
+            assert_eq!(
+                p.app.family(),
+                None,
+                "{} is not a document.* family",
+                p.display_name
+            );
+            assert!(p.app.is_dockable(), "{} should be dockable", p.display_name);
+        }
     }
 
     #[test]

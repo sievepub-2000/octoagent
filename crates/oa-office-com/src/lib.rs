@@ -9,6 +9,9 @@
 // Remove this allow when the adapters land (tracked in the M3 review checklist).
 #![cfg_attr(windows, allow(dead_code))]
 
+/// OneNote, Outlook, Access, Publisher, Project and Visio: their own tool sets (§11.7).
+#[cfg(windows)]
+pub mod apps;
 #[cfg(windows)]
 mod attach;
 #[cfg(windows)]

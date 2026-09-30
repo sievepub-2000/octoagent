@@ -115,6 +115,13 @@ export global TilesVM {
         { id: "pdf", label: "PDF", glyph: "PDF", visible: true },
         { id: "notepad", label: "Notepad", glyph: "N", visible: true },
         { id: "wordpad", label: "WordPad", glyph: "WP", visible: true },
+        // Replaced at start-up by the app with what is actually installed (missing = greyed out).
+        { id: "onenote", label: "OneNote", glyph: "On", visible: true },
+        { id: "outlook", label: "Outlook", glyph: "Ol", visible: true },
+        { id: "access", label: "Access", glyph: "A", visible: true },
+        { id: "publisher", label: "Publisher", glyph: "Pb", visible: true },
+        { id: "project", label: "Project", glyph: "Pj", visible: true },
+        { id: "visio", label: "Visio", glyph: "V", visible: true },
     ];
     callback tile-clicked(id: string, x: length, y: length);         // → MenuVM
     callback tile-context(id: string, x: length, y: length);         // right click → MenuVM

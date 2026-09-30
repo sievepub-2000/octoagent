@@ -31,6 +31,9 @@ pub(crate) struct StaState {
     /// worker's `launcher_key` (§11.3). One instance per family, reused by every `Create`, and
     /// quit only by `ComDriver::shutdown`.
     pub(crate) background_apps: HashMap<u32, Dispatch>,
+    /// `apps::AppHost` only: the `Application` of each extra program (OneNote, Outlook …), keyed by
+    /// its tool namespace. Released with the state, before the thread leaves its apartment.
+    pub(crate) ext_apps: HashMap<&'static str, Dispatch>,
 }
 
 impl StaState {

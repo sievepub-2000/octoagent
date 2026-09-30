@@ -2157,3 +2157,214 @@ msgstr "依据 {} 次任务"
 # ── tool step titles and results ─────────────────────────────────────
 msgid "Batch job"
 msgstr "批量任务"
+
+# ── other Office programs: tiles and app tools ──────────────────────
+
+msgid "{0}: not installed on this computer"
+msgstr "{0}：本机未安装"
+
+msgid "{0} is not installed on this computer."
+msgstr "本机没有安装 {0}。"
+
+msgid "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here."
+msgstr "本机只装了新版 Outlook，它不支持自动化。要在这里使用，请安装经典版 Outlook。"
+
+msgid "{0} could not create a document: {1}"
+msgstr "{0} 无法新建文档：{1}"
+
+msgid "Created in {0}: {1}"
+msgstr "已在 {0} 中新建：{1}"
+
+msgid "Listing Access tables"
+msgstr "列出 Access 表"
+
+msgid "Reading an Access table's columns"
+msgstr "读取 Access 表的字段"
+
+msgid "Querying an Access database"
+msgstr "查询 Access 数据库"
+
+msgid "Changing an Access database"
+msgstr "修改 Access 数据库"
+
+msgid "Creating an Access database"
+msgstr "新建 Access 数据库"
+
+msgid "Listing OneNote notebooks"
+msgstr "列出 OneNote 笔记本"
+
+msgid "Reading a OneNote page"
+msgstr "读取 OneNote 页面"
+
+msgid "Searching OneNote"
+msgstr "搜索 OneNote"
+
+msgid "Creating a OneNote page"
+msgstr "新建 OneNote 页面"
+
+msgid "Writing to a OneNote page"
+msgstr "写入 OneNote 页面"
+
+msgid "Showing a OneNote page"
+msgstr "显示 OneNote 页面"
+
+msgid "Exporting from OneNote"
+msgstr "从 OneNote 导出"
+
+msgid "Listing Outlook mail"
+msgstr "列出 Outlook 邮件"
+
+msgid "Reading an Outlook mail"
+msgstr "读取 Outlook 邮件"
+
+msgid "Searching Outlook mail"
+msgstr "搜索 Outlook 邮件"
+
+msgid "Writing an Outlook draft"
+msgstr "撰写 Outlook 草稿"
+
+msgid "Sending an Outlook mail"
+msgstr "发送 Outlook 邮件"
+
+msgid "Reading the Outlook calendar"
+msgstr "读取 Outlook 日历"
+
+msgid "Adding an Outlook event"
+msgstr "添加 Outlook 日程"
+
+msgid "Finding Outlook contacts"
+msgstr "查找 Outlook 联系人"
+
+msgid "Creating a Publisher publication"
+msgstr "新建 Publisher 出版物"
+
+msgid "Opening a Publisher file"
+msgstr "打开 Publisher 文件"
+
+msgid "Reading a Publisher publication"
+msgstr "读取 Publisher 出版物"
+
+msgid "Adding text in Publisher"
+msgstr "在 Publisher 中添加文字"
+
+msgid "Adding a picture in Publisher"
+msgstr "在 Publisher 中添加图片"
+
+msgid "Adding a Publisher page"
+msgstr "添加 Publisher 页面"
+
+msgid "Exporting from Publisher"
+msgstr "从 Publisher 导出"
+
+msgid "Saving a Publisher publication"
+msgstr "保存 Publisher 出版物"
+
+msgid "Creating a Project plan"
+msgstr "新建 Project 计划"
+
+msgid "Opening a Project file"
+msgstr "打开 Project 文件"
+
+msgid "Reading Project tasks"
+msgstr "读取 Project 任务"
+
+msgid "Adding a Project task"
+msgstr "添加 Project 任务"
+
+msgid "Updating a Project task"
+msgstr "更新 Project 任务"
+
+msgid "Reading Project resources"
+msgstr "读取 Project 资源"
+
+msgid "Adding a Project resource"
+msgstr "添加 Project 资源"
+
+msgid "Saving a Project plan"
+msgstr "保存 Project 计划"
+
+msgid "Creating a Visio drawing"
+msgstr "新建 Visio 绘图"
+
+msgid "Opening a Visio file"
+msgstr "打开 Visio 文件"
+
+msgid "Reading Visio shapes"
+msgstr "读取 Visio 形状"
+
+msgid "Adding a Visio shape"
+msgstr "添加 Visio 形状"
+
+msgid "Connecting Visio shapes"
+msgstr "连接 Visio 形状"
+
+msgid "Changing Visio text"
+msgstr "修改 Visio 文字"
+
+msgid "Exporting from Visio"
+msgstr "从 Visio 导出"
+
+msgid "Saving a Visio drawing"
+msgstr "保存 Visio 绘图"
+
+# ── Microsoft 365: SharePoint and Planner ──────────────────────────
+
+msgid "Microsoft 365 (SharePoint, Planner)"
+msgstr "Microsoft 365（SharePoint、Planner）"
+
+msgid "Let the agent use SharePoint files and lists and Planner tasks with your work or school account"
+msgstr "允许助手用你的工作或学校帐户使用 SharePoint 文件和列表以及 Planner 任务"
+
+msgid "Microsoft 365 app client id"
+msgstr "Microsoft 365 应用客户端 ID"
+
+msgid "Application (client) id of an app registered in your organization's Microsoft Entra ID, with device-code sign-in allowed"
+msgstr "在你所在组织的 Microsoft Entra ID 中注册的应用的「应用程序(客户端) ID」，需允许设备代码登录"
+
+msgid "Microsoft 365 organization"
+msgstr "Microsoft 365 组织"
+
+msgid "Tenant id or domain, e.g. contoso.onmicrosoft.com; empty = any work or school account"
+msgstr "租户 ID 或域名，例如 contoso.onmicrosoft.com；留空 = 任意工作或学校帐户"
+
+msgid "Signing in to Microsoft 365"
+msgstr "登录 Microsoft 365"
+
+msgid "Checking the Microsoft 365 sign-in"
+msgstr "检查 Microsoft 365 登录状态"
+
+msgid "Signing out of Microsoft 365"
+msgstr "退出 Microsoft 365"
+
+msgid "Searching SharePoint sites"
+msgstr "搜索 SharePoint 网站"
+
+msgid "Listing SharePoint files"
+msgstr "列出 SharePoint 文件"
+
+msgid "Downloading from SharePoint"
+msgstr "从 SharePoint 下载"
+
+msgid "Uploading to SharePoint"
+msgstr "上传到 SharePoint"
+
+msgid "Listing SharePoint lists"
+msgstr "列出 SharePoint 列表"
+
+msgid "Reading a SharePoint list"
+msgstr "读取 SharePoint 列表"
+
+msgid "Listing Planner plans"
+msgstr "列出 Planner 计划"
+
+msgid "Reading Planner tasks"
+msgstr "读取 Planner 任务"
+
+msgid "Reading my Planner tasks"
+msgstr "读取我的 Planner 任务"
+
+msgid "Creating a Planner task"
+msgstr "新建 Planner 任务"
+
+msgid "Updating a Planner task"
+msgstr "更新 Planner 任务"

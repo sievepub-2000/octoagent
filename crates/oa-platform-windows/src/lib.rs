@@ -19,6 +19,8 @@ pub mod hotkey;
 pub mod identity;
 #[cfg(windows)]
 pub mod input;
+/// Which document programs are installed (tile availability, app tools).
+pub mod installed;
 #[cfg(windows)]
 pub mod ocr;
 #[cfg(windows)]

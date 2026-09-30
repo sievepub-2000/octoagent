@@ -33,6 +33,10 @@ pub enum AppKind {
     Publisher,
     /// Recognized and dockable; editing arrives with its own plugin (§11.7).
     SharePointDesigner,
+    /// Microsoft Access: driven by its own app tools (`access.*`), not `document.*`.
+    Access,
+    /// Microsoft Project: driven by its own app tools (`project.*`), not `document.*`.
+    Project,
     PdfViewer,
     Browser,
     TextEditor,
@@ -74,6 +78,8 @@ impl AppKind {
                     | Self::OneNote
                     | Self::Publisher
                     | Self::SharePointDesigner
+                    | Self::Access
+                    | Self::Project
             )
     }
 
@@ -129,6 +135,8 @@ impl AppIdentity {
             AppKind::OneNote => "OneNote",
             AppKind::Publisher => "Publisher",
             AppKind::SharePointDesigner => "SharePoint Designer",
+            AppKind::Access => "Access",
+            AppKind::Project => "Project",
             AppKind::PdfViewer => "PDF",
             AppKind::Browser => "浏览器",
             AppKind::TextEditor => "文本编辑器",

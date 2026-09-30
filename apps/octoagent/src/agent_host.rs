@@ -86,6 +86,10 @@ pub struct HostOptions {
     pub browser: Option<oa_browser::BrowserPlugin>,
     /// Operating other programs (`desktop.enabled`; Windows only).
     pub desktop: bool,
+    /// Tools of the other Office programs installed here (OneNote, Outlook, Access …), with one
+    /// skill-index line per program (`oa_office_com::apps`). Empty off Windows.
+    pub app_tools: Vec<Arc<dyn Tool>>,
+    pub app_skills: Vec<(String, String)>,
 }
 
 struct Running {
@@ -368,6 +372,10 @@ impl AgentHost {
                     Arc::new(oa_tools::mcp::McpCall(mcp)),
                 ],
             ))?;
+        }
+        if !opts.app_tools.is_empty() {
+            skill_index.extend(opts.app_skills.iter().cloned());
+            ctx.plugin(tools_plugin("office-apps", opts.app_tools.clone()))?;
         }
         if let Some(diagrams) = &opts.diagrams {
             ctx.plugin(tools_plugin(
@@ -1002,6 +1010,88 @@ pub fn research_client(settings: &oa_core::settings::Settings) -> Option<Arc<oa_
         Ok(r) => Some(Arc::new(r)),
         Err(e) => {
             tracing::warn!("scholarly search is off: {e}");
+            None
+        }
+    }
+}
+
+/// The Microsoft 365 refresh token in the Windows credential store. Entra refresh tokens can be
+/// longer than one credential holds (2,560 bytes), so it is kept in numbered parts.
+struct M365TokenStore;
+
+impl M365TokenStore {
+    const PART: usize = 1000;
+    const MAX_PARTS: usize = 16;
+
+    fn account(i: usize) -> String {
+        format!("m365/refresh/{i}")
+    }
+}
+
+impl oa_m365::TokenStore for M365TokenStore {
+    fn load(&self) -> Option<String> {
+        let mut token = String::new();
+        for i in 0..Self::MAX_PARTS {
+            match oa_config::Secrets::get(&Self::account(i)) {
+                Ok(Some(part)) => token.push_str(&part),
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!("reading the Microsoft 365 sign-in: {e}");
+                    return None;
+                }
+            }
+        }
+        (!token.is_empty()).then_some(token)
+    }
+
+    fn save(&self, refresh_token: Option<&str>) {
+        for i in 0..Self::MAX_PARTS {
+            let _ = oa_config::Secrets::delete(&Self::account(i));
+        }
+        let Some(token) = refresh_token else { return };
+        let chars: Vec<char> = token.chars().collect();
+        if chars.len() > Self::PART * Self::MAX_PARTS {
+            tracing::warn!("the Microsoft 365 sign-in is too long to keep; it lasts until the app closes");
+            return;
+        }
+        for (i, part) in chars.chunks(Self::PART).enumerate() {
+            let part: String = part.iter().collect();
+            if let Err(e) = oa_config::Secrets::set(&Self::account(i), &part) {
+                tracing::warn!("keeping the Microsoft 365 sign-in: {e}");
+                return;
+            }
+        }
+    }
+}
+
+/// SharePoint and Planner (`m365.enabled` with a client id). Downloads go to `download_dir`.
+pub fn m365_client(
+    settings: &oa_core::settings::Settings,
+    download_dir: std::path::PathBuf,
+) -> Option<Arc<oa_m365::M365>> {
+    if !settings.m365.enabled {
+        return None;
+    }
+    let client_id = settings
+        .m365
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    if client_id.is_empty() {
+        tracing::info!("Microsoft 365 is on but has no client id; its tools stay off");
+        return None;
+    }
+    let mut cfg = oa_m365::M365Config::new(
+        client_id,
+        settings.m365.tenant.as_deref().unwrap_or(""),
+        download_dir,
+    );
+    cfg.proxy = settings.llm.proxy.clone().filter(|p| !p.trim().is_empty());
+    match oa_m365::M365::new(cfg, Arc::new(M365TokenStore)) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::warn!("Microsoft 365 is off: {e}");
             None
         }
     }

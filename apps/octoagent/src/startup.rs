@@ -180,9 +180,14 @@ fn new_agent_host(
     let timeout_ms = settings.office.com_timeout_s.saturating_mul(1000);
     #[cfg(windows)]
     let office: Option<crate::agent_host::OfficePlugins> = {
-        let prefer_wps = matches!(
-            settings.office.preferred_suite,
-            oa_core::settings::PreferredSuite::Wps
+        // The chosen suite, unless only the other one is installed.
+        let prefer_wps = crate::installed::use_wps(
+            oa_core::DocKind::Word,
+            matches!(
+                settings.office.preferred_suite,
+                oa_core::settings::PreferredSuite::Wps
+            ),
+            crate::installed::installed(),
         );
         let cells = settings.office.excel_snapshot_limit;
         Some(Arc::new(move |mode| match mode {
@@ -197,6 +202,20 @@ fn new_agent_host(
         let _ = timeout_ms;
         None
     };
+    // OneNote, Outlook, Access, Publisher, Project, Visio: tools for the ones installed here.
+    #[cfg(windows)]
+    let (mut app_tools, mut app_skills) = crate::installed::agent_tools(timeout_ms);
+    #[cfg(not(windows))]
+    let (mut app_tools, mut app_skills): (Vec<Arc<dyn oa_agent::Tool>>, Vec<(String, String)>) =
+        (Vec::new(), Vec::new());
+    // SharePoint and Planner: cloud services through Microsoft Graph, not programs on this computer.
+    if let Some(m365) = crate::agent_host::m365_client(settings, output_dir(settings)) {
+        app_tools.extend(oa_m365::tools(&m365));
+        app_skills.push((
+            "m365".into(),
+            "Microsoft 365 (work or school account) - m365.sign_in / m365.status first; sharepoint.search_sites, list_files, download, upload, list_lists, list_items; planner.list_plans, list_tasks, my_tasks, create_task, update_task".into(),
+        ));
+    }
     let secret = |profile: &str| {
         oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile)).unwrap_or_else(|e| {
             tracing::warn!("reading the API key: {e}");
@@ -282,6 +301,8 @@ fn new_agent_host(
         memory,
         browser,
         desktop: settings.desktop.enabled,
+        app_tools,
+        app_skills,
     };
     match crate::agent_host::AgentHost::new(opts) {
         Ok(host) => {
@@ -994,6 +1015,13 @@ impl Controller {
 
     /// Tiles: create a new document of that kind and dock to it (§6.5, requirement F5).
     fn install_tiles(self: &Rc<Self>, app: &AppWindow) {
+        // What is installed decides which tiles work; the rest are greyed out.
+        #[cfg(windows)]
+        {
+            let tiles = crate::installed::tiles(crate::installed::installed());
+            app.global::<oa_ui::TilesVM>()
+                .set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
+        }
         let this = Rc::clone(self);
         app.global::<oa_ui::TilesVM>()
             .on_tile_clicked(move |id, _x, _y| this.tile_activated(&id));
@@ -1001,6 +1029,29 @@ impl Controller {
 
     fn tile_activated(self: &Rc<Self>, id: &str) {
         use oa_core::DocKind;
+        // The tile is greyed out and inert then; this covers keyboard / accessibility activation.
+        #[cfg(windows)]
+        if crate::installed::tile_missing(id, crate::installed::installed()) {
+            let found = crate::installed::installed();
+            let note = if id == "outlook" && found.has(oa_platform_windows::installed::Software::NewOutlook) {
+                self.i18n.tr(
+                    "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here.",
+                )
+            } else {
+                let label = crate::installed::tiles(found)
+                    .into_iter()
+                    .find(|t| t.id == id)
+                    .map_or_else(|| id.to_owned(), |t| t.label.to_string());
+                tr1(&self.i18n, "{0} is not installed on this computer.", &label)
+            };
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(app) = oa_office_com::apps::ExtApp::from_key(id) {
+            self.new_app_document(app);
+            return;
+        }
         match id {
             "word" => self.new_document(DocKind::Word),
             "excel" => self.new_document(DocKind::Excel),
@@ -1029,9 +1080,14 @@ impl Controller {
     fn new_document(self: &Rc<Self>, kind: oa_core::DocKind) {
         use oa_office::{OfficeDriver, OfficeRequest};
         let timeout_s = self.state.borrow().settings.office.com_timeout_s;
-        let prefer_wps = matches!(
-            self.state.borrow().settings.office.preferred_suite,
-            oa_core::settings::PreferredSuite::Wps
+        // The chosen suite, unless only the other one has this program.
+        let prefer_wps = crate::installed::use_wps(
+            kind,
+            matches!(
+                self.state.borrow().settings.office.preferred_suite,
+                oa_core::settings::PreferredSuite::Wps
+            ),
+            crate::installed::installed(),
         );
         let driver = oa_office_com::ComDriver::new(timeout_s.saturating_mul(1000), prefer_wps);
         // Windows that already exist: anything new belongs to the document we are creating.
@@ -1077,6 +1133,82 @@ impl Controller {
 
     #[cfg(not(windows))]
     fn new_document(self: &Rc<Self>, _kind: oa_core::DocKind) {}
+
+    /// OneNote / Outlook / Access / Publisher / Project / Visio tile: a blank page, message,
+    /// database, publication, plan or drawing through the program's object model, then dock to
+    /// the window it opened (these programs are dockable, §11.7).
+    #[cfg(windows)]
+    fn new_app_document(self: &Rc<Self>, app: oa_office_com::apps::ExtApp) {
+        let timeout_ms = self
+            .state
+            .borrow()
+            .settings
+            .office
+            .com_timeout_s
+            .saturating_mul(1000);
+        let before = self.dockable_ids();
+        let mut reply = crate::installed::app_host(timeout_ms).create_blank(app);
+        {
+            let note = self.i18n.tr("Creating a document…");
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        // Project and Visio start slowly the first time; Access has to create its file.
+        let mut deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let mut created = false;
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(200),
+            move || {
+                if !created {
+                    match reply.try_recv() {
+                        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                        Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                            this.new_doc_timer.borrow_mut().take();
+                            return;
+                        }
+                        Ok(Err(e)) => {
+                            this.new_doc_timer.borrow_mut().take();
+                            tracing::warn!(app = app.key(), "create in app: {e}");
+                            let note = tr2(
+                                &this.i18n,
+                                "{0} could not create a document: {1}",
+                                app.name(),
+                                &e.to_string(),
+                            );
+                            this.chat.borrow_mut().push_system(&note, "", "");
+                            return;
+                        }
+                        Ok(Ok(what)) => {
+                            created = true;
+                            // The window usually follows at once; OneNote may reuse the one it has.
+                            deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                            tracing::info!(app = app.key(), %what, "document created in app");
+                            let note = tr2(&this.i18n, "Created in {0}: {1}", app.name(), &what);
+                            this.chat.borrow_mut().push_system(&note, "", "");
+                        }
+                    }
+                }
+                // Once created, dock to the window that appeared (it can lag behind the answer).
+                if created {
+                    if let Some(id) = this.dockable_ids().into_iter().find(|id| !before.contains(id)) {
+                        this.new_doc_timer.borrow_mut().take();
+                        this.dock_to_id(id);
+                        return;
+                    }
+                }
+                if std::time::Instant::now() > deadline {
+                    this.new_doc_timer.borrow_mut().take();
+                    if !created {
+                        let note = this.i18n.tr("The application did not answer in time.");
+                        this.chat.borrow_mut().push_system(&note, "", "");
+                    }
+                }
+            },
+        );
+        *self.new_doc_timer.borrow_mut() = Some(timer);
+    }
 
     /// Start a plain text editor and dock to the window it opens.
     ///

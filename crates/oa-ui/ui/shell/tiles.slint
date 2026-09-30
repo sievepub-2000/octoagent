@@ -12,6 +12,7 @@ component Tile inherits Rectangle {
     in property <int> windows;
     in property <bool> active;
     in property <bool> compact;
+    in property <bool> missing;
     callback clicked(length, length);
     callback context(length, length);
 
@@ -20,10 +21,21 @@ component Tile inherits Rectangle {
         : root.id == "excel" ? Theme.tile-excel
         : root.id == "ppt" ? Theme.tile-ppt
         : root.id == "pdf" ? Theme.tile-pdf
+        : root.id == "onenote" ? #7a3fa8
+        : root.id == "outlook" ? #1f6fc4
+        : root.id == "access" ? #a4373a
+        : root.id == "publisher" ? #0f7b6c
+        : root.id == "project" ? #3a7d34
+        : root.id == "visio" ? #3c5aa8
         : Theme.tile-ocr;
+    // Not installed: greyed out, no hover, no clicks (the label says why for screen readers).
+    opacity: root.missing ? 0.38 : 1.0;
     accessible-role: button;
-    accessible-label: I18n.trf("{0}: new or open document", root.label, I18n.rev);
-    accessible-action-default => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
+    accessible-label: root.missing
+        ? I18n.trf("{0}: not installed on this computer", root.label, I18n.rev)
+        : I18n.trf("{0}: new or open document", root.label, I18n.rev);
+    accessible-enabled: !root.missing;
+    accessible-action-default => { if (!root.missing) { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); } }
 
     VerticalLayout {
         spacing: 4px;
@@ -34,7 +46,7 @@ component Tile inherits Rectangle {
                 width: root.compact ? 36px : 44px;
                 height: self.width;
                 border-radius: Theme.radius-control;
-                background: ta.has-hover ? root.tint.brighter(0.18) : root.tint;
+                background: root.missing ? Theme.text-muted : ta.has-hover ? root.tint.brighter(0.18) : root.tint;
                 border-width: root.active ? 2px : 0px;
                 border-color: Theme.accent;
                 drop-shadow-blur: ta.has-hover ? 10px : 0px;
@@ -64,7 +76,8 @@ component Tile inherits Rectangle {
         }
     }
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: !root.missing;
+        mouse-cursor: root.missing ? MouseCursor.not-allowed : MouseCursor.pointer;
         clicked => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
@@ -113,6 +126,7 @@ export component TileBar inherits Rectangle {
                 windows: t.windows;
                 active: t.active;
                 compact: root.compact;
+                missing: t.missing;
                 visible: t.visible;
                 clicked(x, y) => { TilesVM.tile-clicked(t.id, x, y); }
                 context(x, y) => { TilesVM.tile-context(t.id, x, y); }

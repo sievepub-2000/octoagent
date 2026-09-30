@@ -2157,3 +2157,214 @@ msgstr "{} 回のタスクから"
 # ── tool step titles and results ─────────────────────────────────────
 msgid "Batch job"
 msgstr "一括タスク"
+
+# ── other Office programs: tiles and app tools ──────────────────────
+
+msgid "{0}: not installed on this computer"
+msgstr "{0}：このコンピューターにはインストールされていません"
+
+msgid "{0} is not installed on this computer."
+msgstr "このコンピューターには {0} がインストールされていません。"
+
+msgid "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here."
+msgstr "新しい Outlook のみがインストールされており、自動操作できません。ここで使うにはクラシック Outlook をインストールしてください。"
+
+msgid "{0} could not create a document: {1}"
+msgstr "{0} でドキュメントを作成できませんでした：{1}"
+
+msgid "Created in {0}: {1}"
+msgstr "{0} で作成しました：{1}"
+
+msgid "Listing Access tables"
+msgstr "Access のテーブルを一覧表示"
+
+msgid "Reading an Access table's columns"
+msgstr "Access テーブルの列を読み取り"
+
+msgid "Querying an Access database"
+msgstr "Access データベースを照会"
+
+msgid "Changing an Access database"
+msgstr "Access データベースを変更"
+
+msgid "Creating an Access database"
+msgstr "Access データベースを作成"
+
+msgid "Listing OneNote notebooks"
+msgstr "OneNote のノートブックを一覧表示"
+
+msgid "Reading a OneNote page"
+msgstr "OneNote のページを読み取り"
+
+msgid "Searching OneNote"
+msgstr "OneNote を検索"
+
+msgid "Creating a OneNote page"
+msgstr "OneNote のページを作成"
+
+msgid "Writing to a OneNote page"
+msgstr "OneNote のページに書き込み"
+
+msgid "Showing a OneNote page"
+msgstr "OneNote のページを表示"
+
+msgid "Exporting from OneNote"
+msgstr "OneNote からエクスポート"
+
+msgid "Listing Outlook mail"
+msgstr "Outlook のメールを一覧表示"
+
+msgid "Reading an Outlook mail"
+msgstr "Outlook のメールを読み取り"
+
+msgid "Searching Outlook mail"
+msgstr "Outlook のメールを検索"
+
+msgid "Writing an Outlook draft"
+msgstr "Outlook の下書きを作成"
+
+msgid "Sending an Outlook mail"
+msgstr "Outlook のメールを送信"
+
+msgid "Reading the Outlook calendar"
+msgstr "Outlook の予定表を読み取り"
+
+msgid "Adding an Outlook event"
+msgstr "Outlook に予定を追加"
+
+msgid "Finding Outlook contacts"
+msgstr "Outlook の連絡先を検索"
+
+msgid "Creating a Publisher publication"
+msgstr "Publisher の文書を作成"
+
+msgid "Opening a Publisher file"
+msgstr "Publisher ファイルを開く"
+
+msgid "Reading a Publisher publication"
+msgstr "Publisher の文書を読み取り"
+
+msgid "Adding text in Publisher"
+msgstr "Publisher にテキストを追加"
+
+msgid "Adding a picture in Publisher"
+msgstr "Publisher に画像を追加"
+
+msgid "Adding a Publisher page"
+msgstr "Publisher にページを追加"
+
+msgid "Exporting from Publisher"
+msgstr "Publisher からエクスポート"
+
+msgid "Saving a Publisher publication"
+msgstr "Publisher の文書を保存"
+
+msgid "Creating a Project plan"
+msgstr "Project の計画を作成"
+
+msgid "Opening a Project file"
+msgstr "Project ファイルを開く"
+
+msgid "Reading Project tasks"
+msgstr "Project のタスクを読み取り"
+
+msgid "Adding a Project task"
+msgstr "Project にタスクを追加"
+
+msgid "Updating a Project task"
+msgstr "Project のタスクを更新"
+
+msgid "Reading Project resources"
+msgstr "Project のリソースを読み取り"
+
+msgid "Adding a Project resource"
+msgstr "Project にリソースを追加"
+
+msgid "Saving a Project plan"
+msgstr "Project の計画を保存"
+
+msgid "Creating a Visio drawing"
+msgstr "Visio の図面を作成"
+
+msgid "Opening a Visio file"
+msgstr "Visio ファイルを開く"
+
+msgid "Reading Visio shapes"
+msgstr "Visio の図形を読み取り"
+
+msgid "Adding a Visio shape"
+msgstr "Visio に図形を追加"
+
+msgid "Connecting Visio shapes"
+msgstr "Visio の図形を接続"
+
+msgid "Changing Visio text"
+msgstr "Visio のテキストを変更"
+
+msgid "Exporting from Visio"
+msgstr "Visio からエクスポート"
+
+msgid "Saving a Visio drawing"
+msgstr "Visio の図面を保存"
+
+# ── Microsoft 365: SharePoint and Planner ──────────────────────────
+
+msgid "Microsoft 365 (SharePoint, Planner)"
+msgstr "Microsoft 365（SharePoint、Planner）"
+
+msgid "Let the agent use SharePoint files and lists and Planner tasks with your work or school account"
+msgstr "職場または学校のアカウントで、エージェントが SharePoint のファイルやリスト、Planner のタスクを使えるようにします"
+
+msgid "Microsoft 365 app client id"
+msgstr "Microsoft 365 アプリのクライアント ID"
+
+msgid "Application (client) id of an app registered in your organization's Microsoft Entra ID, with device-code sign-in allowed"
+msgstr "組織の Microsoft Entra ID に登録したアプリの「アプリケーション (クライアント) ID」。デバイス コードによるサインインを許可しておく必要があります"
+
+msgid "Microsoft 365 organization"
+msgstr "Microsoft 365 の組織"
+
+msgid "Tenant id or domain, e.g. contoso.onmicrosoft.com; empty = any work or school account"
+msgstr "テナント ID またはドメイン（例：contoso.onmicrosoft.com）。空欄 = 任意の職場または学校のアカウント"
+
+msgid "Signing in to Microsoft 365"
+msgstr "Microsoft 365 にサインイン"
+
+msgid "Checking the Microsoft 365 sign-in"
+msgstr "Microsoft 365 のサインイン状態を確認"
+
+msgid "Signing out of Microsoft 365"
+msgstr "Microsoft 365 からサインアウト"
+
+msgid "Searching SharePoint sites"
+msgstr "SharePoint サイトを検索"
+
+msgid "Listing SharePoint files"
+msgstr "SharePoint のファイルを一覧表示"
+
+msgid "Downloading from SharePoint"
+msgstr "SharePoint からダウンロード"
+
+msgid "Uploading to SharePoint"
+msgstr "SharePoint にアップロード"
+
+msgid "Listing SharePoint lists"
+msgstr "SharePoint のリストを一覧表示"
+
+msgid "Reading a SharePoint list"
+msgstr "SharePoint のリストを読み取り"
+
+msgid "Listing Planner plans"
+msgstr "Planner のプランを一覧表示"
+
+msgid "Reading Planner tasks"
+msgstr "Planner のタスクを読み取り"
+
+msgid "Reading my Planner tasks"
+msgstr "自分の Planner タスクを読み取り"
+
+msgid "Creating a Planner task"
+msgstr "Planner のタスクを作成"
+
+msgid "Updating a Planner task"
+msgstr "Planner のタスクを更新"

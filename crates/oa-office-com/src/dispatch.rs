@@ -61,6 +61,8 @@ pub(crate) enum Arg<'a> {
     Missing,
     /// A by-reference `Long` the method writes back (e.g. Word `Window.GetPoint`).
     OutI32(&'a std::cell::Cell<i32>),
+    /// A by-reference `String` the method writes back (OneNote `GetHierarchy`, `CreateNewPage`).
+    OutStr(&'a std::cell::RefCell<windows_core::BSTR>),
 }
 
 impl Arg<'_> {
@@ -74,6 +76,7 @@ impl Arg<'_> {
             Arg::Obj(d) => OwnedVariant::from_dispatch(&d.inner),
             Arg::Missing => OwnedVariant::missing(),
             Arg::OutI32(c) => OwnedVariant::byref_i32(c.as_ptr()),
+            Arg::OutStr(c) => OwnedVariant::byref_bstr(c.as_ptr()),
         })
     }
 }
