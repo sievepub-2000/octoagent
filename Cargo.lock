@@ -4740,6 +4740,7 @@ dependencies = [
  "oa-hooks",
  "oa-i18n",
  "oa-image",
+ "oa-ipc",
  "oa-kb",
  "oa-kernel",
  "oa-llm",
