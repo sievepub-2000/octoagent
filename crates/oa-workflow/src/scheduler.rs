@@ -349,13 +349,19 @@ impl Scheduler {
         }
         let doc = DocSlot::new(None);
         let control = RunControl::new();
+        // Forward a cancel to the driver while the job runs; the forwarder ends with the job
+        // (the guard fires on every way out of this function), instead of waiting forever on a
+        // batch that finishes without being cancelled.
+        let job_over = CancellationToken::new();
+        let _job_over_guard = job_over.clone().drop_guard();
         {
-            // Keep the write alive until the job ends so a cancel reaches the driver.
             let cancel2 = cancel.clone();
             let control2 = control.clone();
             tokio::spawn(async move {
-                cancel2.cancelled().await;
-                control2.cancel();
+                tokio::select! {
+                    () = cancel2.cancelled() => control2.cancel(),
+                    () = job_over.cancelled() => {}
+                }
             });
         }
         let tool_ctx = ToolContext {
