@@ -64,7 +64,15 @@ impl StaWorker {
             loop {
                 pump_messages();
                 match rx.recv_timeout(Duration::from_millis(15)) {
-                    Ok(job) => job(&mut state),
+                    // A panic in one request must not end the worker: every later request of
+                    // this Office session would then fail as "driver gone". The job's reply
+                    // channel closes, which its caller reports.
+                    Ok(job) => {
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut state))).is_err()
+                        {
+                            tracing::error!(thread = %name, "an Office request panicked; the worker continues");
+                        }
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }

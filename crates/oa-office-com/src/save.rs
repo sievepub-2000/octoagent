@@ -75,6 +75,13 @@ pub fn safe_stem(title: &str) -> String {
     if cleaned.is_empty() {
         return "新建文档".to_owned();
     }
+    // `CON.docx`, `nul.docx`, ... name devices on Windows, on the Desktop as anywhere.
+    let first = cleaned.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (first.len() == 4
+            && (first.starts_with("COM") || first.starts_with("LPT"))
+            && first.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
+    let cleaned = if reserved { format!("_{cleaned}") } else { cleaned };
     // 120 characters leaves room for the extension and a uniqueness suffix inside MAX_PATH.
     cleaned.chars().take(120).collect()
 }

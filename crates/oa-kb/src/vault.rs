@@ -389,14 +389,30 @@ impl Vault {
             yaml_quote(&meta.sha256),
             yaml_quote(&meta.converter)
         );
-        let body = if doc.markdown.starts_with('\n') {
-            doc.markdown.as_str()
-        } else {
-            "\n"
-        };
-        let _ = body;
         let content = format!("{header}{}", doc.markdown);
-        std::fs::write(raw_dir.join(&file_name), content)?;
+        // `create_new` claims the name atomically: two ingests of one title at the same moment
+        // must not overwrite each other (raw/ is append-only).
+        let mut n = 1usize;
+        let file_name = loop {
+            let name = if n == 1 {
+                format!("{stem}.md")
+            } else {
+                format!("{stem}-{n}.md")
+            };
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(raw_dir.join(&name))
+            {
+                Ok(mut f) => {
+                    use std::io::Write as _;
+                    f.write_all(content.as_bytes())?;
+                    break name;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(e.into()),
+            }
+        };
         if !doc.attachments.is_empty() {
             let att = self.attachments_dir();
             std::fs::create_dir_all(&att)?;
@@ -437,16 +453,14 @@ impl Vault {
 
     /// Append one line `- {RFC3339} {entry}` to log.md.
     pub fn append_log(&self, entry: &str) -> Result<(), KbError> {
+        use std::io::Write as _;
         let p = self.managed_dir.join("log.md");
-        let mut s = String::new();
-        if let Ok(existing) = std::fs::read_to_string(&p) {
-            s = existing;
-        }
-        if !s.is_empty() && !s.ends_with('\n') {
-            s.push('\n');
-        }
-        s.push_str(&format!("- {} {}\n", now_rfc3339(), entry));
-        std::fs::write(p, s)?;
+        // Append, never rewrite: ingests run side by side and a read-modify-write would drop the
+        // line of whichever finished second. One line per entry (a newline inside would break
+        // the log format).
+        let entry = entry.replace(['\r', '\n'], " ");
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
+        f.write_all(format!("- {} {}\n", now_rfc3339(), entry).as_bytes())?;
         Ok(())
     }
 

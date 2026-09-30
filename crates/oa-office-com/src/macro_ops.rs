@@ -201,7 +201,11 @@ fn bind_to_own_document(code: &str) -> String {
                     ("activedocument", "ThisDocument"),
                     ("activeworkbook", "ThisWorkbook"),
                 ] {
-                    if rest.len() >= from.len() && rest[..from.len()].eq_ignore_ascii_case(from) {
+                    // Compared as bytes: slicing the str here panics when a Chinese character straddles the
+                    // cut (`x = 报告活动…`).
+                    if rest.len() >= from.len()
+                        && rest.as_bytes()[..from.len()].eq_ignore_ascii_case(from.as_bytes())
+                    {
                         let after = rest.as_bytes().get(from.len()).copied();
                         if after.is_none_or(|a| !(a.is_ascii_alphanumeric() || a == b'_')) {
                             out.push_str(to);
@@ -274,6 +278,15 @@ pub(crate) fn is_macro_op(op: &EditOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binding_to_the_own_document_survives_chinese_text() {
+        let code = "Sub A()
+  x = \"报告\" & 季度报告汇总表格 & ActiveDocument.Name
+End Sub";
+        let out = bind_to_own_document(code);
+        assert!(out.contains("ThisDocument.Name") && out.contains("季度报告汇总表格"), "{out}");
+    }
 
     #[test]
     fn macro_ops_are_the_two_the_card_defines() {

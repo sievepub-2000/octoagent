@@ -53,6 +53,24 @@ const DENIED: &[&str] = &[
     "mailmerge",
     "callbyname",
     "evaluate",
+    // Embedded objects start other programs; data connections and links pull in (or send out)
+    // data from elsewhere without the user seeing where.
+    "oleobjects",
+    "addoleobject",
+    "addoleobject2",
+    "querytables",
+    "connections",
+    "odbcconnection",
+    "oledbconnection",
+    "textconnection",
+    "webconnection",
+    "xmlimport",
+    "xmlimportxml",
+    "updatelink",
+    "changelink",
+    "breaklink",
+    "openlinks",
+    "actionsettings",
     // Anything that opens an interactive dialog or runs a UI command. In a hidden background
     // instance nobody can answer a dialog, and the automation thread blocks until someone does
     // (2026-09-25: a hidden Word sat in "Save As – Web Page" for an hour). Saving goes through
@@ -110,10 +128,16 @@ pub(crate) fn check(call: &OmCall) -> Result<(), OfficeError> {
     for a in &call.args {
         if let Some(s) = a.as_str() {
             let u = s.to_ascii_uppercase();
+            // `LINK` and `DATABASE` fields pull in external files; `MACROBUTTON` runs a macro on a
+            // double-click. `HYPERLINK` (an everyday link) contains "LINK" but does not start with it.
+            let code = u.trim_start_matches(|c: char| c.is_whitespace() || c == '{');
             if u.contains("DDEAUTO")
                 || u.contains("DDE ")
                 || u.contains("INCLUDETEXT")
                 || u.contains("INCLUDEPICTURE")
+                || code.starts_with("LINK ")
+                || code.starts_with("DATABASE")
+                || code.starts_with("MACROBUTTON")
             {
                 return Err(OfficeError::Blocked(
                     "field codes that load external content are not allowed".into(),
@@ -219,6 +243,23 @@ mod tests {
                 vec![json!("DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe")]
             ))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn embedded_objects_and_external_links_are_blocked_but_hyperlinks_are_not() {
+        assert!(check(&call("Shapes", "AddOLEObject", OmCallKind::Call, vec![])).is_err());
+        assert!(check(&call("Sheets(1).QueryTables", "Add", OmCallKind::Call, vec![])).is_err());
+        assert!(
+            check(&call("Fields", "Add", OmCallKind::Call, vec![json!("MACROBUTTON Run x")])).is_err()
+        );
+        assert!(
+            check(&call("Fields", "Add", OmCallKind::Call, vec![json!("LINK Excel.Sheet.12 c:\\a.xlsx")]))
+                .is_err()
+        );
+        assert!(
+            check(&call("Fields", "Add", OmCallKind::Call, vec![json!("HYPERLINK \"https://example.com\"")]))
+                .is_ok()
         );
     }
 

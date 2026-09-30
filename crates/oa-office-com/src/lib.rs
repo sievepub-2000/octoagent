@@ -427,7 +427,11 @@ mod driver {
                         let _ = reply.send(result);
                     }));
                     if !ok {
-                        tracing::warn!(key, "STA worker gone");
+                        // A dead worker left in the table would fail every later request too: drop
+                        // it, and the next request starts a fresh one. (The reply sender went down
+                        // with the job, so this caller sees the driver gone.)
+                        tracing::warn!(key, "STA worker gone; it will be restarted");
+                        self.inner.workers.lock().remove(&key);
                     }
                 }
                 Err(e) => {
