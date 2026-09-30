@@ -420,7 +420,8 @@ fn col_of(r: &str) -> usize {
     r.chars()
         .take_while(char::is_ascii_alphabetic)
         .fold(0usize, |acc, c| {
-            acc * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1)
+            // Saturating: a hostile cell reference of 30 letters must not overflow.
+            acc.saturating_mul(26).saturating_add(c.to_ascii_uppercase() as usize - 'A' as usize + 1)
         })
         .saturating_sub(1)
 }

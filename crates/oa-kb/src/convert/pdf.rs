@@ -34,7 +34,9 @@ impl Converter for PdfConverter {
     }
 
     fn convert(&self, bytes: &[u8], hint: &SourceHint) -> Result<ConvertedDoc, KbError> {
-        let mut pages = pdf_extract::extract_text_from_mem_by_pages(bytes)
+        // pdf-extract panics on some malformed files; a bad PDF must be an error, not a crash.
+        let mut pages = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+            .map_err(|_| KbError::Convert("the PDF is damaged (text extraction crashed)".into()))?
             .map_err(|e| KbError::Convert(format!("pdf text extraction failed: {e}")))?;
         let scanned: Vec<usize> = (0..pages.len()).filter(|&i| !has_text(&pages[i])).collect();
         if let (Some(ocr), false) = (&self.ocr, scanned.is_empty()) {

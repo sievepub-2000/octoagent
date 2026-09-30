@@ -104,8 +104,14 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
                 // fc00::/7 unique local, fe80::/10 link local.
                 || bits >> 121 == 0x7e
                 || bits >> 118 == 0x3fa
-                // ::ffff:127.0.0.1 and friends are IPv4 addresses in disguise.
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_blocked_ip(IpAddr::V4(v4)))
+                // ::ffff:127.0.0.1, ::127.0.0.1 and friends are IPv4 addresses in disguise.
+                || v6.to_ipv4().is_some_and(|v4| is_blocked_ip(IpAddr::V4(v4)))
+                // 64:ff9b::/96 (NAT64) carries the IPv4 address in its last 32 bits.
+                || (bits >> 32 == 0x0064_ff9b_u128 << 64
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::from(bits as u32))))
+                // 2002::/16 (6to4) carries it in bits 16..48.
+                || (bits >> 112 == 0x2002
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::from((bits >> 80) as u32))))
         }
     }
 }
@@ -154,6 +160,9 @@ pub async fn check_url_allowed(url: &str, policy: &FetchPolicy) -> Result<(), Kb
     }
     Ok(())
 }
+
+/// Pictures downloaded for one page; the rest stay links.
+const MAX_FETCHED_IMAGES: usize = 100;
 
 /// Redirects followed for one fetch.
 const MAX_REDIRECTS: usize = 5;
@@ -282,6 +291,8 @@ async fn rewrite_images(
     let mut out = String::with_capacity(markdown.len());
     let mut last = 0usize;
     let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // A page with thousands of pictures must not turn one ingest into thousands of requests.
+    let mut fetched = 0usize;
     for cap in img_re().captures_iter(markdown) {
         let Some(whole) = cap.get(0) else {
             continue;
@@ -316,7 +327,10 @@ async fn rewrite_images(
             if let Some(name) = cached {
                 out.push_str(&format!("![{alt}](attachments/{name})"));
                 replaced = true;
+            } else if fetched >= MAX_FETCHED_IMAGES {
+                // Over the cap: the picture keeps its web address.
             } else {
+                fetched += 1;
                 match fetch_url(abs.as_str(), policy, http).await {
                     Ok((bytes, ctype)) => {
                         let mime = ctype.split(';').next().unwrap_or("").trim().to_lowercase();

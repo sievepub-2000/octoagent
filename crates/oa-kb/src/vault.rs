@@ -133,6 +133,27 @@ pub fn normalize_url(url: &str) -> Result<String, KbError> {
     Ok(parsed.into())
 }
 
+/// Names Windows treats as devices (`CON.md` is the console, in any folder), characters it does
+/// not allow in a file name (`a.md:stream` is an alternate data stream) and names it silently
+/// rewrites (a trailing dot or space).
+fn check_component(rel: &str, name: &str) -> Result<(), KbError> {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
+    if device
+        || name.contains([':', '<', '>', '"', '|', '?', '*'])
+        || name.ends_with(['.', ' '])
+        || name.chars().any(char::is_control)
+    {
+        return Err(KbError::Invalid(format!(
+            "path {rel:?} has a component ({name:?}) that is not a usable file name"
+        )));
+    }
+    Ok(())
+}
+
 /// Reject `..`, absolute paths and drive letters; return the normalized
 /// relative path.
 fn sanitize_rel(rel: &str) -> Result<PathBuf, KbError> {
@@ -143,7 +164,10 @@ fn sanitize_rel(rel: &str) -> Result<PathBuf, KbError> {
     let mut out = PathBuf::new();
     for comp in Path::new(&unified).components() {
         match comp {
-            Component::Normal(c) => out.push(c),
+            Component::Normal(c) => {
+                check_component(rel, &c.to_string_lossy())?;
+                out.push(c);
+            }
             Component::CurDir => {}
             _ => {
                 return Err(KbError::Invalid(format!(
@@ -356,18 +380,6 @@ impl Vault {
         let slug = slugify(&doc.title);
         let slug = if slug.is_empty() { "untitled" } else { &slug };
         let stem = format!("{}-{}", today_utc(), slug);
-        let mut n = 1usize;
-        let file_name = loop {
-            let name = if n == 1 {
-                format!("{stem}.md")
-            } else {
-                format!("{stem}-{n}.md")
-            };
-            if !raw_dir.join(&name).exists() {
-                break name;
-            }
-            n += 1;
-        };
         let header = format!(
             "---\ntitle: {}\nsource: {}\ntype: {}\nfetched_at: {}\nsha256: {}\nconverter: {}\n---\n",
             yaml_quote(&doc.title),
