@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "xtask", "third_party/pa-agent"]
 exclude = ["spikes", "research", "target"]
 
 [workspace.package]
@@ -30,6 +30,8 @@ oa-office-com = { path = "crates/oa-office-com" }
 oa-typing = { path = "crates/oa-typing" }
 oa-llm = { path = "crates/oa-llm" }
 oa-agent = { path = "crates/oa-agent" }
+# prime-agent's agent loop, vendored (third_party/pa-agent/PATCHES.md).
+pa-agent = { path = "third_party/pa-agent" }
 oa-tools = { path = "crates/oa-tools" }
 oa-ui = { path = "crates/oa-ui" }
 oa-ipc = { path = "crates/oa-ipc" }

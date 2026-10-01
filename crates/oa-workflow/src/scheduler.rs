@@ -83,13 +83,17 @@ impl oa_llm::ChatModel for JobModel {
     }
 }
 
-/// `ChatModel` for a borrowed [`JobModel`], so a job's fix turns can reuse the same client.
+/// A shared [`JobModel`], so a job's fix turns reuse the same client. Owned (not borrowed): the
+/// agent loop hands its model to tasks that outlive one call.
 ///
-/// (A blanket `impl<M: ChatModel> ChatModel for &M` is not allowed: the trait is foreign, so the
-/// impl may only cover the local type.)
-impl oa_llm::ChatModel for &JobModel {
+/// (`ChatModel` is a foreign trait, so it can only be implemented for a local type, not for
+/// `Arc<JobModel>` itself.)
+#[derive(Clone)]
+pub struct SharedJobModel(pub Arc<JobModel>);
+
+impl oa_llm::ChatModel for SharedJobModel {
     fn config(&self) -> &oa_llm::ModelConfig {
-        (*self).config()
+        self.0.config()
     }
 
     fn stream(
@@ -97,7 +101,7 @@ impl oa_llm::ChatModel for &JobModel {
         req: oa_llm::ChatRequest,
         cancel: CancellationToken,
     ) -> impl std::future::Future<Output = Result<oa_llm::DeltaStream, oa_llm::LlmError>> + Send {
-        (*self).stream(req, cancel)
+        self.0.stream(req, cancel)
     }
 }
 
@@ -340,6 +344,7 @@ impl Scheduler {
                 }
             },
         };
+        let model = Arc::new(model);
 
         let mut cfg = self.deps.agent_config.clone();
         if wf.mode == WorkMode::Background {
@@ -491,7 +496,7 @@ impl Scheduler {
     async fn drive(
         &self,
         conv: &mut Conversation,
-        model: &JobModel,
+        model: &Arc<JobModel>,
         registry: &Arc<ToolRegistry>,
         grants: &Arc<SessionGrants>,
         broker: &Arc<ApprovalBroker>,
@@ -513,7 +518,7 @@ impl Scheduler {
     async fn drive_fix(
         &self,
         conv: &mut Conversation,
-        model: &JobModel,
+        model: &Arc<JobModel>,
         registry: &Arc<ToolRegistry>,
         grants: &Arc<SessionGrants>,
         broker: &Arc<ApprovalBroker>,
@@ -536,7 +541,7 @@ impl Scheduler {
     async fn run_turn(
         &self,
         conv: &mut Conversation,
-        model: &JobModel,
+        model: &Arc<JobModel>,
         registry: &Arc<ToolRegistry>,
         grants: &Arc<SessionGrants>,
         broker: &Arc<ApprovalBroker>,
@@ -547,13 +552,13 @@ impl Scheduler {
         tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> JobOutcome {
         self.run_turn_generic(
-            conv, model, registry, grants, broker, tool_ctx, text, job, cancel, tx,
+            conv, SharedJobModel(Arc::clone(model)), registry, grants, broker, tool_ctx, text, job, cancel, tx,
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn run_turn_generic<M: oa_llm::ChatModel>(
+    async fn run_turn_generic<M: oa_llm::ChatModel + 'static>(
         &self,
         conv: &mut Conversation,
         model: M,

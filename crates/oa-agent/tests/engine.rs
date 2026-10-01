@@ -1177,3 +1177,69 @@ async fn a_session_approval_covers_only_its_own_scope() {
         .count();
     assert_eq!(approvals, 2, "win-1 once, then win-2 again");
 }
+
+/// A tool during whose run the user types a message (deterministic, unlike a timed push).
+struct TypingDuringTool(oa_agent::engine::Steering);
+
+impl Tool for TypingDuringTool {
+    fn name(&self) -> &'static str {
+        "word.write_text"
+    }
+    fn description(&self) -> &'static str {
+        "fake tool"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::WORD
+    }
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::EditDoc
+    }
+    fn title(&self, _args: &serde_json::Value) -> String {
+        "write".into()
+    }
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        _args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        self.0.push("把标题改成《年度回顾》");
+        Box::pin(async {
+            Ok(ToolOutput {
+                content: "done".into(),
+                summary: "did it".into(),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_message_typed_during_a_task_reaches_the_model_after_the_current_step() {
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: "{}".into(),
+        },
+        Turn::Text(vec!["done, with the title changed".into()]),
+    ]);
+    let steering = oa_agent::engine::Steering::default();
+    let mut h = Harness::new(model, vec![Arc::new(TypingDuringTool(steering.clone()))], AgentConfig::default());
+    h.conv = Conversation::with_steering(AgentConfig::default(), steering);
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    let req = h.last_request();
+    assert!(
+        req.messages.iter().any(|m| matches!(m, ChatMessage::User(parts)
+            if matches!(&parts[0], ContentPart::Text(t) if t.contains("年度回顾")))),
+        "the typed message is in the next request: {:?}",
+        req.messages
+    );
+    // It stays in the transcript, after the tool result and before the answer.
+    let hist = h.conv.history();
+    assert!(matches!(&hist[3], ChatMessage::User(_)), "{hist:?}");
+    assert!(matches!(hist.last(), Some(ChatMessage::Assistant { text, .. }) if text.contains("title changed")));
+}

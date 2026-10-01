@@ -1,0 +1,19 @@
+[package]
+name = "pa-agent"
+# Vendored from PrimeIntellect-ai/prime-agent, crates/pa-agent at commit
+# 5784abc2aef523a78d5a8850a0c0be89883388b2 (workspace version 0.9.8). See PATCHES.md.
+version = "0.9.8"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Agent loop for Prime Agent (vendored into OctoAgent as its agent engine)."
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }

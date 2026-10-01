@@ -277,6 +277,8 @@ pub struct AgentHost {
     broker: Arc<ApprovalBroker>,
     doc: DocSlot,
     conversation: Arc<tokio::sync::Mutex<Conversation>>,
+    /// Messages typed while a task runs; they join it after its current turn (§10.3).
+    steering: oa_agent::engine::Steering,
     /// A reset / restore the UI asked for, applied by whoever takes the conversation lock next.
     conversation_change: Arc<Mutex<Option<ConversationChange>>>,
     session: SessionId,
@@ -298,6 +300,7 @@ pub struct AgentHost {
 
 impl AgentHost {
     pub fn new(opts: HostOptions) -> anyhow::Result<AgentHost> {
+        let steering = oa_agent::engine::Steering::default();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("oa-agent")
@@ -473,7 +476,11 @@ impl AgentHost {
             grants: Arc::new(SessionGrants::new()),
             broker: Arc::new(ApprovalBroker::new()),
             doc: DocSlot::new(None),
-            conversation: Arc::new(tokio::sync::Mutex::new(Conversation::new(AgentConfig::default()))),
+            conversation: Arc::new(tokio::sync::Mutex::new(Conversation::with_steering(
+                AgentConfig::default(),
+                steering.clone(),
+            ))),
+            steering,
             conversation_change: Arc::new(Mutex::new(None)),
             session: SessionId::new(),
             services,
@@ -657,6 +664,21 @@ impl AgentHost {
         }
         drop(kernel);
         rt.shutdown_timeout(std::time::Duration::from_secs(3));
+    }
+
+    /// Hand a message to the running task: the model reads it after its current turn. False when
+    /// no task runs (send it as a task instead).
+    pub fn steer(&self, text: &str) -> bool {
+        if !self.busy() || text.trim().is_empty() {
+            return false;
+        }
+        self.steering.push(text.trim());
+        true
+    }
+
+    /// Messages typed while the last task ran that it ended before reading.
+    pub fn take_late_messages(&self) -> Vec<String> {
+        self.steering.drain()
     }
 
     /// A task is running.
@@ -1033,10 +1055,12 @@ enum ConversationChange {
 /// Applies the queued change, if any, to the locked conversation.
 fn apply_change(conv: &mut Conversation, pending: &Mutex<Option<ConversationChange>>) {
     let change = pending.lock().ok().and_then(|mut slot| slot.take());
+    // The typed-ahead queue belongs to the host, not to one conversation.
+    let steering = conv.steering();
     match change {
-        Some(ConversationChange::Fresh) => *conv = Conversation::new(AgentConfig::default()),
+        Some(ConversationChange::Fresh) => *conv = Conversation::with_steering(AgentConfig::default(), steering),
         Some(ConversationChange::Restore(messages)) => {
-            *conv = Conversation::new(AgentConfig::default());
+            *conv = Conversation::with_steering(AgentConfig::default(), steering);
             conv.restore(messages);
         }
         None => {}

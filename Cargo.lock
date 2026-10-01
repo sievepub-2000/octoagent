@@ -3875,10 +3875,12 @@ dependencies = [
 name = "oa-agent"
 version = "0.1.8"
 dependencies = [
+ "anyhow",
  "futures-util",
  "oa-core",
  "oa-llm",
  "oa-office",
+ "pa-agent",
  "schemars",
  "serde",
  "serde_json",
@@ -4855,6 +4857,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "pa-agent"
+version = "0.9.8"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]

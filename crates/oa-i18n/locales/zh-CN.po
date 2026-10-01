@@ -2476,3 +2476,6 @@ msgstr "删除这些规则？"
 
 msgid "Uninstall"
 msgstr "卸载"
+
+msgid "Added to the running task: the agent reads it after the current step."
+msgstr "已加入正在运行的任务：agent 会在当前这一步完成后读到它。"

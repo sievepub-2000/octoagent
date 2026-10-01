@@ -1,22 +1,23 @@
 //! The agent task loop (§10.3 / §10.7 / §10.9).
 //!
-//! [`Conversation`] keeps the transcript between tasks; [`Conversation::run_task`]
-//! runs one user request through the model/tool loop with approvals, guards,
-//! context compaction and a tool-less wrap-up turn at the step limit.
+//! [`Conversation`] keeps the transcript between tasks; [`Conversation::run_task`] runs one user
+//! request through the loop of prime-agent (`pa-agent`, vendored in `third_party/pa-agent`, engine
+//! decision 2026-10-01). OctoAgent's office policy hangs on the loop's hooks: approvals, argument
+//! repair and guards before each call, the same-failure hint after it, the turn guards and the
+//! step limit after each turn, compaction before each model call, and messages the user types
+//! while the task runs ([`Steering`]). A tool-less wrap-up turn follows the step limit.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use oa_llm::{
-    ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream, ToolCall,
-};
+use oa_llm::{ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream};
 use tokio_util::sync::CancellationToken;
 
-use crate::context::{History, PromptInputs, clamp_output, system_prompt, wrap_untrusted};
+use crate::context::{History, PromptInputs, system_prompt};
 use crate::guard::{GuardConfig, Guards, turn_signature};
 use crate::policy::{ApprovalPolicy, Decision, decide};
 use crate::registry::ToolRegistry;
-use crate::{AgentEvent, FinishReason, ToolContext, ToolError};
+use crate::{AgentEvent, FinishReason, ToolContext};
 
 /// Summarising the older part of a long conversation (`prompts\agent\compact.md`).
 pub static COMPACT: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
@@ -130,26 +131,24 @@ pub struct AgentRunResult {
 ///
 /// First stale tool outputs are trimmed; if still over budget, everything older than the recent
 /// window — but never the current task, which starts at `task_start` — is replaced by a summary
-/// (model-written, 30 s deadline, no tools; mechanical digest on failure). Returns the new index of
-/// the current task's first message.
+/// (model-written, 30 s deadline, no tools; mechanical digest on failure). Returns how many leading
+/// messages the summary replaced, and the summary, when it did.
 async fn compact_history<M: ChatModel>(
     history: &mut History,
     task_start: usize,
     cfg: &AgentConfig,
     model: &Arc<M>,
     cancel: &CancellationToken,
-) -> usize {
+) -> Option<(usize, String)> {
     if history.size_bytes() <= cfg.context_budget_bytes {
-        return task_start;
+        return None;
     }
     history.truncate_stale_tool_outputs(2, 1024);
     if history.size_bytes() <= cfg.context_budget_bytes {
-        return task_start;
+        return None;
     }
-    let Some(cut) = history.compaction_point(cfg.keep_recent_bytes, task_start) else {
-        // Only the current task is left; it cannot be summarized away.
-        return task_start;
-    };
+    // None: only the current task is left; it cannot be summarized away.
+    let cut = history.compaction_point(cfg.keep_recent_bytes, task_start)?;
     let digest = history.digest_before(cut);
     let mut req_messages = vec![ChatMessage::System(oa_core::prompts::text(&COMPACT).into_owned())];
     req_messages.extend(history.messages[..cut].iter().cloned());
@@ -180,13 +179,12 @@ async fn compact_history<M: ChatModel>(
         }
     };
     history.replace_before(cut, &summary);
-    // `cut` messages became the two-message summary pair.
-    task_start - cut + 2
+    Some((cut, summary))
 }
 
 /// Lenient tool-argument parsing (§10.3 step 3): plain JSON first, then
 /// simple repairs (strip code fences, trailing commas, single-quoted keys).
-fn parse_args(raw: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn parse_args(raw: &str) -> Result<serde_json::Value, String> {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
         return Ok(v);
     }
@@ -342,19 +340,72 @@ async fn collect_stream_inner(
     Ok(resp)
 }
 
+/// Messages the user typed while a task runs (steering, §10.3): handed to the model after the
+/// current turn instead of waiting for the task to end.
+#[derive(Clone, Default)]
+pub struct Steering(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Steering {
+    /// Queue a message for the running task (or the next one, when none runs).
+    pub fn push(&self, text: impl Into<String>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(text.into());
+    }
+
+    /// Take what is queued (the loop does this between turns; the host after a task, for
+    /// messages that arrived too late to join it).
+    pub fn drain(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
 /// One conversation (per session). Keeps history across tasks so follow-ups
 /// work.
 pub struct Conversation {
     history: History,
     cfg: AgentConfig,
+    steering: Steering,
+}
+
+/// The compaction of the running task's transcript, kept so every turn applies the same one
+/// (pa-agent's context only grows; the summary replaces its first `cut` messages).
+#[derive(Clone, Default)]
+struct Compaction {
+    cut: usize,
+    summary: String,
+}
+
+/// The task state, also when a hook panicked while holding it.
+fn lock_state(s: &std::sync::Mutex<TaskState>) -> std::sync::MutexGuard<'_, TaskState> {
+    s.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What the hooks of one task share (guards, approvals, steps).
+struct TaskState {
+    guards: Guards,
+    /// The guard that stopped the task, if one did.
+    tripped: Option<crate::guard::GuardTrip>,
+    /// The step limit was reached: the remaining calls are not run, a tool-less turn follows.
+    wrap_up: bool,
+    /// Identity of the assistant turn whose calls are being checked (to see a new turn).
+    turn: Option<(i64, String)>,
 }
 
 impl Conversation {
     /// New conversation with the given config and empty history.
     pub fn new(cfg: AgentConfig) -> Self {
+        Self::with_steering(cfg, Steering::default())
+    }
+
+    /// New conversation reading typed-ahead messages from `steering` (the host keeps one queue
+    /// across conversation resets).
+    pub fn with_steering(cfg: AgentConfig, steering: Steering) -> Self {
         Self {
             history: History::new(),
             cfg,
+            steering,
         }
     }
 
@@ -381,24 +432,33 @@ impl Conversation {
         self.cfg = cfg;
     }
 
-    /// Run one user task through the model/tool loop.
-    pub async fn run_task<M: ChatModel>(
+    /// The queue for messages typed while a task runs (keep a clone: the conversation itself is
+    /// busy while its task runs).
+    pub fn steering(&self) -> Steering {
+        self.steering.clone()
+    }
+
+    /// Run one user task through the model/tool loop (the vendored prime-agent loop, with
+    /// OctoAgent's approvals, guards, compaction and untrusted-content envelope on its hooks).
+    #[allow(clippy::too_many_lines)] // the hooks are wired here, side by side, on purpose
+    pub async fn run_task<M: ChatModel + 'static>(
         &mut self,
         input: TaskInput,
         deps: &TaskDeps<M>,
         cancel: CancellationToken,
         events: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
     ) -> AgentRunResult {
+        use pa_agent::agent_loop::{AgentEventSink, AgentLoopConfig, run_agent_loop};
+        use pa_agent::types::{AgentContext, AgentEvent as PaEvent, AgentMessage, BeforeToolCallResult};
+
+        if cancel.is_cancelled() {
+            return self.finish_cancelled(deps, &events, self.history.messages.len(), 0);
+        }
         let cfg = self.cfg.clone();
-        let mut guards = Guards::new(GuardConfig {
-            max_steps: cfg.max_steps,
-            ..Default::default()
-        });
-        let mut wrap_up = false;
-        let mut steps: u32 = 0;
+        let pa_model = crate::pa_bridge::model_of(deps.model.config());
 
         // The task's user message goes in first, so compaction can protect it.
-        let mut task_start = self.history.messages.len();
+        let task_start = self.history.messages.len();
         let mut parts: Vec<ContentPart> = Vec::new();
         if !input.text.is_empty() {
             parts.push(ContentPart::Text(input.text.clone()));
@@ -406,318 +466,552 @@ impl Conversation {
         for img in &input.images_png {
             parts.push(ContentPart::ImagePng(img.clone()));
         }
-        self.history.messages.push(ChatMessage::User(parts));
+        let prompt = ChatMessage::User(parts);
+        self.history.messages.push(prompt.clone());
 
-        loop {
-            if cancel.is_cancelled() {
+        let system = system_prompt(&PromptInputs {
+            today: &input.today,
+            year: input.year,
+            reply_language: &cfg.reply_language,
+            app: input.app,
+            doc_label: input.doc_label.as_deref(),
+            doc_summary: input.doc_summary.as_deref(),
+            skills: &cfg.skills,
+            extra: cfg.extra_prompt.as_deref(),
+        });
+
+        // The stop button aborts the loop and asks a running Office write to stop at its next beat.
+        let abort = pa_agent::abort::AbortController::new();
+        let signal = abort.signal();
+        let watcher = {
+            let (cancel, control, abort) = (cancel.clone(), deps.tool_ctx.control.clone(), abort.clone());
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                control.cancel();
+                abort.abort();
+            })
+        };
+
+        let run = Arc::new(crate::pa_bridge::ToolRun {
+            ctx: deps.tool_ctx.clone(),
+            events: events.clone(),
+            plans: std::sync::Mutex::new(std::collections::HashMap::new()),
+            steps: std::sync::atomic::AtomicU32::new(0),
+            output_max: cfg.tool_output_max,
+        });
+        let tools: Vec<Arc<dyn pa_agent::types::AgentTool>> = deps
+            .registry
+            .available(input.app)
+            .into_iter()
+            .map(|t| Arc::new(crate::pa_bridge::ToolAdapter::new(t, Arc::clone(&run))) as Arc<dyn pa_agent::types::AgentTool>)
+            .collect();
+        let state = Arc::new(std::sync::Mutex::new(TaskState {
+            guards: Guards::new(GuardConfig {
+                max_steps: cfg.max_steps,
+                ..Default::default()
+            }),
+            tripped: None,
+            wrap_up: false,
+            turn: None,
+        }));
+
+        let stats = crate::pa_bridge::StreamStats::default();
+        let stream = crate::pa_bridge::stream_fn(
+            Arc::clone(&deps.model),
+            cancel.clone(),
+            cfg.temperature,
+            cfg.max_output_tokens,
+            stats.clone(),
+        );
+        let mut loop_cfg = AgentLoopConfig::new(pa_model.clone(), AgentLoopConfig::default_convert_to_llm());
+        loop_cfg.tool_execution = pa_agent::types::ToolExecutionMode::Parallel;
+
+        // ── unknown tools: name the available ones; three in a row stop the task ──
+        {
+            let (state, names) = (Arc::clone(&state), deps.registry.names(input.app).join(", "));
+            loop_cfg.unknown_tool_message = Some(Arc::new(move |call: &pa_agent::types::ToolCall| {
+                let mut st = lock_state(&state);
+                if st.tripped.is_some() {
+                    return "Not run: the task was stopped by a safety guard.".to_owned();
+                }
+                if let Some(trip) = st.guards.on_unknown_tool() {
+                    st.tripped = Some(trip);
+                }
+                format!("ERROR: unknown tool `{}`. Available tools: {names}", call.name)
+            }));
+        }
+
+        // ── before each call: turn guards, argument repair, required fields, approval, steps ──
+        {
+            let (state, registry, grants, broker, events) = (
+                Arc::clone(&state),
+                Arc::clone(&deps.registry),
+                Arc::clone(&deps.grants),
+                Arc::clone(&deps.broker),
+                events.clone(),
+            );
+            let (policy, scope_base, run) = (cfg.policy, input.scope.clone(), Arc::clone(&run));
+            loop_cfg.before_tool_call = Some(Arc::new(move |call, _signal| {
+                let (state, registry, grants, broker, events, scope_base, run) = (
+                    Arc::clone(&state),
+                    Arc::clone(&registry),
+                    Arc::clone(&grants),
+                    Arc::clone(&broker),
+                    events.clone(),
+                    scope_base.clone(),
+                    Arc::clone(&run),
+                );
+                Box::pin(async move {
+                    let block = |reason: &str| {
+                        Ok(Some(BeforeToolCallResult {
+                            block: true,
+                            reason: Some(reason.to_owned()),
+                        }))
+                    };
+                    let tool_name = call.tool_call.name.clone();
+                    {
+                        let mut st = lock_state(&state);
+                        if st.tripped.is_some() {
+                            return block("Not run: the task was stopped by a safety guard.");
+                        }
+                        if st.wrap_up {
+                            return block("Not run: the tool-step limit for this request was reached.");
+                        }
+                        // The first call of a turn: a turn identical to the previous ones stops
+                        // *before* its calls run again.
+                        // The loop's context grows by every turn and its results, and stays put
+                        // while one turn's calls are checked: its length identifies the turn.
+                        let turn_id = (
+                            i64::try_from(call.context.messages.len()).unwrap_or(i64::MAX),
+                            call.assistant_message
+                                .tool_calls()
+                                .iter()
+                                .map(|c| c.id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        );
+                        if st.turn.as_ref() != Some(&turn_id) {
+                            st.turn = Some(turn_id);
+                            let text: String = call
+                                .assistant_message
+                                .content
+                                .iter()
+                                .filter_map(|c| match c {
+                                    pa_agent::types::AssistantContent::Text(t) => Some(t.text.as_str()),
+                                    _ => None,
+                                })
+                                .collect();
+                            let calls: Vec<(String, String)> = call
+                                .assistant_message
+                                .tool_calls()
+                                .iter()
+                                .map(|c| (c.name.clone(), crate::pa_bridge::args_text(&c.arguments)))
+                                .collect();
+                            if let Some(trip) = st.guards.on_turn_start(&turn_signature(&text, &calls)) {
+                                st.tripped = Some(trip);
+                                return block("Not run: the task was stopped by a safety guard.");
+                            }
+                        }
+                        // Arguments that could not even be repaired.
+                        if let serde_json::Value::String(raw) = &call.args {
+                            let why = parse_args(raw).err().unwrap_or_default();
+                            if let Some(trip) = st.guards.on_parse_failure() {
+                                st.tripped = Some(trip);
+                            }
+                            return block(&format!("ERROR: arguments are not valid JSON: {why}"));
+                        }
+                        st.guards.on_parse_success();
+                        st.guards.on_known_tool();
+                    }
+                    let Some(tool) = registry.get(&tool_name) else {
+                        return block(&format!("ERROR: unknown tool `{tool_name}`"));
+                    };
+                    let missing = missing_required(&tool.schema(), &call.args);
+                    if !missing.is_empty() {
+                        return block(&format!("ERROR: missing required field(s): {}", missing.join(", ")));
+                    }
+                    // Approval (§10.5).
+                    let step = oa_core::StepId::new();
+                    let risk = tool.risk(&call.args);
+                    let title = tool.title(&call.args);
+                    let scope = match tool.approval_scope(&call.args) {
+                        Some(narrow) => format!("{scope_base}#{}:{narrow}", tool.name()),
+                        None => scope_base.clone(),
+                    };
+                    if decide(policy, risk, grants.is_granted(risk, &scope)) == Decision::Ask {
+                        let (request_id, rx) = broker.request();
+                        let _ = events.send(AgentEvent::ApprovalNeeded {
+                            request_id,
+                            step,
+                            title: title.clone(),
+                            detail: compact_args_json(&call.args),
+                            risk,
+                        });
+                        match rx.await {
+                            Ok(oa_core::bus::ApprovalDecision::AllowOnce) => {}
+                            Ok(oa_core::bus::ApprovalDecision::AllowForSession) => grants.grant(risk, &scope),
+                            // A dropped request (`cancel_all`) counts as a denial, as the broker
+                            // documents.
+                            Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
+                                return block(
+                                    "The user denied this action. Do not retry it; adjust the plan or ask the user.",
+                                );
+                            }
+                        }
+                    }
+                    {
+                        let mut st = lock_state(&state);
+                        if st.guards.on_step().is_some() {
+                            st.wrap_up = true;
+                            return block("Not run: the tool-step limit for this request was reached.");
+                        }
+                    }
+                    run.plans
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(call.tool_call.id.clone(), crate::pa_bridge::StepPlan { step, title, risk });
+                    Ok(None)
+                })
+            }));
+        }
+
+        // ── after each call: "try a different approach" when the same call keeps failing ──
+        {
+            let state = Arc::clone(&state);
+            loop_cfg.after_tool_call = Some(Arc::new(move |call, _signal| {
+                let state = Arc::clone(&state);
+                Box::pin(async move {
+                    let raw = crate::pa_bridge::args_text(&call.args);
+                    let hint = lock_state(&state).guards.on_tool_result(&call.tool_call.name, &raw, !call.is_error);
+                    Ok(hint.map(|hint| {
+                        let mut content = call.result.content.clone();
+                        content.push(pa_agent::types::ToolResultContent::text(format!("\n{hint}")));
+                        pa_agent::types::AfterToolCallResult {
+                            content: Some(content),
+                            ..Default::default()
+                        }
+                    }))
+                })
+            }));
+        }
+
+        // ── after each turn: all-failing turns; stop for a guard, the step limit or the stop button ──
+        {
+            let (state, cancel) = (Arc::clone(&state), cancel.clone());
+            loop_cfg.should_stop_after_turn = Some(Arc::new(move |turn| {
+                let (state, cancel) = (Arc::clone(&state), cancel.clone());
+                Box::pin(async move {
+                    let mut st = lock_state(&state);
+                    let count = u32::try_from(turn.tool_results.len()).unwrap_or(u32::MAX);
+                    let all_failed = turn.tool_results.iter().all(|r| r.is_error);
+                    if st.tripped.is_none()
+                        && let Some(trip) = st.guards.on_turn_end(count, all_failed)
+                    {
+                        st.tripped = Some(trip);
+                    }
+                    Ok(st.tripped.is_some() || st.wrap_up || cancel.is_cancelled())
+                })
+            }));
+        }
+
+        // ── messages typed while the task runs ──
+        {
+            let steering = self.steering.clone();
+            loop_cfg.get_steering_messages = Some(Arc::new(move || {
+                let messages: Vec<AgentMessage> = steering.drain().into_iter().map(AgentMessage::user).collect();
+                Box::pin(async move { Ok(messages) })
+            }));
+        }
+
+        // ── compaction before each model call (§10.7) ──
+        let compaction: Arc<std::sync::Mutex<Option<Compaction>>> = Arc::default();
+        {
+            let (compaction, model, cancel, cfg) = (
+                Arc::clone(&compaction),
+                Arc::clone(&deps.model),
+                cancel.clone(),
+                cfg.clone(),
+            );
+            let pa_model = pa_model.clone();
+            loop_cfg.transform_context = Some(Arc::new(move |messages: Vec<AgentMessage>, _signal| {
+                let (compaction, model, cancel, cfg, pa_model) = (
+                    Arc::clone(&compaction),
+                    Arc::clone(&model),
+                    cancel.clone(),
+                    cfg.clone(),
+                    pa_model.clone(),
+                );
+                Box::pin(async move {
+                    let chat: Vec<ChatMessage> = messages.iter().filter_map(crate::pa_bridge::to_chat_message).collect();
+                    let done = compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                    let mut history = History { messages: chat };
+                    let mut start = task_start;
+                    if let Some(c) = &done {
+                        history.replace_before(c.cut, &c.summary);
+                        start = start - c.cut + 2;
+                    }
+                    if let Some((cut_now, summary)) =
+                        compact_history(&mut history, start, &cfg, &model, &cancel).await
+                    {
+                        // Recorded against the original transcript (where an earlier summary pair
+                        // stood for its first `cut` messages), so the next turns apply it without
+                        // asking the model again.
+                        let cut = match &done {
+                            Some(c) => c.cut + cut_now.saturating_sub(2),
+                            None => cut_now,
+                        };
+                        *compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(Compaction { cut, summary });
+                    }
+                    Ok(crate::pa_bridge::to_agent_messages(&history.messages, &pa_model))
+                })
+            }));
+        }
+
+        // ── events: streamed text and reasoning, usage ──
+        let emit: AgentEventSink = {
+            let (events, stats) = (events.clone(), stats.clone());
+            Arc::new(move |event: PaEvent| {
+                match &event {
+                    PaEvent::MessageUpdate {
+                        assistant_message_event,
+                        ..
+                    } => match assistant_message_event.as_ref() {
+                        pa_agent::stream::AssistantMessageEvent::TextDelta { delta, .. } => {
+                            let _ = events.send(AgentEvent::Text(delta.clone()));
+                        }
+                        pa_agent::stream::AssistantMessageEvent::ThinkingDelta { delta, .. } => {
+                            let _ = events.send(AgentEvent::Reasoning(delta.clone()));
+                        }
+                        _ => {}
+                    },
+                    PaEvent::MessageEnd {
+                        message: AgentMessage::Standard(pa_agent::types::Message::Assistant(a)),
+                    } if !matches!(
+                        a.stop_reason,
+                        pa_agent::types::StopReason::Aborted | pa_agent::types::StopReason::Error
+                    ) =>
+                    {
+                        let _ = events.send(AgentEvent::Usage {
+                            prompt_tokens: u32::try_from(a.usage.input).unwrap_or(u32::MAX),
+                            completion_tokens: u32::try_from(a.usage.output).unwrap_or(u32::MAX),
+                            ttft_ms: stats.ttft_ms(),
+                        });
+                    }
+                    _ => {}
+                }
+                Box::pin(async { Ok(()) })
+            })
+        };
+
+        let prior = crate::pa_bridge::to_agent_messages(&self.history.messages[..task_start], &pa_model);
+        let prompts = crate::pa_bridge::to_agent_messages(std::slice::from_ref(&prompt), &pa_model);
+        let context = AgentContext {
+            system_prompt: system.clone(),
+            messages: prior,
+            tools,
+        };
+        let outcome = run_agent_loop(prompts, context, &loop_cfg, emit, Some(&signal), Some(&stream)).await;
+        watcher.abort();
+        let steps = run.steps.load(std::sync::atomic::Ordering::SeqCst);
+
+        let produced = match outcome {
+            Ok(messages) => messages,
+            Err(e) if pa_agent::abort::is_abort_error(&e) || cancel.is_cancelled() => {
                 return self.finish_cancelled(deps, &events, task_start, steps);
             }
+            Err(e) => return self.fail_model(&events, &e.to_string(), task_start, steps),
+        };
 
-            task_start = compact_history(&mut self.history, task_start, &cfg, &deps.model, &cancel).await;
-
-            let sys = system_prompt(&PromptInputs {
-                today: &input.today,
-                year: input.year,
-                reply_language: &cfg.reply_language,
-                app: input.app,
-                doc_label: input.doc_label.as_deref(),
-                doc_summary: input.doc_summary.as_deref(),
-                skills: &cfg.skills,
-                extra: cfg.extra_prompt.as_deref(),
-            });
-            let mut messages = Vec::with_capacity(self.history.messages.len() + 2);
-            messages.push(ChatMessage::System(sys));
-            messages.extend(self.history.messages.iter().cloned());
-            if wrap_up {
-                messages.push(ChatMessage::User(vec![ContentPart::Text(
-                    oa_core::prompts::text(&WRAP_UP).into_owned(),
-                )]));
-            }
-            let tools = if wrap_up {
-                Vec::new()
-            } else {
-                deps.registry.specs(input.app)
-            };
-            let req = ChatRequest {
-                messages,
-                tools,
-                temperature: cfg.temperature,
-                max_tokens: cfg.max_output_tokens,
-            };
-
-            let stream = match deps.model.stream(req, cancel.child_token()).await {
-                Ok(s) => s,
-                Err(oa_llm::LlmError::Cancelled) => {
-                    return self.finish_cancelled(deps, &events, task_start, steps);
-                }
-                Err(e) => return self.fail_model(&events, &e, task_start, steps),
-            };
-            let resp = match collect_stream_with_events(stream, &cancel, &events).await {
-                Ok(r) => r,
-                Err(oa_llm::LlmError::Cancelled) => {
-                    return self.finish_cancelled(deps, &events, task_start, steps);
-                }
-                Err(e) => return self.fail_model(&events, &e, task_start, steps),
-            };
-            let _ = events.send(AgentEvent::Usage {
-                prompt_tokens: resp.usage.prompt_tokens,
-                completion_tokens: resp.usage.completion_tokens,
-                ttft_ms: resp.ttft_ms,
-            });
-
-            // No tool calls (or a wrap-up turn, where tools are not allowed) → final answer.
-            if resp.tool_calls.is_empty() || wrap_up {
-                let text = if resp.text.trim().is_empty() {
-                    "(completed tool actions; no text reply)".to_string()
-                } else {
-                    resp.text.clone()
-                };
-                self.history.messages.push(ChatMessage::Assistant {
-                    text: text.clone(),
-                    tool_calls: Vec::new(),
-                });
-                let _ = events.send(AgentEvent::Finished {
-                    ok: true,
-                    text: text.clone(),
-                    reason: FinishReason::Answered,
-                });
-                return AgentRunResult {
-                    ok: true,
-                    text,
-                    reason: FinishReason::Answered,
-                    steps,
-                };
-            }
-
-            // A turn identical to the previous ones stops *before* its calls run again.
-            let calls: Vec<(String, String)> = resp
-                .tool_calls
-                .iter()
-                .map(|c| (c.name.clone(), c.arguments.clone()))
-                .collect();
-            if let Some(trip) = guards.on_turn_start(&turn_signature(&resp.text, &calls)) {
-                return self.finish_tripped(&events, &trip, steps);
-            }
-            self.history.messages.push(ChatMessage::Assistant {
-                text: resp.text.clone(),
-                tool_calls: resp.tool_calls.clone(),
-            });
-
-            let mut all_failed = true;
-            let mut stop: Option<CallOutcome> = None;
-            for call in &resp.tool_calls {
-                let outcome = if cancel.is_cancelled() {
-                    CallOutcome::Cancelled
-                } else {
-                    self.execute_tool(call, &input, deps, &cfg, &mut guards, &events, &cancel)
-                        .await
-                };
-                match outcome {
-                    CallOutcome::Done { ok } => {
-                        steps += 1;
-                        all_failed &= !ok;
+        // The produced messages after the prompt, in OctoAgent's transcript shape. A response cut
+        // off by the stop button or a model error leaves nothing (as before).
+        let mut model_failure: Option<String> = None;
+        let mut appended: Vec<ChatMessage> = Vec::new();
+        for m in produced.iter().skip(1) {
+            if let AgentMessage::Standard(pa_agent::types::Message::Assistant(a)) = m {
+                match a.stop_reason {
+                    pa_agent::types::StopReason::Aborted => continue,
+                    pa_agent::types::StopReason::Error => {
+                        model_failure = Some(a.error_message.clone().unwrap_or_else(|| "the response failed".into()));
+                        continue;
                     }
-                    other => {
-                        stop = Some(other);
-                        break;
-                    }
+                    _ => {}
                 }
             }
-            // Every call of an assistant turn needs an answer, or the next request is rejected by
-            // OpenAI-compatible servers; calls that never ran get a note saying why.
-            let note = match &stop {
-                Some(CallOutcome::Cancelled) => "Not run: the user stopped the task.",
-                Some(CallOutcome::StepLimited) => {
-                    "Not run: the tool-step limit for this request was reached."
-                }
-                Some(CallOutcome::Tripped(_)) => "Not run: the task was stopped by a safety guard.",
-                _ => "",
-            };
-            self.answer_unanswered(&resp.tool_calls, note);
-            match stop {
-                Some(CallOutcome::Cancelled) => {
-                    return self.finish_cancelled(deps, &events, task_start, steps);
-                }
-                Some(CallOutcome::Tripped(trip)) => return self.finish_tripped(&events, &trip, steps),
-                Some(CallOutcome::StepLimited) => wrap_up = true,
-                _ => {}
-            }
-            let count = u32::try_from(resp.tool_calls.len()).unwrap_or(u32::MAX);
-            if let Some(trip) = guards.on_turn_end(count, all_failed) {
-                return self.finish_tripped(&events, &trip, steps);
+            if let Some(c) = crate::pa_bridge::to_chat_message(m) {
+                appended.push(c);
             }
         }
+        if let Some(why) = model_failure
+            && !cancel.is_cancelled()
+        {
+            return self.fail_model(&events, &why, task_start, steps);
+        }
+        // Calls the stop button cut off say so.
+        let stopped_note = "Not run: the user stopped the task.";
+        if cancel.is_cancelled() {
+            for m in &mut appended {
+                if let ChatMessage::Tool { content, .. } = m
+                    && (content == pa_agent::abort::ABORT_ERROR_MESSAGE || content == "Tool execution aborted")
+                {
+                    *content = stopped_note.to_owned();
+                }
+            }
+        }
+        self.history.messages.extend(appended);
+        // Apply the compaction the turns used to the kept transcript as well.
+        if let Some(c) = compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+            self.history.replace_before(c.cut, &c.summary);
+        }
+        let (tripped, wrap_up) = {
+            let st = lock_state(&state);
+            (st.tripped.clone(), st.wrap_up)
+        };
+        let note = if cancel.is_cancelled() {
+            stopped_note
+        } else if tripped.is_some() {
+            "Not run: the task was stopped by a safety guard."
+        } else {
+            "Not run: the tool-step limit for this request was reached."
+        };
+        self.answer_unanswered(note);
+
+        if cancel.is_cancelled() {
+            return self.finish_cancelled(deps, &events, task_start, steps);
+        }
+        if let Some(trip) = tripped {
+            return self.finish_tripped(&events, &trip, steps);
+        }
+        if wrap_up {
+            return self.wrap_up(&system, deps, &cfg, &cancel, &events, task_start, steps).await;
+        }
+        let text = match self.history.messages.last() {
+            Some(ChatMessage::Assistant { text, tool_calls }) if tool_calls.is_empty() => text.clone(),
+            _ => String::new(),
+        };
+        self.answered(&events, text, steps)
     }
 
-    /// Execute one tool call end-to-end; the result goes into history.
-    #[allow(clippy::too_many_arguments)] // the loop's whole state; bundling it would only rename it
-    async fn execute_tool<M: ChatModel>(
+    /// The final, tool-less turn after the step limit (§10.9).
+    #[allow(clippy::too_many_arguments)] // the task's whole state; bundling it would only rename it
+    async fn wrap_up<M: ChatModel>(
         &mut self,
-        call: &ToolCall,
-        input: &TaskInput,
+        system: &str,
         deps: &TaskDeps<M>,
         cfg: &AgentConfig,
-        guards: &mut Guards,
-        events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
-    ) -> CallOutcome {
-        let step = oa_core::StepId::new();
-        let args = match parse_args(&call.arguments) {
-            Ok(v) => {
-                guards.on_parse_success();
-                v
-            }
-            Err(e) => {
-                self.push_tool_result(&call.id, &format!("ERROR: arguments are not valid JSON: {e}"));
-                return guards
-                    .on_parse_failure()
-                    .map_or(CallOutcome::Done { ok: false }, CallOutcome::Tripped);
-            }
+        events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+        task_start: usize,
+        steps: u32,
+    ) -> AgentRunResult {
+        let mut messages = Vec::with_capacity(self.history.messages.len() + 2);
+        messages.push(ChatMessage::System(system.to_owned()));
+        messages.extend(self.history.messages.iter().cloned());
+        messages.push(ChatMessage::User(vec![ContentPart::Text(
+            oa_core::prompts::text(&WRAP_UP).into_owned(),
+        )]));
+        let req = ChatRequest {
+            messages,
+            tools: Vec::new(),
+            temperature: cfg.temperature,
+            max_tokens: cfg.max_output_tokens,
         };
-        let Some(tool) = deps.registry.get(&call.name) else {
-            let names = deps.registry.names(input.app).join(", ");
-            self.push_tool_result(
-                &call.id,
-                &format!("ERROR: unknown tool `{}`. Available tools: {names}", call.name),
-            );
-            return guards
-                .on_unknown_tool()
-                .map_or(CallOutcome::Done { ok: false }, CallOutcome::Tripped);
+        let stream = match deps.model.stream(req, cancel.child_token()).await {
+            Ok(s) => s,
+            Err(oa_llm::LlmError::Cancelled) => return self.finish_cancelled(deps, events, task_start, steps),
+            Err(e) => return self.fail_model(events, &e.to_string(), task_start, steps),
         };
-        guards.on_known_tool();
-        let missing = missing_required(&tool.schema(), &args);
-        if !missing.is_empty() {
-            self.push_tool_result(
-                &call.id,
-                &format!("ERROR: missing required field(s): {}", missing.join(", ")),
-            );
-            return CallOutcome::Done { ok: false };
-        }
+        let resp = match collect_stream_with_events(stream, cancel, events).await {
+            Ok(r) => r,
+            Err(oa_llm::LlmError::Cancelled) => return self.finish_cancelled(deps, events, task_start, steps),
+            Err(e) => return self.fail_model(events, &e.to_string(), task_start, steps),
+        };
+        let _ = events.send(AgentEvent::Usage {
+            prompt_tokens: resp.usage.prompt_tokens,
+            completion_tokens: resp.usage.completion_tokens,
+            ttft_ms: resp.ttft_ms,
+        });
+        self.answered(events, resp.text, steps)
+    }
 
-        // Approval (§10.5).
-        let risk = tool.risk(&args);
-        let title = tool.title(&args);
-        let scope = match tool.approval_scope(&args) {
-            Some(narrow) => format!("{}#{}:{narrow}", input.scope, tool.name()),
-            None => input.scope.clone(),
+    /// The task ended with an answer (an empty one is noted, so the transcript stays readable).
+    fn answered(
+        &mut self,
+        events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+        text: String,
+        steps: u32,
+    ) -> AgentRunResult {
+        let text = if text.trim().is_empty() {
+            "(completed tool actions; no text reply)".to_string()
+        } else {
+            text
         };
-        if decide(cfg.policy, risk, deps.grants.is_granted(risk, &scope)) == Decision::Ask {
-            let (request_id, rx) = deps.broker.request();
-            let _ = events.send(AgentEvent::ApprovalNeeded {
-                request_id,
-                step,
-                title: title.clone(),
-                detail: compact_args_json(&args),
-                risk,
-            });
-            let decision = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return CallOutcome::Cancelled,
-                r = rx => r,
-            };
-            match decision {
-                Ok(oa_core::bus::ApprovalDecision::AllowOnce) => {}
-                Ok(oa_core::bus::ApprovalDecision::AllowForSession) => deps.grants.grant(risk, &scope),
-                // A dropped request (`cancel_all`) counts as a denial, as the broker documents.
-                Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
-                    self.push_tool_result(
-                        &call.id,
-                        "The user denied this action. Do not retry it; adjust the plan or ask the user.",
-                    );
-                    return CallOutcome::Done { ok: false };
+        match self.history.messages.last_mut() {
+            Some(ChatMessage::Assistant { text: last, tool_calls }) if tool_calls.is_empty() => {
+                last.clone_from(&text);
+            }
+            _ => self.history.messages.push(ChatMessage::Assistant {
+                text: text.clone(),
+                tool_calls: Vec::new(),
+            }),
+        }
+        let _ = events.send(AgentEvent::Finished {
+            ok: true,
+            text: text.clone(),
+            reason: FinishReason::Answered,
+        });
+        AgentRunResult {
+            ok: true,
+            text,
+            reason: FinishReason::Answered,
+            steps,
+        }
+    }
+
+    /// Every call of the last assistant turns that has no result yet gets `note` as its result:
+    /// OpenAI-compatible servers reject a transcript with an unanswered call.
+    fn answer_unanswered(&mut self, note: &str) {
+        let answered: std::collections::HashSet<String> = self
+            .history
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                ChatMessage::Tool { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let missing: Vec<(usize, Vec<String>)> = self
+            .history
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| match m {
+                ChatMessage::Assistant { tool_calls, .. } => {
+                    let ids: Vec<String> = tool_calls
+                        .iter()
+                        .filter(|c| !answered.contains(&c.id))
+                        .map(|c| c.id.clone())
+                        .collect();
+                    (!ids.is_empty()).then_some((i, ids))
                 }
+                _ => None,
+            })
+            .collect();
+        // Insert after each assistant turn (and its existing results), last first so the indexes
+        // stay valid.
+        for (i, ids) in missing.into_iter().rev() {
+            let mut at = i + 1;
+            while matches!(self.history.messages.get(at), Some(ChatMessage::Tool { .. })) {
+                at += 1;
             }
-        }
-
-        if guards.on_step().is_some() {
-            return CallOutcome::StepLimited;
-        }
-        // Logged before the call too: a call that never returns (a hung Office) is then still
-        // attributable to its tool and arguments.
-        tracing::info!(step = ?step, tool = tool.name(), args = %call.arguments.chars().take(300).collect::<String>(), "tool start");
-        let _ = events.send(AgentEvent::ToolStarted {
-            step,
-            tool: tool.name().to_string(),
-            title: title.clone(),
-            risk,
-        });
-        let mut ctx = deps.tool_ctx.clone();
-        ctx.step = step;
-        let result = tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                // Tell a running Office write to stop at its next beat, too.
-                ctx.control.cancel();
-                Err(ToolError::Cancelled)
-            }
-            r = tool.run(&ctx, args) => r,
-        };
-        let (ok, mut content, summary, undo) = match result {
-            Ok(out) => {
-                let content = clamp_output(&out.content, cfg.tool_output_max);
-                let content = if tool.untrusted() {
-                    wrap_untrusted(tool.name(), &content)
-                } else {
-                    content
-                };
-                (true, content, out.summary, out.undo)
-            }
-            Err(ToolError::Cancelled) => {
-                let _ = events.send(AgentEvent::ToolFinished {
-                    step,
-                    ok: false,
-                    summary: String::new(),
-                    undo: None,
-                });
-                return CallOutcome::Cancelled;
-            }
-            Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => {
-                (false, format!("ERROR: {m}"), m, None)
-            }
-            Err(ToolError::Fatal(m)) => (false, format!("FATAL: {m}"), m, None),
-            Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
-        };
-        // One line per call in the local log, arguments shortened (they may carry document text):
-        // enough to see which target an edit used when a result looks wrong afterwards.
-        tracing::info!(
-            step = ?step,
-            tool = tool.name(),
-            ok,
-            summary = %summary.chars().take(200).collect::<String>(),
-            "tool call"
-        );
-        if let Some(hint) = guards.on_tool_result(tool.name(), &call.arguments, ok) {
-            content.push('\n');
-            content.push_str(&hint);
-        }
-        self.push_tool_result(&call.id, &content);
-        let _ = events.send(AgentEvent::ToolFinished {
-            step,
-            ok,
-            summary,
-            undo,
-        });
-        CallOutcome::Done { ok }
-    }
-
-    fn push_tool_result(&mut self, call_id: &str, content: &str) {
-        self.history.messages.push(ChatMessage::Tool {
-            call_id: call_id.to_string(),
-            content: content.to_string(),
-        });
-    }
-
-    /// Give every call of the last assistant turn that has no result yet the `note` as its result.
-    fn answer_unanswered(&mut self, calls: &[ToolCall], note: &str) {
-        for call in calls {
-            let answered = self
-                .history
-                .messages
-                .iter()
-                .rev()
-                .any(|m| matches!(m, ChatMessage::Tool { call_id, .. } if *call_id == call.id));
-            if !answered {
-                self.push_tool_result(&call.id, note);
+            for id in ids.into_iter().rev() {
+                self.history.messages.insert(
+                    at,
+                    ChatMessage::Tool {
+                        call_id: id,
+                        content: note.to_owned(),
+                    },
+                );
             }
         }
     }
@@ -773,13 +1067,13 @@ impl Conversation {
     fn fail_model(
         &mut self,
         events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
-        e: &oa_llm::LlmError,
+        why: &str,
         task_start: usize,
         steps: u32,
     ) -> AgentRunResult {
-        tracing::error!(error = %e, "model request failed");
+        tracing::error!(error = %why, "model request failed");
         self.history.messages.truncate(task_start);
-        let text = format!("Model error: {e}");
+        let text = format!("Model error: {why}");
         let _ = events.send(AgentEvent::Finished {
             ok: false,
             text: text.clone(),
@@ -805,18 +1099,6 @@ fn guard_message(trip: &crate::guard::GuardTrip) -> String {
         G::StepLimit => "Stopped: the tool-step limit for this task was reached.",
     }
     .to_string()
-}
-
-/// Result of handling one tool call inside the loop.
-enum CallOutcome {
-    /// Call finished (result already in history).
-    Done { ok: bool },
-    /// The user stopped the task.
-    Cancelled,
-    /// The step limit tripped; the loop continues with a tool-less wrap-up turn.
-    StepLimited,
-    /// A guard stopped the task.
-    Tripped(crate::guard::GuardTrip),
 }
 
 #[cfg(test)]

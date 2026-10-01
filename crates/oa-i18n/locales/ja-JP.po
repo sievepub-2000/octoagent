@@ -2476,3 +2476,6 @@ msgstr "これらのルールを削除しますか？"
 
 msgid "Uninstall"
 msgstr "アンインストール"
+
+msgid "Added to the running task: the agent reads it after the current step."
+msgstr "実行中のタスクに追加しました。エージェントは現在のステップの後に読みます。"

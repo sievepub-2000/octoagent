@@ -1939,9 +1939,15 @@ impl Controller {
             return;
         };
         if agent.busy() {
-            let note = self
-                .i18n
-                .tr("The agent is still working — stop it first or wait for it to finish.");
+            // Typed while the agent works: it joins the running task after the current step
+            // instead of waiting (or being refused).
+            let note = if images_png.is_empty() && agent.steer(text) {
+                self.i18n
+                    .tr("Added to the running task: the agent reads it after the current step.")
+            } else {
+                self.i18n
+                    .tr("The agent is still working — stop it first or wait for it to finish.")
+            };
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         }
@@ -2163,6 +2169,18 @@ impl Controller {
                     history_changed = true;
                     if let Some(app) = self.window.upgrade() {
                         app.global::<ChatVM>().set_running(false);
+                    }
+                    // Messages typed during the task that it ended before reading become the next
+                    // instruction (unless the user stopped the task: then they wait for "send").
+                    let late = agent.take_late_messages();
+                    if !late.is_empty() && result.reason != oa_agent::FinishReason::Cancelled {
+                        let this = Rc::clone(self);
+                        let text = late.join("\n");
+                        // After this drain: `run_agent` borrows the agent again.
+                        slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
+                            let target = this.docked_target();
+                            this.run_agent(&text, Vec::new(), target.as_ref());
+                        });
                     }
                 }
                 UiMsg::DockTo(window) => self.dock_to_id(window.id.0),

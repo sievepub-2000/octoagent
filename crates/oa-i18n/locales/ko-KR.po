@@ -2476,3 +2476,6 @@ msgstr "이 규칙을 삭제할까요?"
 
 msgid "Uninstall"
 msgstr "제거"
+
+msgid "Added to the running task: the agent reads it after the current step."
+msgstr "실행 중인 작업에 추가했습니다. 에이전트가 현재 단계 후에 읽습니다."
