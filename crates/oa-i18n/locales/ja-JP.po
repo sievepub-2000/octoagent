@@ -2479,3 +2479,87 @@ msgstr "アンインストール"
 
 msgid "Added to the running task: the agent reads it after the current step."
 msgstr "実行中のタスクに追加しました。エージェントは現在のステップの後に読みます。"
+
+msgid "Handing the task to prime-agent"
+msgstr "タスクを prime-agent に渡しています"
+
+msgid "prime-agent finished"
+msgstr "prime-agent が完了しました"
+
+msgid "Long-term memory is off: there is nothing learned to draft skills from."
+msgstr "長期記憶がオフです。スキルを下書きする学習内容がありません。"
+
+msgid "No new skill to propose yet: it takes at least two well-supported habits or lessons about the same kind of task."
+msgstr "まだ提案できる新しいスキルはありません。同じ種類のタスクについて、十分な裏付けのある習慣や教訓が少なくとも2つ必要です。"
+
+msgid "Could not draft skills: {}"
+msgstr "スキルを下書きできませんでした：{}"
+
+msgid "The agent drafted {} skill(s) from what it learned. Review them under Long-term memory → Proposed skills; nothing is used until you add it."
+msgstr "エージェントが学習内容から {} 件のスキルを下書きしました。「長期記憶 → スキルの提案」で確認してください。追加するまで使われません。"
+
+msgid "Added the skill \"{0}\" to your skills. It is offered from the next instruction on."
+msgstr "スキル「{0}」をスキルに追加しました。次の指示から使われます。"
+
+msgid "Could not add the skill: {0}"
+msgstr "スキルを追加できませんでした：{0}"
+
+msgid "Proposed skill"
+msgstr "スキルの提案"
+
+msgid "from {} habits and lessons"
+msgstr "{} 件の習慣と教訓から"
+
+msgid "Drafting skills from what was learned…"
+msgstr "学習内容からスキルを下書きしています…"
+
+msgid "Proposed skills"
+msgstr "スキルの提案"
+
+msgid "Skills the agent drafted from habits and lessons that keep coming back. Open one to read and edit its steps; it is used only after you add it to your skills. Type /refine in a conversation to draft now."
+msgstr "繰り返し現れる習慣と教訓からエージェントが下書きしたスキルです。開いて手順を読み、編集できます。スキルに追加するまでは使われません。会話で /refine と入力するとすぐに下書きします。"
+
+msgid "Dismiss"
+msgstr "却下"
+
+msgid "Add to my skills"
+msgstr "スキルに追加"
+
+msgid "No skills proposed"
+msgstr "提案されたスキルはありません"
+
+msgid "When several habits or lessons describe the same kind of task, the agent drafts a skill for it here."
+msgstr "複数の習慣や教訓が同じ種類のタスクを表すと、エージェントがここにスキルを下書きします。"
+
+msgid "Batch time limit"
+msgstr "一括処理の時間上限"
+
+msgid "Background mode: a batch still running after this stops; 0 = no limit"
+msgstr "バックグラウンドモード：この時間を過ぎても実行中の一括処理は停止します。0 = 無制限"
+
+msgid "Batch step limit"
+msgstr "一括処理のステップ上限"
+
+msgid "Tool steps of all the files of one batch together; 0 = no limit"
+msgstr "1回の一括処理のすべてのファイルのツールステップ合計。0 = 無制限"
+
+msgid "Batch token limit"
+msgstr "一括処理のトークン上限"
+
+msgid "Model tokens one batch may use, in thousands (cost control for paid models); 0 = no limit"
+msgstr "1回の一括処理で使えるモデルのトークン数（千単位、有料モデルの費用管理用）。0 = 無制限"
+
+msgid "min"
+msgstr "分"
+
+msgid "The batch reached its time limit ({0} min): the files still being made are stopped. Change it under Settings → Agent."
+msgstr "一括処理が時間上限（{0} 分）に達しました。作成中のファイルは停止しました。「設定 → エージェント」で変更できます。"
+
+msgid "The batch reached its step limit ({0} steps): the files still being made are stopped. Change it under Settings → Agent."
+msgstr "一括処理がステップ上限（{0} ステップ）に達しました。作成中のファイルは停止しました。「設定 → エージェント」で変更できます。"
+
+msgid "The batch reached its token limit ({0} thousand): the files still being made are stopped. Change it under Settings → Agent."
+msgstr "一括処理がトークン上限（{0} 千）に達しました。作成中のファイルは停止しました。「設定 → エージェント」で変更できます。"
+
+msgid "K"
+msgstr "千"

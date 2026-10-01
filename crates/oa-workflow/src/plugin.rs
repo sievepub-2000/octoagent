@@ -25,6 +25,7 @@ pub struct WorkflowPlugin {
     name: String,
     mode: WorkMode,
     concurrency: usize,
+    budget: crate::types::Budget,
     deps: SchedulerDepsFactory,
 }
 
@@ -34,8 +35,16 @@ impl WorkflowPlugin {
             name: format!("workflow:{mode:?}").to_lowercase(),
             mode,
             concurrency,
+            budget: crate::types::Budget::default(),
             deps,
         }
+    }
+
+    /// The limits every batch runs under (`agent.batch_max_*`).
+    #[must_use]
+    pub fn with_budget(mut self, budget: crate::types::Budget) -> Self {
+        self.budget = budget;
+        self
     }
 }
 
@@ -56,7 +65,8 @@ impl Plugin for WorkflowPlugin {
 
         let scheduler = Scheduler::new((self.deps)(model, tools));
         ctx.provide(scheduler.clone())?;
-        let submit: Arc<dyn Tool> = Arc::new(WorkflowSubmit::new(scheduler, self.mode, self.concurrency));
+        let submit: Arc<dyn Tool> =
+            Arc::new(WorkflowSubmit::new(scheduler, self.mode, self.concurrency).with_budget(self.budget));
         contribute(ctx, [submit])?;
 
         // Registered last: rolled back first on reload, so our own withdrawal does not re-trigger it.

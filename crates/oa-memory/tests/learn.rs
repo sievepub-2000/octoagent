@@ -210,3 +210,66 @@ async fn secrets_in_a_request_are_not_kept() {
         e.request
     );
 }
+
+#[tokio::test]
+async fn well_supported_lessons_become_skill_drafts_the_user_decides_on() {
+    let h = harness(MemoryConfig {
+        reflect_after: 1,
+        ..MemoryConfig::default()
+    });
+    let m = &h.memory;
+    for r in ["写周报", "再写一份周报"] {
+        m.record_experience(task("s", r, Outcome::Done, &[("document.edit", true)]))
+            .unwrap();
+    }
+    h.chat.push(
+        r#"{"observations":[
+            {"scope":"habit","statement":"周报分本周完成、下周计划、风险三节","supports":["e1","e2"]},
+            {"scope":"lesson","statement":"周报表格先套用表格样式再填数据","supports":["e1","e2"]}
+        ]}"#,
+    );
+    m.reflect_now().await.unwrap();
+    assert_eq!(m.observations(Some(ObservationStatus::Active)).unwrap().len(), 2);
+
+    // A draft resting on two observations is kept; one resting on one, one that repeats an
+    // installed skill and a nameless one are not.
+    h.chat.push(
+        r#"Sure. ```json
+        {"skills":[
+            {"name":"Weekly Report","description":"写周报时使用","body":"1. 三节结构\n2. 表格先套样式 sk-abcdefghijklmnopqrstuvwxyz0123456789","rationale":"两条经验都关于周报","sources":["o1","o2","o9"]},
+            {"name":"tables","description":"表格","body":"1. 样式","sources":["o2"]},
+            {"name":"Meeting Minutes","description":"会议纪要","body":"1. x","sources":["o1","o2"]},
+            {"name":"","description":"无名","body":"1. y","sources":["o1","o2"]}
+        ]}```"#,
+    );
+    let added = m.refine_now(&["meeting-minutes".to_owned()]).await.unwrap();
+    assert_eq!(added, 1);
+    let asked = h.chat.calls().last().cloned().unwrap();
+    assert!(asked.1.contains("Installed skills: meeting-minutes") && asked.1.contains("[o1] (habit"), "{}", asked.1);
+    let pending = m.skill_proposals(Some(oa_memory::ProposalStatus::Pending)).unwrap();
+    assert_eq!(pending.len(), 1);
+    let p = &pending[0];
+    assert_eq!(p.name, "weekly-report");
+    assert_eq!(p.sources.len(), 2, "unknown aliases are dropped");
+    assert!(!p.body.contains("sk-abcdefghijklmnopqrstuvwxyz"), "secrets are masked: {}", p.body);
+    assert!(p.skill_md(&p.body).starts_with("---\nname: weekly-report\n"));
+
+    // Not again within a day, and never the same skill again once dismissed.
+    assert_eq!(m.refine_if_due(&[]).await, None, "a pass ran just now");
+    m.settle_skill_proposal(&p.id, oa_memory::ProposalStatus::Dismissed).unwrap();
+    h.clock.advance(common::DAY + 1);
+    h.chat.push(r#"{"skills":[{"name":"weekly-report","description":"d","body":"1. b","sources":["o1","o2"]}]}"#);
+    assert_eq!(m.refine_if_due(&[]).await, Some(0));
+    assert!(h.chat.calls().last().unwrap().1.contains("weekly-report (dismissed)"));
+
+    // "Forget everything" includes the drafts.
+    m.clear().unwrap();
+    assert!(m.skill_proposals(None).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_skills_are_drafted_from_too_little() {
+    let h = harness(MemoryConfig::default());
+    assert_eq!(h.memory.refine_now(&[]).await.unwrap(), 0);
+    assert_eq!(h.chat.call_count(), 0, "the model is not asked without active observations");
+}

@@ -278,11 +278,14 @@ export global HistoryVM {
 // Memory page (settings → 长期记忆 → 管理, or a pending note in the inbox).
 export global MemoryVM {
     in property <bool> enabled: true;
-    in-out property <string> tab: "active";                 // "active" | "pending" | "learned"
+    in-out property <string> tab: "active";                 // "active" | "pending" | "learned" | "proposed"
     in property <[MemoryRow]> active;
     in property <[MemoryRow]> pending;
     // Habits and lessons learned from finished tasks (kind "habit" | "lesson").
     in property <[MemoryRow]> learned;
+    // Skills drafted from what was learned (`/refine`): content = name · description,
+    // topic = why; waiting until the user adds or dismisses them.
+    in property <[MemoryRow]> proposals;
     in-out property <string> editing: "";                   // id of the row being edited
     in-out property <string> edit-text: "";
     callback edit(id: string);
@@ -291,6 +294,11 @@ export global MemoryVM {
     callback confirm(id: string);
     callback reject(id: string);
     callback forget-learned(id: string);
+    // Open a drafted skill in the editor (editing = its id, edit-text = its instructions).
+    callback open-proposal(id: string);
+    // Add the drafted skill with the (edited) instructions, or drop it.
+    callback accept-skill(id: string, body: string);
+    callback dismiss-skill(id: string);
     callback clear-all();
 }
 

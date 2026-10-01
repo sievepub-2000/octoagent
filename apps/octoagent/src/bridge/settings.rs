@@ -496,6 +496,39 @@ pub const SPECS: &[Spec] = &[
         }
     ),
     row!(
+        "agent.batch_max_minutes",
+        "agent",
+        "Batch time limit",
+        "Background mode: a batch still running after this stops; 0 = no limit",
+        Kind::Number {
+            min: 0.0,
+            max: 1440.0,
+            unit: "min"
+        }
+    ),
+    row!(
+        "agent.batch_max_steps",
+        "agent",
+        "Batch step limit",
+        "Tool steps of all the files of one batch together; 0 = no limit",
+        Kind::Number {
+            min: 0.0,
+            max: 10_000.0,
+            unit: ""
+        }
+    ),
+    row!(
+        "agent.batch_max_tokens_k",
+        "agent",
+        "Batch token limit",
+        "Model tokens one batch may use, in thousands (cost control for paid models); 0 = no limit",
+        Kind::Number {
+            min: 0.0,
+            max: 100_000.0,
+            unit: "K"
+        }
+    ),
+    row!(
         "agent.skill_mode",
         "agent",
         "Skills",

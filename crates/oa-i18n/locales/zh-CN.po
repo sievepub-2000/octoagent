@@ -2479,3 +2479,87 @@ msgstr "卸载"
 
 msgid "Added to the running task: the agent reads it after the current step."
 msgstr "已加入正在运行的任务：agent 会在当前这一步完成后读到它。"
+
+msgid "Handing the task to prime-agent"
+msgstr "把任务交给 prime-agent"
+
+msgid "prime-agent finished"
+msgstr "prime-agent 已完成"
+
+msgid "Long-term memory is off: there is nothing learned to draft skills from."
+msgstr "长期记忆已关闭：没有可用来起草技能的学习内容。"
+
+msgid "No new skill to propose yet: it takes at least two well-supported habits or lessons about the same kind of task."
+msgstr "暂时没有可提议的新技能：需要至少两条关于同一类任务、且有充分依据的习惯或经验。"
+
+msgid "Could not draft skills: {}"
+msgstr "无法起草技能：{}"
+
+msgid "The agent drafted {} skill(s) from what it learned. Review them under Long-term memory → Proposed skills; nothing is used until you add it."
+msgstr "agent 根据学到的内容起草了 {} 个技能。请到「长期记忆 → 技能提议」查看；在你添加之前不会使用。"
+
+msgid "Added the skill \"{0}\" to your skills. It is offered from the next instruction on."
+msgstr "已将技能“{0}”加入你的技能，从下一条指令起生效。"
+
+msgid "Could not add the skill: {0}"
+msgstr "无法添加技能：{0}"
+
+msgid "Proposed skill"
+msgstr "技能提议"
+
+msgid "from {} habits and lessons"
+msgstr "依据 {} 条习惯与经验"
+
+msgid "Drafting skills from what was learned…"
+msgstr "正在根据学到的内容起草技能……"
+
+msgid "Proposed skills"
+msgstr "技能提议"
+
+msgid "Skills the agent drafted from habits and lessons that keep coming back. Open one to read and edit its steps; it is used only after you add it to your skills. Type /refine in a conversation to draft now."
+msgstr "agent 根据反复出现的习惯与经验起草的技能。点开可阅读并修改步骤；只有加入你的技能后才会使用。在对话中输入 /refine 可立即起草。"
+
+msgid "Dismiss"
+msgstr "不采用"
+
+msgid "Add to my skills"
+msgstr "加入我的技能"
+
+msgid "No skills proposed"
+msgstr "暂无技能提议"
+
+msgid "When several habits or lessons describe the same kind of task, the agent drafts a skill for it here."
+msgstr "当多条习惯或经验描述同一类任务时，agent 会在这里为它起草一个技能。"
+
+msgid "Batch time limit"
+msgstr "批量任务时间上限"
+
+msgid "Background mode: a batch still running after this stops; 0 = no limit"
+msgstr "后台模式：超过这个时间仍在运行的批量任务会被停止；0 = 不限"
+
+msgid "Batch step limit"
+msgstr "批量任务步数上限"
+
+msgid "Tool steps of all the files of one batch together; 0 = no limit"
+msgstr "一个批量任务里所有文件的工具步骤合计；0 = 不限"
+
+msgid "Batch token limit"
+msgstr "批量任务 token 上限"
+
+msgid "Model tokens one batch may use, in thousands (cost control for paid models); 0 = no limit"
+msgstr "一个批量任务可用的模型 token 数（千）；用于控制付费模型的花费；0 = 不限"
+
+msgid "min"
+msgstr "分钟"
+
+msgid "The batch reached its time limit ({0} min): the files still being made are stopped. Change it under Settings → Agent."
+msgstr "批量任务已达到时间上限（{0} 分钟）：仍在生成的文件已停止。可在「设置 → Agent」中修改。"
+
+msgid "The batch reached its step limit ({0} steps): the files still being made are stopped. Change it under Settings → Agent."
+msgstr "批量任务已达到步数上限（{0} 步）：仍在生成的文件已停止。可在「设置 → Agent」中修改。"
+
+msgid "The batch reached its token limit ({0} thousand): the files still being made are stopped. Change it under Settings → Agent."
+msgstr "批量任务已达到 token 上限（{0} 千）：仍在生成的文件已停止。可在「设置 → Agent」中修改。"
+
+msgid "K"
+msgstr "千"

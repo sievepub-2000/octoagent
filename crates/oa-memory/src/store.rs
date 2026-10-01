@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Bump when the schema changes; `migrate` brings older files forward.
-pub(crate) const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 
 const ITEM_COLUMNS: &str = "id, kind, content, topic, normalized_key, importance, origin, status, \
      source_session, source_message, valid_from, invalid_at, expires_at, replaces_id, superseded_by, \
@@ -85,6 +85,9 @@ impl Store {
         }
         if version < 2 {
             self.conn.execute_batch(include_str!("schema_v2.sql"))?;
+        }
+        if version < 3 {
+            self.conn.execute_batch(include_str!("schema_v3.sql"))?;
         }
         self.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())

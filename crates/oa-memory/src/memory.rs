@@ -373,7 +373,8 @@ impl Memory {
         db.clear_sessions()?;
         // Forgetting everything includes what was learned from tasks.
         db.conn.execute_batch(
-            "DELETE FROM memory_experiences; DELETE FROM memory_observations; DELETE FROM memory_models;",
+            "DELETE FROM memory_experiences; DELETE FROM memory_observations; DELETE FROM memory_models; \
+             DELETE FROM memory_skill_proposals;",
         )?;
         Ok(removed)
     }

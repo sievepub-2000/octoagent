@@ -95,10 +95,12 @@ fn main() -> anyhow::Result<()> {
         }),
         output_dir,
         concurrency: 2,
+        budget: oa_workflow::Budget::default(),
         allowed_dirs: Vec::new(),
         skills: std::sync::Arc::new(Vec::new()),
         mcp: Vec::new(),
         cli: Vec::new(),
+        prime: None,
         kb: None,
         kb_search: None,
         research: octoagent::agent_host::research_client(&settings),
@@ -236,6 +238,7 @@ fn run_until_ended(host: &AgentHost) -> anyhow::Result<()> {
                             println!("  [job {}] {summary}", if ok { "ok" } else { "FAIL" });
                         }
                         E::JobFinished { outcome, .. } => println!("  [job] {outcome:?}"),
+                        E::BudgetExceeded { kind, limit, .. } => println!("  [budget] {kind:?} limit {limit} reached"),
                         E::Finished {
                             done,
                             failed,

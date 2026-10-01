@@ -605,6 +605,15 @@ pub struct AgentSettings {
     pub output_dir: String,
     /// `agent.background_concurrency` - files produced at the same time in the background, 1..=8.
     pub background_concurrency: u32,
+    /// `agent.batch_max_minutes` - longest run of one background batch, in minutes; 0 = no limit
+    /// (0..=1440). Budgets keep an unattended batch from running on without end.
+    pub batch_max_minutes: u32,
+    /// `agent.batch_max_steps` - tool steps of all the jobs of one batch together; 0 = no limit
+    /// (0..=10000).
+    pub batch_max_steps: u32,
+    /// `agent.batch_max_tokens_k` - model tokens one batch may use, in thousands; 0 = no limit
+    /// (0..=100000).
+    pub batch_max_tokens_k: u32,
 }
 
 /// Work mode (`agent.work_mode`), design 11.
@@ -633,6 +642,9 @@ impl Default for AgentSettings {
             work_mode: WorkModeSetting::Foreground,
             output_dir: String::new(),
             background_concurrency: 2,
+            batch_max_minutes: 120,
+            batch_max_steps: 1000,
+            batch_max_tokens_k: 0,
         }
     }
 }
@@ -1395,6 +1407,9 @@ impl Settings {
             "agent.background_concurrency",
             &mut notes,
         );
+        clamp(&mut self.agent.batch_max_minutes, 0, 1440, "agent.batch_max_minutes", &mut notes);
+        clamp(&mut self.agent.batch_max_steps, 0, 10_000, "agent.batch_max_steps", &mut notes);
+        clamp(&mut self.agent.batch_max_tokens_k, 0, 100_000, "agent.batch_max_tokens_k", &mut notes);
         clamp(
             &mut self.agent.context_budget_kb,
             64,

@@ -31,6 +31,7 @@ mod model;
 mod plugin;
 mod prompts;
 mod recall;
+mod refine;
 mod store;
 mod store_aux;
 mod text;
@@ -54,6 +55,7 @@ pub use model::{
 };
 pub use plugin::MemoryPlugin;
 pub use recall::Recall;
+pub use refine::{ProposalStatus, SkillProposal};
 pub use store_aux::Cursor;
 pub use text::{
     REDACTED, fingerprint, memory_key, mostly_redacted, normalize_for_match, normalize_key, redact,
@@ -105,5 +107,6 @@ pub fn editable_prompts() -> Vec<&'static oa_core::prompts::Prompt> {
         &prompts::CONSOLIDATION,
         &learn::REFLECT_SYSTEM,
         &learn::MODEL_SYSTEM,
+        &refine::REFINE_SYSTEM,
     ]
 }

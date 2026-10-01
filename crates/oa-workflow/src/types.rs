@@ -126,6 +126,63 @@ pub struct Workflow {
     pub jobs: Vec<Job>,
     pub concurrency: usize,
     pub output_dir: Option<std::path::PathBuf>,
+    /// Limits of the batch as a whole.
+    pub budget: Budget,
+}
+
+/// Limits of one batch as a whole (engine decision 2026-10-01, P3; after prime-agent's budgets
+/// for autonomous runs): its run time, the tool steps of all its jobs together and the model
+/// tokens they use. `None` is no limit. When one is used up, the jobs still running stop, the
+/// ones not started never start, and each reports which limit it hit — an unattended batch
+/// cannot run on without end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Budget {
+    pub max_time: Option<std::time::Duration>,
+    pub max_steps: Option<u64>,
+    pub max_tokens: Option<u64>,
+}
+
+impl Budget {
+    /// From the settings `agent.batch_max_minutes`, `agent.batch_max_steps` and
+    /// `agent.batch_max_tokens_k` (thousands); 0 is no limit.
+    #[must_use]
+    pub fn from_settings(minutes: u32, steps: u32, tokens_k: u32) -> Self {
+        let some = |v: u64| (v > 0).then_some(v);
+        Self {
+            max_time: some(u64::from(minutes)).map(|m| std::time::Duration::from_secs(m * 60)),
+            max_steps: some(u64::from(steps)),
+            max_tokens: some(u64::from(tokens_k) * 1000),
+        }
+    }
+}
+
+/// Which limit of a [`Budget`] was used up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetKind {
+    Time,
+    Steps,
+    Tokens,
+}
+
+impl BudgetKind {
+    /// What a job stopped by this limit reports (`limit` in seconds, steps or tokens).
+    #[must_use]
+    pub fn describe(self, limit: u64) -> String {
+        match self {
+            BudgetKind::Time => format!(
+                "stopped: the batch reached its time limit ({} min, agent.batch_max_minutes)",
+                limit.div_ceil(60)
+            ),
+            BudgetKind::Steps => {
+                format!("stopped: the batch reached its step limit ({limit} tool steps, agent.batch_max_steps)")
+            }
+            BudgetKind::Tokens => format!(
+                "stopped: the batch reached its token limit ({} thousand tokens, agent.batch_max_tokens_k)",
+                limit / 1000
+            ),
+        }
+    }
 }
 
 /// How one job ended.
@@ -174,6 +231,13 @@ pub enum WorkflowEvent {
         workflow: WorkflowId,
         job: JobId,
         outcome: JobOutcome,
+    },
+    /// A limit of the batch's [`Budget`] was used up: the remaining jobs stop.
+    BudgetExceeded {
+        workflow: WorkflowId,
+        kind: BudgetKind,
+        /// The limit (seconds, steps or tokens).
+        limit: u64,
     },
     Finished {
         workflow: WorkflowId,
@@ -325,6 +389,7 @@ mod tests {
             jobs: vec![job.clone()],
             concurrency: 2,
             output_dir: Some(std::path::PathBuf::from("out")),
+            budget: Budget::default(),
         };
         let wf2 = wf.clone();
         assert_eq!(wf2.id, wf.id);

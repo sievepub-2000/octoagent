@@ -45,6 +45,14 @@ pub enum UiMsg {
     MemoryChanged(Result<(), String>),
 }
 
+/// "N skills were drafted" for the conversation.
+fn skills_drafted_note(n: usize) -> String {
+    oa_i18n::tf(
+        "The agent drafted {} skill(s) from what it learned. Review them under Long-term memory → Proposed skills; nothing is used until you add it.",
+        &[&n.to_string()],
+    )
+}
+
 /// Builds the Office driver plugin of a work mode (visible driver in the foreground, hidden
 /// instances in the background).
 pub type OfficePlugins = Arc<dyn Fn(WorkMode) -> OfficeDriverPlugin + Send + Sync>;
@@ -59,6 +67,8 @@ pub struct HostOptions {
     pub output_dir: PathBuf,
     /// Files produced at the same time in the background.
     pub concurrency: usize,
+    /// Limits of every background batch (`agent.batch_max_*`).
+    pub budget: oa_workflow::Budget,
     /// Folders file tools may use besides the default one (`security.allowed_dirs`, expanded).
     pub allowed_dirs: Vec<PathBuf>,
     /// Enabled skills (offered in the prompt, loaded with `skill.load`).
@@ -67,6 +77,8 @@ pub struct HostOptions {
     pub mcp: Vec<oa_tools::mcp::ServerSpec>,
     /// Installed command-line tools (reached with `cli.list` / `cli.run`).
     pub cli: Vec<oa_tools::cli::CliSpec>,
+    /// prime-agent as a sub-agent (`prime.delegate`), when the user set it up.
+    pub prime: Option<oa_tools::prime::PrimeSpec>,
     /// The local knowledge base (`kb.search` / `kb.read`), when it opened.
     pub kb: Option<Arc<oa_kb::KnowledgeBase>>,
     /// Hybrid search over `kb` (vectors when `kb.embedding_profile` is set).
@@ -271,6 +283,7 @@ pub struct AgentHost {
     office_plugins: Option<OfficePlugins>,
     hooks: bool,
     concurrency: usize,
+    budget: oa_workflow::Budget,
     mode: Cell<WorkMode>,
     output_dir: Arc<PathBuf>,
     grants: Arc<SessionGrants>,
@@ -396,6 +409,17 @@ impl AgentHost {
                 ],
             ))?;
         }
+        if let Some(prime) = &opts.prime {
+            skill_index.push((
+                "prime-agent".into(),
+                "sub-agent for tasks best done by writing code over many files (prime.delegate; slow, approved each time)"
+                    .into(),
+            ));
+            ctx.plugin(tools_plugin(
+                "prime-agent",
+                vec![Arc::new(oa_tools::prime::PrimeDelegate(prime.clone()))],
+            ))?;
+        }
         if !opts.app_tools.is_empty() {
             skill_index.extend(opts.app_skills.iter().cloned());
             ctx.plugin(tools_plugin("office-apps", opts.app_tools.clone()))?;
@@ -471,6 +495,7 @@ impl AgentHost {
             office_plugins: opts.office,
             hooks,
             concurrency: opts.concurrency,
+            budget: opts.budget,
             mode: Cell::new(opts.mode),
             output_dir: Arc::new(opts.output_dir),
             grants: Arc::new(SessionGrants::new()),
@@ -513,11 +538,9 @@ impl AgentHost {
         // the window the user watches: offering the batch tool there made it split a paper into
         // twelve chapter "jobs" that never appeared in the visible document (2026-09-26).
         if mode == WorkMode::Background {
-            loaded.push(ctx.plugin(WorkflowPlugin::new(
-                mode,
-                self.concurrency,
-                self.scheduler_deps(mode, office),
-            ))?);
+            loaded.push(ctx.plugin(
+                WorkflowPlugin::new(mode, self.concurrency, self.scheduler_deps(mode, office)).with_budget(self.budget),
+            )?);
         }
         *self.mode_plugins.borrow_mut() = loaded;
         self.mode.set(mode);
@@ -615,6 +638,35 @@ impl AgentHost {
                 .map_err(|e| e.to_string());
             let _ = tx.send(UiMsg::MemoryChanged(result));
         });
+    }
+
+    /// Draft skills from what was learned, now (`/refine`); a note in the conversation reports
+    /// how many, and the memory page lists them for the user to accept or dismiss.
+    pub fn refine_skills(&self) {
+        let Some(memory) = self.memory().filter(|m| m.enabled()) else {
+            let _ = self.tx.send(UiMsg::Notice(oa_i18n::t(
+                "Long-term memory is off: there is nothing learned to draft skills from.",
+            )));
+            return;
+        };
+        let installed = self.installed_names();
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let note = match memory.refine_now(&installed).await {
+                Ok(0) => oa_i18n::t(
+                    "No new skill to propose yet: it takes at least two well-supported habits or lessons about the same kind of task.",
+                ),
+                Ok(n) => skills_drafted_note(n),
+                Err(e) => oa_i18n::tf("Could not draft skills: {}", &[&e.to_string()]),
+            };
+            let _ = tx.send(UiMsg::Notice(note));
+            let _ = tx.send(UiMsg::MemoryChanged(Ok(())));
+        });
+    }
+
+    /// Names of the skills, servers and tools offered now (a draft must not repeat one).
+    fn installed_names(&self) -> Vec<String> {
+        self.skill_index.iter().map(|(name, _)| name.clone()).collect()
     }
 
     /// The saved conversation the next tasks belong to (`None` for an unsaved chat).
@@ -836,6 +888,7 @@ impl AgentHost {
         let (conversation, tx, token) = (Arc::clone(&self.conversation), self.tx.clone(), cancel.clone());
         let pending_change = Arc::clone(&self.conversation_change);
         let memory = self.memory().filter(|m| m.enabled());
+        let installed = self.installed_names();
         let session = self.session.to_string();
         let mut cfg = cfg;
         if memory.is_none() {
@@ -950,6 +1003,16 @@ impl AgentHost {
                 && let Some(report) = memory.reflect_if_due().await
             {
                 tracing::info!(?report, "memory: reflected on recent tasks");
+                // Something new is in use: perhaps enough for a skill (at most daily; the user
+                // decides on every draft in the memory page).
+                if report.activated > 0
+                    && let Some(n) = memory.refine_if_due(&installed).await
+                    && n > 0
+                {
+                    tracing::info!(drafts = n, "memory: skills proposed");
+                    let _ = tx.send(UiMsg::Notice(skills_drafted_note(n)));
+                    let _ = tx.send(UiMsg::MemoryChanged(Ok(())));
+                }
             }
         });
         *self.running.borrow_mut() = Some(Running {

@@ -148,6 +148,7 @@ fn workflow_and_job_construct_and_clone() {
         jobs: vec![job.clone()],
         concurrency: 2,
         output_dir: Some(std::path::PathBuf::from("out")),
+        budget: oa_workflow::Budget::default(),
     };
     let wf2 = wf.clone();
     assert_eq!(wf2.id, wf.id);
@@ -155,4 +156,14 @@ fn workflow_and_job_construct_and_clone() {
     assert_eq!(wf2.jobs[0].spec, spec);
     assert_eq!(wf2.mode, WorkMode::Background);
     assert_eq!(wf2.concurrency, 2);
+}
+
+#[test]
+fn a_budget_of_zero_is_no_limit() {
+    let b = oa_workflow::Budget::from_settings(0, 0, 0);
+    assert_eq!(b, oa_workflow::Budget::default());
+    let b = oa_workflow::Budget::from_settings(90, 500, 2000);
+    assert_eq!(b.max_time, Some(std::time::Duration::from_secs(5400)));
+    assert_eq!((b.max_steps, b.max_tokens), (Some(500), Some(2_000_000)));
+    assert!(oa_workflow::BudgetKind::Time.describe(5400).contains("90 min"));
 }

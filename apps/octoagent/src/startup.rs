@@ -133,6 +133,8 @@ fn start(args: Args) -> Result<()> {
     let builtin_files = [
         (&paths.languages_dir, oa_i18n::builtin_sources()),
         (&paths.themes_dir, oa_theme::builtin_sources()),
+        // prime-agent's plugin folder, off until the user names the program in it.
+        (&paths.plugins_dir, oa_tools::prime::template()),
     ]
     .into_iter()
     .map(|(dir, files)| oa_core::defaults::sync(dir, &files).map_err(|e| format!("{}: {e}", dir.display())))
@@ -390,6 +392,11 @@ fn new_agent_host(
         office,
         output_dir: output_dir(settings),
         concurrency: usize::try_from(settings.agent.background_concurrency.clamp(1, 8)).unwrap_or(2),
+        budget: oa_workflow::Budget::from_settings(
+            settings.agent.batch_max_minutes,
+            settings.agent.batch_max_steps,
+            settings.agent.batch_max_tokens_k,
+        ),
         allowed_dirs: settings
             .security
             .allowed_dirs
@@ -403,6 +410,7 @@ fn new_agent_host(
         skills: Arc::new(ext.enabled_skills(settings)),
         mcp: ext.enabled_servers(settings),
         cli: ext.enabled_cli_tools(settings),
+        prime: ext.enabled_prime(settings),
         kb,
         kb_search,
         research: crate::agent_host::research_client(settings),
@@ -1889,6 +1897,14 @@ impl Controller {
         if text.is_empty() {
             return;
         }
+        // `/refine`: draft skills from what was learned (they wait in the memory page).
+        if text.eq_ignore_ascii_case("/refine") {
+            self.chat.borrow_mut().push_system(&self.i18n.tr("Drafting skills from what was learned…"), "", "");
+            if let Some(agent) = self.agent.borrow().as_ref() {
+                agent.refine_skills();
+            }
+            return;
+        }
         *self.task_title.borrow_mut() = crate::history::title_of(&text);
         // A plugin's slash command ("/battlecard ACME") becomes its full instructions.
         let expanded = {
@@ -3014,6 +3030,26 @@ impl Controller {
         app.global::<oa_ui::MemoryVM>()
             .on_forget_learned(move |id| this.memory_action(&id, "forget-learned"));
         let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>().on_open_proposal(move |id| {
+            let memory = this
+                .agent
+                .borrow()
+                .as_ref()
+                .and_then(crate::agent_host::AgentHost::memory);
+            let (Some(app), Some(memory)) = (this.window.upgrade(), memory) else { return };
+            if let Ok(p) = memory.skill_proposal(&id) {
+                let vm = app.global::<oa_ui::MemoryVM>();
+                vm.set_edit_text(p.body.into());
+                vm.set_editing(id);
+            }
+        });
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>()
+            .on_accept_skill(move |id, body| this.accept_skill(&id, &body));
+        let this = Rc::clone(self);
+        app.global::<oa_ui::MemoryVM>()
+            .on_dismiss_skill(move |id| this.memory_action(&id, "dismiss-skill"));
+        let this = Rc::clone(self);
         app.global::<oa_ui::MemoryVM>().on_clear_all(move || {
             let Some(app) = this.window.upgrade() else { return };
             app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
@@ -3260,6 +3296,7 @@ impl Controller {
             vm.set_active(ModelRc::default());
             vm.set_pending(ModelRc::default());
             vm.set_learned(ModelRc::default());
+            vm.set_proposals(ModelRc::default());
             return;
         };
         let now = oa_store::now_unix();
@@ -3310,6 +3347,26 @@ impl Controller {
             })
             .collect();
         vm.set_learned(ModelRc::from(Rc::new(VecModel::from(learned))));
+        // Skills drafted from what was learned, waiting for the user.
+        let proposals: Vec<oa_ui::MemoryRow> = memory
+            .skill_proposals(Some(oa_memory::ProposalStatus::Pending))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| oa_ui::MemoryRow {
+                id: p.id.into(),
+                kind: "skill".into(),
+                kind_label: self.i18n.tr("Proposed skill").into(),
+                content: format!("{} · {}", p.name, p.description).into(),
+                topic: if p.rationale.is_empty() {
+                    oa_i18n::tf("from {} habits and lessons", &[&p.sources.len().to_string()])
+                } else {
+                    p.rationale
+                }
+                .into(),
+                time: crate::history::when(p.created_at / 1000, now).into(),
+            })
+            .collect();
+        vm.set_proposals(ModelRc::from(Rc::new(VecModel::from(proposals))));
         self.refresh_inbox();
     }
 
@@ -3326,6 +3383,7 @@ impl Controller {
             "confirm" => memory.confirm(id).map(|_| ()),
             "reject" => memory.reject(id),
             "forget-learned" => memory.forget_observation(id),
+            "dismiss-skill" => memory.settle_skill_proposal(id, oa_memory::ProposalStatus::Dismissed),
             "clear" => memory.clear().map(|_| ()),
             _ => Ok(()),
         };
@@ -3333,6 +3391,46 @@ impl Controller {
             tracing::warn!(error = %e, action, "memory action failed");
         }
         self.refresh_memory();
+    }
+
+    /// Add a drafted skill (with the user's edits) to `extensions\skills` and restart the agent so
+    /// it is offered; the draft is marked accepted.
+    fn accept_skill(self: &Rc<Self>, id: &str, body: &str) {
+        let memory = self
+            .agent
+            .borrow()
+            .as_ref()
+            .and_then(crate::agent_host::AgentHost::memory);
+        let Some(memory) = memory else { return };
+        let Ok(mut proposal) = memory.skill_proposal(id) else { return };
+        // A folder of that name already there (a skill named differently inside): the next free one.
+        let root = self.ext.skills_root.clone();
+        let mut name = proposal.name.clone();
+        let mut n = 2;
+        while root.join(&name).exists() {
+            name = format!("{}-{n}", proposal.name);
+            n += 1;
+        }
+        proposal.name = name;
+        let dir = root.join(&proposal.name);
+        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("SKILL.md"), proposal.skill_md(body)));
+        let note = match written {
+            Ok(()) => {
+                if let Err(e) = memory.settle_skill_proposal(id, oa_memory::ProposalStatus::Accepted) {
+                    tracing::warn!(error = %e, "marking the skill draft accepted");
+                }
+                tracing::info!(dir = %dir.display(), "drafted skill added");
+                tr1(&self.i18n, "Added the skill \"{0}\" to your skills. It is offered from the next instruction on.", &proposal.name)
+            }
+            Err(e) => tr1(&self.i18n, "Could not add the skill: {0}", &e.to_string()),
+        };
+        self.chat.borrow_mut().push_system(&note, "", "");
+        if let Some(app) = self.window.upgrade() {
+            app.global::<oa_ui::MemoryVM>().set_editing("".into());
+        }
+        self.refresh_memory();
+        self.refresh_extensions();
+        self.reload_agent();
     }
 
     fn refresh_inbox(&self) {
@@ -4338,6 +4436,23 @@ impl Controller {
                 };
                 self.chat.borrow_mut().apply(&ev, &tr);
                 None
+            }
+            E::BudgetExceeded { kind, limit, .. } => {
+                let (msgid, value) = match kind {
+                    oa_workflow::BudgetKind::Time => (
+                        "The batch reached its time limit ({0} min): the files still being made are stopped. Change it under Settings → Agent.",
+                        limit.div_ceil(60),
+                    ),
+                    oa_workflow::BudgetKind::Steps => (
+                        "The batch reached its step limit ({0} steps): the files still being made are stopped. Change it under Settings → Agent.",
+                        limit,
+                    ),
+                    oa_workflow::BudgetKind::Tokens => (
+                        "The batch reached its token limit ({0} thousand): the files still being made are stopped. Change it under Settings → Agent.",
+                        limit / 1000,
+                    ),
+                };
+                Some(tr1(&self.i18n, msgid, &value.to_string()))
             }
             E::JobStarted { .. } | E::JobStep { .. } | E::Agent { .. } => None,
         };

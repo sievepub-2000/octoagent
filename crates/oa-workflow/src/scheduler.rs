@@ -25,7 +25,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::types::{Job, JobId, JobOutcome, OutputKind, WorkMode, Workflow, WorkflowEvent};
+use crate::types::{BudgetKind, Job, JobId, JobOutcome, OutputKind, WorkMode, Workflow, WorkflowEvent, WorkflowId};
 
 /// Extra turns a sub-agent gets to fix what verification flagged (§11.3: at most 2).
 const MAX_FIX_ROUNDS: usize = 2;
@@ -132,6 +132,78 @@ pub struct SchedulerDeps {
     pub year: i32,
 }
 
+/// What a batch has used of its [`crate::types::Budget`]; stops the batch when a limit is reached.
+struct Meter {
+    budget: crate::types::Budget,
+    steps: std::sync::atomic::AtomicU64,
+    tokens: std::sync::atomic::AtomicU64,
+    /// The first limit reached, with its value.
+    hit: std::sync::Mutex<Option<(BudgetKind, u64)>>,
+    /// Cancelled when a limit is reached (a child of the batch's own token).
+    stop: CancellationToken,
+    events: broadcast::Sender<WorkflowEvent>,
+    workflow: WorkflowId,
+}
+
+impl Meter {
+    fn exceed(&self, kind: BudgetKind, limit: u64) {
+        {
+            let mut hit = self.hit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if hit.is_none() {
+                *hit = Some((kind, limit));
+                warn!(workflow = %self.workflow, ?kind, limit, "batch budget used up; stopping its jobs");
+                let _ = self.events.send(WorkflowEvent::BudgetExceeded {
+                    workflow: self.workflow,
+                    kind,
+                    limit,
+                });
+            }
+        }
+        self.stop.cancel();
+    }
+
+    /// Count a sub-agent's event against the budget.
+    fn count(&self, event: &AgentEvent) {
+        use std::sync::atomic::Ordering;
+        match event {
+            AgentEvent::ToolStarted { .. } => {
+                let used = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(max) = self.budget.max_steps
+                    && used > max
+                {
+                    self.exceed(BudgetKind::Steps, max);
+                }
+            }
+            AgentEvent::Usage {
+                prompt_tokens,
+                completion_tokens,
+                ..
+            } => {
+                let add = u64::from(*prompt_tokens) + u64::from(*completion_tokens);
+                let used = self.tokens.fetch_add(add, Ordering::SeqCst) + add;
+                if let Some(max) = self.budget.max_tokens
+                    && used > max
+                {
+                    self.exceed(BudgetKind::Tokens, max);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The outcome of a job that was stopped: a failure naming the limit when the budget stopped
+    /// it, a plain cancel when the user did.
+    fn stopped(&self, user: &CancellationToken) -> JobOutcome {
+        let hit = *self.hit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match hit {
+            Some((kind, limit)) if !user.is_cancelled() => JobOutcome::Failed {
+                error: kind.describe(limit),
+            },
+            _ => JobOutcome::Cancelled,
+        }
+    }
+}
+
 /// Runs workflows and streams their events. Cheap to share: everything is `Arc`.
 pub struct Scheduler {
     deps: SchedulerDeps,
@@ -206,6 +278,29 @@ impl Scheduler {
                 .collect(),
         });
 
+        // The budget: jobs run under `stop`, which a used-up limit (or the batch's own cancel)
+        // cancels; the time limit is a timer that ends with the batch.
+        let meter = Arc::new(Meter {
+            budget: wf.budget,
+            steps: std::sync::atomic::AtomicU64::new(0),
+            tokens: std::sync::atomic::AtomicU64::new(0),
+            hit: std::sync::Mutex::new(None),
+            stop: cancel.child_token(),
+            events: self.events.clone(),
+            workflow: wf.id,
+        });
+        let batch_over = CancellationToken::new();
+        let _batch_over_guard = batch_over.clone().drop_guard();
+        if let Some(limit) = wf.budget.max_time {
+            let (meter, batch_over) = (Arc::clone(&meter), batch_over.clone());
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = tokio::time::sleep(limit) => meter.exceed(BudgetKind::Time, limit.as_secs()),
+                    () = batch_over.cancelled() => {}
+                }
+            });
+        }
+
         let semaphore = Arc::new(Semaphore::new(concurrency));
         let mut handles = Vec::with_capacity(wf.jobs.len());
         // `self` is borrowed for the whole loop: every task is awaited below before `run`
@@ -214,6 +309,7 @@ impl Scheduler {
         for job in wf.jobs.clone() {
             let semaphore = Arc::clone(&semaphore);
             let cancel = cancel.clone();
+            let meter = Arc::clone(&meter);
             let scheduler = Arc::clone(self);
             let wf = Arc::new(wf.clone());
             let model_override = factory_override.clone();
@@ -224,12 +320,12 @@ impl Scheduler {
                     // The semaphore only closes if everything else died; treat it as cancelled.
                     Err(_) => return (job.id, JobOutcome::Cancelled),
                 };
-                if cancel.is_cancelled() {
+                if meter.stop.is_cancelled() {
                     // A job that never started must not start at all.
-                    return (job.id, JobOutcome::Cancelled);
+                    return (job.id, meter.stopped(&cancel));
                 }
                 scheduler
-                    .run_job(&wf, &job, cancel, model_override.as_ref())
+                    .run_job(&wf, &job, &cancel, &meter, model_override.as_ref())
                     .await
             }));
         }
@@ -278,14 +374,19 @@ impl Scheduler {
         &self,
         wf: &Workflow,
         job: &Job,
-        cancel: CancellationToken,
+        cancel: &CancellationToken,
+        meter: &Arc<Meter>,
         factory_override: Option<&ScriptedFactory>,
     ) -> (JobId, JobOutcome) {
         self.emit(WorkflowEvent::JobStarted {
             workflow: wf.id,
             job: job.id,
         });
-        let outcome = self.produce_artefact(wf, job, &cancel, factory_override).await;
+        let outcome = self.produce_artefact(wf, job, &meter.stop, meter, factory_override).await;
+        let outcome = match outcome {
+            JobOutcome::Cancelled => meter.stopped(cancel),
+            other => other,
+        };
         info!(
             workflow = %wf.id,
             job = %job.id,
@@ -307,6 +408,7 @@ impl Scheduler {
         wf: &Workflow,
         job: &Job,
         cancel: &CancellationToken,
+        meter: &Arc<Meter>,
         factory_override: Option<&ScriptedFactory>,
     ) -> JobOutcome {
         if let Err(e) = create_output_dir(wf) {
@@ -392,8 +494,10 @@ impl Scheduler {
         let events = self.events.clone();
         let wid = wf.id;
         let jid = job.id;
+        let meter = Arc::clone(meter);
         let pump = tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                meter.count(&event);
                 if let AgentEvent::ToolStarted { title, .. } = &event {
                     let _ = events.send(WorkflowEvent::JobStep {
                         workflow: wid,

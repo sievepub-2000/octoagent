@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::scheduler::Scheduler;
-use crate::types::{Job, JobId, JobSpec, WorkMode, Workflow, WorkflowId};
+use crate::types::{Budget, Job, JobId, JobSpec, WorkMode, Workflow, WorkflowId};
 
 /// Most files one batch may ask for. Beyond this the model has almost certainly lost track of
 /// what the user asked for, and the task panel becomes unreadable.
@@ -35,16 +35,26 @@ pub struct WorkflowSubmit {
     mode: WorkMode,
     /// Background parallelism (`agent.background_concurrency`); foreground is always 1.
     concurrency: usize,
+    /// Limits of every batch (from the settings, never from the model).
+    budget: Budget,
 }
 
 impl WorkflowSubmit {
-    /// New submitter bound to `scheduler`, for an agent running in `mode`.
+    /// New submitter bound to `scheduler`, for an agent running in `mode`; no budget.
     pub fn new(scheduler: Arc<Scheduler>, mode: WorkMode, concurrency: usize) -> Self {
         Self {
             scheduler,
             mode,
             concurrency: concurrency.max(1),
+            budget: Budget::default(),
         }
+    }
+
+    /// The limits every batch of this submitter runs under.
+    #[must_use]
+    pub fn with_budget(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
     }
 }
 
@@ -158,6 +168,7 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
                     1
                 },
                 output_dir: ctx.output_dir.as_ref().map(|d| d.as_path().to_path_buf()),
+                budget: self.budget,
             };
             // The batch lives and dies with the calling task: when the agent stops the task it
             // cancels `ctx.control` and drops this future — either one cancels every job.

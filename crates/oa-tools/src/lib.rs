@@ -15,6 +15,7 @@ pub mod file_ops;
 pub mod cli;
 pub mod mcp;
 pub mod plugin;
+pub mod prime;
 pub mod skills;
 pub mod verify;
 

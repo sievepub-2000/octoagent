@@ -36,6 +36,7 @@ export component MemoryView inherits Rectangle {
                 { id: "active", title: I18n.tr("Remembered", I18n.rev) + " · " + MemoryVM.active.length, icon: "book" },
                 { id: "pending", title: I18n.tr("To confirm", I18n.rev) + " · " + MemoryVM.pending.length, icon: "inbox" },
                 { id: "learned", title: I18n.tr("Habits & lessons", I18n.rev) + " · " + MemoryVM.learned.length, icon: "target" },
+                { id: "proposed", title: I18n.tr("Proposed skills", I18n.rev) + " · " + MemoryVM.proposals.length, icon: "bolt" },
             ];
             selected: MemoryVM.tab;
             picked(id) => { MemoryVM.tab = id; MemoryVM.editing = ""; }
@@ -131,6 +132,59 @@ export component MemoryView inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         Button { icon: "trash"; variant: "ghost"; clicked => { MemoryVM.forget-learned(r.id); } }
+                    }
+                }
+            }
+        }
+
+        // ── proposed skills ────────────────────────────────────────────
+        if MemoryVM.enabled && MemoryVM.tab == "proposed": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            Intro { text: I18n.tr("Skills the agent drafted from habits and lessons that keep coming back. Open one to read and edit its steps; it is used only after you add it to your skills. Type /refine in a conversation to draft now.", I18n.rev); }
+            if MemoryVM.editing != "": VerticalLayout {
+                spacing: 6px;
+                TextArea { text <=> MemoryVM.edit-text; min-h: 120px; max-h: 320px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 6px;
+                    Button { text: I18n.tr("Close", I18n.rev); variant: "ghost"; clicked => { MemoryVM.editing = ""; } }
+                    Button {
+                        icon: "close";
+                        text: I18n.tr("Dismiss", I18n.rev);
+                        variant: "ghost";
+                        clicked => { MemoryVM.dismiss-skill(MemoryVM.editing); }
+                    }
+                    Button {
+                        icon: "check";
+                        text: I18n.tr("Add to my skills", I18n.rev);
+                        variant: "primary";
+                        enabled: MemoryVM.edit-text != "";
+                        clicked => { MemoryVM.accept-skill(MemoryVM.editing, MemoryVM.edit-text); }
+                    }
+                }
+            }
+            if MemoryVM.proposals.length == 0: EmptyState {
+                icon: "bolt";
+                title: I18n.tr("No skills proposed", I18n.rev);
+                body: I18n.tr("When several habits or lessons describe the same kind of task, the agent drafts a skill for it here.", I18n.rev);
+            }
+            ScrollList {
+                for r in MemoryVM.proposals: ListRow {
+                    icon: "bolt";
+                    title: r.content;
+                    detail: r.topic;
+                    note: r.time;
+                    highlight: MemoryVM.editing == r.id;
+                    clickable: true;
+                    clicked => { MemoryVM.open-proposal(r.id); }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Button { icon: "check"; variant: "ghost"; clicked => { MemoryVM.open-proposal(r.id); } }
+                            Button { icon: "close"; variant: "ghost"; clicked => { MemoryVM.dismiss-skill(r.id); } }
+                        }
                     }
                 }
             }

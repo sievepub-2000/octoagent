@@ -64,6 +64,23 @@ impl Extensions {
         tools
     }
 
+    /// prime-agent as a sub-agent, when its plugin is on and its program is set
+    /// (`extensions\plugins\prime-agent\prime-agent.toml`).
+    pub fn enabled_prime(&self, s: &Settings) -> Option<oa_tools::prime::PrimeSpec> {
+        let dir = self.plugins_root.join(oa_tools::prime::FOLDER);
+        let name = oa_tools::skills::read_plugin(&dir)?.name;
+        if listed(&s.extensions.disabled_plugins, &name) {
+            return None;
+        }
+        match oa_tools::prime::read(&dir) {
+            Ok(spec) => spec,
+            Err(e) => {
+                tracing::warn!("prime-agent not loaded: {e}");
+                None
+            }
+        }
+    }
+
     pub fn user_skills(&self) -> Vec<SkillInfo> {
         oa_tools::skills::skills_in(&self.skills_root, "user")
     }

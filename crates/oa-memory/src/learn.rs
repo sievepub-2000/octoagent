@@ -491,7 +491,8 @@ impl Memory {
     /// Forgets everything learned: experiences, observations and standing notes.
     pub fn clear_learning(&self) -> Result<(), MemoryError> {
         self.db().conn.execute_batch(
-            "DELETE FROM memory_experiences; DELETE FROM memory_observations; DELETE FROM memory_models;",
+            "DELETE FROM memory_experiences; DELETE FROM memory_observations; DELETE FROM memory_models; \
+             DELETE FROM memory_skill_proposals;",
         )?;
         Ok(())
     }
@@ -790,13 +791,16 @@ impl Memory {
                 .take(MODEL_POINTS)
                 .map(|o| format!("- {}", o.statement))
                 .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                );
+                .join("\n");
             let saved = db.conn.execute(
-                "INSERT INTO memory_models (scope, text, sources, updated_at) VALUES (?1, ?2, ?3, ?4) \n                 ON CONFLICT(scope) DO UPDATE SET text = ?2, sources = ?3, updated_at = ?4",
-                params![scope.as_str(), clip(&note, MODEL_CHARS), i64::try_from(active.len()).unwrap_or(i64::MAX), self.now()],
+                "INSERT INTO memory_models (scope, text, sources, updated_at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(scope) DO UPDATE SET text = ?2, sources = ?3, updated_at = ?4",
+                params![
+                    scope.as_str(),
+                    clip(&note, MODEL_CHARS),
+                    i64::try_from(active.len()).unwrap_or(i64::MAX),
+                    self.now()
+                ],
             );
             written += usize::from(saved.is_ok());
         }
