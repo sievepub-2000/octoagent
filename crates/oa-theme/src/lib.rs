@@ -52,6 +52,24 @@ fn builtin_files() -> Vec<ThemeFile> {
         .collect()
 }
 
+/// The built-in themes as files for the themes folder (`builtin/<id>.toml`), to be written with
+/// `oa_core::defaults::sync` so the user can edit them.
+#[must_use]
+pub fn builtin_sources() -> Vec<(String, String)> {
+    let raws = [
+        GLASS_DARK_TOML,
+        GLASS_LIGHT_TOML,
+        SOLID_DARK_TOML,
+        SOLID_LIGHT_TOML,
+        HIGH_CONTRAST_TOML,
+    ];
+    BUILTIN_IDS
+        .iter()
+        .zip(raws)
+        .map(|(id, text)| (format!("builtin/{id}.toml"), text.to_owned()))
+        .collect()
+}
+
 /// An installed third-party theme directory.
 struct Installed {
     file: ThemeFile,
@@ -69,7 +87,21 @@ impl ThemeRegistry {
     /// Load built-ins and scan `themes_dir` for installed packs. Broken packs
     /// are logged with `warn` and skipped (never fatal).
     pub fn new(themes_dir: std::path::PathBuf) -> ThemeRegistry {
-        let builtins = builtin_files();
+        let mut builtins = builtin_files();
+        // The editable copies in themes\builtin (layout decision 2026-10-01): a copy that parses,
+        // keeps its id and passes the same checks replaces the compiled one.
+        for b in &mut builtins {
+            let Some(id) = b.meta.as_ref().map(|m| m.id.clone()) else { continue };
+            let path = themes_dir.join("builtin").join(format!("{id}.toml"));
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            match toml::from_str::<ThemeFile>(text.trim_start_matches('\u{feff}')) {
+                Ok(edited) if edited.meta.as_ref().is_some_and(|m| m.id == id) && edited.clone().resolve().is_ok() => {
+                    *b = edited;
+                }
+                Ok(_) => tracing::warn!(file = %path.display(), "ignoring an edited built-in theme: wrong id or invalid values"),
+                Err(e) => tracing::warn!(file = %path.display(), error = %e, "ignoring a broken edited built-in theme"),
+            }
+        }
         let mut reg = ThemeRegistry {
             themes_dir,
             builtins,

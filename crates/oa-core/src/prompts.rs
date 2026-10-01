@@ -88,22 +88,15 @@ fn read_file(path: &Path, prompt: &'static Prompt) -> Option<String> {
     Some(text)
 }
 
-/// Write the built-in text of every prompt whose file does not exist yet, plus a README that
-/// lists them, so the user finds something to edit. Existing files are never touched. Returns
-/// the files written.
+/// Write the built-in text of every prompt into `dir` (see [`crate::defaults::sync`]: an
+/// unedited file follows new versions, an edited one is never touched), plus a README that lists
+/// them. Returns the files written.
 pub fn write_defaults(dir: &Path, prompts: &[&'static Prompt]) -> std::io::Result<Vec<PathBuf>> {
-    let mut written = Vec::new();
-    for prompt in prompts {
-        let path = file_of(dir, prompt);
-        if path.exists() {
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, format!("{}\n", prompt.default))?;
-        written.push(path);
-    }
+    let files: Vec<(String, String)> = prompts
+        .iter()
+        .map(|p| (format!("{}.md", p.name), format!("{}\n", p.default)))
+        .collect();
+    let written = crate::defaults::sync(dir, &files)?.written;
     let mut readme = String::from(
         "OctoAgent 提示词 / prompts\r\n\r\n\
          这里的每个 .md 文件都是程序发给模型的一段提示词，可以直接修改，保存后下一次调用就生效。\r\n\

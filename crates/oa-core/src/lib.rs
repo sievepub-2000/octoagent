@@ -5,6 +5,7 @@
 //! so that services and the UI agree on one vocabulary.
 
 pub mod bus;
+pub mod defaults;
 pub mod error;
 pub mod ids;
 pub mod prompts;

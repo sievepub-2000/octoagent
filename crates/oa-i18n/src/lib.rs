@@ -64,6 +64,12 @@ pub const BUILTINS: &[(&str, &str, &str, &str)] = &[
 
 impl Catalog {
     /// Build a catalog; fuzzy and empty-translation entries are dropped.
+    /// Put `other`'s translations over this catalog's (an edited copy of a built-in catalog: what
+    /// it translates wins, what it lacks keeps the built-in text).
+    pub fn overlay(&mut self, other: Catalog) {
+        self.map.extend(other.map);
+    }
+
     pub fn from_po(po: &PoFile) -> Catalog {
         let mut map = BTreeMap::new();
         for e in &po.entries {
@@ -117,6 +123,16 @@ fn plural_index(nplurals: usize, n: u64) -> usize {
     idx.min(nplurals - 1)
 }
 
+/// The built-in catalogs as files for the languages folder (`builtin/<locale>.po`), to be written
+/// with `oa_core::defaults::sync` so the user can edit them.
+#[must_use]
+pub fn builtin_sources() -> Vec<(String, String)> {
+    BUILTINS
+        .iter()
+        .map(|(locale, _, _, text)| (format!("builtin/{locale}.po"), (*text).to_owned()))
+        .collect()
+}
+
 /// Internal mutable state behind the [`I18n`] lock.
 struct State {
     locale: String,
@@ -145,8 +161,16 @@ impl I18n {
             match parse_po(po_text) {
                 Ok(po) => {
                     let completeness = completeness_of(&po);
-                    let catalog = Catalog::from_po(&po);
+                    let mut catalog = Catalog::from_po(&po);
                     debug!(locale, entries = catalog.len(), "builtin catalog loaded");
+                    // The editable copy in languages\builtin (layout decision 2026-10-01).
+                    let edited = languages_dir.join("builtin").join(format!("{locale}.po"));
+                    if let Ok(text) = std::fs::read_to_string(&edited) {
+                        match parse_po(text.trim_start_matches('\u{feff}')) {
+                            Ok(user) => catalog.overlay(Catalog::from_po(&user)),
+                            Err(e) => warn!(file = %edited.display(), error = %e, "ignoring a broken copy of a built-in catalog"),
+                        }
+                    }
                     catalogs.insert((*locale).to_string(), catalog);
                     infos.insert(
                         (*locale).to_string(),

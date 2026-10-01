@@ -129,6 +129,15 @@ fn start(args: Args) -> Result<()> {
         oa_core::prompts::write_defaults(&paths.prompts_dir, &all)
     };
 
+    // Built-in catalogs and themes as editable files (unedited ones follow new versions).
+    let builtin_files = [
+        (&paths.languages_dir, oa_i18n::builtin_sources()),
+        (&paths.themes_dir, oa_theme::builtin_sources()),
+    ]
+    .into_iter()
+    .map(|(dir, files)| oa_core::defaults::sync(dir, &files).map_err(|e| format!("{}: {e}", dir.display())))
+    .collect::<Vec<_>>();
+
     // settings.toml, providers.toml (models) and plugins.toml (modules), all editable by hand.
     let store = SettingsStore::split(&paths.config_dir);
     let (settings, warnings) = store.load().context("loading the settings")?;
@@ -158,6 +167,13 @@ fn start(args: Args) -> Result<()> {
         Ok(written) if !written.is_empty() => tracing::info!(count = written.len(), "built-in prompts written for editing"),
         Ok(_) => {}
         Err(e) => tracing::warn!("prompts folder: {e}"),
+    }
+    for r in &builtin_files {
+        match r {
+            Ok(rep) if !rep.written.is_empty() => tracing::info!(count = rep.written.len(), "built-in catalogs / themes written for editing"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("built-in files: {e}"),
+        }
     }
     for note in &migrated {
         tracing::info!("migrated from the per-user folders: {note}");
