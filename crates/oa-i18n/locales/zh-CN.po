@@ -2380,3 +2380,9 @@ msgstr "语言包已安装：{0}"
 
 msgid "Could not install the language pack: {0}"
 msgstr "无法安装语言包：{0}"
+
+msgid "Connecting to {0}; the instruction runs as soon as it is connected."
+msgstr "正在连接「{0}」，连接好后立即执行这条指令。"
+
+msgid "Could not connect to the docked document ({0}); the instruction was not run."
+msgstr "无法连接到当前吸附的文档（{0}），这条指令没有执行。"

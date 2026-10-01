@@ -2380,3 +2380,9 @@ msgstr "언어 팩을 설치했습니다: {0}"
 
 msgid "Could not install the language pack: {0}"
 msgstr "언어 팩을 설치할 수 없습니다: {0}"
+
+msgid "Connecting to {0}; the instruction runs as soon as it is connected."
+msgstr "“{0}”에 연결하는 중입니다. 연결되면 바로 이 지시를 실행합니다."
+
+msgid "Could not connect to the docked document ({0}); the instruction was not run."
+msgstr "도킹된 문서에 연결할 수 없습니다({0}). 이 지시는 실행되지 않았습니다."

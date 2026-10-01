@@ -13,6 +13,7 @@ at every step; results go to runs/<ts>-fg-<app>/result.json.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -124,7 +125,8 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
     panel.type_instruction(prompt)
     hx.frame(f"{app}-{n}-typed")
     if not panel.click("发送"):
-        return {"step": n, "ok": False, "problem": "send button not found"}
+        return {"step": n, "prompt": prompt, "ok": False, "problem": "send button not found", "secs": 0,
+                "approvals": 0, "dialogs": [], "state": {}}
     approvals, seen_busy, idle_polls, dialogs = [], False, 0, []
     while time.time() - t0 < STEP_TIMEOUT:
         time.sleep(2)
@@ -157,6 +159,33 @@ def run_step(panel: Panel, app: str, n: int, prompt: str, check) -> dict:
             "approvals": len(approvals), "saw_running": seen_busy, "dialogs": dialogs, "state": state}
 
 
+def office_running() -> list[str]:
+    """Office programs with a process right now (Word, Excel, PowerPoint)."""
+    out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, errors="replace").stdout
+    return sorted({exe for exe in OFFICE_EXE.values() if f'"{exe.lower()}"' in out.lower()})
+
+
+def close_office(app: str) -> dict:
+    """Close the program like a person would after saving: every document, then the program."""
+    p = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "office_close.ps1"),
+                        "-App", app, "-Discard"], capture_output=True, timeout=120)
+    try:
+        return json.loads(p.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        return {"closed": False, "error": (p.stdout + p.stderr).decode("utf-8", errors="replace")[-400:]}
+
+
+def save_step(app: str) -> tuple[str, object]:
+    """Last step of every app: the agent saves the document to the Desktop under a test name."""
+    name = f"OctoAgent测试-{app}-{time.strftime('%m%d-%H%M%S')}"
+    ext = {"word": "docx", "excel": "xlsx", "ppt": "pptx"}[office_of(app)]
+    path = Path(os.environ.get("USERPROFILE", "~")) / "Desktop" / f"{name}.{ext}"
+
+    def check(_state):
+        return "" if path.is_file() else f"{path} was not saved"
+    return f"把这个文件保存到桌面，文件名为“{name}”。", check
+
+
 def main() -> int:
     args = sys.argv[1:] or ["word"]
     apps = list(SCENARIOS) if args[0] == "all" else [args[0]]
@@ -165,6 +194,11 @@ def main() -> int:
         lo, hi = (int(x) for x in args[1].split("-")) if "-" in args[1] else (int(args[1]), int(args[1]))
     summary = []
     for app in apps:
+        # One document at a time: with several Office programs open the panel (and the person
+        # watching) cannot tell which document an instruction is for.
+        busy = office_running()
+        if lo == 1 and busy:
+            raise SystemExit(f"close these first (one document at a time): {busy}")
         with Hx(f"fg-{app}") as hx:
             panel = Panel(hx)
             hx.frame(f"{app}-0-start")
@@ -183,6 +217,15 @@ def main() -> int:
                 r = run_step(panel, app, n, prompt, check)
                 results.append(r)
                 print(f"[{app} {n}] {'PASS' if r['ok'] else 'FAIL'} {r['secs']}s approvals={r['approvals']} dialogs={r.get('dialogs')} {r['problem']}", flush=True)
+            if hi >= len(SCENARIOS[app]):
+                prompt, check = save_step(app)
+                r = run_step(panel, app, len(SCENARIOS[app]) + 1, prompt, check)
+                results.append(r)
+                print(f"[{app} save] {'PASS' if r['ok'] else 'FAIL'} {r['secs']}s {r['problem']}", flush=True)
+                closed = close_office(office_of(app))
+                print(f"[{app} close] {closed}", flush=True)
+                time.sleep(5)  # the panel notices the closed window and undocks
+                hx.frame(f"{app}-closed")
             (hx.dir / "result.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
             summary += [(app, r["step"], r["ok"], r["problem"]) for r in results]
             print(f"run dir: {hx.dir}", flush=True)

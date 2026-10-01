@@ -28,6 +28,13 @@ pub(crate) fn center_word(s: &Session, range: &Dispatch) {
     if !s.application.boolean("Visible").unwrap_or(false) {
         return;
     }
+    // The caret follows the agent: it goes to the end of what was just edited, so the user sees
+    // where the agent is working and the window and the insertion point move together (user
+    // request 2026-10-01; before, only the view scrolled and the caret stayed behind).
+    if let Ok(end) = range.call("Duplicate", &[]).and_then(|d| d.object("Duplicate")) {
+        let _ = end.call("Collapse", &[Arg::I32(0)]); // wdCollapseEnd
+        let _ = end.call("Select", &[]);
+    }
     scroll_to_middle(s, range);
     refresh_word(s);
 }
@@ -104,6 +111,8 @@ pub(crate) fn center_excel(s: &Session, range: &Dispatch) {
     if !same_sheet {
         return; // never switch the sheet the user is looking at
     }
+    // The selection follows the agent to the cells it just wrote (same sheet only, see above).
+    let _ = range.call("Select", &[]);
     let (Ok(first), Ok(rows)) = (range.int("Row"), range.obj("Rows").and_then(|r| r.int("Count"))) else {
         return;
     };

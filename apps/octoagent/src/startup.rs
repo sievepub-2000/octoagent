@@ -579,6 +579,9 @@ pub struct Controller {
     next_inbox: std::cell::Cell<u32>,
     /// First line of the task running now, for its inbox entry.
     task_title: RefCell<String>,
+    /// An instruction waiting for the agent to connect to the docked document: it is sent once
+    /// the document is attached, never to whatever document was attached before.
+    pending_send: RefCell<Option<(String, Vec<Vec<u8>>)>>,
 }
 
 /// File work finished on a worker thread.
@@ -665,6 +668,7 @@ impl Controller {
             inbox: RefCell::new(Vec::new()),
             next_inbox: std::cell::Cell::new(1),
             task_title: RefCell::new(String::new()),
+            pending_send: RefCell::new(None),
         })
     }
 
@@ -1891,8 +1895,26 @@ impl Controller {
             }
         };
         cfg.skills = agent.skill_index();
-        let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
         let doc = agent.document();
+        // Every task works on the document the panel is docked to *now*. When the agent still
+        // holds another one (the user switched documents, or the attach is still on its way),
+        // connect first and send once connected — writing into the previous document was the
+        // 2026-10-01 failure (an Excel request edited the Word document docked before it).
+        let foreground = agent.mode() == oa_agent::WorkMode::Foreground;
+        if let Some(t) = target.filter(|t| foreground && t.app.has_object_model()) {
+            let attached_here = doc
+                .as_ref()
+                .is_some_and(|d| d.window.as_ref().is_some_and(|w| w.id == t.id));
+            if !attached_here {
+                tracing::info!(target = %t.title, "the agent holds another document; attaching the docked one first");
+                *self.pending_send.borrow_mut() = Some((text.to_owned(), images_png));
+                agent.attach(t);
+                let note = tr1(&self.i18n, "Connecting to {0}; the instruction runs as soon as it is connected.", &t.title);
+                self.chat.borrow_mut().push_system(&note, "", "");
+                return;
+            }
+        }
+        let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
         // The read on attach already has the text; its first part lets the model answer simple
         // questions without a tool call. `document.read` gets the rest.
         let summary = {
@@ -2061,9 +2083,27 @@ impl Controller {
                     }
                 }
                 UiMsg::DockTo(window) => self.dock_to_id(window.id.0),
-                UiMsg::Attached(Ok(label)) => tracing::info!(%label, "document attached for the agent"),
+                UiMsg::Attached(Ok(label)) => {
+                    tracing::info!(%label, "document attached for the agent");
+                    if let Some((text, images)) = self.pending_send.borrow_mut().take() {
+                        let this = Rc::clone(self);
+                        // After this drain: `run_agent` borrows the agent again.
+                        slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
+                            let target = this.docked_target();
+                            this.run_agent(&text, images, target.as_ref());
+                        });
+                    }
+                }
                 UiMsg::Attached(Err(why)) => {
-                    tracing::warn!(%why, "attaching the document for the agent failed")
+                    tracing::warn!(%why, "attaching the document for the agent failed");
+                    if self.pending_send.borrow_mut().take().is_some() {
+                        let note = tr1(
+                            &self.i18n,
+                            "Could not connect to the docked document ({0}); the instruction was not run.",
+                            &why,
+                        );
+                        self.chat.borrow_mut().push_system(&note, "", "");
+                    }
                 }
                 UiMsg::Notice(text) => {
                     self.chat.borrow_mut().push_system(&text, "", "");

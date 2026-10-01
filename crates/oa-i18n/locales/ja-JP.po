@@ -2380,3 +2380,9 @@ msgstr "言語パックをインストールしました：{0}"
 
 msgid "Could not install the language pack: {0}"
 msgstr "言語パックをインストールできません：{0}"
+
+msgid "Connecting to {0}; the instruction runs as soon as it is connected."
+msgstr "「{0}」に接続しています。接続でき次第この指示を実行します。"
+
+msgid "Could not connect to the docked document ({0}); the instruction was not run."
+msgstr "吸着中の文書に接続できません（{0}）。この指示は実行されていません。"

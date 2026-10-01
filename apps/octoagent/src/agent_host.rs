@@ -720,14 +720,21 @@ impl AgentHost {
             return;
         }
         let (doc, tx, window) = (self.doc.clone(), self.tx.clone(), window.clone());
+        // The document the agent held belongs to another window: it must not be used meanwhile.
+        self.doc.set(None);
         self.rt.spawn(async move {
-            let reply = office
-                .submit(OfficeRequest::Attach {
+            // A busy or hung Office must not leave the attach pending for ever (2026-10-01: it
+            // never answered, and the agent kept writing into the previous document).
+            let reply = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                office.submit(OfficeRequest::Attach {
                     window: window.clone(),
-                })
-                .await;
+                }),
+            )
+            .await;
             let msg = match reply {
-                Ok(Ok(OfficeResponse::Attached { session, info })) => {
+                Err(_) => Err("Office did not answer within 30 s".into()),
+                Ok(Ok(Ok(OfficeResponse::Attached { session, info }))) => {
                     let label = format!("{} · {}", app_label(info.kind), info.name);
                     doc.set(Some(AttachedDoc {
                         session,
@@ -738,9 +745,9 @@ impl AgentHost {
                     }));
                     Ok(label)
                 }
-                Ok(Ok(other)) => Err(format!("unexpected reply: {other:?}")),
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => Err("the Office driver stopped".into()),
+                Ok(Ok(Ok(other))) => Err(format!("unexpected reply: {other:?}")),
+                Ok(Ok(Err(e))) => Err(e.to_string()),
+                Ok(Err(_)) => Err("the Office driver stopped".into()),
             };
             let _ = tx.send(UiMsg::Attached(msg));
         });
