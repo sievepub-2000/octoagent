@@ -7,6 +7,7 @@
 pub mod bus;
 pub mod error;
 pub mod ids;
+pub mod prompts;
 pub mod settings;
 
 pub use error::{ErrorCode, OaError};

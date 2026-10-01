@@ -95,3 +95,15 @@ pub mod tokio_test_shim {
         }
     }
 }
+
+/// Every prompt of the memory module the user may edit (`prompts\memory\*.md`).
+#[must_use]
+pub fn editable_prompts() -> Vec<&'static oa_core::prompts::Prompt> {
+    vec![
+        &prompts::EXTRACTION_SYSTEM,
+        &prompts::TOPIC_ADJUDICATION,
+        &prompts::CONSOLIDATION,
+        &learn::REFLECT_SYSTEM,
+        &learn::MODEL_SYSTEM,
+    ]
+}

@@ -1213,9 +1213,11 @@ pub struct ImageSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct HooksSettings {
-    /// `hooks.enabled` - apply the rules file (default off).
+    /// `hooks.enabled` - also apply `rules_file` (default off). The rules files in
+    /// `extensions\hooks` apply whenever they are installed (switched off one by one in
+    /// `extensions.disabled_hooks`).
     pub enabled: bool,
-    /// `hooks.rules_file` - TOML rules; `None` = `hooks.toml` in the data folder.
+    /// `hooks.rules_file` - one more TOML rules file anywhere on disk.
     pub rules_file: Option<String>,
 }
 
@@ -1232,6 +1234,13 @@ pub struct ExtensionsSettings {
     pub disabled_skills: Vec<String>,
     /// `extensions.disabled_plugins` - plugin names whose skills, commands and servers are off.
     pub disabled_plugins: Vec<String>,
+    /// `extensions.disabled_hooks` - rules files of `extensions\hooks` (file names) that are off.
+    pub disabled_hooks: Vec<String>,
+    /// `extensions.disabled_servers` - MCP servers of `extensions\mcp` (folder names) that are off.
+    pub disabled_servers: Vec<String>,
+    /// `extensions.disabled_tools` - command-line tools of `extensions	ools` (folder names) that
+    /// are off.
+    pub disabled_tools: Vec<String>,
 }
 
 /// Root settings model; serialized as `settings.toml` (§6.11).

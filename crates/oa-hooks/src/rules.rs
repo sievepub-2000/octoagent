@@ -217,6 +217,29 @@ impl RulesPlugin {
         })
     }
 
+    /// Loads every rules file of a folder (`extensions\hooks\*.toml`) as one plugin. A file that
+    /// does not parse is left out and reported; the others still apply.
+    ///
+    /// `files` are (source name, TOML text) pairs, in the order their rules should be checked.
+    #[must_use]
+    pub fn from_files(name: impl Into<String>, files: &[(String, String)]) -> (Self, Vec<String>) {
+        let mut rules = Vec::new();
+        let mut problems = Vec::new();
+        for (source, text) in files {
+            match RulesFile::from_toml(text) {
+                Ok(file) => rules.extend(file.rules),
+                Err(e) => problems.push(format!("{source}: {e}")),
+            }
+        }
+        (
+            Self {
+                name: format!("hooks:{}", name.into()),
+                rules: Arc::new(rules),
+            },
+            problems,
+        )
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.rules.len()

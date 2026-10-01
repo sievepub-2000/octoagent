@@ -263,3 +263,18 @@ fn schema_describes_the_file() {
         assert!(schema.contains(field), "{field} missing from schema");
     }
 }
+
+#[test]
+fn a_folder_of_rules_files_loads_the_good_ones_and_reports_the_bad_one() {
+    let good = "schema_version = 1\n[[rules]]\nname = \"no-delete\"\nevent = \"before_tool\"\ntools = [\"file.delete\"]\naction = \"deny\"\nmessage = \"no\"\n".to_owned();
+    let other = "schema_version = 1\n[[rules]]\nname = \"ask-save\"\nevent = \"before_tool\"\ntools = [\"document.save\"]\naction = \"ask\"\nmessage = \"check\"\n".to_owned();
+    let files = vec![
+        ("a.toml".to_owned(), good),
+        ("broken.toml".to_owned(), "[[[".to_owned()),
+        ("b.toml".to_owned(), other),
+    ];
+    let (plugin, problems) = oa_hooks::RulesPlugin::from_files("extensions", &files);
+    assert_eq!(plugin.len(), 2);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].starts_with("broken.toml"), "{problems:?}");
+}

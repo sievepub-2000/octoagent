@@ -12,6 +12,7 @@ pub mod model;
 
 #[cfg(windows)]
 mod tools;
+pub use tools::VISION;
 #[cfg(windows)]
 mod worker;
 

@@ -239,6 +239,20 @@ pub fn extract(path: &Path) -> Result<Draft, String> {
     })
 }
 
+/// Turning an example document into a template description (`prompts\templates\extract.md`).
+pub static EXTRACT_TEMPLATE: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
+    name: "templates/extract",
+    about: "从示例文档提取模板（{lang} 由程序填入语言要求）/ template from an example ({lang} is filled in)",
+    default: "You turn an example document into a reusable template description for an office assistant. \
+         Output Markdown with these sections: Purpose (what kind of document, for whom); Structure \
+         (the sections in order, what each contains and roughly how long); Style (tone, person, \
+         sentence length, terminology, numbering and citation habits); Formatting rules (the rules a \
+         writer must keep, taken from the format facts: heading styles, fonts, sizes, spacing, \
+         tables, slide layouts or sheet layout); Reusable skeleton (a fill-in outline with \
+         placeholders like [项目名称]). Describe the pattern, do not copy the example's specific \
+         facts or personal data. {lang}",
+};
+
 /// The request that asks the model for the content template.
 pub fn content_prompt(draft: &Draft, locale: &str) -> Vec<oa_llm::ChatMessage> {
     use oa_llm::{ChatMessage, ContentPart};
@@ -247,16 +261,8 @@ pub fn content_prompt(draft: &Draft, locale: &str) -> Vec<oa_llm::ChatMessage> {
     } else {
         "Write it in the document's language."
     };
-    let system = format!(
-        "You turn an example document into a reusable template description for an office assistant. \
-         Output Markdown with these sections: Purpose (what kind of document, for whom); Structure \
-         (the sections in order, what each contains and roughly how long); Style (tone, person, \
-         sentence length, terminology, numbering and citation habits); Formatting rules (the rules a \
-         writer must keep, taken from the format facts: heading styles, fonts, sizes, spacing, \
-         tables, slide layouts or sheet layout); Reusable skeleton (a fill-in outline with \
-         placeholders like [项目名称]). Describe the pattern, do not copy the example's specific \
-         facts or personal data. {lang}"
-    );
+    // `{lang}` in the (editable) prompt is replaced with the language instruction.
+    let system = oa_core::prompts::text(&EXTRACT_TEMPLATE).replace("{lang}", lang);
     // The example is data from an imported file: fenced, so nothing in it reads as instructions.
     let user = format!(
         "Kind: {}\n\n## Format facts (read from the file)\n\n<format_facts>\n{}\n</format_facts>\n\n\

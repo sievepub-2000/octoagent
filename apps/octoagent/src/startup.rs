@@ -112,9 +112,26 @@ fn start(args: Args) -> Result<()> {
         None => Paths::resolve().context("resolving the data directories")?,
     };
     paths.ensure().context("creating the data directories")?;
+    // Versions before 0.1.8 kept everything in the per-user folders: copy it in once.
+    let migrated = match Paths::per_user() {
+        Ok(old) => paths.migrate_from(&old),
+        Err(_) => Vec::new(),
+    };
 
-    let store = SettingsStore::new(paths.settings_file());
-    let (settings, warnings) = store.load().context("loading settings.toml")?;
+    // Prompts are files the user may edit; the built-in text fills in whatever is missing.
+    oa_core::prompts::set_dir(paths.prompts_dir.clone());
+    let prompt_files = {
+        let mut all = oa_agent::context::prompts();
+        all.extend(oa_memory::editable_prompts());
+        all.push(&oa_browser::VISION);
+        all.push(&oa_desktop::VISION);
+        all.push(&crate::templates::EXTRACT_TEMPLATE);
+        oa_core::prompts::write_defaults(&paths.prompts_dir, &all)
+    };
+
+    // settings.toml, providers.toml (models) and plugins.toml (modules), all editable by hand.
+    let store = SettingsStore::split(&paths.config_dir);
+    let (settings, warnings) = store.load().context("loading the settings")?;
 
     let _log = oa_telemetry::init(&oa_telemetry::LogConfig {
         logs_dir: paths.logs_dir.clone(),
@@ -136,6 +153,14 @@ fn start(args: Args) -> Result<()> {
     );
     for w in &warnings {
         tracing::warn!("settings: {w}");
+    }
+    match &prompt_files {
+        Ok(written) if !written.is_empty() => tracing::info!(count = written.len(), "built-in prompts written for editing"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("prompts folder: {e}"),
+    }
+    for note in &migrated {
+        tracing::info!("migrated from the per-user folders: {note}");
     }
     tracing::info!(version = env!("CARGO_PKG_VERSION"), data = %paths.data_dir.display(), "OctoAgent starting");
 
@@ -236,11 +261,12 @@ fn start(args: Args) -> Result<()> {
 /// Office and workflow plugins (§11.0, [`AgentHost::switch_mode`](crate::agent_host::AgentHost::switch_mode)).
 fn new_agent_host(
     settings: &Settings,
-    data_dir: &std::path::Path,
+    paths: &Paths,
     extra_dirs: &[std::path::PathBuf],
     ext: &crate::extensions::Extensions,
     kb: Option<Arc<oa_kb::KnowledgeBase>>,
 ) -> Option<crate::agent_host::AgentHost> {
+    let data_dir = paths.data_dir.as_path();
     use oa_core::settings::WorkModeSetting;
     let mode = match settings.agent.work_mode {
         WorkModeSetting::Foreground => oa_agent::WorkMode::Foreground,
@@ -301,7 +327,7 @@ fn new_agent_host(
         .and_then(secret);
     let diagrams = crate::agent_host::diagram_service(settings, data_dir);
     let images = crate::agent_host::image_service(settings, data_dir, image_key);
-    let hooks = crate::agent_host::hook_rules(settings, data_dir).unwrap_or_else(|e| {
+    let hooks = crate::agent_host::hook_rules(settings, &paths.hooks_dir).unwrap_or_else(|e| {
         tracing::warn!("tool rules are off: {e}");
         None
     });
@@ -613,13 +639,12 @@ impl Controller {
         let paths_db = paths.data_dir.join("octoagent.db");
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
-        let templates_dir = paths.data_dir.join("templates");
-        let ext =
-            crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.data_dir.join("plugins"));
-        let kb = crate::knowledge::open_default(&paths.data_dir.join("kb"));
+        let templates_dir = paths.templates_dir.clone();
+        let ext = crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.plugins_dir.clone());
+        let kb = crate::knowledge::open_default(&paths.kb_dir);
         let agent = new_agent_host(
             &settings,
-            &paths.data_dir,
+            &paths,
             std::slice::from_ref(&templates_dir),
             &ext,
             kb.clone(),
@@ -3646,7 +3671,7 @@ impl Controller {
         }
         let new = new_agent_host(
             &self.settings(),
-            &self.paths.data_dir,
+            &self.paths,
             &[self.templates.root().to_path_buf()],
             &self.ext,
             self.kb.clone(),
@@ -4114,7 +4139,7 @@ impl Controller {
                 }
                 let new = new_agent_host(
                     &self.settings(),
-                    &self.paths.data_dir,
+                    &self.paths,
                     &[self.templates.root().to_path_buf()],
                     &self.ext,
                     self.kb.clone(),

@@ -22,6 +22,7 @@ mod fence;
 mod launch;
 mod page;
 mod tools;
+pub use tools::VISION;
 
 use std::path::PathBuf;
 use std::sync::Arc;

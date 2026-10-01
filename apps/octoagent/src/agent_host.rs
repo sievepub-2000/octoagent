@@ -1290,22 +1290,58 @@ pub fn image_service(
 /// `<data>/hooks.toml`. A missing or invalid file is reported and leaves the rules off.
 pub fn hook_rules(
     settings: &oa_core::settings::Settings,
-    data_dir: &std::path::Path,
+    hooks_dir: &std::path::Path,
 ) -> Result<Option<oa_hooks::RulesPlugin>, String> {
-    if !settings.hooks.enabled {
+    // Every rules file installed in extensions\hooks, in name order, unless switched off.
+    let mut files: Vec<PathBuf> = std::fs::read_dir(hooks_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")))
+                .filter(|p| {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    !settings
+                        .extensions
+                        .disabled_hooks
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(&name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    // The extra file of `hooks.rules_file`, when switched on.
+    if settings.hooks.enabled
+        && let Some(extra) = settings
+            .hooks
+            .rules_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+    {
+        files.push(PathBuf::from(extra));
+    }
+    if files.is_empty() {
         return Ok(None);
     }
-    let path = settings
-        .hooks
-        .rules_file
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map_or_else(|| data_dir.join("hooks.toml"), PathBuf::from);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    oa_hooks::RulesPlugin::from_toml("hooks:user", &text)
-        .map(Some)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    let mut texts = Vec::new();
+    let mut problems = Vec::new();
+    for path in &files {
+        match std::fs::read_to_string(path) {
+            Ok(text) => texts.push((path.display().to_string(), text)),
+            Err(e) => problems.push(format!("{}: {e}", path.display())),
+        }
+    }
+    let (plugin, bad) = oa_hooks::RulesPlugin::from_files("user", &texts);
+    problems.extend(bad);
+    for p in &problems {
+        tracing::warn!("hook rules: {p}");
+    }
+    if plugin.is_empty() {
+        return if problems.is_empty() { Ok(None) } else { Err(problems.join("; ")) };
+    }
+    tracing::info!(rules = plugin.len(), files = texts.len(), "hook rules loaded");
+    Ok(Some(plugin))
 }
 
 /// The profile tasks run with: `llm.role_mapping.chat`, else `llm.default_profile`, else the first.

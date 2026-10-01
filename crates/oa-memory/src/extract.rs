@@ -474,13 +474,13 @@ impl Memory {
             &self.config().extract_instructions,
         );
         let mut completion = chat
-            .complete(prompts::EXTRACTION_SYSTEM, &prompt, BUDGET_TOKENS)
+            .complete(&oa_core::prompts::text(&prompts::EXTRACTION_SYSTEM), &prompt, BUDGET_TOKENS)
             .await
             .map_err(SegmentError::Model)?;
         if completion.truncated {
             // Reasoning models that ignore the "no thinking" flag need room before they answer.
             completion = chat
-                .complete(prompts::EXTRACTION_SYSTEM, &prompt, RETRY_BUDGET_TOKENS)
+                .complete(&oa_core::prompts::text(&prompts::EXTRACTION_SYSTEM), &prompt, RETRY_BUDGET_TOKENS)
                 .await
                 .map_err(SegmentError::Model)?;
             if completion.truncated {

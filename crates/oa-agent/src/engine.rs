@@ -18,6 +18,24 @@ use crate::policy::{ApprovalPolicy, Decision, decide};
 use crate::registry::ToolRegistry;
 use crate::{AgentEvent, FinishReason, ToolContext, ToolError};
 
+/// Summarising the older part of a long conversation (`prompts\agent\compact.md`).
+pub static COMPACT: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
+    name: "agent/compact",
+    about: "长对话压缩成摘要 / summarising the older part of a long conversation",
+    default: "You compress an editing session. Keep goals, changes made and where, \
+key facts with provenance; mark unsourced numbers (unverified); ≤ 400 words; \
+same language as the conversation.",
+};
+
+/// The last, tool-less turn when the step limit is reached (`prompts\agent\wrap_up.md`).
+pub static WRAP_UP: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
+    name: "agent/wrap_up",
+    about: "步数用完时的收尾说明 / the closing turn when the tool-step limit is reached",
+    default: "[System] The tool-call limit for this request has been reached; no more tools \
+may be called. Answer directly from what you have; if the task is unfinished, say what is done \
+and what remains.",
+};
+
 /// Tunables for one [`Conversation`].
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -133,12 +151,7 @@ async fn compact_history<M: ChatModel>(
         return task_start;
     };
     let digest = history.digest_before(cut);
-    let mut req_messages = vec![ChatMessage::System(
-        "You compress an editing session. Keep goals, changes made and where, \
-key facts with provenance; mark unsourced numbers (unverified); ≤ 400 words; \
-same language as the conversation."
-            .to_string(),
-    )];
+    let mut req_messages = vec![ChatMessage::System(oa_core::prompts::text(&COMPACT).into_owned())];
     req_messages.extend(history.messages[..cut].iter().cloned());
     req_messages.push(ChatMessage::User(vec![ContentPart::Text(
         "Summarize the conversation above as instructed.".to_string(),
@@ -417,10 +430,7 @@ impl Conversation {
             messages.extend(self.history.messages.iter().cloned());
             if wrap_up {
                 messages.push(ChatMessage::User(vec![ContentPart::Text(
-                    "[System] The tool-call limit for this request has been reached; no more tools \
-may be called. Answer directly from what you have; if the task is unfinished, say what is done \
-and what remains."
-                        .to_string(),
+                    oa_core::prompts::text(&WRAP_UP).into_owned(),
                 )]));
             }
             let tools = if wrap_up {

@@ -145,7 +145,7 @@ impl Memory {
         for &i in unresolved {
             let _ = writeln!(prompt, "[{i}] {}", resolutions[i].surface);
         }
-        let completion = match chat.complete(prompts::TOPIC_ADJUDICATION, &prompt, 800).await {
+        let completion = match chat.complete(&oa_core::prompts::text(&prompts::TOPIC_ADJUDICATION), &prompt, 800).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(error = %e, "memory: topic adjudication failed");
@@ -441,12 +441,12 @@ mod tests {
 
     #[test]
     fn prompts_carry_the_rules_the_eval_set_depends_on() {
-        assert!(prompts::TOPIC_ADJUDICATION.contains("具体查询"));
-        assert!(prompts::TOPIC_ADJUDICATION.contains("拿不准就判不同"));
-        assert!(!prompts::TOPIC_ADJUDICATION.contains("算同一件事，归到已有主题"));
-        assert!(prompts::EXTRACTION_SYSTEM.contains("RECURS"));
-        assert!(prompts::EXTRACTION_SYSTEM.contains("belong to the question, not to the subject name"));
-        assert!(prompts::EXTRACTION_SYSTEM.contains("are categories, not"));
+        assert!(prompts::TOPIC_ADJUDICATION.default.contains("具体查询"));
+        assert!(prompts::TOPIC_ADJUDICATION.default.contains("拿不准就判不同"));
+        assert!(!prompts::TOPIC_ADJUDICATION.default.contains("算同一件事，归到已有主题"));
+        assert!(prompts::EXTRACTION_SYSTEM.default.contains("RECURS"));
+        assert!(prompts::EXTRACTION_SYSTEM.default.contains("belong to the question, not to the subject name"));
+        assert!(prompts::EXTRACTION_SYSTEM.default.contains("are categories, not"));
         let segment = extract::Segment {
             lines: vec![extract::Line {
                 session: "s".into(),
