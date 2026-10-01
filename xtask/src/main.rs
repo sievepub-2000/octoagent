@@ -50,7 +50,13 @@ fn msi_only(args: &[String]) -> Result<(), String> {
     let bytes = std::fs::read(&exe).map_err(|e| format!("{exe}: {e}"))?;
     let icon = std::fs::read(workspace_root().join("assets/brand/octoagent.ico"))
         .map_err(|e| format!("icon: {e}"))?;
-    msipkg::build(Path::new(&out), &version, &bytes, &icon)?;
+    // --guard <octoagent-guard.exe>: the resident program goes into the package too.
+    let guard = arg("--guard").map(|g| std::fs::read(&g).map_err(|e| format!("{g}: {e}"))).transpose()?;
+    let mut programs = vec![msipkg::main_program(&bytes)];
+    if let Some(g) = &guard {
+        programs.push(msipkg::guard_program(g));
+    }
+    msipkg::build(Path::new(&out), &version, &programs, &icon)?;
     println!(
         "{out} (version {version}, ProductCode {})",
         msipkg::product_code(&version)?
@@ -111,6 +117,9 @@ fn dist(args: &[String]) -> Result<(), String> {
         "-p",
         "oa-setup",
     ]);
+    if root.join("apps").join("octoagent-guard").is_dir() {
+        build.args(["-p", "octoagent-guard"]);
+    }
     if let Some(t) = &target {
         build.args(["--target", t]);
     }
@@ -136,7 +145,18 @@ fn dist(args: &[String]) -> Result<(), String> {
     let msi_name = format!("OctoAgent-{version}.msi");
     let msi_path = out.join(&msi_name);
     let icon = std::fs::read(root.join("assets/brand/octoagent.ico")).map_err(|e| format!("icon: {e}"))?;
-    msipkg::build(&msi_path, version, &read("octoagent")?, &icon)?;
+    let main = read("octoagent")?;
+    // The resident guard program, once its crate exists in the workspace.
+    let guard = if root.join("apps").join("octoagent-guard").is_dir() {
+        Some(read("octoagent-guard")?)
+    } else {
+        None
+    };
+    let mut programs = vec![msipkg::main_program(&main)];
+    if let Some(g) = &guard {
+        programs.push(msipkg::guard_program(g));
+    }
+    msipkg::build(&msi_path, version, &programs, &icon)?;
     let msi_bytes = std::fs::read(&msi_path).map_err(|e| format!("{}: {e}", msi_path.display()))?;
     println!(
         "{} ({:.1} MB)",

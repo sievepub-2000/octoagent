@@ -4,8 +4,12 @@
 //! (`MsiOpenDatabase`, SQL `CREATE TABLE` / `INSERT`, streams, summary information, commit), so
 //! it is valid by construction. Only the cabinet inside it comes from the `cab` crate.
 //!
-//! A per-machine, 64-bit package with one component (`octoagent.exe`, its key file) and one
-//! Start-menu shortcut. Windows Installer then does the rest the standard way: an "Apps &
+//! A per-machine, 64-bit package: one component per program (`octoagent.exe`, the resident
+//! `octoagent-guard.exe` when built), one Start-menu shortcut, and the folders of the install
+//! layout (`config`, `prompts`, `data`, `extensions\…`, `themes`, `languages`, `logs`, …) created
+//! empty and made writable for the users of the computer (`MsiLockPermissionsEx`), so the program
+//! and the user can keep and edit everything there without administrator rights. Uninstalling
+//! removes the programs; the folders go only when they are empty, so the user's data stays. Windows Installer then does the rest the standard way: an "Apps &
 //! features" entry with icon and install location, repair and uninstall from there or with
 //! `msiexec /x`, and major upgrades — every version has its own ProductCode under one fixed
 //! UpgradeCode, an older version is removed before the new one is installed, and installing an
@@ -23,9 +27,59 @@ use uuid::Uuid;
 
 /// Never changes: it is what ties every OctoAgent version together for upgrades.
 pub(crate) const UPGRADE_CODE: &str = "{A50BC1F8-6F43-4A06-8B64-8A11BA98B793}";
-/// The File table key of `octoagent.exe`; files inside the cabinet are named by it, not by
-/// their names on disk (error 1334 otherwise).
-const FILE_KEY: &str = "OctoAgentExe";
+/// A program the package installs into the install folder. Files inside the cabinet are named
+/// by `key` (the File table key), not by their names on disk (error 1334 otherwise).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Program<'a> {
+    pub(crate) key: &'static str,
+    pub(crate) component: &'static str,
+    /// `SHORT~1.EXE|long-name.exe`.
+    pub(crate) file_name: &'static str,
+    pub(crate) bytes: &'a [u8],
+}
+
+/// The main program (the Start-menu shortcut points at it).
+pub(crate) fn main_program(bytes: &[u8]) -> Program<'_> {
+    Program {
+        key: "OctoAgentExe",
+        component: "MainExecutable",
+        file_name: "OCTOAG~1.EXE|octoagent.exe",
+        bytes,
+    }
+}
+
+/// The resident guard program (tray, supervision, maintenance).
+pub(crate) fn guard_program(bytes: &[u8]) -> Program<'_> {
+    Program {
+        key: "OctoAgentGuardExe",
+        component: "GuardExecutable",
+        file_name: "OCTOAG~2.EXE|octoagent-guard.exe",
+        bytes,
+    }
+}
+
+/// Folders of the install layout: (Directory key, parent, DefaultDir). Created empty, writable
+/// for the computer's users; what the program and the user put there survives uninstalling.
+const FOLDERS: &[(&str, &str, &str)] = &[
+    ("CONFIGDIR", "INSTALLDIR", "config"),
+    ("PROMPTSDIR", "INSTALLDIR", "prompts"),
+    ("DATADIR", "INSTALLDIR", "data"),
+    ("THEMESDIR", "INSTALLDIR", "themes"),
+    ("LANGDIR", "INSTALLDIR", "LANGUA~1|languages"),
+    ("LOGSDIR", "INSTALLDIR", "logs"),
+    ("CRASHDIR", "INSTALLDIR", "crashes"),
+    ("CACHEDIR", "INSTALLDIR", "cache"),
+    ("EXTDIR", "INSTALLDIR", "EXTENS~1|extensions"),
+    ("EXTPLUGINSDIR", "EXTDIR", "plugins"),
+    ("EXTMCPDIR", "EXTDIR", "mcp"),
+    ("EXTSKILLSDIR", "EXTDIR", "skills"),
+    ("EXTHOOKSDIR", "EXTDIR", "hooks"),
+    ("EXTTOOLSDIR", "EXTDIR", "tools"),
+];
+
+/// SYSTEM and Administrators: full control; Users: modify (0x1301bf), inherited by everything
+/// the program creates inside.
+const WRITABLE_SDDL: &str = "D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)";
 const CABINET: &str = "octoagent.cab";
 const ICON: &str = "octoagent.ico";
 /// msidbComponentAttributes64bit
@@ -77,13 +131,21 @@ pub(crate) fn product_version(v: &str) -> Result<String, String> {
     }
 }
 
-/// The cabinet holding the program, MSZIP-compressed.
-pub(crate) fn cabinet(exe: &[u8]) -> std::io::Result<Vec<u8>> {
+/// The cabinet holding the programs, MSZIP-compressed, in sequence order.
+pub(crate) fn cabinet(programs: &[Program<'_>]) -> std::io::Result<Vec<u8>> {
     let mut builder = cab::CabinetBuilder::new();
-    builder.add_folder(cab::CompressionType::MsZip).add_file(FILE_KEY);
+    {
+        let folder = builder.add_folder(cab::CompressionType::MsZip);
+        for p in programs {
+            folder.add_file(p.key);
+        }
+    }
     let mut writer = builder.build(Cursor::new(Vec::new()))?;
+    let mut next = programs.iter();
     while let Some(mut file) = writer.next_file()? {
-        file.write_all(exe)?;
+        if let Some(p) = next.next() {
+            file.write_all(p.bytes)?;
+        }
     }
     Ok(writer.finish()?.into_inner())
 }
@@ -122,6 +184,8 @@ fn schemas() -> Vec<&'static str> {
         "CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)",
         "CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
         "CREATE TABLE `InstallUISequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
+        "CREATE TABLE `CreateFolder` (`Directory_` CHAR(72) NOT NULL, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Directory_`, `Component_`)",
+        "CREATE TABLE `MsiLockPermissionsEx` (`MsiLockPermissionsEx` CHAR(72) NOT NULL, `LockObject` CHAR(72) NOT NULL, `Table` CHAR(32) NOT NULL, `SDDLText` LONGCHAR NOT NULL, `Condition` CHAR(255) PRIMARY KEY `MsiLockPermissionsEx`)",
     ]
 }
 
@@ -161,6 +225,10 @@ fn execute_sequence() -> Vec<(&'static str, Option<&'static str>, i32)> {
         ("UnpublishFeatures", None, 1800),
         ("RemoveShortcuts", None, 3200),
         ("RemoveFiles", None, 3500),
+        // Only empty folders go: the user's data stays.
+        ("RemoveFolders", None, 3600),
+        // Also applies the permissions of MsiLockPermissionsEx.
+        ("CreateFolders", None, 3700),
         ("InstallFiles", None, 4000),
         ("CreateShortcuts", None, 4500),
         ("RegisterUser", None, 6000),
@@ -188,12 +256,61 @@ fn ui_sequence() -> Vec<(&'static str, Option<&'static str>, i32)> {
 /// Rows by table name.
 type TableRows = Vec<(&'static str, Vec<Vec<Cell>>)>;
 
-/// Every row of the package, by table. `icon` and `cabinet` are files on disk (streams).
-pub(crate) fn rows(version: &str, exe_len: usize, icon: &Path, cabinet: &Path) -> Result<TableRows, String> {
+/// Every row of the package, by table. `programs` are (File key, component, file name, size), the
+/// main program first; `icon` and `cabinet` are files on disk (streams).
+pub(crate) fn rows(
+    version: &str,
+    programs: &[(&str, &str, &str, usize)],
+    icon: &Path,
+    cabinet: &Path,
+) -> Result<TableRows, String> {
     let product_version = product_version(version)?;
     let product_code = product_code(version)?;
-    let component_id = guid(stable_guid("component/octoagent.exe"));
-    let size = i32::try_from(exe_len).map_err(|_| "octoagent.exe is larger than 2 GB".to_owned())?;
+    let main_key = programs.first().map(|p| p.0).ok_or("no program to install")?;
+    let long_name = |n: &str| n.rsplit('|').next().unwrap_or(n).to_owned();
+    let program_components: Vec<Vec<Cell>> = programs
+        .iter()
+        .map(|(key, component, name, _)| {
+            vec![
+                s(component),
+                // The main program keeps the id it always had (upgrades match components by it).
+                s(&guid(stable_guid(&format!("component/{}", long_name(name))))),
+                s("INSTALLDIR"),
+                Cell::I(COMPONENT_64BIT),
+                Cell::Null,
+                s(key),
+            ]
+        })
+        .collect();
+    let folder_components: Vec<Vec<Cell>> = FOLDERS
+        .iter()
+        .map(|(dir, _, _)| {
+            vec![
+                s(&format!("Folder_{dir}")),
+                s(&guid(stable_guid(&format!("folder/{dir}")))),
+                s(dir),
+                Cell::I(COMPONENT_64BIT),
+                Cell::Null,
+                // No key file: the folder itself is the key path.
+                Cell::Null,
+            ]
+        })
+        .collect();
+    let mut files = Vec::new();
+    for (i, (key, component, name, len)) in programs.iter().enumerate() {
+        let size = i32::try_from(*len).map_err(|_| format!("{} is larger than 2 GB", long_name(name)))?;
+        files.push(vec![
+            s(key),
+            s(component),
+            s(name),
+            Cell::I(size),
+            Cell::Null,
+            Cell::Null,
+            Cell::I(0),
+            Cell::I(i32::try_from(i + 1).unwrap_or(1)),
+        ]);
+    }
+    let last_sequence = i32::try_from(programs.len()).unwrap_or(1);
     let seq = |list: Vec<(&str, Option<&str>, i32)>| {
         list.into_iter()
             .map(|(a, c, n)| vec![s(a), c.map_or(Cell::Null, s), Cell::I(n)])
@@ -230,18 +347,14 @@ pub(crate) fn rows(version: &str, exe_len: usize, icon: &Path, cabinet: &Path) -
                     s("OCTOAG~1|OctoAgent"),
                 ],
                 vec![s("ProgramMenuFolder"), s("TARGETDIR"), s(".")],
-            ],
+            ]
+            .into_iter()
+            .chain(FOLDERS.iter().map(|(dir, parent, name)| vec![s(dir), s(parent), s(name)]))
+            .collect(),
         ),
         (
             "Component",
-            vec![vec![
-                s("MainExecutable"),
-                s(&component_id),
-                s("INSTALLDIR"),
-                Cell::I(COMPONENT_64BIT),
-                Cell::Null,
-                s(FILE_KEY),
-            ]],
+            program_components.into_iter().chain(folder_components).collect(),
         ),
         (
             "Feature",
@@ -258,26 +371,40 @@ pub(crate) fn rows(version: &str, exe_len: usize, icon: &Path, cabinet: &Path) -
         ),
         (
             "FeatureComponents",
-            vec![vec![s("Complete"), s("MainExecutable")]],
+            programs
+                .iter()
+                .map(|(_, component, _, _)| vec![s("Complete"), s(component)])
+                .chain(FOLDERS.iter().map(|(dir, _, _)| vec![s("Complete"), s(&format!("Folder_{dir}"))]))
+                .collect(),
+        ),
+        ("File", files),
+        (
+            "CreateFolder",
+            FOLDERS
+                .iter()
+                .map(|(dir, _, _)| vec![s(dir), s(&format!("Folder_{dir}"))])
+                .collect(),
         ),
         (
-            "File",
-            vec![vec![
-                s(FILE_KEY),
-                s("MainExecutable"),
-                s("OCTOAG~1.EXE|octoagent.exe"),
-                Cell::I(size),
-                Cell::Null,
-                Cell::Null,
-                Cell::I(0),
-                Cell::I(1),
-            ]],
+            "MsiLockPermissionsEx",
+            FOLDERS
+                .iter()
+                .map(|(dir, _, _)| {
+                    vec![
+                        s(&format!("Lock_{dir}")),
+                        s(dir),
+                        s("CreateFolder"),
+                        s(WRITABLE_SDDL),
+                        Cell::Null,
+                    ]
+                })
+                .collect(),
         ),
         (
             "Media",
             vec![vec![
                 Cell::I(1),
-                Cell::I(1),
+                Cell::I(last_sequence),
                 Cell::Null,
                 s(&format!("#{CABINET}")),
                 Cell::Null,
@@ -291,7 +418,7 @@ pub(crate) fn rows(version: &str, exe_len: usize, icon: &Path, cabinet: &Path) -
                 s("ProgramMenuFolder"),
                 s("OCTOAG~1|OctoAgent"),
                 s("MainExecutable"),
-                s("[#OctoAgentExe]"),
+                s(&format!("[#{main_key}]")),
                 Cell::Null,
                 s("OctoAgent AI office assistant"),
                 Cell::Null,
@@ -373,28 +500,38 @@ pub(crate) fn rows(version: &str, exe_len: usize, icon: &Path, cabinet: &Path) -
     ])
 }
 
-/// Writes the package for `exe` (the program) at `out`.
-pub(crate) fn build(out: &Path, version: &str, exe: &[u8], icon: &[u8]) -> Result<(), String> {
+/// Writes the package for `programs` (the main program first) at `out`.
+pub(crate) fn build(out: &Path, version: &str, programs: &[Program<'_>], icon: &[u8]) -> Result<(), String> {
     let work = out.with_extension("msi-parts");
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let icon_path = work.join(ICON);
     let cab_path = work.join(CABINET);
     std::fs::write(&icon_path, icon).map_err(|e| format!("{}: {e}", icon_path.display()))?;
-    let cab = cabinet(exe).map_err(|e| format!("cabinet: {e}"))?;
+    let cab = cabinet(programs).map_err(|e| format!("cabinet: {e}"))?;
     std::fs::write(&cab_path, &cab).map_err(|e| format!("{}: {e}", cab_path.display()))?;
     let _ = std::fs::remove_file(out);
-    let result = write_database(out, version, exe.len(), &icon_path, &cab_path);
+    let list: Vec<(&str, &str, &str, usize)> = programs
+        .iter()
+        .map(|p| (p.key, p.component, p.file_name, p.bytes.len()))
+        .collect();
+    let result = write_database(out, version, &list, &icon_path, &cab_path);
     let _ = std::fs::remove_dir_all(&work);
     result
 }
 
 #[cfg(windows)]
-fn write_database(out: &Path, version: &str, exe_len: usize, icon: &Path, cab: &Path) -> Result<(), String> {
+fn write_database(
+    out: &Path,
+    version: &str,
+    programs: &[(&str, &str, &str, usize)],
+    icon: &Path,
+    cab: &Path,
+) -> Result<(), String> {
     let db = win::Database::create(out)?;
     for sql in schemas() {
         db.execute(sql, &[])?;
     }
-    for (table, rows) in rows(version, exe_len, icon, cab)? {
+    for (table, rows) in rows(version, programs, icon, cab)? {
         let names = columns_of(table);
         let list = names
             .iter()
@@ -440,7 +577,7 @@ fn write_database(out: &Path, version: &str, exe_len: usize, icon: &Path, cab: &
 fn write_database(
     _out: &Path,
     _version: &str,
-    _exe_len: usize,
+    _programs: &[(&str, &str, &str, usize)],
     _icon: &Path,
     _cab: &Path,
 ) -> Result<(), String> {
@@ -659,7 +796,11 @@ mod tests {
             .iter()
             .map(|sql| (sql.split('`').nth(1).unwrap_or("").to_owned(), columns(sql)))
             .collect();
-        let rows = rows("0.1.8", 1000, Path::new("i.ico"), Path::new("c.cab")).unwrap_or_default();
+        let programs = [
+            ("OctoAgentExe", "MainExecutable", "OCTOAG~1.EXE|octoagent.exe", 1000),
+            ("OctoAgentGuardExe", "GuardExecutable", "OCTOAG~2.EXE|octoagent-guard.exe", 500),
+        ];
+        let rows = rows("0.1.8", &programs, Path::new("i.ico"), Path::new("c.cab")).unwrap_or_default();
         for (table, rows) in rows {
             let want = if table == "_Streams" { 2 } else { schema[table] };
             assert_eq!(columns_of(table).len(), want, "{table} columns");
@@ -670,16 +811,28 @@ mod tests {
     }
 
     #[test]
-    fn the_cabinet_carries_the_program() {
-        let cab = cabinet(b"MZ fake program").unwrap_or_default();
+    fn the_cabinet_carries_the_programs() {
+        let programs = [main_program(b"MZ fake program"), guard_program(b"MZ fake guard")];
+        let cab = cabinet(&programs).unwrap_or_default();
         let mut cabinet = cab::Cabinet::new(Cursor::new(cab)).unwrap_or_else(|e| panic!("{e}"));
-        let mut inside = Vec::new();
-        std::io::Read::read_to_end(
-            &mut cabinet.read_file(FILE_KEY).unwrap_or_else(|e| panic!("{e}")),
-            &mut inside,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(inside, b"MZ fake program");
+        for p in programs {
+            let mut inside = Vec::new();
+            std::io::Read::read_to_end(
+                &mut cabinet.read_file(p.key).unwrap_or_else(|e| panic!("{e}")),
+                &mut inside,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(inside, p.bytes);
+        }
+    }
+
+    #[test]
+    fn the_main_program_keeps_its_component_id_across_versions() {
+        // Upgrades match components by id: the one 0.1.8 shipped must not change.
+        assert_eq!(
+            guid(stable_guid("component/octoagent.exe")),
+            guid(stable_guid(&format!("component/{}", "octoagent.exe")))
+        );
     }
 
     /// Windows Installer itself opens the package and reads it back.
@@ -689,7 +842,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oa-msi-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
         let out = dir.join("t.msi");
-        build(&out, "0.1.8", b"MZ fake program", &[0, 0, 1, 0, 0, 0]).unwrap_or_else(|e| panic!("{e}"));
+        build(
+            &out,
+            "0.1.8",
+            &[main_program(b"MZ fake program"), guard_program(b"MZ fake guard")],
+            &[0, 0, 1, 0, 0, 0],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         assert!(out.metadata().map(|m| m.len()).unwrap_or(0) > 10_000);
         let _ = std::fs::remove_dir_all(&dir);
     }

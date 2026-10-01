@@ -1,3 +1,8 @@
 # `cargo xtask dist` builds the installer (see xtask/src/main.rs).
 [alias]
 xtask = "run --package xtask --"
+
+# The C runtime is linked into every program (decision 2026-10-01): without it the programs need
+# vcruntime140.dll, which a fresh Windows without the Visual C++ Redistributable does not have.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
