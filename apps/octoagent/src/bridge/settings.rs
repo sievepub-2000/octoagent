@@ -130,6 +130,11 @@ pub const GROUPS: &[GroupSpec] = &[
         icon: "book",
     },
     GroupSpec {
+        id: "guard",
+        title: "Resident guard",
+        icon: "shield",
+    },
+    GroupSpec {
         id: "advanced",
         title: "Advanced & diagnostics",
         icon: "info",
@@ -1121,6 +1126,86 @@ pub const SPECS: &[Spec] = &[
         "agent",
         "Show the agent's browser window",
         "For troubleshooting; normally it works without a window",
+        Kind::Toggle
+    ),
+    // ── the resident guard (2026-10-01) ──
+    row!(
+        "guard.enabled",
+        "guard",
+        "Resident guard",
+        "A small program in the notification area that keeps OctoAgent running: it restarts it after a crash or hang and continues the task, and does upkeep while you are away",
+        Kind::Toggle
+    ),
+    row!(
+        "guard.restart",
+        "guard",
+        "Restart and continue",
+        "After a crash, a hang or running out of memory, OctoAgent is started again and continues its task (at most 3 times)",
+        Kind::Toggle
+    ),
+    row!(
+        "guard.hang_seconds",
+        "guard",
+        "Not responding for",
+        "The window not responding this long counts as a hang",
+        Kind::Number {
+            min: 30.0,
+            max: 600.0,
+            unit: "s"
+        }
+    ),
+    row!(
+        "guard.memory_soft_mb",
+        "guard",
+        "Free memory above",
+        "OctoAgent is asked to free memory",
+        Kind::Number {
+            min: 300.0,
+            max: 32_000.0,
+            unit: "MB"
+        }
+    ),
+    row!(
+        "guard.memory_hard_mb",
+        "guard",
+        "Restart above",
+        "OctoAgent is restarted and its task continues",
+        Kind::Number {
+            min: 500.0,
+            max: 64_000.0,
+            unit: "MB"
+        }
+    ),
+    row!(
+        "guard.prevent_sleep",
+        "guard",
+        "Keep the computer awake during tasks",
+        "",
+        Kind::Toggle
+    ),
+    row!(
+        "guard.notifications",
+        "guard",
+        "Notifications",
+        "A Windows notification when a task ends while the panel is hidden, and about problems found",
+        Kind::Toggle
+    ),
+    row!(
+        "guard.backup_keep",
+        "guard",
+        "Daily backups kept",
+        "Copies of the databases (memory, knowledge base, history); 0 = no backups",
+        Kind::Number {
+            min: 0.0,
+            max: 60.0,
+            unit: ""
+        }
+    ),
+    row!(
+        "guard.health_check_daily",
+        "guard",
+        "Daily health check",
+        "Checks settings, databases, disk space, logs and leftover Office processes once a day and repairs what it can",
         Kind::Toggle
     ),
     // ── operating other programs (F1) ──

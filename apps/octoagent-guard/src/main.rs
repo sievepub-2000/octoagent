@@ -1,0 +1,537 @@
+//! `octoagent-guard`: OctoAgent's resident guard (2026-10-01).
+//!
+//! It owns the notification-area icon (a click opens OctoAgent), starts with Windows when the
+//! user wants OctoAgent to, and watches the main program: a crash, a hang or runaway memory
+//! makes it start OctoAgent again, which continues the task it was doing (see `supervisor`). It
+//! keeps the computer awake while a task runs, shows notifications, and does upkeep (see
+//! `upkeep`). The main program starts the guard; the two talk over `oa-ipc`.
+//!
+//! The guard is deliberately small: no UI toolkit, no model, no Office. Everything that touches a
+//! document stays in the main program.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod supervisor;
+#[cfg(windows)]
+mod win;
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("octoagent-guard runs on Windows only");
+}
+
+#[cfg(windows)]
+fn main() {
+    if let Err(e) = guard::run() {
+        // No console: the log is the only place left.
+        tracing::error!("octoagent-guard: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+mod guard {
+    use std::path::PathBuf;
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant, SystemTime};
+
+    use oa_config::{Paths, SettingsStore};
+    use oa_core::settings::Settings;
+    use oa_ipc::{Instance, IpcRequest};
+
+    use crate::supervisor::{Action, Limits, Notice, Observation, Reason, Supervisor};
+    use crate::win::{self, MenuItem, Process, TrayHandle};
+
+    /// The Run value of the guard.
+    const RUN_VALUE: &str = "OctoAgentGuard";
+    const TICK: Duration = Duration::from_millis(500);
+
+    // Menu commands.
+    const CMD_OPEN: u32 = 1;
+    const CMD_DOCK: u32 = 2;
+    const CMD_SETTINGS: u32 = 3;
+    const CMD_LOGS: u32 = 4;
+    const CMD_QUIT: u32 = 9;
+    const CMD_STATUS: u32 = 10;
+
+    /// Command line.
+    #[derive(Debug, Default)]
+    struct Args {
+        /// Started by Windows at sign-in.
+        at_login: bool,
+        /// The main program's listener name (it passes its own).
+        app_id: Option<String>,
+        /// Portable / test data folder, handed on to the main program.
+        data_dir: Option<PathBuf>,
+    }
+
+    fn parse_args() -> Args {
+        let mut out = Args::default();
+        let mut it = std::env::args().skip(1);
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--at-login" => out.at_login = true,
+                "--app-id" => out.app_id = it.next(),
+                "--data-dir" => out.data_dir = it.next().map(PathBuf::from),
+                other => tracing::warn!(arg = other, "unknown argument ignored"),
+            }
+        }
+        out
+    }
+
+    /// What the menu and other threads ask of the supervisor thread.
+    enum Command {
+        Menu(u32),
+        Ipc(IpcRequest),
+    }
+
+    /// State the menu reads (filled by the supervisor thread).
+    #[derive(Default)]
+    struct Shared {
+        status: String,
+    }
+
+    fn load_settings(paths: &Paths) -> (Settings, Option<SystemTime>) {
+        let store = SettingsStore::split(&paths.config_dir);
+        let settings = match store.load() {
+            Ok((s, warnings)) => {
+                for w in warnings {
+                    tracing::warn!("settings: {w}");
+                }
+                s
+            }
+            Err(e) => {
+                tracing::warn!("settings could not be read ({e}); using the defaults");
+                Settings::default()
+            }
+        };
+        (settings, settings_stamp(paths))
+    }
+
+    /// When the settings files last changed.
+    fn settings_stamp(paths: &Paths) -> Option<SystemTime> {
+        std::fs::read_dir(&paths.config_dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.metadata().ok()?.modified().ok())
+            .max()
+    }
+
+    pub(crate) fn run() -> Result<(), String> {
+        let args = parse_args();
+        let paths = match &args.data_dir {
+            Some(dir) => Paths::under(dir),
+            None => Paths::resolve().map_err(|e| format!("data folders: {e}"))?,
+        };
+        paths.ensure().map_err(|e| format!("data folders: {e}"))?;
+        let _log = oa_telemetry::init(&oa_telemetry::LogConfig {
+            logs_dir: paths.logs_dir.clone(),
+            level: "info".into(),
+            diagnostic: false,
+            also_stderr: false,
+            retain_days: 7,
+            file_prefix: "octoagent-guard".into(),
+        })
+        .map_err(|e| format!("log: {e}"))?;
+        let (settings, stamp) = load_settings(&paths);
+
+        // Started at sign-in although the user no longer wants that (the Run value is removed
+        // below too, but this start was already on its way).
+        // The Run entry belongs to the installed copy; a portable copy or a test run
+        // (`--data-dir`) never touches it.
+        let installed = args.data_dir.is_none();
+        if args.at_login && !(settings.guard.enabled && settings.general.autostart) {
+            tracing::info!("started at sign-in, but start-up is off: leaving");
+            if installed {
+                sync_run_entry(&settings);
+            }
+            return Ok(());
+        }
+
+        let main_app_id = args.app_id.clone().unwrap_or_else(|| "OctoAgent".to_owned());
+        let guard_id = oa_ipc::guard_app_id(&main_app_id);
+        let primary = match oa_ipc::acquire(&guard_id, &[]) {
+            Ok(Instance::Primary(p)) => p,
+            Ok(Instance::Secondary) => {
+                tracing::info!("another guard is running; it was asked to show OctoAgent");
+                return Ok(());
+            }
+            Err(e) => return Err(format!("single instance: {e}")),
+        };
+
+        let i18n = Arc::new(oa_i18n::I18n::new(paths.languages_dir.clone()));
+        if i18n.set_locale(&settings.general.language).is_err() {
+            let _ = i18n.set_locale("system");
+        }
+        oa_i18n::set_global(Arc::clone(&i18n));
+        if installed {
+            sync_run_entry(&settings);
+        }
+        tracing::info!(version = env!("CARGO_PKG_VERSION"), main = %main_app_id, "guard started");
+
+        let main_exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("octoagent.exe")))
+            .ok_or("cannot locate octoagent.exe")?;
+        let (tx, rx) = mpsc::channel::<Command>();
+        let shared = Arc::new(Mutex::new(Shared {
+            status: oa_i18n::t("OctoAgent is not running"),
+        }));
+
+        // IPC requests become commands of the supervisor thread.
+        {
+            let tx = tx.clone();
+            std::thread::Builder::new()
+                .name("guard-ipc".into())
+                .spawn(move || {
+                    while let Ok(req) = primary.requests().recv() {
+                        if tx.send(Command::Ipc(req)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
+
+        let menu_shared = Arc::clone(&shared);
+        let menu = move || {
+            let status = menu_shared.lock().unwrap_or_else(PoisonError::into_inner).status.clone();
+            vec![
+                MenuItem::new(CMD_OPEN, oa_i18n::t("Open OctoAgent")),
+                MenuItem::new(CMD_DOCK, oa_i18n::t("Dock to the current window")),
+                MenuItem::separator(),
+                MenuItem {
+                    enabled: false,
+                    ..MenuItem::new(CMD_STATUS, status)
+                },
+                MenuItem::new(CMD_LOGS, oa_i18n::t("Open the logs folder")),
+                MenuItem::new(CMD_SETTINGS, oa_i18n::t("Settings…")),
+                MenuItem::separator(),
+                MenuItem::new(CMD_QUIT, oa_i18n::t("Quit OctoAgent")),
+            ]
+        };
+        let menu_tx = tx.clone();
+        let on_command = move |id: u32| {
+            let _ = menu_tx.send(Command::Menu(id));
+        };
+        let ctx = Context {
+            paths,
+            main_exe,
+            main_app_id,
+            data_dir: args.data_dir.clone(),
+            shared,
+            settings,
+            stamp,
+        };
+        let launch_main = args.at_login;
+        win::run_tray("OctoAgent", CMD_OPEN, menu, on_command, move |tray| {
+            let spawned = std::thread::Builder::new()
+                .name("guard-supervisor".into())
+                .spawn(move || supervise(ctx, &rx, &tray, launch_main));
+            if let Err(e) = spawned {
+                tracing::error!("supervisor thread: {e}");
+            }
+        })?;
+        tracing::info!("guard stopped");
+        Ok(())
+    }
+
+    /// The Run value follows `general.autostart` (and `guard.enabled`): the guard is what starts
+    /// with Windows, and it opens OctoAgent in the background.
+    fn sync_run_entry(settings: &Settings) {
+        let want = settings.guard.enabled && settings.general.autostart;
+        let command = std::env::current_exe()
+            .ok()
+            .map(|exe| format!("\"{}\" --at-login", exe.display()));
+        let current = win::run_entry(RUN_VALUE);
+        let result = match (want, command) {
+            (true, Some(cmd)) if current.as_deref() != Some(cmd.as_str()) => win::set_run_entry(RUN_VALUE, Some(&cmd)),
+            (false, _) if current.is_some() => win::set_run_entry(RUN_VALUE, None),
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
+            tracing::warn!("start-up entry: {e}");
+        }
+    }
+
+    struct Context {
+        paths: Paths,
+        main_exe: PathBuf,
+        main_app_id: String,
+        data_dir: Option<PathBuf>,
+        shared: Arc<Mutex<Shared>>,
+        settings: Settings,
+        stamp: Option<SystemTime>,
+    }
+
+    impl Context {
+        /// Start the main program; returns its process id.
+        fn launch(&self, resume: bool, shown: bool) -> Option<u32> {
+            let mut cmd = std::process::Command::new(&self.main_exe);
+            if let Some(dir) = &self.data_dir {
+                cmd.arg("--data-dir").arg(dir);
+            }
+            if resume {
+                cmd.arg("--resume");
+            }
+            cmd.arg(if shown { "--show" } else { "--start-hidden" });
+            match cmd.spawn() {
+                Ok(child) => {
+                    tracing::info!(pid = child.id(), resume, shown, "OctoAgent started");
+                    Some(child.id())
+                }
+                Err(e) => {
+                    tracing::error!(exe = %self.main_exe.display(), "OctoAgent could not be started: {e}");
+                    None
+                }
+            }
+        }
+
+        fn send(&self, req: &IpcRequest) -> bool {
+            match oa_ipc::send(&self.main_app_id, req) {
+                Ok(delivered) => delivered,
+                Err(e) => {
+                    tracing::warn!(?req, "request to OctoAgent failed: {e}");
+                    false
+                }
+            }
+        }
+
+        /// The latest lines of the main program's log, for a crash record.
+        fn log_tail(&self, lines: usize) -> String {
+            let newest = std::fs::read_dir(&self.paths.logs_dir)
+                .ok()
+                .into_iter()
+                .flat_map(|rd| rd.flatten())
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n.starts_with("octoagent.") && n.ends_with(".log")
+                })
+                .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+            let Some(entry) = newest else { return String::new() };
+            let text = std::fs::read(entry.path()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let all: Vec<&str> = text.lines().collect();
+            all[all.len().saturating_sub(lines)..].join("\n")
+        }
+
+        fn record_crash(&self, pid: u32, reason: Reason) {
+            let stamp = time::OffsetDateTime::now_local()
+                .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+                .format(&time::macros::format_description!("[year][month][day]-[hour][minute][second]"))
+                .unwrap_or_default();
+            let path = self.paths.crashes_dir.join(format!("guard-{stamp}-{pid}.txt"));
+            let body = format!(
+                "OctoAgent {version} (pid {pid}) stopped: {reason:?}\n\nLast lines of its log:\n{tail}\n",
+                version = env!("CARGO_PKG_VERSION"),
+                tail = self.log_tail(200),
+            );
+            match std::fs::create_dir_all(&self.paths.crashes_dir).and_then(|()| std::fs::write(&path, body)) {
+                Ok(()) => tracing::warn!(?reason, pid, file = %path.display(), "OctoAgent stopped; record written"),
+                Err(e) => tracing::warn!(?reason, pid, "crash record not written: {e}"),
+            }
+        }
+    }
+
+    fn notice_text(notice: &Notice) -> (String, String) {
+        let why = |r: &Reason| match r {
+            Reason::Crashed(_) => oa_i18n::t("it stopped unexpectedly"),
+            Reason::Hung => oa_i18n::t("it stopped responding"),
+            Reason::Memory => oa_i18n::t("it used too much memory"),
+        };
+        match notice {
+            Notice::Restarted(r) => (
+                oa_i18n::t("OctoAgent was restarted"),
+                oa_i18n::tf("OctoAgent was restarted because {}; it continues its task.", &[&why(r)]),
+            ),
+            Notice::GaveUp(r) => (
+                oa_i18n::t("OctoAgent keeps stopping"),
+                oa_i18n::tf(
+                    "OctoAgent stopped again because {}, three times in ten minutes; it was not restarted. See the logs folder.",
+                    &[&why(r)],
+                ),
+            ),
+        }
+    }
+
+    /// The supervisor thread: IPC, menu commands, watching, acting.
+    fn supervise(mut ctx: Context, rx: &Receiver<Command>, tray: &TrayHandle, launch_at_start: bool) {
+        let mut sup = Supervisor::new(Limits::from_settings(&ctx.settings.guard));
+        let mut process: Option<Process> = None;
+        let mut last_settings_check = Instant::now();
+        let mut last_memory = Instant::now() - Duration::from_secs(10);
+        let mut memory_mb = None;
+        let mut status = String::new();
+        let mut low_memory_warned: Option<Instant> = None;
+        if launch_at_start && ctx.settings.general.start_hidden {
+            if let Some(pid) = ctx.launch(false, false) {
+                sup.watch(pid, Instant::now());
+            }
+        } else if launch_at_start && let Some(pid) = ctx.launch(false, true) {
+            sup.watch(pid, Instant::now());
+        }
+        loop {
+            match rx.recv_timeout(TICK) {
+                Ok(Command::Ipc(req)) => match req {
+                    IpcRequest::Heartbeat(beat) => sup.on_heartbeat(beat, Instant::now()),
+                    IpcRequest::Bye { pid } => sup.on_bye(pid),
+                    IpcRequest::Notify { title, text } => {
+                        if ctx.settings.guard.notifications {
+                            tray.notify(&title, &text, false);
+                        }
+                    }
+                    // Another start of the guard (or the main program's "show") opens OctoAgent.
+                    IpcRequest::Show => open_main(&ctx, &mut sup, None),
+                    IpcRequest::Quit => {
+                        tray.quit();
+                        return;
+                    }
+                    other => tracing::debug!(?other, "request not meant for the guard"),
+                },
+                Ok(Command::Menu(id)) => match id {
+                    CMD_OPEN => open_main(&ctx, &mut sup, Some(IpcRequest::Toggle)),
+                    CMD_DOCK => open_main(&ctx, &mut sup, Some(IpcRequest::DockForeground)),
+                    CMD_SETTINGS => open_main(
+                        &ctx,
+                        &mut sup,
+                        Some(IpcRequest::OpenPage {
+                            page: "settings".into(),
+                        }),
+                    ),
+                    CMD_LOGS => win::open_path(&ctx.paths.logs_dir),
+                    CMD_QUIT => {
+                        if let Some(pid) = sup.pid() {
+                            sup.on_bye(pid);
+                            ctx.send(&IpcRequest::Quit);
+                        }
+                        win::keep_awake(false);
+                        tray.quit();
+                        return;
+                    }
+                    _ => {}
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+
+            let now = Instant::now();
+            // Settings changed on disk (the settings page, or by hand).
+            if now.duration_since(last_settings_check) >= Duration::from_secs(5) {
+                last_settings_check = now;
+                let stamp = settings_stamp(&ctx.paths);
+                if stamp != ctx.stamp {
+                    let (settings, stamp) = load_settings(&ctx.paths);
+                    ctx.settings = settings;
+                    ctx.stamp = stamp;
+                    sup.set_limits(Limits::from_settings(&ctx.settings.guard));
+                    if ctx.data_dir.is_none() {
+                        sync_run_entry(&ctx.settings);
+                    }
+                    tracing::info!("settings reloaded");
+                }
+            }
+
+            // The process handle follows the watched pid.
+            if process.as_ref().map(Process::pid) != sup.pid() {
+                process = sup.pid().and_then(Process::open);
+                memory_mb = None;
+            }
+            let exited = process.as_ref().and_then(|p| p.exit_code().map(|code| (p.pid(), code)));
+            if now.duration_since(last_memory) >= Duration::from_secs(5) {
+                last_memory = now;
+                memory_mb = process.as_ref().and_then(Process::memory_mb);
+                // The whole computer is short of memory (D7): say so, at most every half hour.
+                if win::memory_load().is_some_and(|load| load >= 95)
+                    && low_memory_warned.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1800))
+                {
+                    low_memory_warned = Some(now);
+                    tracing::warn!("physical memory is almost full");
+                    if ctx.settings.guard.notifications {
+                        tray.notify(
+                            &oa_i18n::t("Memory is almost full"),
+                            &oa_i18n::t("Windows is almost out of memory. Close programs you do not need; OctoAgent may slow down or be restarted."),
+                            true,
+                        );
+                    }
+                }
+            }
+            let actions = sup.tick(Observation { exited, memory_mb }, now);
+            if exited.is_some() {
+                process = None;
+            }
+            for action in actions {
+                match action {
+                    Action::Launch { resume, shown } => {
+                        if let Some(pid) = ctx.launch(resume, shown) {
+                            sup.watch(pid, Instant::now());
+                        }
+                    }
+                    Action::Send(req) => {
+                        ctx.send(&req);
+                    }
+                    Action::Terminate { pid } => {
+                        tracing::warn!(pid, "ending OctoAgent");
+                        if let Some(p) = process.as_ref().filter(|p| p.pid() == pid) {
+                            p.terminate();
+                        }
+                    }
+                    Action::KeepAwake(on) => win::keep_awake(on),
+                    Action::RecordCrash { pid, reason } => ctx.record_crash(pid, reason),
+                    Action::Notify(notice) => {
+                        if ctx.settings.guard.notifications {
+                            let (title, text) = notice_text(&notice);
+                            tray.notify(&title, &text, matches!(notice, Notice::GaveUp(_)));
+                        }
+                    }
+                }
+            }
+
+            // The tooltip and the menu's status line.
+            let new_status = match sup.beat() {
+                Some(b) if b.busy => oa_i18n::tf("OctoAgent is working: {}", &[&clip(&b.task, 60)]),
+                Some(_) => oa_i18n::t("OctoAgent is ready"),
+                None if sup.pid().is_some() => oa_i18n::t("OctoAgent is starting…"),
+                None => oa_i18n::t("OctoAgent is not running"),
+            };
+            if new_status != status {
+                status = new_status;
+                tray.tip(&format!("OctoAgent · {status}"));
+                ctx.shared.lock().unwrap_or_else(PoisonError::into_inner).status = status.clone();
+            }
+        }
+    }
+
+    fn clip(s: &str, n: usize) -> String {
+        let t: String = s.chars().take(n).collect();
+        if s.chars().count() > n { format!("{t}…") } else { t }
+    }
+
+    /// Bring OctoAgent up: send `then` to the running program, or start it (shown) when it is not
+    /// running.
+    fn open_main(ctx: &Context, sup: &mut Supervisor, then: Option<IpcRequest>) {
+        let req = then.clone().unwrap_or(IpcRequest::Show);
+        if sup.pid().is_some() && ctx.send(&req) {
+            return;
+        }
+        // Not running (or not answering yet): a fresh start shows the window; a requested page is
+        // sent once it listens.
+        if sup.pid().is_none() {
+            if let Some(pid) = ctx.launch(false, true) {
+                sup.watch(pid, Instant::now());
+                if let Some(req) = then.filter(|r| !matches!(r, IpcRequest::Toggle | IpcRequest::Show)) {
+                    let app_id = ctx.main_app_id.clone();
+                    std::thread::spawn(move || {
+                        for _ in 0..40 {
+                            std::thread::sleep(Duration::from_millis(500));
+                            if matches!(oa_ipc::send(&app_id, &req), Ok(true)) {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+}

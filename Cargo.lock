@@ -4776,6 +4776,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "octoagent-guard"
+version = "0.1.8"
+dependencies = [
+ "oa-config",
+ "oa-core",
+ "oa-i18n",
+ "oa-ipc",
+ "oa-telemetry",
+ "time",
+ "tracing",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

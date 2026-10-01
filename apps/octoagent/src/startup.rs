@@ -112,10 +112,11 @@ fn start(args: Args) -> Result<()> {
         None => Paths::resolve().context("resolving the data directories")?,
     };
     paths.ensure().context("creating the data directories")?;
-    // Versions before 0.1.8 kept everything in the per-user folders: copy it in once.
-    let migrated = match Paths::per_user() {
-        Ok(old) => paths.migrate_from(&old),
-        Err(_) => Vec::new(),
+    // Versions before 0.1.8 kept everything in the per-user folders: copy it in once. Never into
+    // a folder given with `--data-dir` (portable copies and tests start from their own data).
+    let migrated = match (&args.data_dir, Paths::per_user()) {
+        (None, Ok(old)) => paths.migrate_from(&old),
+        _ => Vec::new(),
     };
 
     // Prompts are files the user may edit; the built-in text fills in whatever is missing.
@@ -154,6 +155,7 @@ fn start(args: Args) -> Result<()> {
         diagnostic: settings.advanced.diagnostic_mode,
         also_stderr: cfg!(debug_assertions),
         retain_days: 7,
+        file_prefix: "octoagent".into(),
     })
     .context("starting the log subscriber")?;
     let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
@@ -198,6 +200,19 @@ fn start(args: Args) -> Result<()> {
     oa_ui::i18n::bind_global(&tray.global::<oa_ui::I18n>(), Rc::new(Tr(Arc::clone(&i18n))));
     ctl.install_tray(&tray);
     tray.show().context("showing the tray icon")?;
+
+    // The resident guard (2026-10-01): it watches the program and owns the tray icon while it
+    // runs. Started with `--resume` (by the guard, after a crash), the interrupted task continues;
+    // otherwise a journal left behind is stale.
+    if ctl.settings().guard.enabled && !args.no_guard {
+        ctl.start_guard_link(&ipc_app_id(&args), args.data_dir.clone());
+    }
+    if args.resume {
+        let ctl2 = Rc::clone(&ctl);
+        slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || ctl2.resume_task());
+    } else {
+        crate::journal::clear(&ctl.journal_path());
+    }
 
     let start_hidden = args.start_hidden.unwrap_or(ctl.settings().general.start_hidden);
     if start_hidden {
@@ -633,6 +648,17 @@ pub struct Controller {
     /// An instruction waiting for the agent to connect to the docked document: it is sent once
     /// the document is attached, never to whatever document was attached before.
     pending_send: RefCell<Option<(String, Vec<Vec<u8>>)>>,
+    /// The resident guard (heartbeats, notifications), when `guard.enabled`.
+    guard: RefCell<Option<crate::guard_link::GuardLink>>,
+    /// Keeps the guard bookkeeping timer alive.
+    guard_timer: RefCell<Option<slint::Timer>>,
+    /// The program's own tray icon, hidden while the guard shows its own.
+    tray: RefCell<Option<slint::Weak<oa_ui::AppTray>>>,
+    tray_shown: std::cell::Cell<bool>,
+    /// Instructions of scheduled tasks waiting for the agent to be free.
+    queued: RefCell<std::collections::VecDeque<String>>,
+    /// The journal of the task being continued after a restart (`--resume`).
+    resume_from: RefCell<Option<crate::journal::TaskJournal>>,
 }
 
 /// Kinds of installed extensions handled by folder / file.
@@ -751,6 +777,12 @@ impl Controller {
             next_inbox: std::cell::Cell::new(1),
             task_title: RefCell::new(String::new()),
             pending_send: RefCell::new(None),
+            guard: RefCell::new(None),
+            guard_timer: RefCell::new(None),
+            tray: RefCell::new(None),
+            tray_shown: std::cell::Cell::new(true),
+            queued: RefCell::new(std::collections::VecDeque::new()),
+            resume_from: RefCell::new(None),
         })
     }
 
@@ -2044,7 +2076,25 @@ impl Controller {
             year: today.year(),
         };
         agent.set_conversation(self.log.borrow().current().map(|id| id.to_string()));
+        let doc_label = doc.as_ref().map(|d| d.label.clone()).unwrap_or_default();
+        let window = target.cloned().or_else(|| doc.as_ref().and_then(|d| d.window.clone()));
         if let Some(task) = agent.send(model, cfg, input) {
+            // The journal the guard's restart continues from (D4); a resumed task keeps its
+            // original instruction, finished steps and count.
+            let journal = match self.resume_from.borrow_mut().take() {
+                Some(previous) => crate::journal::TaskJournal {
+                    doc_label,
+                    window,
+                    ..previous
+                },
+                None => crate::journal::TaskJournal {
+                    text: text.to_owned(),
+                    doc_label,
+                    window,
+                    ..crate::journal::TaskJournal::default()
+                },
+            };
+            crate::journal::write(&self.journal_path(), &journal);
             self.chat.borrow_mut().task_started(task);
             if let Some(app) = self.window.upgrade() {
                 app.global::<ChatVM>().set_running(true);
@@ -2056,6 +2106,9 @@ impl Controller {
     fn drain_agent(self: &Rc<Self>) {
         use crate::agent_host::UiMsg;
         use oa_core::bus::{Event, StepStatus};
+        if let Some(g) = self.guard.borrow().as_ref() {
+            g.ui_alive();
+        }
         self.drain_bg();
         let agent_ref = self.agent.borrow();
         let Some(agent) = agent_ref.as_ref() else { return };
@@ -2098,6 +2151,9 @@ impl Controller {
                                 if ok { "done" } else { "failed" },
                                 &summary,
                             );
+                            if ok {
+                                crate::journal::step(&self.journal_path(), &summary);
+                            }
                             let undoable =
                                 ok && undo.as_ref().is_some_and(|u| *u != oa_office::UndoToken::None);
                             if let Some(token) = undo.filter(|_| undoable) {
@@ -2164,6 +2220,20 @@ impl Controller {
                             };
                             let title = self.task_title.borrow().clone();
                             self.push_inbox(if failed { "failed" } else { "done" }, &title, &detail);
+                            // Nobody watching the panel: a Windows notification through the guard.
+                            let hidden = !self.window.upgrade().is_some_and(|a| a.window().is_visible());
+                            if hidden
+                                && reason != oa_agent::FinishReason::Cancelled
+                                && self.settings().guard.notifications
+                                && let Some(g) = self.guard.borrow().as_ref()
+                            {
+                                let headline = if failed {
+                                    self.i18n.tr("Task failed")
+                                } else {
+                                    self.i18n.tr("Task finished")
+                                };
+                                g.notify(&headline, &format!("{title}\n{detail}"));
+                            }
                             Some(Event::TaskFinished { task, ok })
                         }
                         oa_agent::AgentEvent::Reasoning(text) => Some(Event::ReasoningDelta { task, text }),
@@ -2183,6 +2253,7 @@ impl Controller {
                 UiMsg::Ended { result, .. } => {
                     tracing::info!(ok = result.ok, reason = ?result.reason, steps = result.steps, "task finished");
                     history_changed = true;
+                    crate::journal::clear(&self.journal_path());
                     if let Some(app) = self.window.upgrade() {
                         app.global::<ChatVM>().set_running(false);
                     }
@@ -2196,6 +2267,12 @@ impl Controller {
                         slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
                             let target = this.docked_target();
                             this.run_agent(&text, Vec::new(), target.as_ref());
+                        });
+                    } else if let Some(next) = self.queued.borrow_mut().pop_front() {
+                        // A scheduled task that came in while this one ran.
+                        let this = Rc::clone(self);
+                        slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
+                            this.send_message(&next);
                         });
                     }
                 }
@@ -4887,6 +4964,106 @@ impl Controller {
     fn install_tray(self: &Rc<Self>, tray: &oa_ui::AppTray) {
         let this = Rc::clone(self);
         tray.on_activate(move |id| this.tray_action(&id));
+        *self.tray.borrow_mut() = Some(tray.as_weak());
+    }
+
+    /// Start the link to the resident guard and the timer that keeps it informed.
+    fn start_guard_link(self: &Rc<Self>, app_id: &str, data_dir: Option<std::path::PathBuf>) {
+        *self.guard.borrow_mut() = Some(crate::guard_link::GuardLink::start(app_id, data_dir));
+        let this = Rc::clone(self);
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || this.guard_tick(),
+        );
+        *self.guard_timer.borrow_mut() = Some(timer);
+    }
+
+    /// Once a second: what the guard hears next, and whose tray icon is shown.
+    fn guard_tick(self: &Rc<Self>) {
+        let guard_ref = self.guard.borrow();
+        let Some(guard) = guard_ref.as_ref() else { return };
+        let (busy, doc) = {
+            let agent = self.agent.borrow();
+            let busy = agent.as_ref().is_some_and(crate::agent_host::AgentHost::busy);
+            let doc = agent
+                .as_ref()
+                .and_then(crate::agent_host::AgentHost::document)
+                .map(|d| d.label)
+                .unwrap_or_default();
+            (busy, doc)
+        };
+        let visible = self.window.upgrade().is_some_and(|a| a.window().is_visible());
+        let task = if busy { self.task_title.borrow().clone() } else { String::new() };
+        guard.update(busy, &task, &doc, visible);
+        // The guard's icon replaces ours while it answers; ours comes back when it does not.
+        let want_own = !guard.is_up();
+        if want_own != self.tray_shown.get()
+            && let Some(tray) = self.tray.borrow().as_ref().and_then(slint::Weak::upgrade)
+        {
+            tray.set_shown(want_own);
+            self.tray_shown.set(want_own);
+        }
+    }
+
+    fn journal_path(&self) -> std::path::PathBuf {
+        crate::journal::path(&self.paths.data_dir)
+    }
+
+    /// Started with `--resume` by the guard: continue the task of the journal (D4) - in the same
+    /// document window when it is still open - unless it was resumed too often already.
+    fn resume_task(self: &Rc<Self>) {
+        let path = self.journal_path();
+        let Some(mut journal) = crate::journal::read(&path) else { return };
+        let what: String = journal.text.chars().take(80).collect();
+        journal.attempts += 1;
+        if journal.attempts > crate::journal::MAX_ATTEMPTS {
+            crate::journal::clear(&path);
+            let note = tr1(
+                &self.i18n,
+                "OctoAgent was restarted several times during \"{0}\"; the task is not continued again. Check the document and send the instruction again if needed.",
+                &what,
+            );
+            self.chat.borrow_mut().push_system(&note, "", "");
+            if let Some(g) = self.guard.borrow().as_ref() {
+                g.notify(&self.i18n.tr("Task not continued"), &note);
+            }
+            return;
+        }
+        crate::journal::write(&path, &journal);
+        let note = tr1(&self.i18n, "OctoAgent was restarted during a task and continues it: {0}", &what);
+        self.chat.borrow_mut().push_system(&note, "", "");
+        tracing::info!(attempt = journal.attempts, "continuing the task interrupted by a restart");
+        #[cfg(windows)]
+        let target = journal
+            .window
+            .clone()
+            .filter(|w| oa_platform_windows::windows_sys::window_alive(w.id, w.pid));
+        #[cfg(not(windows))]
+        let target: Option<oa_core::WindowRef> = None;
+        if let Some(w) = &target {
+            self.dock_to_id(w.id.0);
+        }
+        let text = journal.resume_text();
+        *self.task_title.borrow_mut() = crate::history::title_of(&journal.text);
+        *self.resume_from.borrow_mut() = Some(journal);
+        let target = target.or_else(|| self.docked_target());
+        self.run_agent(&text, Vec::new(), target.as_ref());
+    }
+
+    /// An instruction of a scheduled task (from the guard): now, or after the running task.
+    fn run_scheduled(self: &Rc<Self>, text: &str) {
+        let busy = self
+            .agent
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::agent_host::AgentHost::busy);
+        if busy {
+            self.queued.borrow_mut().push_back(text.to_owned());
+        } else {
+            self.send_message(text);
+        }
     }
 
     fn tray_action(self: &Rc<Self>, id: &str) {
@@ -5081,10 +5258,58 @@ impl Controller {
                 self.add_attachments(vec![path]);
             }
             R::Quit => self.quit(),
+            // ── from the resident guard ──
+            R::Toggle => {
+                if app.window().is_visible() {
+                    self.close_panel();
+                } else if let Err(e) = app.show() {
+                    tracing::warn!("could not show the panel: {e}");
+                }
+            }
+            R::OpenPage { page } => {
+                // Only pages a menu may open; anything else just shows the panel.
+                let _ = app.show();
+                if matches!(page.as_str(), "settings" | "about" | "memory" | "manage" | "inbox" | "history") {
+                    app.global::<Nav>().invoke_go(SharedString::from(page.as_str()));
+                }
+            }
+            R::PrepareRestart => {
+                tracing::warn!("the guard asked for a restart (memory); the task continues after it");
+                self.quit_for_restart();
+            }
+            R::ReleaseMemory => {
+                #[cfg(windows)]
+                oa_platform_windows::windows_sys::trim_working_set();
+                tracing::info!("memory given back at the guard's request");
+            }
+            R::Reload { what } => {
+                tracing::info!(%what, "extensions changed on disk; reloading them");
+                self.refresh_extensions();
+                self.reload_agent();
+            }
+            R::RunTask { text } => self.run_scheduled(&text),
+            // Meant for the guard.
+            R::Heartbeat(_) | R::Bye { .. } | R::Notify { .. } => {}
         }
     }
 
     fn quit(self: &Rc<Self>) {
+        // On purpose: the guard must not start the program again.
+        if let Some(g) = self.guard.borrow().as_ref() {
+            g.bye();
+        }
+        self.end_event_loop();
+    }
+
+    /// Quit so the guard starts the program again (it asked); the task journal stays.
+    fn quit_for_restart(self: &Rc<Self>) {
+        if let Some(g) = self.guard.borrow().as_ref() {
+            g.leave_for_restart();
+        }
+        self.end_event_loop();
+    }
+
+    fn end_event_loop(self: &Rc<Self>) {
         if self.state.borrow().dirty {
             self.save();
         }

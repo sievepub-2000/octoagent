@@ -11,8 +11,10 @@ pub mod bridge;
 pub mod cli;
 pub mod envelope;
 pub mod extensions;
+pub mod guard_link;
 pub mod history;
 pub mod i18n;
+pub mod journal;
 #[cfg(windows)]
 pub mod installed;
 pub mod knowledge;

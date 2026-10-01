@@ -51,6 +51,9 @@ pub struct LogConfig {
     pub also_stderr: bool,
     /// How many days of log files to keep (see [`prune_logs`]); default 7.
     pub retain_days: usize,
+    /// File name prefix: `octoagent` (main program) or `octoagent-guard` (the resident guard), so
+    /// two processes never write the same file.
+    pub file_prefix: String,
 }
 
 impl Default for LogConfig {
@@ -61,6 +64,7 @@ impl Default for LogConfig {
             diagnostic: false,
             also_stderr: false,
             retain_days: 7,
+            file_prefix: "octoagent".to_string(),
         }
     }
 }
@@ -128,7 +132,7 @@ pub fn init(cfg: &LogConfig) -> Result<LogGuard, TelemetryError> {
 
     let file_appender = tracing_appender::rolling::RollingFileAppender::builder()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("octoagent")
+        .filename_prefix(if cfg.file_prefix.is_empty() { "octoagent" } else { cfg.file_prefix.as_str() })
         .filename_suffix("log")
         .build(&cfg.logs_dir)
         .map_err(|e| TelemetryError::Io(std::io::Error::other(e.to_string())))?;
@@ -162,10 +166,14 @@ pub fn init(cfg: &LogConfig) -> Result<LogGuard, TelemetryError> {
     }
 }
 
-/// Parses `octoagent.YYYY-MM-DD.log` style names; returns the embedded date.
+/// Parses `octoagent.YYYY-MM-DD.log` style names (any `octoagent…` prefix, such as the guard's
+/// `octoagent-guard.`); returns the embedded date.
 fn parse_log_date(name: &str) -> Option<(i32, u32, u32)> {
-    let rest = name.strip_prefix("octoagent.")?;
-    let rest = rest.strip_suffix(".log")?;
+    let rest = name.strip_suffix(".log")?;
+    let (prefix, rest) = rest.rsplit_once('.')?;
+    if !prefix.starts_with("octoagent") {
+        return None;
+    }
     let mut it = rest.split('-');
     let year = it.next()?.parse().ok()?;
     let month = it.next()?.parse().ok()?;
@@ -498,6 +506,14 @@ mod tests {
         assert!(dir.path().join("octoagent.2026-01-11.log").exists());
         assert!(dir.path().join("other.2025-12-01.log").exists());
         assert!(dir.path().join("octoagent.log").exists());
+    }
+
+    #[test]
+    fn the_guard_logs_are_pruned_too_and_other_files_are_kept() {
+        assert_eq!(parse_log_date("octoagent-guard.2026-01-02.log"), Some((2026, 1, 2)));
+        assert_eq!(parse_log_date("octoagent.2026-01-02.log"), Some((2026, 1, 2)));
+        assert_eq!(parse_log_date("other.2026-01-02.log"), None);
+        assert_eq!(parse_log_date("octoagent.log"), None);
     }
 
     #[test]

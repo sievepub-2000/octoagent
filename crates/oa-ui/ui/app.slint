@@ -197,7 +197,11 @@ export component AppTray inherits SystemTrayIcon {
     callback activate(id: string);   // "toggle" | "new-panel" | "dock-foreground" | "pause-all" | "theme:<id>" | "settings" | "update" | "about" | "quit"
     in property <string> tip: "OctoAgent";
     in property <bool> paused: false;
+    // False while the resident guard shows its own icon. Toggled through the item's `visible`
+    // (not `hide()`): hiding the component releases the event loop's keepalive.
+    in property <bool> shown: true;
 
+    visible: root.shown;
     icon: @image-url("icons/tray.svg");
     tooltip: root.tip;
     title: "OctoAgent";

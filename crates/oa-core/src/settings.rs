@@ -1146,6 +1146,50 @@ impl Default for DesktopSettings {
     }
 }
 
+/// `guard.*`: the resident guard program (`octoagent-guard`, 2026-10-01) - the tray icon,
+/// supervision of the main program and maintenance. Read by both programs; the guard picks up
+/// changes within a few seconds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct GuardSettings {
+    /// `guard.enabled` - the main program starts the guard and leaves the tray icon to it.
+    pub enabled: bool,
+    /// `guard.restart` - restart the main program after a crash, a hang or running out of memory,
+    /// and continue the task it was doing.
+    pub restart: bool,
+    /// `guard.hang_seconds` - the window not responding this long counts as a hang, 30..=600.
+    pub hang_seconds: u32,
+    /// `guard.memory_soft_mb` - above this the main program is asked to free memory, 300..=32000.
+    pub memory_soft_mb: u32,
+    /// `guard.memory_hard_mb` - above this it is restarted and its task continues, 500..=64000.
+    pub memory_hard_mb: u32,
+    /// `guard.prevent_sleep` - keep the computer awake while a task runs.
+    pub prevent_sleep: bool,
+    /// `guard.notifications` - Windows notifications when a task ends while the panel is hidden,
+    /// and about problems the guard finds.
+    pub notifications: bool,
+    /// `guard.backup_keep` - daily backups of the databases kept, 0..=60 (0 = no backups).
+    pub backup_keep: u32,
+    /// `guard.health_check_daily` - run the health check once a day and repair what it can.
+    pub health_check_daily: bool,
+}
+
+impl Default for GuardSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            restart: true,
+            hang_seconds: 90,
+            memory_soft_mb: 1500,
+            memory_hard_mb: 3000,
+            prevent_sleep: true,
+            notifications: true,
+            backup_keep: 7,
+            health_check_daily: true,
+        }
+    }
+}
+
 /// What may be written to long-term memory without the user asking (`memory.write_mode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1313,6 +1357,8 @@ pub struct Settings {
     pub browser: BrowserSettings,
     /// `desktop.*` group.
     pub desktop: DesktopSettings,
+    /// `guard.*` group.
+    pub guard: GuardSettings,
     /// `advanced.*` group.
     pub advanced: AdvancedSettings,
 }
@@ -1347,6 +1393,7 @@ impl Default for Settings {
             m365: M365Settings::default(),
             browser: BrowserSettings::default(),
             desktop: DesktopSettings::default(),
+            guard: GuardSettings::default(),
             advanced: AdvancedSettings::default(),
         }
     }
@@ -1400,6 +1447,17 @@ impl Settings {
         );
 
         clamp(&mut self.agent.max_steps, 10, 200, "agent.max_steps", &mut notes);
+        clamp(&mut self.guard.hang_seconds, 30, 600, "guard.hang_seconds", &mut notes);
+        clamp(&mut self.guard.memory_soft_mb, 300, 32_000, "guard.memory_soft_mb", &mut notes);
+        clamp(&mut self.guard.memory_hard_mb, 500, 64_000, "guard.memory_hard_mb", &mut notes);
+        if self.guard.memory_hard_mb <= self.guard.memory_soft_mb {
+            self.guard.memory_hard_mb = (self.guard.memory_soft_mb * 2).min(64_000);
+            notes.push(format!(
+                "guard.memory_hard_mb must be above guard.memory_soft_mb; set to {}",
+                self.guard.memory_hard_mb
+            ));
+        }
+        clamp(&mut self.guard.backup_keep, 0, 60, "guard.backup_keep", &mut notes);
         clamp(
             &mut self.agent.background_concurrency,
             1,

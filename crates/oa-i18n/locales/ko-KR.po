@@ -2563,3 +2563,117 @@ msgstr "일괄 작업이 토큰 한도({0}천)에 도달해 만들고 있던 파
 
 msgid "K"
 msgstr "천"
+
+msgid "Resident guard"
+msgstr "상주 가드"
+
+msgid "A small program in the notification area that keeps OctoAgent running: it restarts it after a crash or hang and continues the task, and does upkeep while you are away"
+msgstr "알림 영역의 작은 프로그램으로 OctoAgent가 계속 실행되게 합니다. 충돌이나 멈춤 후 다시 시작해 작업을 이어 가고, 자리를 비운 동안 유지 관리를 합니다"
+
+msgid "Restart and continue"
+msgstr "다시 시작하고 계속"
+
+msgid "After a crash, a hang or running out of memory, OctoAgent is started again and continues its task (at most 3 times)"
+msgstr "충돌, 멈춤, 메모리 부족 후 OctoAgent를 다시 시작하고 작업을 이어 갑니다(최대 3회)"
+
+msgid "Not responding for"
+msgstr "응답 없음 기준"
+
+msgid "The window not responding this long counts as a hang"
+msgstr "창이 이 시간 동안 응답하지 않으면 멈춘 것으로 봅니다"
+
+msgid "Free memory above"
+msgstr "메모리 해제 기준"
+
+msgid "OctoAgent is asked to free memory"
+msgstr "OctoAgent에 메모리 해제를 요청합니다"
+
+msgid "Restart above"
+msgstr "다시 시작 기준"
+
+msgid "OctoAgent is restarted and its task continues"
+msgstr "OctoAgent를 다시 시작하고 작업을 이어 갑니다"
+
+msgid "Keep the computer awake during tasks"
+msgstr "작업 중 절전 모드 방지"
+
+msgid "Notifications"
+msgstr "알림"
+
+msgid "A Windows notification when a task ends while the panel is hidden, and about problems found"
+msgstr "패널이 숨겨진 동안 작업이 끝나거나 문제가 발견되면 Windows 알림을 표시합니다"
+
+msgid "Daily backups kept"
+msgstr "보관할 일일 백업 수"
+
+msgid "Copies of the databases (memory, knowledge base, history); 0 = no backups"
+msgstr "데이터베이스(기억, 지식 베이스, 기록) 사본. 0 = 백업 안 함"
+
+msgid "Daily health check"
+msgstr "매일 상태 점검"
+
+msgid "Checks settings, databases, disk space, logs and leftover Office processes once a day and repairs what it can"
+msgstr "설정, 데이터베이스, 디스크 공간, 로그, 남은 Office 프로세스를 매일 점검하고 고칠 수 있는 것은 고칩니다"
+
+msgid "OctoAgent is not running"
+msgstr "OctoAgent가 실행 중이 아닙니다"
+
+msgid "Open OctoAgent"
+msgstr "OctoAgent 열기"
+
+msgid "Dock to the current window"
+msgstr "현재 창에 도킹"
+
+msgid "Open the logs folder"
+msgstr "로그 폴더 열기"
+
+msgid "it stopped unexpectedly"
+msgstr "예기치 않게 종료되어"
+
+msgid "it stopped responding"
+msgstr "응답하지 않아"
+
+msgid "it used too much memory"
+msgstr "메모리를 너무 많이 사용해"
+
+msgid "OctoAgent was restarted"
+msgstr "OctoAgent를 다시 시작했습니다"
+
+msgid "OctoAgent was restarted because {}; it continues its task."
+msgstr "{} OctoAgent를 다시 시작했습니다. 작업은 계속됩니다."
+
+msgid "OctoAgent keeps stopping"
+msgstr "OctoAgent가 계속 멈춥니다"
+
+msgid "OctoAgent stopped again because {}, three times in ten minutes; it was not restarted. See the logs folder."
+msgstr "{} OctoAgent가 10분 동안 세 번 멈춰 다시 시작하지 않았습니다. 로그 폴더를 확인하세요."
+
+msgid "OctoAgent is working: {}"
+msgstr "OctoAgent 작업 중: {}"
+
+msgid "OctoAgent is ready"
+msgstr "OctoAgent 준비됨"
+
+msgid "OctoAgent is starting…"
+msgstr "OctoAgent 시작 중…"
+
+msgid "Memory is almost full"
+msgstr "메모리가 거의 가득 찼습니다"
+
+msgid "Windows is almost out of memory. Close programs you do not need; OctoAgent may slow down or be restarted."
+msgstr "Windows 메모리가 거의 부족합니다. 필요 없는 프로그램을 닫으세요. OctoAgent가 느려지거나 다시 시작될 수 있습니다."
+
+msgid "OctoAgent was restarted several times during \"{0}\"; the task is not continued again. Check the document and send the instruction again if needed."
+msgstr "\"{0}\" 작업 중 OctoAgent가 여러 번 다시 시작되어 더 이상 이어 가지 않습니다. 문서를 확인하고 필요하면 지시를 다시 보내세요."
+
+msgid "Task not continued"
+msgstr "작업을 이어 가지 않음"
+
+msgid "OctoAgent was restarted during a task and continues it: {0}"
+msgstr "작업 중 OctoAgent가 다시 시작되어 이어서 진행합니다: {0}"
+
+msgid "Task failed"
+msgstr "작업 실패"
+
+msgid "Task finished"
+msgstr "작업 완료"

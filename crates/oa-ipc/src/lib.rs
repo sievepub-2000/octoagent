@@ -3,6 +3,10 @@
 //! The first process to call [`acquire`] creates a local-socket listener and becomes the
 //! `Primary` instance. Any later process with the same `app_id` (and the same user) connects
 //! to that listener, forwards its pending [`IpcRequest`]s and should exit (`Secondary`).
+//!
+//! The main program and the resident guard (`octoagent-guard`, 2026-10-01) each hold their own
+//! listener and talk through [`send`]: the main program sends heartbeats to the guard,
+//! the guard sends commands (show, restart, reload…) to the main program. See [`guard_app_id`].
 
 use interprocess::local_socket::{GenericNamespaced, ListenerOptions, Stream, prelude::*};
 use serde::{Deserialize, Serialize};
@@ -24,6 +28,34 @@ const JOIN_POLL: Duration = Duration::from_millis(10);
 /// Max time `Primary::drop` waits for the listener thread.
 const JOIN_BUDGET: Duration = Duration::from_secs(1);
 
+/// The resident guard's listener name for the main program listening as `main_app_id`
+/// (`OctoAgent` -> `OctoAgentGuard`; a portable copy has its own pair).
+#[must_use]
+pub fn guard_app_id(main_app_id: &str) -> String {
+    format!("{main_app_id}Guard")
+}
+
+/// What the main program tells the guard every few seconds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Heartbeat {
+    /// The main program's process id.
+    pub pid: u32,
+    /// The listener name of that main program (what the guard sends its commands to).
+    pub app_id: String,
+    /// A task is running.
+    pub busy: bool,
+    /// Its instruction, shortened (empty when idle).
+    pub task: String,
+    /// The docked document, as shown in the panel (empty when none).
+    pub doc: String,
+    /// The window is shown.
+    pub visible: bool,
+    /// Milliseconds since the window last handled its events (0 when it is responsive): the
+    /// heartbeat comes from its own thread, so a frozen window still reports.
+    pub ui_stall_ms: u64,
+}
+
 /// A request one instance sends to the already-running primary instance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -43,6 +75,37 @@ pub enum IpcRequest {
         path: PathBuf,
     },
     Quit,
+    // ── main program → guard ──
+    /// The main program is alive (every 2 s).
+    Heartbeat(Heartbeat),
+    /// The main program is quitting on purpose: do not restart it.
+    Bye {
+        pid: u32,
+    },
+    /// Show a Windows notification.
+    Notify {
+        title: String,
+        text: String,
+    },
+    // ── guard → main program ──
+    /// Show the panel when hidden, hide it when shown (the tray icon's click).
+    Toggle,
+    /// Show the panel on one page ("settings", "about", "memory"…).
+    OpenPage {
+        page: String,
+    },
+    /// Save the running task's journal and quit: the guard starts the program again.
+    PrepareRestart,
+    /// Memory is high: drop caches and compact the conversation early.
+    ReleaseMemory,
+    /// Files under `extensions\` changed: reload what uses them.
+    Reload {
+        what: String,
+    },
+    /// Run an instruction as if the user typed it (scheduled tasks).
+    RunTask {
+        text: String,
+    },
 }
 
 /// Errors that can happen while acquiring the single-instance lock.
@@ -201,6 +264,12 @@ fn try_forward(name: &str, req: &IpcRequest) -> Result<bool, IpcError> {
             Err(IpcError::Protocol("ack timeout".into()))
         }
     }
+}
+
+/// Send one request to the instance listening as `app_id` (same user). `Ok(false)` when none
+/// is listening; an error when it answered badly or not within 2 s.
+pub fn send(app_id: &str, req: &IpcRequest) -> Result<bool, IpcError> {
+    try_forward(&socket_name(app_id), req)
 }
 
 /// Forward all requests (or a single `Show` if none), returning `true` if this process is a
@@ -445,6 +514,31 @@ mod tests {
             }
             std::thread::sleep(JOIN_POLL);
         }
+    }
+
+    #[test]
+    fn send_reaches_a_listener_and_reports_when_nobody_listens() {
+        let id = unique_app_id("send");
+        assert!(!send(&id, &IpcRequest::Toggle).expect("no listener is not an error"));
+        let Instance::Primary(primary) = acquire(&id, &[]).expect("acquire") else {
+            panic!("expected primary");
+        };
+        let beat = IpcRequest::Heartbeat(Heartbeat {
+            pid: 42,
+            app_id: "OctoAgent".into(),
+            busy: true,
+            task: "写周报".into(),
+            doc: "Word · 周报.docx".into(),
+            visible: true,
+            ui_stall_ms: 0,
+        });
+        assert!(send(&id, &beat).expect("send"));
+        assert!(send(&id, &IpcRequest::RunTask { text: "日报".into() }).expect("send"));
+        let got: Vec<IpcRequest> = (0..2)
+            .map(|_| primary.requests().recv_timeout(Duration::from_secs(2)).expect("request"))
+            .collect();
+        assert_eq!(got[0], beat);
+        assert_eq!(got[1], IpcRequest::RunTask { text: "日报".into() });
     }
 
     #[test]

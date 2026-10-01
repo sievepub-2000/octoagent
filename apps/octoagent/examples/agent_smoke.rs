@@ -29,6 +29,7 @@ fn main() -> anyhow::Result<()> {
         diagnostic: false,
         also_stderr: true,
         retain_days: 1,
+        file_prefix: "octoagent-smoke".into(),
     })?;
     let mut prompts: Vec<String> = std::env::args().skip(1).collect();
     if prompts.is_empty() {

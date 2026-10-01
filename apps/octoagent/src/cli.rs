@@ -28,6 +28,11 @@ pub struct Args {
     /// `--set-key <profile>`: store the API key read from stdin for a model profile in the OS
     /// credential store, then exit. Keys never go into `settings.toml`.
     pub set_key: Option<String>,
+    /// `--resume`: started again by the guard after a crash, a hang or running out of memory;
+    /// continue the task in the journal.
+    pub resume: bool,
+    /// `--no-guard`: do not start the resident guard (tests, portable runs).
+    pub no_guard: bool,
     /// `--help` / `--version` were handled by the caller.
     pub print: Option<Print>,
 }
@@ -54,6 +59,8 @@ octoagent [options] [files…]
   --renderer <auto|software|opengl>
   --quit                     quit the running instance
   --set-key <profile>        store the API key read from stdin for a model profile
+  --resume                   continue the task that was running before a restart
+  --no-guard                 do not start the resident guard (octoagent-guard)
   -h, --help                print this help
   -V, --version              print the version
 ";
@@ -93,6 +100,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 out.renderer = Some(v);
             }
             "--set-key" => out.set_key = Some(value("--set-key")?.to_string_lossy().into_owned()),
+            "--resume" => out.resume = true,
+            "--no-guard" => out.no_guard = true,
             "-h" | "--help" => out.print = Some(Print::Help),
             "-V" | "--version" => out.print = Some(Print::Version),
             other if other.starts_with("--") => return Err(format!("unknown option: {other}")),

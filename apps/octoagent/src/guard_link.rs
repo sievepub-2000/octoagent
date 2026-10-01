@@ -1,0 +1,158 @@
+//! The main program's side of the resident guard (`octoagent-guard`, 2026-10-01).
+//!
+//! When `guard.enabled` is on, the program starts the guard if it is not running and sends it a
+//! heartbeat every two seconds from its own thread - the state of the panel (busy, task,
+//! document, shown) and how long the window has not handled its events, so a frozen window is
+//! still reported. While the guard answers, it owns the notification-area icon and the program
+//! hides its own. When the guard stops answering, the program starts it again (at most once a
+//! minute) and shows its own icon meanwhile.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use oa_ipc::{Heartbeat, IpcRequest};
+
+const BEAT: Duration = Duration::from_secs(2);
+/// Time between two starts of the guard.
+const RESPAWN_EVERY: Duration = Duration::from_secs(60);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The connection to the guard.
+pub struct GuardLink {
+    guard_id: String,
+    state: Arc<Mutex<Heartbeat>>,
+    ui_tick: Arc<AtomicU64>,
+    up: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl GuardLink {
+    /// Start the heartbeat thread (and the guard, when it is not running). `app_id` is this
+    /// program's listener name; `data_dir` is handed on to the guard in portable mode.
+    #[must_use]
+    pub fn start(app_id: &str, data_dir: Option<PathBuf>) -> Self {
+        let link = Self {
+            guard_id: oa_ipc::guard_app_id(app_id),
+            state: Arc::new(Mutex::new(Heartbeat {
+                pid: std::process::id(),
+                app_id: app_id.to_owned(),
+                ..Heartbeat::default()
+            })),
+            ui_tick: Arc::new(AtomicU64::new(now_ms())),
+            up: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let (guard_id, state, ui_tick, up, stop) = (
+            link.guard_id.clone(),
+            Arc::clone(&link.state),
+            Arc::clone(&link.ui_tick),
+            Arc::clone(&link.up),
+            Arc::clone(&link.stop),
+        );
+        let app_id = app_id.to_owned();
+        let spawned = std::thread::Builder::new().name("oa-guard-link".into()).spawn(move || {
+            let mut last_spawn: Option<Instant> = None;
+            let mut misses = 0u32;
+            while !stop.load(Ordering::SeqCst) {
+                let mut beat = state.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                // The UI thread ticks every 30 ms; more than a beat behind means it is stuck.
+                let behind = now_ms().saturating_sub(ui_tick.load(Ordering::SeqCst));
+                beat.ui_stall_ms = if behind > BEAT.as_millis() as u64 { behind } else { 0 };
+                let delivered = matches!(oa_ipc::send(&guard_id, &IpcRequest::Heartbeat(beat)), Ok(true));
+                up.store(delivered, Ordering::SeqCst);
+                misses = if delivered { 0 } else { misses + 1 };
+                // Not there (first start, or it stopped): start it, at most once a minute.
+                if misses >= 1 && last_spawn.is_none_or(|t| t.elapsed() >= RESPAWN_EVERY) {
+                    last_spawn = Some(Instant::now());
+                    spawn_guard(&app_id, data_dir.as_deref());
+                }
+                std::thread::sleep(BEAT);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("guard link thread: {e}");
+        }
+        link
+    }
+
+    /// The window handled its events (called from the UI thread's frequent timer).
+    pub fn ui_alive(&self) {
+        self.ui_tick.store(now_ms(), Ordering::SeqCst);
+    }
+
+    /// What the next heartbeat reports.
+    pub fn update(&self, busy: bool, task: &str, doc: &str, visible: bool) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.busy = busy;
+        s.task = task.chars().take(120).collect();
+        s.doc = doc.chars().take(120).collect();
+        s.visible = visible;
+    }
+
+    /// The guard answered the last heartbeat.
+    #[must_use]
+    pub fn is_up(&self) -> bool {
+        self.up.load(Ordering::SeqCst)
+    }
+
+    /// A Windows notification through the guard's icon (false when the guard is not there).
+    pub fn notify(&self, title: &str, text: &str) -> bool {
+        if !self.is_up() {
+            return false;
+        }
+        matches!(
+            oa_ipc::send(
+                &self.guard_id,
+                &IpcRequest::Notify {
+                    title: title.to_owned(),
+                    text: text.to_owned(),
+                },
+            ),
+            Ok(true)
+        )
+    }
+
+    /// Quitting on purpose: tell the guard not to restart the program.
+    pub fn bye(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = oa_ipc::send(
+            &self.guard_id,
+            &IpcRequest::Bye {
+                pid: std::process::id(),
+            },
+        );
+    }
+
+    /// Quitting so the guard starts the program again (it asked): no goodbye.
+    pub fn leave_for_restart(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Start `octoagent-guard.exe` from the program's folder.
+fn spawn_guard(app_id: &str, data_dir: Option<&std::path::Path>) {
+    let Some(exe) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("octoagent-guard.exe")))
+        .filter(|p| p.is_file())
+    else {
+        tracing::info!("octoagent-guard.exe is not installed next to the program; running without the guard");
+        return;
+    };
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--app-id").arg(app_id);
+    if let Some(dir) = data_dir {
+        cmd.arg("--data-dir").arg(dir);
+    }
+    match cmd.spawn() {
+        Ok(child) => tracing::info!(pid = child.id(), "resident guard started"),
+        Err(e) => tracing::warn!(exe = %exe.display(), "the resident guard could not be started: {e}"),
+    }
+}

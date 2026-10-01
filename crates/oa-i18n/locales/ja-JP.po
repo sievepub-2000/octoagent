@@ -2563,3 +2563,117 @@ msgstr "一括処理がトークン上限（{0} 千）に達しました。作�
 
 msgid "K"
 msgstr "千"
+
+msgid "Resident guard"
+msgstr "常駐ガード"
+
+msgid "A small program in the notification area that keeps OctoAgent running: it restarts it after a crash or hang and continues the task, and does upkeep while you are away"
+msgstr "通知領域の小さなプログラムで、OctoAgent を動かし続けます。クラッシュやフリーズの後に再起動してタスクを続け、離席中にメンテナンスを行います"
+
+msgid "Restart and continue"
+msgstr "再起動して続行"
+
+msgid "After a crash, a hang or running out of memory, OctoAgent is started again and continues its task (at most 3 times)"
+msgstr "クラッシュ、フリーズ、メモリ不足の後に OctoAgent を再起動してタスクを続けます（最大 3 回）"
+
+msgid "Not responding for"
+msgstr "応答なしの時間"
+
+msgid "The window not responding this long counts as a hang"
+msgstr "ウィンドウがこの時間応答しないとフリーズとみなします"
+
+msgid "Free memory above"
+msgstr "メモリ解放のしきい値"
+
+msgid "OctoAgent is asked to free memory"
+msgstr "OctoAgent にメモリの解放を求めます"
+
+msgid "Restart above"
+msgstr "再起動のしきい値"
+
+msgid "OctoAgent is restarted and its task continues"
+msgstr "OctoAgent を再起動し、タスクを続けます"
+
+msgid "Keep the computer awake during tasks"
+msgstr "タスク中はスリープしない"
+
+msgid "Notifications"
+msgstr "通知"
+
+msgid "A Windows notification when a task ends while the panel is hidden, and about problems found"
+msgstr "パネルが非表示のときにタスクが終わった場合や問題が見つかった場合に Windows 通知を出します"
+
+msgid "Daily backups kept"
+msgstr "保持する日次バックアップ数"
+
+msgid "Copies of the databases (memory, knowledge base, history); 0 = no backups"
+msgstr "データベース（記憶、ナレッジベース、履歴）のコピー。0 = バックアップしない"
+
+msgid "Daily health check"
+msgstr "毎日のヘルスチェック"
+
+msgid "Checks settings, databases, disk space, logs and leftover Office processes once a day and repairs what it can"
+msgstr "設定、データベース、ディスク容量、ログ、残った Office プロセスを毎日確認し、直せるものは修復します"
+
+msgid "OctoAgent is not running"
+msgstr "OctoAgent は起動していません"
+
+msgid "Open OctoAgent"
+msgstr "OctoAgent を開く"
+
+msgid "Dock to the current window"
+msgstr "現在のウィンドウにドッキング"
+
+msgid "Open the logs folder"
+msgstr "ログフォルダーを開く"
+
+msgid "it stopped unexpectedly"
+msgstr "予期せず終了したため"
+
+msgid "it stopped responding"
+msgstr "応答しなくなったため"
+
+msgid "it used too much memory"
+msgstr "メモリを使いすぎたため"
+
+msgid "OctoAgent was restarted"
+msgstr "OctoAgent を再起動しました"
+
+msgid "OctoAgent was restarted because {}; it continues its task."
+msgstr "{}、OctoAgent を再起動しました。タスクは続行されます。"
+
+msgid "OctoAgent keeps stopping"
+msgstr "OctoAgent が何度も停止しています"
+
+msgid "OctoAgent stopped again because {}, three times in ten minutes; it was not restarted. See the logs folder."
+msgstr "{}、OctoAgent が 10 分間に 3 回停止したため、再起動していません。ログフォルダーを確認してください。"
+
+msgid "OctoAgent is working: {}"
+msgstr "OctoAgent 作業中：{}"
+
+msgid "OctoAgent is ready"
+msgstr "OctoAgent は待機中です"
+
+msgid "OctoAgent is starting…"
+msgstr "OctoAgent を起動しています…"
+
+msgid "Memory is almost full"
+msgstr "メモリがほぼいっぱいです"
+
+msgid "Windows is almost out of memory. Close programs you do not need; OctoAgent may slow down or be restarted."
+msgstr "Windows のメモリが不足しかけています。不要なプログラムを閉じてください。OctoAgent が遅くなったり再起動されたりすることがあります。"
+
+msgid "OctoAgent was restarted several times during \"{0}\"; the task is not continued again. Check the document and send the instruction again if needed."
+msgstr "「{0}」の実行中に OctoAgent が何度も再起動したため、タスクはこれ以上続けません。文書を確認し、必要なら指示をもう一度送ってください。"
+
+msgid "Task not continued"
+msgstr "タスクは続行されません"
+
+msgid "OctoAgent was restarted during a task and continues it: {0}"
+msgstr "タスクの途中で OctoAgent が再起動したため、続きを行います：{0}"
+
+msgid "Task failed"
+msgstr "タスク失敗"
+
+msgid "Task finished"
+msgstr "タスク完了"

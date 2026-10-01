@@ -659,6 +659,33 @@ pub fn window_at(point: (i32, i32)) -> Option<WindowRef> {
     }
 }
 
+/// Whether window `id` still exists and belongs to process `pid` (a window handle can be reused
+/// by another program after its own closed).
+#[must_use]
+pub fn window_alive(id: WindowId, pid: u32) -> bool {
+    let hwnd = hwnd_of(id);
+    // SAFETY: IsWindow and GetWindowThreadProcessId only read the handle table and write into our
+    // local.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&raw mut owner));
+        owner == pid
+    }
+}
+
+/// Give the memory this process is not using back to Windows (the guard asked: memory is high).
+pub fn trim_working_set() {
+    // SAFETY: the pseudo handle of the current process needs no closing.
+    unsafe {
+        let _ = windows::Win32::System::ProcessStatus::K32EmptyWorkingSet(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
