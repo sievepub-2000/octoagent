@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod context;
 pub mod engine;
 mod pa_bridge;
+pub mod script;
 pub mod guard;
 pub mod policy;
 pub mod registry;

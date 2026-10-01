@@ -1238,7 +1238,7 @@ pub struct ExtensionsSettings {
     pub disabled_hooks: Vec<String>,
     /// `extensions.disabled_servers` - MCP servers of `extensions\mcp` (folder names) that are off.
     pub disabled_servers: Vec<String>,
-    /// `extensions.disabled_tools` - command-line tools of `extensions	ools` (folder names) that
+    /// `extensions.disabled_tools` - command-line tools of `extensions\tools` (folder names) that
     /// are off.
     pub disabled_tools: Vec<String>,
 }

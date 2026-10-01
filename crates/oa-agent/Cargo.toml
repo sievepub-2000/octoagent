@@ -12,6 +12,7 @@ oa-core.workspace = true
 oa-llm.workspace = true
 oa-office.workspace = true
 pa-agent.workspace = true
+rquickjs.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

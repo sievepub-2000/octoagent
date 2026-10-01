@@ -533,8 +533,8 @@ impl AgentTool for ToolAdapter {
         _on_update: AgentToolUpdateCallback,
     ) -> pa_agent::BoxFut<'static, anyhow::Result<AgentToolResult>> {
         Box::pin(async move {
-            let run = &self.run;
-            let plan = run
+            let plan = self
+                .run
                 .plans
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -544,66 +544,84 @@ impl AgentTool for ToolAdapter {
                     title: self.tool.title(&params),
                     risk: self.tool.risk(&params),
                 });
-            let tool = &self.tool;
-            // Logged before the call too: a call that never returns (a hung Office) is then still
-            // attributable to its tool and arguments.
-            tracing::info!(step = ?plan.step, tool = tool.name(), args = %params.to_string().chars().take(300).collect::<String>(), "tool start");
-            let _ = run.events.send(AgentEvent::ToolStarted {
-                step: plan.step,
-                tool: tool.name().to_string(),
-                title: plan.title.clone(),
-                risk: plan.risk,
-            });
-            let mut ctx = run.ctx.clone();
-            ctx.step = plan.step;
-            let result = tool.run(&ctx, params).await;
-            let (ok, content, summary, undo) = match result {
-                Ok(out) => {
-                    let content = clamp_output(&out.content, run.output_max);
-                    let content = if tool.untrusted() {
-                        wrap_untrusted(tool.name(), &content)
-                    } else {
-                        content
-                    };
-                    (true, content, out.summary, out.undo)
-                }
-                Err(ToolError::Cancelled) => {
-                    let _ = run.events.send(AgentEvent::ToolFinished {
-                        step: plan.step,
-                        ok: false,
-                        summary: String::new(),
-                        undo: None,
-                    });
-                    return Err(pa_agent::abort::aborted_error());
-                }
-                Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => (false, format!("ERROR: {m}"), m, None),
-                Err(ToolError::Fatal(m)) => (false, format!("FATAL: {m}"), m, None),
-                Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
-            };
-            run.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            // One line per call in the local log, arguments shortened (they may carry document
-            // text): enough to see which target an edit used when a result looks wrong afterwards.
-            tracing::info!(
-                step = ?plan.step,
-                tool = tool.name(),
-                ok,
-                summary = %summary.chars().take(200).collect::<String>(),
-                "tool call"
-            );
-            let _ = run.events.send(AgentEvent::ToolFinished {
-                step: plan.step,
-                ok,
-                summary,
-                undo,
-            });
-            if ok {
-                Ok(AgentToolResult::text(content))
-            } else {
-                Err(anyhow::Error::msg(content))
+            match run_planned(&self.run, &self.tool, plan, params).await {
+                Ok(content) => Ok(AgentToolResult::text(content)),
+                Err(Failure::Cancelled) => Err(pa_agent::abort::aborted_error()),
+                Err(Failure::Failed(content)) => Err(anyhow::Error::msg(content)),
             }
         })
     }
 }
+
+/// How a tool run ended badly.
+pub(crate) enum Failure {
+    /// The stop button.
+    Cancelled,
+    /// The text the model gets ("ERROR: …", "FATAL: …").
+    Failed(String),
+}
+
+/// Run one admitted call: its step card, the tool itself, the output cap and envelope, the log.
+pub(crate) async fn run_planned(
+    run: &ToolRun,
+    tool: &Arc<dyn Tool>,
+    plan: StepPlan,
+    params: serde_json::Value,
+) -> Result<String, Failure> {
+    // Logged before the call too: a call that never returns (a hung Office) is then still
+    // attributable to its tool and arguments.
+    tracing::info!(step = ?plan.step, tool = tool.name(), args = %params.to_string().chars().take(300).collect::<String>(), "tool start");
+    let _ = run.events.send(AgentEvent::ToolStarted {
+        step: plan.step,
+        tool: tool.name().to_string(),
+        title: plan.title.clone(),
+        risk: plan.risk,
+    });
+    let mut ctx = run.ctx.clone();
+    ctx.step = plan.step;
+    let result = tool.run(&ctx, params).await;
+    let (ok, content, summary, undo) = match result {
+        Ok(out) => {
+            let content = clamp_output(&out.content, run.output_max);
+            let content = if tool.untrusted() {
+                wrap_untrusted(tool.name(), &content)
+            } else {
+                content
+            };
+            (true, content, out.summary, out.undo)
+        }
+        Err(ToolError::Cancelled) => {
+            let _ = run.events.send(AgentEvent::ToolFinished {
+                step: plan.step,
+                ok: false,
+                summary: String::new(),
+                undo: None,
+            });
+            return Err(Failure::Cancelled);
+        }
+        Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => (false, format!("ERROR: {m}"), m, None),
+        Err(ToolError::Fatal(m)) => (false, format!("FATAL: {m}"), m, None),
+        Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
+    };
+    run.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // One line per call in the local log, arguments shortened (they may carry document text):
+    // enough to see which target an edit used when a result looks wrong afterwards.
+    tracing::info!(
+        step = ?plan.step,
+        tool = tool.name(),
+        ok,
+        summary = %summary.chars().take(200).collect::<String>(),
+        "tool call"
+    );
+    let _ = run.events.send(AgentEvent::ToolFinished {
+        step: plan.step,
+        ok,
+        summary,
+        undo,
+    });
+    if ok { Ok(content) } else { Err(Failure::Failed(content)) }
+}
+
 
 #[cfg(test)]
 mod tests {

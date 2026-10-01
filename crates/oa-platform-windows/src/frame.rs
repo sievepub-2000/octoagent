@@ -134,7 +134,9 @@ pub fn install_frameless(window: WindowId) -> PResult<()> {
         if !SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0).as_bool() {
             return Err(PlatformError::Os("SetWindowSubclass failed".into()));
         }
-        let _ = SetPropW(hwnd, w!("OctoAgentFrameless"), Some(windows::Win32::Foundation::HANDLE(1 as *mut _)));
+        // Any non-null value marks the install; it is never dereferenced.
+        let marker = windows::Win32::Foundation::HANDLE(std::ptr::dangling_mut::<core::ffi::c_void>());
+        let _ = SetPropW(hwnd, w!("OctoAgentFrameless"), Some(marker));
         // Ask Windows to recompute the frame with the new WM_NCCALCSIZE answer.
         let _ = SetWindowPos(
             hwnd,

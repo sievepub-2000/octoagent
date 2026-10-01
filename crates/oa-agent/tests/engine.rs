@@ -1243,3 +1243,128 @@ async fn a_message_typed_during_a_task_reaches_the_model_after_the_current_step(
     assert!(matches!(&hist[3], ChatMessage::User(_)), "{hist:?}");
     assert!(matches!(hist.last(), Some(ChatMessage::Assistant { text, .. }) if text.contains("title changed")));
 }
+
+// ---------------------------------------------------------------------------
+// script.run (code as action)
+// ---------------------------------------------------------------------------
+
+fn script_turn(code: &str) -> Turn {
+    Turn::Tool {
+        name: "script.run".into(),
+        args: serde_json::json!({ "code": code }).to_string(),
+    }
+}
+
+#[tokio::test]
+async fn a_script_calls_tools_and_keeps_its_variables() {
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec!["text"], false);
+    let model = ScriptedModel::new(vec![
+        script_turn(
+            "let n = 0; for (const t of ['a', 'b']) { const r = oa.call('word.write_text', {text: t}); if (r === 'done') n++; } \
+             globalThis.kept = n; print('wrote', n);",
+        ),
+        script_turn("print(kept * 10); oa.tools().includes('word.write_text')"),
+        Turn::Text(vec!["finished".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(tool.call_count(), 2);
+    assert_eq!(tool.calls.lock().unwrap()[1]["text"], "b");
+    // Each call made by the script has its own step card.
+    let evs = h.drain();
+    let started = evs
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ToolStarted { tool, .. } if tool == "word.write_text"))
+        .count();
+    assert_eq!(started, 2);
+    assert_eq!(result.steps, 2);
+    // Only what the script printed reaches the model; variables survive to the next script.
+    assert_eq!(tool_result_of(&h, 2).trim(), "wrote 2");
+    let second = tool_result_of(&h, 4);
+    assert!(second.contains("20") && second.contains("true"), "{second}");
+}
+
+#[tokio::test]
+async fn a_script_call_passes_the_same_approval() {
+    let tool = FakeTool::new("file.copy", AppMask::ALWAYS, Risk::FileSystem, vec![], false);
+    let model = ScriptedModel::new(vec![
+        script_turn("try { oa.call('file.copy', {text: 'x'}); print('copied'); } catch (e) { print('blocked:', e.message); }"),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let broker = h.deps.broker.clone();
+    let log = h.rx.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let snapshot: Vec<AgentEvent> = log.lock().unwrap().clone();
+            if let Some(AgentEvent::ApprovalNeeded { request_id, .. }) = snapshot
+                .iter()
+                .find(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
+            {
+                broker.resolve(*request_id, oa_core::bus::ApprovalDecision::Deny);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    });
+    let result = h.run().await;
+    handle.await.expect("join");
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(tool.call_count(), 0);
+    assert!(tool_result_of(&h, 2).contains("blocked: The user denied this action"));
+}
+
+#[tokio::test]
+async fn a_script_reaches_only_the_tools_of_the_task() {
+    // An Excel-only tool is not offered for a Word document, so a script cannot call it either.
+    let word = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
+    let excel = FakeTool::new("excel.write", AppMask::EXCEL, Risk::EditDoc, vec![], false);
+    let model = ScriptedModel::new(vec![
+        script_turn("oa.call('excel.write', {})"),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![word.clone(), excel.clone()], AgentConfig::default());
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(excel.call_count(), 0);
+    let out = tool_result_of(&h, 2);
+    assert!(out.contains("the script failed") && out.contains("unknown tool `excel.write`"), "{out}");
+}
+
+#[tokio::test]
+async fn a_script_has_no_files_or_network() {
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
+    let model = ScriptedModel::new(vec![
+        script_turn("[typeof require, typeof fetch, typeof std, typeof os, typeof XMLHttpRequest].join(',')"),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(tool_result_of(&h, 2), "undefined,undefined,undefined,undefined,undefined");
+}
+
+#[tokio::test]
+async fn no_script_tool_without_tools() {
+    let model = ScriptedModel::new(vec![Turn::Text(vec!["hi".into()])]);
+    let mut h = Harness::new(model, vec![], AgentConfig::default());
+    h.run().await;
+    assert!(h.last_request().tools.is_empty());
+}
+
+#[tokio::test]
+async fn the_stop_button_interrupts_a_looping_script() {
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
+    let model = ScriptedModel::new(vec![script_turn("while (true) {}"), Turn::Text(vec!["never".into()])]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    let cancel = h.cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        cancel.cancel();
+    });
+    let started = std::time::Instant::now();
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Cancelled);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}

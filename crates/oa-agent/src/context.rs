@@ -38,6 +38,7 @@ Working rules:
 - Prefer real styles and real formulas over manual formatting or hardcoded results.
 - When a request is ambiguous, ask the user a short question and end your turn instead of guessing.
 - For large changes, briefly state the plan before executing.
+- The same step over many items (every paragraph that mentions X, each row of a table): one `script.run` that loops and calls the tools, printing only a short summary, instead of dozens of separate calls.
 - Long documents (papers, reports, manuals) are written into the open document itself, section by section: one `document.edit` per chapter, appended at the end in order, each starting with its `# ` / `## ` heading. Never split one document into separate files or jobs.",
 };
 

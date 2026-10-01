@@ -273,6 +273,29 @@ pub fn expand_command(text: &str, find: impl Fn(&str) -> Option<CommandInfo>) ->
     })
 }
 
+/// Hook rules files of `extensions\hooks` for the Manage list: (file name, rule count or the
+/// reason it does not load).
+pub fn hook_files(hooks_dir: &Path) -> Vec<(String, Result<usize, String>)> {
+    let mut out: Vec<(String, Result<usize, String>)> = std::fs::read_dir(hooks_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")))
+                .map(|p| {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let rules = std::fs::read_to_string(&p)
+                        .map_err(|e| e.to_string())
+                        .and_then(|t| oa_hooks::RulesFile::from_toml(&t).map_err(|e| e.to_string()))
+                        .map(|f| f.rules.len());
+                    (name, rules)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|(n, _)| n.to_lowercase());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,27 +349,4 @@ mod tests {
             PathBuf::from(r"C:\x\pack.zip")
         );
     }
-}
-
-/// Hook rules files of `extensions\hooks` for the Manage list: (file name, rule count or the
-/// reason it does not load).
-pub fn hook_files(hooks_dir: &Path) -> Vec<(String, Result<usize, String>)> {
-    let mut out: Vec<(String, Result<usize, String>)> = std::fs::read_dir(hooks_dir)
-        .map(|rd| {
-            rd.filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")))
-                .map(|p| {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let rules = std::fs::read_to_string(&p)
-                        .map_err(|e| e.to_string())
-                        .and_then(|t| oa_hooks::RulesFile::from_toml(&t).map_err(|e| e.to_string()))
-                        .map(|f| f.rules.len());
-                    (name, rules)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort_by_key(|(n, _)| n.to_lowercase());
-    out
 }

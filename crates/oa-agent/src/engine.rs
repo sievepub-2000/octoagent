@@ -377,6 +377,102 @@ struct Compaction {
     summary: String,
 }
 
+/// The checks every tool call passes before it runs, whether the model asked for it directly or a
+/// script did (`script.run`): the task's guards and step limit, argument repair, required fields
+/// and the approval of §10.5.
+pub(crate) struct Gate {
+    state: Arc<std::sync::Mutex<TaskState>>,
+    registry: Arc<ToolRegistry>,
+    grants: Arc<crate::policy::SessionGrants>,
+    broker: Arc<crate::policy::ApprovalBroker>,
+    events: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    policy: ApprovalPolicy,
+    scope_base: String,
+    /// Tools offered in this task (a script may not reach past them).
+    offered: std::collections::HashSet<&'static str>,
+}
+
+impl Gate {
+    /// Names of the tools this task offers (what a script may call).
+    pub(crate) fn tool_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.offered.iter().map(|n| (*n).to_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// Admit one call: the tool and its step plan, or the text the caller gets instead of a run.
+    pub(crate) async fn admit(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<(Arc<dyn crate::Tool>, crate::pa_bridge::StepPlan), String> {
+        {
+            let mut st = lock_state(&self.state);
+            if st.tripped.is_some() {
+                return Err("Not run: the task was stopped by a safety guard.".into());
+            }
+            if st.wrap_up {
+                return Err("Not run: the tool-step limit for this request was reached.".into());
+            }
+            // Arguments that could not even be repaired.
+            if let serde_json::Value::String(raw) = args {
+                let why = parse_args(raw).err().unwrap_or_default();
+                if let Some(trip) = st.guards.on_parse_failure() {
+                    st.tripped = Some(trip);
+                }
+                return Err(format!("ERROR: arguments are not valid JSON: {why}"));
+            }
+            st.guards.on_parse_success();
+        }
+        let tool = self
+            .registry
+            .get(name)
+            .filter(|t| self.offered.contains(t.name()))
+            .ok_or_else(|| format!("ERROR: unknown tool `{name}`"))?;
+        lock_state(&self.state).guards.on_known_tool();
+        let missing = missing_required(&tool.schema(), args);
+        if !missing.is_empty() {
+            return Err(format!("ERROR: missing required field(s): {}", missing.join(", ")));
+        }
+        // Approval (§10.5).
+        let step = oa_core::StepId::new();
+        let risk = tool.risk(args);
+        let title = tool.title(args);
+        let scope = match tool.approval_scope(args) {
+            Some(narrow) => format!("{}#{}:{narrow}", self.scope_base, tool.name()),
+            None => self.scope_base.clone(),
+        };
+        if decide(self.policy, risk, self.grants.is_granted(risk, &scope)) == Decision::Ask {
+            let (request_id, rx) = self.broker.request();
+            let _ = self.events.send(AgentEvent::ApprovalNeeded {
+                request_id,
+                step,
+                title: title.clone(),
+                detail: compact_args_json(args),
+                risk,
+            });
+            match rx.await {
+                Ok(oa_core::bus::ApprovalDecision::AllowOnce) => {}
+                Ok(oa_core::bus::ApprovalDecision::AllowForSession) => self.grants.grant(risk, &scope),
+                // A dropped request (`cancel_all`) counts as a denial, as the broker documents.
+                Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
+                    return Err(
+                        "The user denied this action. Do not retry it; adjust the plan or ask the user.".into(),
+                    );
+                }
+            }
+        }
+        {
+            let mut st = lock_state(&self.state);
+            if st.guards.on_step().is_some() {
+                st.wrap_up = true;
+                return Err("Not run: the tool-step limit for this request was reached.".into());
+            }
+        }
+        Ok((tool, crate::pa_bridge::StepPlan { step, title, risk }))
+    }
+}
+
 /// The task state, also when a hook panicked while holding it.
 fn lock_state(s: &std::sync::Mutex<TaskState>) -> std::sync::MutexGuard<'_, TaskState> {
     s.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -516,6 +612,7 @@ impl Conversation {
         }));
 
         let stats = crate::pa_bridge::StreamStats::default();
+        let mut tools = tools;
         let stream = crate::pa_bridge::stream_fn(
             Arc::clone(&deps.model),
             cancel.clone(),
@@ -528,7 +625,11 @@ impl Conversation {
 
         // ── unknown tools: name the available ones; three in a row stop the task ──
         {
-            let (state, names) = (Arc::clone(&state), deps.registry.names(input.app).join(", "));
+            let mut names = deps.registry.names(input.app);
+            if !names.is_empty() {
+                names.push(crate::script::SCRIPT_TOOL);
+            }
+            let (state, names) = (Arc::clone(&state), names.join(", "));
             loop_cfg.unknown_tool_message = Some(Arc::new(move |call: &pa_agent::types::ToolCall| {
                 let mut st = lock_state(&state);
                 if st.tripped.is_some() {
@@ -541,26 +642,21 @@ impl Conversation {
             }));
         }
 
-        // ── before each call: turn guards, argument repair, required fields, approval, steps ──
+        // ── before each call: the turn guard here, then the gate (shared with scripts) ──
+        let gate = Arc::new(Gate {
+            state: Arc::clone(&state),
+            registry: Arc::clone(&deps.registry),
+            grants: Arc::clone(&deps.grants),
+            broker: Arc::clone(&deps.broker),
+            events: events.clone(),
+            policy: cfg.policy,
+            scope_base: input.scope.clone(),
+            offered: deps.registry.available(input.app).iter().map(|t| t.name()).collect(),
+        });
         {
-            let (state, registry, grants, broker, events) = (
-                Arc::clone(&state),
-                Arc::clone(&deps.registry),
-                Arc::clone(&deps.grants),
-                Arc::clone(&deps.broker),
-                events.clone(),
-            );
-            let (policy, scope_base, run) = (cfg.policy, input.scope.clone(), Arc::clone(&run));
+            let (state, gate, run) = (Arc::clone(&state), Arc::clone(&gate), Arc::clone(&run));
             loop_cfg.before_tool_call = Some(Arc::new(move |call, _signal| {
-                let (state, registry, grants, broker, events, scope_base, run) = (
-                    Arc::clone(&state),
-                    Arc::clone(&registry),
-                    Arc::clone(&grants),
-                    Arc::clone(&broker),
-                    events.clone(),
-                    scope_base.clone(),
-                    Arc::clone(&run),
-                );
+                let (state, gate, run) = (Arc::clone(&state), Arc::clone(&gate), Arc::clone(&run));
                 Box::pin(async move {
                     let block = |reason: &str| {
                         Ok(Some(BeforeToolCallResult {
@@ -568,19 +664,15 @@ impl Conversation {
                             reason: Some(reason.to_owned()),
                         }))
                     };
-                    let tool_name = call.tool_call.name.clone();
                     {
                         let mut st = lock_state(&state);
                         if st.tripped.is_some() {
                             return block("Not run: the task was stopped by a safety guard.");
                         }
-                        if st.wrap_up {
-                            return block("Not run: the tool-step limit for this request was reached.");
-                        }
                         // The first call of a turn: a turn identical to the previous ones stops
-                        // *before* its calls run again.
-                        // The loop's context grows by every turn and its results, and stays put
-                        // while one turn's calls are checked: its length identifies the turn.
+                        // *before* its calls run again. The loop's context grows by every turn and
+                        // its results, and stays put while one turn's calls are checked: its
+                        // length identifies the turn.
                         let turn_id = (
                             i64::try_from(call.context.messages.len()).unwrap_or(i64::MAX),
                             call.assistant_message
@@ -612,65 +704,22 @@ impl Conversation {
                                 return block("Not run: the task was stopped by a safety guard.");
                             }
                         }
-                        // Arguments that could not even be repaired.
-                        if let serde_json::Value::String(raw) = &call.args {
-                            let why = parse_args(raw).err().unwrap_or_default();
-                            if let Some(trip) = st.guards.on_parse_failure() {
-                                st.tripped = Some(trip);
-                            }
-                            return block(&format!("ERROR: arguments are not valid JSON: {why}"));
+                    }
+                    // `script.run` is not a registry tool: its calls pass the gate one by one.
+                    if call.tool_call.name == crate::script::SCRIPT_TOOL {
+                        lock_state(&state).guards.on_known_tool();
+                        return Ok(None);
+                    }
+                    match gate.admit(&call.tool_call.name, &call.args).await {
+                        Ok((_, plan)) => {
+                            run.plans
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(call.tool_call.id.clone(), plan);
+                            Ok(None)
                         }
-                        st.guards.on_parse_success();
-                        st.guards.on_known_tool();
+                        Err(why) => block(&why),
                     }
-                    let Some(tool) = registry.get(&tool_name) else {
-                        return block(&format!("ERROR: unknown tool `{tool_name}`"));
-                    };
-                    let missing = missing_required(&tool.schema(), &call.args);
-                    if !missing.is_empty() {
-                        return block(&format!("ERROR: missing required field(s): {}", missing.join(", ")));
-                    }
-                    // Approval (§10.5).
-                    let step = oa_core::StepId::new();
-                    let risk = tool.risk(&call.args);
-                    let title = tool.title(&call.args);
-                    let scope = match tool.approval_scope(&call.args) {
-                        Some(narrow) => format!("{scope_base}#{}:{narrow}", tool.name()),
-                        None => scope_base.clone(),
-                    };
-                    if decide(policy, risk, grants.is_granted(risk, &scope)) == Decision::Ask {
-                        let (request_id, rx) = broker.request();
-                        let _ = events.send(AgentEvent::ApprovalNeeded {
-                            request_id,
-                            step,
-                            title: title.clone(),
-                            detail: compact_args_json(&call.args),
-                            risk,
-                        });
-                        match rx.await {
-                            Ok(oa_core::bus::ApprovalDecision::AllowOnce) => {}
-                            Ok(oa_core::bus::ApprovalDecision::AllowForSession) => grants.grant(risk, &scope),
-                            // A dropped request (`cancel_all`) counts as a denial, as the broker
-                            // documents.
-                            Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
-                                return block(
-                                    "The user denied this action. Do not retry it; adjust the plan or ask the user.",
-                                );
-                            }
-                        }
-                    }
-                    {
-                        let mut st = lock_state(&state);
-                        if st.guards.on_step().is_some() {
-                            st.wrap_up = true;
-                            return block("Not run: the tool-step limit for this request was reached.");
-                        }
-                    }
-                    run.plans
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(call.tool_call.id.clone(), crate::pa_bridge::StepPlan { step, title, risk });
-                    Ok(None)
                 })
             }));
         }
@@ -804,6 +853,9 @@ impl Conversation {
             })
         };
 
+        if !tools.is_empty() {
+            tools.push(Arc::new(crate::script::ScriptTool::new(Arc::clone(&gate), Arc::clone(&run))));
+        }
         let prior = crate::pa_bridge::to_agent_messages(&self.history.messages[..task_start], &pa_model);
         let prompts = crate::pa_bridge::to_agent_messages(std::slice::from_ref(&prompt), &pa_model);
         let context = AgentContext {
