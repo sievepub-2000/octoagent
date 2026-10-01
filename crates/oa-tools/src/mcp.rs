@@ -332,6 +332,92 @@ fn result_text(result: &serde_json::Value) -> String {
     s
 }
 
+/// MCP servers installed as folders of `extensions\mcp` (layout decision 2026-10-01), sorted by
+/// name, plus the folders that could not be read and why. A folder holds either `server.json`
+/// (`{"name": "...", "command": "...", "args": [...], "env": {...}}`, `name` defaulting to the
+/// folder's) or a Claude-style `.mcp.json` / `mcp.json` with several servers. A relative command is
+/// looked up in the folder first, and `${SERVER_ROOT}` in arguments and variables is the folder.
+/// `disabled` lists folder names that are switched off.
+pub fn servers_in(root: &std::path::Path, disabled: &[String]) -> (Vec<(String, ServerSpec)>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut problems = Vec::new();
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return (out, problems);
+    };
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        if disabled.iter().any(|d| d.eq_ignore_ascii_case(&folder)) {
+            continue;
+        }
+        let read = |name: &str| -> Option<Result<serde_json::Value, String>> {
+            let path = dir.join(name);
+            let text = std::fs::read_to_string(&path).ok()?;
+            Some(serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{name}: {e}")))
+        };
+        let root_text = dir.display().to_string();
+        let expand = |s: &str| s.replace("${SERVER_ROOT}", &root_text);
+        let resolve = |command: &str| {
+            let c = std::path::Path::new(command);
+            if c.is_relative() && dir.join(c).is_file() {
+                dir.join(c).display().to_string()
+            } else {
+                command.to_owned()
+            }
+        };
+        let specs: Result<Vec<ServerSpec>, String> = if let Some(v) = read("server.json") {
+            v.and_then(|v| {
+                let mut wrapped = serde_json::Map::new();
+                let name = v
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or(&folder)
+                    .to_owned();
+                wrapped.insert(name, v);
+                let all = serde_json::json!({ "mcpServers": wrapped });
+                let found = crate::skills::mcp_servers_of(&all, &folder, &dir);
+                if found.is_empty() {
+                    Err("server.json: `command` is missing".into())
+                } else {
+                    Ok(found
+                        .into_iter()
+                        .map(|s| ServerSpec {
+                            name: s.name,
+                            program: resolve(&expand(&s.command)),
+                            args: s.args.iter().map(|a| expand(a)).collect(),
+                            env: s.env.into_iter().map(|(k, v)| (k, expand(&v))).collect(),
+                        })
+                        .collect())
+                }
+            })
+        } else if let Some(v) = read(".mcp.json").or_else(|| read("mcp.json")) {
+            v.map(|v| {
+                crate::skills::mcp_servers_of(&v, &folder, &dir)
+                    .into_iter()
+                    .map(|s| ServerSpec {
+                        name: s.name,
+                        program: resolve(&expand(&s.command)),
+                        args: s.args.iter().map(|a| expand(a)).collect(),
+                        env: s.env.into_iter().map(|(k, v)| (k, expand(&v))).collect(),
+                    })
+                    .collect()
+            })
+        } else {
+            Err("no server.json or .mcp.json".into())
+        };
+        match specs {
+            Ok(list) => out.extend(list.into_iter().map(|s| (folder.clone(), s))),
+            Err(e) => problems.push(format!("{}: {e}", dir.display())),
+        }
+    }
+    out.sort_by_key(|(_, s)| s.name.to_lowercase());
+    (out, problems)
+}
+
 // ── tools ──────────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
@@ -469,6 +555,40 @@ impl Tool for McpCall {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn server_folders_are_read() {
+        let tmp = std::env::temp_dir().join(format!("oa-mcp-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let one = tmp.join("kb");
+        std::fs::create_dir_all(&one).expect("dir");
+        std::fs::write(one.join("server.exe"), b"").expect("program");
+        std::fs::write(
+            one.join("server.json"),
+            r#"{"command":"server.exe","args":["--data","${SERVER_ROOT}\\data"],"env":{"A":"1"}}"#,
+        )
+        .expect("server.json");
+        let many = tmp.join("pack");
+        std::fs::create_dir_all(&many).expect("dir");
+        std::fs::write(
+            many.join(".mcp.json"),
+            r#"{"mcpServers":{"a":{"command":"node","args":["a.js"]},"b":{"command":"node","args":["b.js"]}}}"#,
+        )
+        .expect(".mcp.json");
+        let off = tmp.join("off");
+        std::fs::create_dir_all(&off).expect("dir");
+        std::fs::write(off.join("server.json"), r#"{"command":"x"}"#).expect("server.json");
+        let empty = tmp.join("empty");
+        std::fs::create_dir_all(&empty).expect("dir");
+        let (servers, problems) = servers_in(&tmp, &["off".to_owned()]);
+        let names: Vec<&str> = servers.iter().map(|(_, s)| s.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b", "kb"]);
+        let kb = &servers[2].1;
+        assert!(kb.program.ends_with("server.exe") && std::path::Path::new(&kb.program).is_absolute());
+        assert!(kb.args[1].starts_with(&one.display().to_string()), "{:?}", kb.args);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     use super::*;
 
     #[test]

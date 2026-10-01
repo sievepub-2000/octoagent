@@ -2386,3 +2386,93 @@ msgstr "“{0}”에 연결하는 중입니다. 연결되면 바로 이 지시�
 
 msgid "Could not connect to the docked document ({0}); the instruction was not run."
 msgstr "도킹된 문서에 연결할 수 없습니다({0}). 이 지시는 실행되지 않았습니다."
+
+msgid "Listing the command-line tools"
+msgstr "명령줄 도구 목록 보기"
+
+msgid "Running the tool {}"
+msgstr "도구 {} 실행"
+
+msgid "{} finished (exit code {})"
+msgstr "{} 종료(종료 코드 {})"
+
+msgid "Tools"
+msgstr "도구"
+
+msgid "Rules"
+msgstr "규칙"
+
+msgid "Open folder"
+msgstr "폴더 열기"
+
+msgid "Install server…"
+msgstr "서버 설치…"
+
+msgid "Installed"
+msgstr "설치됨"
+
+msgid "Install tool…"
+msgstr "도구 설치…"
+
+msgid "No tools yet"
+msgstr "아직 도구가 없습니다"
+
+msgid "Install a folder (or .zip) with a tool.json and the program it describes."
+msgstr "tool.json과 그 프로그램이 들어 있는 폴더(또는 .zip)를 설치하세요."
+
+msgid "Command-line programs the agent may run, each described by a tool.json in its folder. Every run asks for your approval (unless full access is on) and is logged."
+msgstr "에이전트가 실행할 수 있는 명령줄 프로그램이며, 각각 폴더의 tool.json으로 설명됩니다. 실행할 때마다 승인을 요청하고(전체 액세스 제외) 기록합니다."
+
+msgid "Install rules…"
+msgstr "규칙 설치…"
+
+msgid "No rules yet"
+msgstr "아직 규칙이 없습니다"
+
+msgid "Install a .toml rules file."
+msgstr ".toml 규칙 파일을 설치하세요."
+
+msgid "Rules are checked outside the model before and after every tool call: they can refuse a call, ask you first, or add a note. They only make the agent stricter."
+msgstr "규칙은 모델 밖에서 도구 호출 전후에 확인됩니다. 호출을 거부하거나 먼저 묻거나 메모를 덧붙일 수 있으며, 에이전트를 더 엄격하게만 만듭니다."
+
+msgid "Not loaded: its tool.json is missing or invalid."
+msgstr "로드되지 않음: tool.json이 없거나 잘못되었습니다."
+
+msgid "rules"
+msgstr "개 규칙"
+
+msgid "Not loaded"
+msgstr "로드되지 않음"
+
+msgid "Install an MCP server: its server.json / .mcp.json or a .zip"
+msgstr "MCP 서버 설치: server.json / .mcp.json 또는 .zip"
+
+msgid "MCP server (server.json, .mcp.json, .zip)"
+msgstr "MCP 서버(server.json, .mcp.json, .zip)"
+
+msgid "Install a command-line tool: its tool.json or a .zip"
+msgstr "명령줄 도구 설치: tool.json 또는 .zip"
+
+msgid "Tool (tool.json, .zip)"
+msgstr "도구(tool.json, .zip)"
+
+msgid "Nothing usable was found in it: {0}"
+msgstr "사용할 수 있는 내용이 없습니다: {0}"
+
+msgid "Install hook rules: a .toml rules file"
+msgstr "규칙 설치: .toml 규칙 파일"
+
+msgid "Rules (.toml)"
+msgstr "규칙(.toml)"
+
+msgid "Uninstall this MCP server?"
+msgstr "이 MCP 서버를 제거할까요?"
+
+msgid "Uninstall this tool?"
+msgstr "이 도구를 제거할까요?"
+
+msgid "Remove these rules?"
+msgstr "이 규칙을 삭제할까요?"
+
+msgid "Uninstall"
+msgstr "제거"

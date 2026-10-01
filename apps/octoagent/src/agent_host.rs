@@ -65,6 +65,8 @@ pub struct HostOptions {
     pub skills: Arc<Vec<oa_tools::skills::SkillInfo>>,
     /// Enabled MCP servers (reached with `mcp.list` / `mcp.call`).
     pub mcp: Vec<oa_tools::mcp::ServerSpec>,
+    /// Installed command-line tools (reached with `cli.list` / `cli.run`).
+    pub cli: Vec<oa_tools::cli::CliSpec>,
     /// The local knowledge base (`kb.search` / `kb.read`), when it opened.
     pub kb: Option<Arc<oa_kb::KnowledgeBase>>,
     /// Hybrid search over `kb` (vectors when `kb.embedding_profile` is set).
@@ -372,6 +374,22 @@ impl AgentHost {
                 vec![
                     Arc::new(oa_tools::mcp::McpList(Arc::clone(&mcp))),
                     Arc::new(oa_tools::mcp::McpCall(mcp)),
+                ],
+            ))?;
+        }
+        if !opts.cli.is_empty() {
+            for t in &opts.cli {
+                skill_index.push((
+                    format!("cli:{}", t.name),
+                    format!("command-line tool - {} (see cli.list, run with cli.run)", t.description),
+                ));
+            }
+            let tools = Arc::new(opts.cli.clone());
+            ctx.plugin(tools_plugin(
+                "cli",
+                vec![
+                    Arc::new(oa_tools::cli::CliList(Arc::clone(&tools))),
+                    Arc::new(oa_tools::cli::CliRun(tools)),
                 ],
             ))?;
         }

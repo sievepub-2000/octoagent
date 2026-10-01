@@ -98,6 +98,7 @@ fn main() -> anyhow::Result<()> {
         allowed_dirs: Vec::new(),
         skills: std::sync::Arc::new(Vec::new()),
         mcp: Vec::new(),
+        cli: Vec::new(),
         kb: None,
         kb_search: None,
         research: octoagent::agent_host::research_client(&settings),

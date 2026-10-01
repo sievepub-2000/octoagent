@@ -2386,3 +2386,93 @@ msgstr "「{0}」に接続しています。接続でき次第この指示を実
 
 msgid "Could not connect to the docked document ({0}); the instruction was not run."
 msgstr "吸着中の文書に接続できません（{0}）。この指示は実行されていません。"
+
+msgid "Listing the command-line tools"
+msgstr "コマンドラインツールを一覧表示"
+
+msgid "Running the tool {}"
+msgstr "ツール {} を実行"
+
+msgid "{} finished (exit code {})"
+msgstr "{} が終了しました（終了コード {}）"
+
+msgid "Tools"
+msgstr "ツール"
+
+msgid "Rules"
+msgstr "ルール"
+
+msgid "Open folder"
+msgstr "フォルダーを開く"
+
+msgid "Install server…"
+msgstr "サーバーをインストール…"
+
+msgid "Installed"
+msgstr "インストール済み"
+
+msgid "Install tool…"
+msgstr "ツールをインストール…"
+
+msgid "No tools yet"
+msgstr "ツールはまだありません"
+
+msgid "Install a folder (or .zip) with a tool.json and the program it describes."
+msgstr "tool.json とそれが説明するプログラムを含むフォルダー（または .zip）をインストールします。"
+
+msgid "Command-line programs the agent may run, each described by a tool.json in its folder. Every run asks for your approval (unless full access is on) and is logged."
+msgstr "エージェントが実行できるコマンドラインプログラムです。それぞれフォルダー内の tool.json で説明されます。実行のたびに承認を求め（フルアクセス時を除く）、ログに記録します。"
+
+msgid "Install rules…"
+msgstr "ルールをインストール…"
+
+msgid "No rules yet"
+msgstr "ルールはまだありません"
+
+msgid "Install a .toml rules file."
+msgstr ".toml のルールファイルをインストールします。"
+
+msgid "Rules are checked outside the model before and after every tool call: they can refuse a call, ask you first, or add a note. They only make the agent stricter."
+msgstr "ルールはモデルの外で、ツール呼び出しの前後に確認されます。呼び出しを拒否したり、先に確認したり、注意を添えたりできます。エージェントをより厳しくするだけです。"
+
+msgid "Not loaded: its tool.json is missing or invalid."
+msgstr "読み込まれていません：tool.json がないか無効です。"
+
+msgid "rules"
+msgstr "件のルール"
+
+msgid "Not loaded"
+msgstr "読み込まれていません"
+
+msgid "Install an MCP server: its server.json / .mcp.json or a .zip"
+msgstr "MCP サーバーをインストール：server.json / .mcp.json または .zip"
+
+msgid "MCP server (server.json, .mcp.json, .zip)"
+msgstr "MCP サーバー（server.json、.mcp.json、.zip）"
+
+msgid "Install a command-line tool: its tool.json or a .zip"
+msgstr "コマンドラインツールをインストール：tool.json または .zip"
+
+msgid "Tool (tool.json, .zip)"
+msgstr "ツール（tool.json、.zip）"
+
+msgid "Nothing usable was found in it: {0}"
+msgstr "使えるものが見つかりませんでした：{0}"
+
+msgid "Install hook rules: a .toml rules file"
+msgstr "ルールをインストール：.toml のルールファイル"
+
+msgid "Rules (.toml)"
+msgstr "ルール（.toml）"
+
+msgid "Uninstall this MCP server?"
+msgstr "この MCP サーバーをアンインストールしますか？"
+
+msgid "Uninstall this tool?"
+msgstr "このツールをアンインストールしますか？"
+
+msgid "Remove these rules?"
+msgstr "これらのルールを削除しますか？"
+
+msgid "Uninstall"
+msgstr "アンインストール"

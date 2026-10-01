@@ -2386,3 +2386,93 @@ msgstr "正在连接「{0}」，连接好后立即执行这条指令。"
 
 msgid "Could not connect to the docked document ({0}); the instruction was not run."
 msgstr "无法连接到当前吸附的文档（{0}），这条指令没有执行。"
+
+msgid "Listing the command-line tools"
+msgstr "列出命令行工具"
+
+msgid "Running the tool {}"
+msgstr "运行工具 {}"
+
+msgid "{} finished (exit code {})"
+msgstr "{} 已结束（退出码 {}）"
+
+msgid "Tools"
+msgstr "工具"
+
+msgid "Rules"
+msgstr "规则"
+
+msgid "Open folder"
+msgstr "打开文件夹"
+
+msgid "Install server…"
+msgstr "安装服务器…"
+
+msgid "Installed"
+msgstr "已安装"
+
+msgid "Install tool…"
+msgstr "安装工具…"
+
+msgid "No tools yet"
+msgstr "还没有工具"
+
+msgid "Install a folder (or .zip) with a tool.json and the program it describes."
+msgstr "安装一个文件夹（或 .zip），里面有 tool.json 和它描述的程序。"
+
+msgid "Command-line programs the agent may run, each described by a tool.json in its folder. Every run asks for your approval (unless full access is on) and is logged."
+msgstr "agent 可以运行的命令行程序，每个都由所在文件夹里的 tool.json 描述。每次运行都会先请你批准（开启完全访问时除外），并记录在操作日志里。"
+
+msgid "Install rules…"
+msgstr "安装规则…"
+
+msgid "No rules yet"
+msgstr "还没有规则"
+
+msgid "Install a .toml rules file."
+msgstr "安装一个 .toml 规则文件。"
+
+msgid "Rules are checked outside the model before and after every tool call: they can refuse a call, ask you first, or add a note. They only make the agent stricter."
+msgstr "规则在模型之外、每次工具调用前后检查：可以拒绝调用、先问你，或者附加提醒。规则只会让 agent 更严格。"
+
+msgid "Not loaded: its tool.json is missing or invalid."
+msgstr "未加载：tool.json 缺失或无效。"
+
+msgid "rules"
+msgstr "条规则"
+
+msgid "Not loaded"
+msgstr "未加载"
+
+msgid "Install an MCP server: its server.json / .mcp.json or a .zip"
+msgstr "安装 MCP 服务器：选择它的 server.json / .mcp.json 或 .zip"
+
+msgid "MCP server (server.json, .mcp.json, .zip)"
+msgstr "MCP 服务器（server.json、.mcp.json、.zip）"
+
+msgid "Install a command-line tool: its tool.json or a .zip"
+msgstr "安装命令行工具：选择它的 tool.json 或 .zip"
+
+msgid "Tool (tool.json, .zip)"
+msgstr "工具（tool.json、.zip）"
+
+msgid "Nothing usable was found in it: {0}"
+msgstr "里面没有可用的内容：{0}"
+
+msgid "Install hook rules: a .toml rules file"
+msgstr "安装规则：选择一个 .toml 规则文件"
+
+msgid "Rules (.toml)"
+msgstr "规则（.toml）"
+
+msgid "Uninstall this MCP server?"
+msgstr "卸载这个 MCP 服务器？"
+
+msgid "Uninstall this tool?"
+msgstr "卸载这个工具？"
+
+msgid "Remove these rules?"
+msgstr "删除这些规则？"
+
+msgid "Uninstall"
+msgstr "卸载"

@@ -1,9 +1,11 @@
 //! Skills, plugins and MCP servers as the app sees them (Manage → Skills / MCP / Plugins;
 //! 2026-09-26): where they live, which are switched on, and the slash commands plugins bring.
 //!
-//! * user skills: `%LOCALAPPDATA%\OctoAgent\skills\<name>\SKILL.md`
-//! * plugins: `%LOCALAPPDATA%\OctoAgent\data\plugins\<name>\…`
-//! * MCP servers: Settings (`mcp.client_servers`) + enabled plugins' `.mcp.json`
+//! * skills: `<install>\extensions\skills\<name>\SKILL.md`
+//! * plugins: `<install>\extensions\plugins\<name>\…`
+//! * MCP servers: `<install>\extensions\mcp\<name>\server.json`, Settings (`mcp.client_servers`)
+//!   and enabled plugins' `.mcp.json`
+//! * command-line tools: `<install>\extensions\tools\<name>\tool.json`
 //!
 //! Everything installed is on unless its name is listed in `extensions.disabled_*`.
 
@@ -16,6 +18,8 @@ use oa_tools::skills::{CommandInfo, PluginInfo, SkillInfo};
 pub struct Extensions {
     pub skills_root: PathBuf,
     pub plugins_root: PathBuf,
+    pub mcp_root: PathBuf,
+    pub tools_root: PathBuf,
 }
 
 /// One MCP server for the Manage list.
@@ -24,8 +28,10 @@ pub struct ServerRow {
     pub id: String,
     pub name: String,
     pub command: String,
-    /// "" (Settings) or the plugin's name.
+    /// "" (Settings), the plugin's name, or the installed folder.
     pub origin: String,
+    /// "settings" | "installed" | "plugin".
+    pub kind: &'static str,
     pub enabled: bool,
     pub spec: Option<ServerSpec>,
 }
@@ -35,14 +41,27 @@ fn listed(list: &[String], name: &str) -> bool {
 }
 
 impl Extensions {
-    pub fn new(skills_root: PathBuf, plugins_root: PathBuf) -> Extensions {
-        let _ = std::fs::create_dir_all(&skills_root);
-        let _ = std::fs::create_dir_all(&plugins_root);
+    pub fn new(skills_root: PathBuf, plugins_root: PathBuf, mcp_root: PathBuf, tools_root: PathBuf) -> Extensions {
+        for dir in [&skills_root, &plugins_root, &mcp_root, &tools_root] {
+            let _ = std::fs::create_dir_all(dir);
+        }
         install_builtin(&skills_root);
         Extensions {
             skills_root,
             plugins_root,
+            mcp_root,
+            tools_root,
         }
+    }
+
+    /// Command-line tools installed in `extensions\tools` and switched on; folders that could not
+    /// be read are logged.
+    pub fn enabled_cli_tools(&self, s: &Settings) -> Vec<oa_tools::cli::CliSpec> {
+        let (tools, problems) = oa_tools::cli::tools_in(&self.tools_root, &s.extensions.disabled_tools);
+        for p in problems {
+            tracing::warn!("command-line tool not loaded: {p}");
+        }
+        tools
     }
 
     pub fn user_skills(&self) -> Vec<SkillInfo> {
@@ -103,10 +122,30 @@ impl Extensions {
                         command
                     },
                     origin: String::new(),
+                    kind: "settings",
                     enabled: e.enabled,
                 }
             })
             .collect();
+        // Servers installed as folders of extensions\mcp.
+        let (installed, problems) = oa_tools::mcp::servers_in(&self.mcp_root, &[]);
+        for p in problems {
+            tracing::warn!("MCP server not loaded: {p}");
+        }
+        for (folder, spec) in installed {
+            out.push(ServerRow {
+                id: format!("m:{folder}:{}", spec.name),
+                name: spec.name.clone(),
+                command: std::iter::once(spec.program.clone())
+                    .chain(spec.args.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                origin: format!("extensions\\mcp\\{folder}"),
+                kind: "installed",
+                enabled: !listed(&s.extensions.disabled_servers, &folder),
+                spec: Some(spec),
+            });
+        }
         for p in self.plugins() {
             let on = !listed(&s.extensions.disabled_plugins, &p.name);
             for srv in p.servers {
@@ -118,6 +157,7 @@ impl Extensions {
                         .collect::<Vec<_>>()
                         .join(" "),
                     origin: p.name.clone(),
+                    kind: "plugin",
                     enabled: on,
                     spec: Some(ServerSpec {
                         name: srv.name,
@@ -197,6 +237,7 @@ pub fn import_source(picked: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     match name.as_str() {
+        "tool.json" | "server.json" | ".mcp.json" | "mcp.json" => picked.parent().map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
         "skill.md" => picked
             .parent()
             .map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
@@ -285,4 +326,27 @@ mod tests {
             PathBuf::from(r"C:\x\pack.zip")
         );
     }
+}
+
+/// Hook rules files of `extensions\hooks` for the Manage list: (file name, rule count or the
+/// reason it does not load).
+pub fn hook_files(hooks_dir: &Path) -> Vec<(String, Result<usize, String>)> {
+    let mut out: Vec<(String, Result<usize, String>)> = std::fs::read_dir(hooks_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")))
+                .map(|p| {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let rules = std::fs::read_to_string(&p)
+                        .map_err(|e| e.to_string())
+                        .and_then(|t| oa_hooks::RulesFile::from_toml(&t).map_err(|e| e.to_string()))
+                        .map(|f| f.rules.len());
+                    (name, rules)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|(n, _)| n.to_lowercase());
+    out
 }

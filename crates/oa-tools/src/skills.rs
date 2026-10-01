@@ -246,7 +246,7 @@ pub fn read_plugin(dir: &Path) -> Option<PluginInfo> {
 }
 
 /// `{"mcpServers": {"name": {"command": "...", "args": [...], "env": {...}}}}` (stdio servers only).
-fn mcp_servers_of(v: &serde_json::Value, plugin: &str, dir: &Path) -> Vec<PluginServer> {
+pub(crate) fn mcp_servers_of(v: &serde_json::Value, plugin: &str, dir: &Path) -> Vec<PluginServer> {
     let map = v
         .get("mcpServers")
         .or_else(|| v.get("servers"))

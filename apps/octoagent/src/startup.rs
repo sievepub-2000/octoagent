@@ -386,6 +386,7 @@ fn new_agent_host(
             .collect(),
         skills: Arc::new(ext.enabled_skills(settings)),
         mcp: ext.enabled_servers(settings),
+        cli: ext.enabled_cli_tools(settings),
         kb,
         kb_search,
         research: crate::agent_host::research_client(settings),
@@ -610,6 +611,33 @@ pub struct Controller {
     pending_send: RefCell<Option<(String, Vec<Vec<u8>>)>>,
 }
 
+/// Kinds of installed extensions handled by folder / file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtKind {
+    Mcp,
+    Tool,
+    Hook,
+}
+
+/// `dir\name`, or `dir\stem (2).ext` … when that is taken.
+fn free_file_name(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = name.rsplit_once('.').map_or((name, ""), |(s, e)| (s, e));
+    (2..1000)
+        .map(|n| {
+            if ext.is_empty() {
+                dir.join(format!("{stem} ({n})"))
+            } else {
+                dir.join(format!("{stem} ({n}).{ext}"))
+            }
+        })
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
 /// File work finished on a worker thread.
 enum Bg {
     Attached(Result<crate::attachments::Attachment, String>),
@@ -640,7 +668,12 @@ impl Controller {
         let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
         let templates_dir = paths.templates_dir.clone();
-        let ext = crate::extensions::Extensions::new(paths.skills_dir.clone(), paths.plugins_dir.clone());
+        let ext = crate::extensions::Extensions::new(
+            paths.skills_dir.clone(),
+            paths.plugins_dir.clone(),
+            paths.mcp_dir.clone(),
+            paths.tools_dir.clone(),
+        );
         let kb = crate::knowledge::open_default(&paths.kb_dir);
         let agent = new_agent_host(
             &settings,
@@ -1773,6 +1806,15 @@ impl Controller {
             if let (true, Some(id)) = (ok, token.strip_prefix("delete-skill:")) {
                 this.delete_extension_dir(id, true);
             }
+            for (prefix, kind) in [
+                ("uninstall-mcp:", ExtKind::Mcp),
+                ("uninstall-tool:", ExtKind::Tool),
+                ("uninstall-hook:", ExtKind::Hook),
+            ] {
+                if let (true, Some(name)) = (ok, token.strip_prefix(prefix)) {
+                    this.uninstall_extension(kind, name);
+                }
+            }
             if let (true, Some(id)) = (ok, token.strip_prefix("delete-plugin:")) {
                 this.delete_extension_dir(id, false);
             }
@@ -2386,6 +2428,35 @@ impl Controller {
         vm.on_test_mcp(move |id| this.test_mcp(&id));
         let this = Rc::clone(self);
         vm.on_delete_mcp(move |id| this.delete_mcp(&id));
+        let this = Rc::clone(self);
+        vm.on_import_mcp(move || this.import_folder_extension(ExtKind::Mcp));
+        let this = Rc::clone(self);
+        vm.on_import_tool(move || this.import_folder_extension(ExtKind::Tool));
+        let this = Rc::clone(self);
+        vm.on_import_hook(move || this.import_hook());
+        let this = Rc::clone(self);
+        vm.on_toggle_tool(move |id, on| this.set_extension_off(ExtKind::Tool, &id, !on));
+        let this = Rc::clone(self);
+        vm.on_toggle_hook(move |id, on| this.set_extension_off(ExtKind::Hook, &id, !on));
+        let this = Rc::clone(self);
+        vm.on_open_tool(move |id| open_path(&this.ext.tools_root.join(id.as_str())));
+        let this = Rc::clone(self);
+        vm.on_open_hook(move |id| open_path(&this.paths.hooks_dir.join(id.as_str())));
+        let this = Rc::clone(self);
+        vm.on_delete_tool(move |id| this.ask_uninstall(ExtKind::Tool, &id));
+        let this = Rc::clone(self);
+        vm.on_delete_hook(move |id| this.ask_uninstall(ExtKind::Hook, &id));
+        let this = Rc::clone(self);
+        vm.on_open_folder(move |kind| {
+            let dir = match kind.as_str() {
+                "skills" => &this.paths.skills_dir,
+                "mcp" => &this.paths.mcp_dir,
+                "plugins" => &this.paths.plugins_dir,
+                "tools" => &this.paths.tools_dir,
+                _ => &this.paths.hooks_dir,
+            };
+            open_path(dir);
+        });
         self.refresh_extensions();
         let composer = app.global::<ComposerVM>();
         let this = Rc::clone(self);
@@ -3620,6 +3691,7 @@ impl Controller {
                 name: r.name.into(),
                 command: r.command.into(),
                 origin: r.origin.into(),
+                kind: r.kind.into(),
                 enabled: r.enabled,
             })
             .collect();
@@ -3652,6 +3724,47 @@ impl Controller {
         vm.set_skills(ModelRc::from(Rc::new(VecModel::from(skills))));
         vm.set_servers(ModelRc::from(Rc::new(VecModel::from(servers))));
         vm.set_plugins(ModelRc::from(Rc::new(VecModel::from(plugin_rows))));
+        // Command-line tools: every installed folder, switched on or off.
+        let (tools, broken) = oa_tools::cli::tools_in(&self.ext.tools_root, &[]);
+        let mut tool_rows: Vec<oa_ui::PluginItem> = tools
+            .into_iter()
+            .map(|t| {
+                let folder = t.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                oa_ui::PluginItem {
+                    enabled: !off(&ext.disabled_tools, &folder),
+                    detail: format!("{} · {} s", t.program.display(), t.timeout.as_secs()).into(),
+                    id: folder.into(),
+                    name: t.name.into(),
+                    description: t.description.into(),
+                }
+            })
+            .collect();
+        tool_rows.extend(broken.into_iter().map(|why| {
+            let folder = why.split(": ").next().and_then(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            oa_ui::PluginItem {
+                enabled: false,
+                detail: why.clone().into(),
+                id: folder.clone().into(),
+                name: folder.into(),
+                description: self.i18n.tr("Not loaded: its tool.json is missing or invalid.").into(),
+            }
+        }));
+        vm.set_cli_tools(ModelRc::from(Rc::new(VecModel::from(tool_rows))));
+        let hook_rows: Vec<oa_ui::PluginItem> = crate::extensions::hook_files(&self.paths.hooks_dir)
+            .into_iter()
+            .map(|(name, rules)| oa_ui::PluginItem {
+                enabled: !off(&ext.disabled_hooks, &name) && rules.is_ok(),
+                description: match &rules {
+                    Ok(n) => format!("{n} {}", self.i18n.tr("rules")),
+                    Err(e) => format!("{}: {e}", self.i18n.tr("Not loaded")),
+                }
+                .into(),
+                detail: SharedString::new(),
+                id: name.clone().into(),
+                name: name.into(),
+            })
+            .collect();
+        vm.set_hooks(ModelRc::from(Rc::new(VecModel::from(hook_rows))));
     }
 
     /// Restart the agent so it sees the current skills and servers (after the running task).
@@ -3699,6 +3812,154 @@ impl Controller {
         if let Err(e) = self.store.save(&st.settings) {
             tracing::warn!("saving settings: {e}");
         }
+    }
+
+    /// Switch an installed MCP server folder, tool folder or rules file on or off.
+    fn set_extension_off(self: &Rc<Self>, kind: ExtKind, name: &str, off: bool) {
+        {
+            let mut st = self.state.borrow_mut();
+            let ext = &mut st.settings.extensions;
+            let list = match kind {
+                ExtKind::Mcp => &mut ext.disabled_servers,
+                ExtKind::Tool => &mut ext.disabled_tools,
+                ExtKind::Hook => &mut ext.disabled_hooks,
+            };
+            list.retain(|n| !n.eq_ignore_ascii_case(name));
+            if off {
+                list.push(name.to_owned());
+            }
+            st.dirty = true;
+        }
+        self.save_settings_now();
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    /// Install an MCP server or a command-line tool: a folder (picked through its server.json /
+    /// tool.json) or a .zip, copied into its extensions folder and checked there.
+    fn import_folder_extension(self: &Rc<Self>, kind: ExtKind) {
+        let (title, label, patterns, root) = match kind {
+            ExtKind::Mcp => (
+                self.i18n.tr("Install an MCP server: its server.json / .mcp.json or a .zip"),
+                self.i18n.tr("MCP server (server.json, .mcp.json, .zip)"),
+                "server.json;.mcp.json;mcp.json;*.zip",
+                self.paths.mcp_dir.clone(),
+            ),
+            _ => (
+                self.i18n.tr("Install a command-line tool: its tool.json or a .zip"),
+                self.i18n.tr("Tool (tool.json, .zip)"),
+                "tool.json;*.zip",
+                self.paths.tools_dir.clone(),
+            ),
+        };
+        let Some(picked) = self.pick(&title, &[(&label, patterns)], false).into_iter().next() else {
+            return;
+        };
+        let src = crate::extensions::import_source(&picked);
+        let dir = match oa_tools::skills::install(&src, &root) {
+            Ok(dir) => dir,
+            Err(e) => {
+                self.chat.borrow_mut().push_system(&e, "", "");
+                return;
+            }
+        };
+        let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let problem = match kind {
+            ExtKind::Mcp => {
+                let (found, problems) = oa_tools::mcp::servers_in(&root, &[]);
+                (!found.iter().any(|(f, _)| *f == folder)).then(|| problems.into_iter().find(|p| p.contains(&folder)).unwrap_or_default())
+            }
+            _ => {
+                let (found, problems) = oa_tools::cli::tools_in(&root, &[]);
+                (!found.iter().any(|t| t.dir == dir)).then(|| problems.into_iter().find(|p| p.contains(&folder)).unwrap_or_default())
+            }
+        };
+        if let Some(why) = problem {
+            #[cfg(windows)]
+            let _ = oa_platform_windows::windows_sys::recycle(&dir);
+            let note = tr1(&self.i18n, "Nothing usable was found in it: {0}", &why);
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        }
+        tracing::info!(dir = %dir.display(), "extension installed");
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    /// Install a hook rules file (checked first) into extensions\hooks.
+    fn import_hook(self: &Rc<Self>) {
+        let title = self.i18n.tr("Install hook rules: a .toml rules file");
+        let label = self.i18n.tr("Rules (.toml)");
+        let Some(picked) = self.pick(&title, &[(&label, "*.toml")], false).into_iter().next() else {
+            return;
+        };
+        let checked = std::fs::read_to_string(&picked)
+            .map_err(|e| e.to_string())
+            .and_then(|t| oa_hooks::RulesFile::from_toml(&t).map_err(|e| e.to_string()));
+        if let Err(e) = checked {
+            let note = tr1(&self.i18n, "Nothing usable was found in it: {0}", &e);
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        }
+        let name = picked.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "rules.toml".into());
+        let target = free_file_name(&self.paths.hooks_dir, &name);
+        let copied = std::fs::create_dir_all(&self.paths.hooks_dir).and_then(|()| std::fs::copy(&picked, &target));
+        if let Err(e) = copied {
+            self.chat.borrow_mut().push_system(&format!("{}: {e}", target.display()), "", "");
+            return;
+        }
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    fn ask_uninstall(self: &Rc<Self>, kind: ExtKind, name: &str) {
+        let Some(app) = self.window.upgrade() else { return };
+        let (title, token) = match kind {
+            ExtKind::Mcp => (self.i18n.tr("Uninstall this MCP server?"), "uninstall-mcp"),
+            ExtKind::Tool => (self.i18n.tr("Uninstall this tool?"), "uninstall-tool"),
+            ExtKind::Hook => (self.i18n.tr("Remove these rules?"), "uninstall-hook"),
+        };
+        app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
+            visible: true,
+            title: title.into(),
+            body: format!(
+                "「{name}」\n\n{}",
+                self.i18n.tr("It goes to the Recycle Bin, where it can be restored.")
+            )
+            .into(),
+            ok: self.i18n.tr("Uninstall").into(),
+            cancel: SharedString::new(),
+            danger: true,
+            token: format!("{token}:{name}").into(),
+        });
+    }
+
+    /// Move an installed MCP server folder, tool folder or rules file to the Recycle Bin.
+    fn uninstall_extension(self: &Rc<Self>, kind: ExtKind, name: &str) {
+        // A name from the list is one folder or file name: nothing that could climb out.
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+            return;
+        }
+        let path = match kind {
+            ExtKind::Mcp => self.paths.mcp_dir.join(name),
+            ExtKind::Tool => self.paths.tools_dir.join(name),
+            ExtKind::Hook => self.paths.hooks_dir.join(name),
+        };
+        if !path.exists() {
+            return;
+        }
+        #[cfg(windows)]
+        let gone = oa_platform_windows::windows_sys::recycle(&path);
+        #[cfg(not(windows))]
+        let gone: Result<(), String> = if path.is_dir() {
+            std::fs::remove_dir_all(&path).map_err(|e| e.to_string())
+        } else {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())
+        };
+        if let Err(e) = gone {
+            self.chat.borrow_mut().push_system(&e, "", "");
+        }
+        self.set_extension_off(kind, name, false);
     }
 
     fn import_extension(self: &Rc<Self>, skill: bool) {
@@ -3855,7 +4116,9 @@ impl Controller {
     }
 
     fn toggle_mcp(self: &Rc<Self>, id: &str, on: bool) {
-        if let Some(i) = id.strip_prefix("s:").and_then(|i| i.parse::<usize>().ok()) {
+        if let Some(folder) = id.strip_prefix("m:").and_then(|r| r.split(':').next()) {
+            self.set_extension_off(ExtKind::Mcp, folder, !on);
+        } else if let Some(i) = id.strip_prefix("s:").and_then(|i| i.parse::<usize>().ok()) {
             {
                 let mut st = self.state.borrow_mut();
                 if let Some(e) = st.settings.mcp.client_servers.get_mut(i) {
@@ -3873,6 +4136,10 @@ impl Controller {
     }
 
     fn delete_mcp(self: &Rc<Self>, id: &str) {
+        if let Some(folder) = id.strip_prefix("m:").and_then(|r| r.split(':').next()) {
+            self.ask_uninstall(ExtKind::Mcp, folder);
+            return;
+        }
         let Some(i) = id.strip_prefix("s:").and_then(|i| i.parse::<usize>().ok()) else {
             return;
         };

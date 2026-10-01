@@ -326,6 +326,8 @@ export global ManageVM {
     in-out property <string> mcp-name;
     in-out property <string> mcp-command;
     callback add-mcp();
+    // Install a server folder (server.json / .mcp.json) or a .zip into extensions\mcp.
+    callback import-mcp();
     callback toggle-mcp(id: string, on: bool);
     callback test-mcp(id: string);
     callback delete-mcp(id: string);
@@ -335,6 +337,20 @@ export global ManageVM {
     callback toggle-plugin(id: string, on: bool);
     callback open-plugin(id: string);
     callback delete-plugin(id: string);
+    // Command-line tools (extensions\tools\<name>\tool.json) and hook rules
+    // (extensions\hooks\*.toml): install, enable / disable, open, uninstall.
+    in property <[PluginItem]> cli-tools;
+    callback import-tool();
+    callback toggle-tool(id: string, on: bool);
+    callback open-tool(id: string);
+    callback delete-tool(id: string);
+    in property <[PluginItem]> hooks;
+    callback import-hook();
+    callback toggle-hook(id: string, on: bool);
+    callback open-hook(id: string);
+    callback delete-hook(id: string);
+    // Open the folder of one kind of extension: "skills" | "mcp" | "plugins" | "tools" | "hooks".
+    callback open-folder(kind: string);
     in property <[ConnRow]> panels;
     in property <[TaskRow]> tasks;
     in property <[ConnRow]> office;

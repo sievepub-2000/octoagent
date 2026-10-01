@@ -5,6 +5,8 @@
 // * Skills — SKILL.md folders (agentskills.io): the model sees their index and loads them.
 // * MCP — external tool servers (stdio), from Settings or from plugins.
 // * Plugins — bundles of skills, slash commands and MCP servers.
+// * Tools — command-line programs the agent may run (extensions\tools).
+// * Rules — hook rules checked before and after every tool call (extensions\hooks).
 //
 // The tabs wrap onto more rows as the panel narrows; every list reflows to the width.
 
@@ -103,6 +105,8 @@ export component ManageView inherits Rectangle {
                 { id: "skills", title: I18n.tr("Skills", I18n.rev), icon: "layers" },
                 { id: "mcp", title: "MCP", icon: "link" },
                 { id: "plugins", title: I18n.tr("Plugins", I18n.rev), icon: "grid" },
+                { id: "tools", title: I18n.tr("Tools", I18n.rev), icon: "keyboard" },
+                { id: "hooks", title: I18n.tr("Rules", I18n.rev), icon: "shield" },
             ];
             selected: ManageVM.tab;
             picked(id) => { ManageVM.tab = id; }
@@ -220,6 +224,12 @@ export component ManageView inherits Rectangle {
                     variant: "primary";
                     clicked => { ManageVM.import-skill(); }
                 }
+                Button {
+                    icon: "folder";
+                    text: I18n.tr("Open folder", I18n.rev);
+                    variant: "ghost";
+                    clicked => { ManageVM.open-folder("skills"); }
+                }
             }
             if ManageVM.skills.length == 0: EmptyState {
                 icon: "layers";
@@ -253,11 +263,20 @@ export component ManageView inherits Rectangle {
         if ManageVM.tab == "mcp": VerticalLayout {
             spacing: Theme.space-s;
             vertical-stretch: 1;
-            Text {
+            TabIntro {
                 text: I18n.tr("MCP servers are external programs that give the agent more tools (files, calendars, databases…). Each call asks for your approval.", I18n.rev);
-                color: Theme.text-muted;
-                font-size: 12px;
-                wrap: word-wrap;
+                Button {
+                    icon: "import";
+                    text: I18n.tr("Install server…", I18n.rev);
+                    variant: "primary";
+                    clicked => { ManageVM.import-mcp(); }
+                }
+                Button {
+                    icon: "folder";
+                    text: I18n.tr("Open folder", I18n.rev);
+                    variant: "ghost";
+                    clicked => { ManageVM.open-folder("mcp"); }
+                }
             }
             // Add form: name + command line; stacks on narrow panels.
             add-form := Rectangle {
@@ -301,7 +320,9 @@ export component ManageView inherits Rectangle {
                     icon: "link";
                     title: m.name;
                     detail: m.command;
-                    note: (m.origin == "" ? I18n.tr("Added by you", I18n.rev) : I18n.tr("From plugin", I18n.rev) + " " + m.origin) + (m.status != "" ? " · " + m.status : "");
+                    note: (m.kind == "settings" ? I18n.tr("Added by you", I18n.rev)
+                        : m.kind == "installed" ? I18n.tr("Installed", I18n.rev) + " · " + m.origin
+                        : I18n.tr("From plugin", I18n.rev) + " " + m.origin) + (m.status != "" ? " · " + m.status : "");
                     dim: !m.enabled;
                     VerticalLayout {
                         alignment: center;
@@ -311,7 +332,9 @@ export component ManageView inherits Rectangle {
                         alignment: center;
                         Button { text: I18n.tr("Test", I18n.rev); variant: "ghost"; clicked => { ManageVM.test-mcp(m.id); } }
                     }
-                    if m.origin == "": VerticalLayout {
+                    // Servers from Settings and installed server folders can be removed here; a
+                    // plugin's servers go with the plugin.
+                    if m.kind != "plugin": VerticalLayout {
                         alignment: center;
                         Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-mcp(m.id); } }
                     }
@@ -330,6 +353,12 @@ export component ManageView inherits Rectangle {
                     text: I18n.tr("Import plugin…", I18n.rev);
                     variant: "primary";
                     clicked => { ManageVM.import-plugin(); }
+                }
+                Button {
+                    icon: "folder";
+                    text: I18n.tr("Open folder", I18n.rev);
+                    variant: "ghost";
+                    clicked => { ManageVM.open-folder("plugins"); }
                 }
             }
             if ManageVM.plugins.length == 0: EmptyState {
@@ -355,6 +384,100 @@ export component ManageView inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-plugin(p.id); } }
+                    }
+                }
+            }
+        }
+
+        // ── command-line tools ─────────────────────────────────────────
+        if ManageVM.tab == "tools": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            TabIntro {
+                text: I18n.tr("Command-line programs the agent may run, each described by a tool.json in its folder. Every run asks for your approval (unless full access is on) and is logged.", I18n.rev);
+                Button {
+                    icon: "import";
+                    text: I18n.tr("Install tool…", I18n.rev);
+                    variant: "primary";
+                    clicked => { ManageVM.import-tool(); }
+                }
+                Button {
+                    icon: "folder";
+                    text: I18n.tr("Open folder", I18n.rev);
+                    variant: "ghost";
+                    clicked => { ManageVM.open-folder("tools"); }
+                }
+            }
+            if ManageVM.cli-tools.length == 0: EmptyState {
+                icon: "keyboard";
+                title: I18n.tr("No tools yet", I18n.rev);
+                body: I18n.tr("Install a folder (or .zip) with a tool.json and the program it describes.", I18n.rev);
+            }
+            List {
+                for t in ManageVM.cli-tools: Row {
+                    icon: "keyboard";
+                    title: t.name;
+                    detail: t.description;
+                    note: t.detail;
+                    dim: !t.enabled;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked: t.enabled; toggled(on) => { ManageVM.toggle-tool(t.id, on); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "folder"; variant: "ghost"; clicked => { ManageVM.open-tool(t.id); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-tool(t.id); } }
+                    }
+                }
+            }
+        }
+
+        // ── hook rules ─────────────────────────────────────────────────
+        if ManageVM.tab == "hooks": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            TabIntro {
+                text: I18n.tr("Rules are checked outside the model before and after every tool call: they can refuse a call, ask you first, or add a note. They only make the agent stricter.", I18n.rev);
+                Button {
+                    icon: "import";
+                    text: I18n.tr("Install rules…", I18n.rev);
+                    variant: "primary";
+                    clicked => { ManageVM.import-hook(); }
+                }
+                Button {
+                    icon: "folder";
+                    text: I18n.tr("Open folder", I18n.rev);
+                    variant: "ghost";
+                    clicked => { ManageVM.open-folder("hooks"); }
+                }
+            }
+            if ManageVM.hooks.length == 0: EmptyState {
+                icon: "shield";
+                title: I18n.tr("No rules yet", I18n.rev);
+                body: I18n.tr("Install a .toml rules file.", I18n.rev);
+            }
+            List {
+                for h in ManageVM.hooks: Row {
+                    icon: "shield";
+                    title: h.name;
+                    detail: h.description;
+                    note: h.detail;
+                    dim: !h.enabled;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked: h.enabled; toggled(on) => { ManageVM.toggle-hook(h.id, on); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "file"; variant: "ghost"; clicked => { ManageVM.open-hook(h.id); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-hook(h.id); } }
                     }
                 }
             }

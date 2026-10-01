@@ -48,7 +48,7 @@ export struct AttachmentRow { id: string, name: string, kind: string /* "image" 
 // Manage → templates: saved template descriptions, used for as long as the user keeps them.
 // Manage → skills / MCP servers / plugins.
 export struct SkillItem { id: string, name: string, description: string, source: string, license: string, enabled: bool }
-export struct McpItem { id: string, name: string, command: string, origin: string /* "" = settings, else the plugin */, enabled: bool, status: string }
+export struct McpItem { id: string, name: string, command: string, origin: string /* the plugin, or the installed folder */, kind: string /* "settings" | "installed" | "plugin" */, enabled: bool, status: string }
 export struct PluginItem { id: string, name: string, description: string, detail: string, enabled: bool }
 export struct TemplateRow { id: string, name: string, family: string /* "word" | "excel" | "powerpoint" | "text" */, detail: string, active: bool }
 
