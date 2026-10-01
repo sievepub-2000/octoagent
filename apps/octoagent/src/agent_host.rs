@@ -79,6 +79,9 @@ pub struct HostOptions {
     pub cli: Vec<oa_tools::cli::CliSpec>,
     /// prime-agent as a sub-agent (`prime.delegate`), when the user set it up.
     pub prime: Option<oa_tools::prime::PrimeSpec>,
+    /// The resident guard's upkeep worker reflects on finished tasks and drafts skills
+    /// (`octoagent --maintain`); this process only records them.
+    pub upkeep_elsewhere: bool,
     /// The local knowledge base (`kb.search` / `kb.read`), when it opened.
     pub kb: Option<Arc<oa_kb::KnowledgeBase>>,
     /// Hybrid search over `kb` (vectors when `kb.embedding_profile` is set).
@@ -284,6 +287,7 @@ pub struct AgentHost {
     hooks: bool,
     concurrency: usize,
     budget: oa_workflow::Budget,
+    upkeep_elsewhere: bool,
     mode: Cell<WorkMode>,
     output_dir: Arc<PathBuf>,
     grants: Arc<SessionGrants>,
@@ -496,6 +500,7 @@ impl AgentHost {
             hooks,
             concurrency: opts.concurrency,
             budget: opts.budget,
+            upkeep_elsewhere: opts.upkeep_elsewhere,
             mode: Cell::new(opts.mode),
             output_dir: Arc::new(opts.output_dir),
             grants: Arc::new(SessionGrants::new()),
@@ -889,6 +894,7 @@ impl AgentHost {
         let pending_change = Arc::clone(&self.conversation_change);
         let memory = self.memory().filter(|m| m.enabled());
         let installed = self.installed_names();
+        let upkeep_here = !self.upkeep_elsewhere;
         let session = self.session.to_string();
         let mut cfg = cfg;
         if memory.is_none() {
@@ -998,8 +1004,9 @@ impl AgentHost {
             }
             end_guard.armed = false;
             let _ = tx.send(UiMsg::Ended { task, result });
-            // After the task, off the user's path: reflect once enough experiences gathered.
-            if let Some(memory) = &memory
+            // After the task, off the user's path: reflect once enough experiences gathered (or
+            // leave it to the guard's upkeep worker).
+            if let Some(memory) = memory.as_ref().filter(|_| upkeep_here)
                 && let Some(report) = memory.reflect_if_due().await
             {
                 tracing::info!(?report, "memory: reflected on recent tasks");
@@ -1509,11 +1516,13 @@ fn thinking_level(t: ThinkingSetting) -> oa_llm::ThinkingLevel {
 /// Engine configuration from `agent.*` settings.
 pub fn agent_config(s: &oa_core::settings::AgentSettings, ui_locale: &str) -> AgentConfig {
     use oa_core::settings::ApprovalPolicy as P;
+    let budget = usize::try_from(s.context_budget_kb).unwrap_or(256).saturating_mul(1024);
     AgentConfig {
         max_steps: s.max_steps,
-        context_budget_bytes: usize::try_from(s.context_budget_kb)
-            .unwrap_or(256)
-            .saturating_mul(1024),
+        context_budget_bytes: budget,
+        // The recent window compaction keeps follows the budget (3/8 of it: 96 KB of the default
+        // 256 KB). A fixed 96 KB made any budget below it unenforceable: nothing could be cut.
+        keep_recent_bytes: budget / 8 * 3,
         policy: match s.approval_policy {
             P::EveryStep => ApprovalPolicy::EveryStep,
             P::DangerousOnly => ApprovalPolicy::DangerousOnly,
@@ -1839,6 +1848,7 @@ mod tests {
             ..Default::default()
         };
         let cfg = agent_config(&s, "zh-CN");
+        assert!(cfg.keep_recent_bytes < cfg.context_budget_bytes, "compaction can always get under the budget");
         assert_eq!(cfg.policy, ApprovalPolicy::FullAuto);
         assert_eq!(cfg.context_budget_bytes, 128 * 1024);
         assert_eq!(cfg.reply_language, "zh-CN");

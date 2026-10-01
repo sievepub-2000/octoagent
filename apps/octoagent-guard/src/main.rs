@@ -67,6 +67,10 @@ mod guard {
     const JOBS_EVERY: Duration = Duration::from_secs(30);
     /// The daily jobs wait for OctoAgent to be idle this long.
     const DAY: u64 = 24 * 3600;
+    /// Time between two runs of the upkeep worker (D1-D3).
+    const WORKER_EVERY: Duration = Duration::from_secs(30 * 60);
+    /// OctoAgent idle this long before the worker starts.
+    const WORKER_IDLE: Duration = Duration::from_secs(120);
 
     /// Command line.
     #[derive(Debug, Default)]
@@ -327,6 +331,29 @@ mod guard {
         }
 
         /// Start the main program; returns its process id.
+        /// Start the upkeep worker (`octoagent --maintain all`) without a window, below normal
+        /// priority.
+        fn start_worker(&self) -> Option<std::process::Child> {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new(&self.main_exe);
+            if let Some(dir) = &self.data_dir {
+                cmd.arg("--data-dir").arg(dir);
+            }
+            cmd.args(["--maintain", "all"])
+                // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+                .creation_flags(0x0800_0000 | 0x0000_4000);
+            match cmd.spawn() {
+                Ok(child) => {
+                    tracing::info!(pid = child.id(), "upkeep worker started");
+                    Some(child)
+                }
+                Err(e) => {
+                    tracing::warn!("upkeep worker could not be started: {e}");
+                    None
+                }
+            }
+        }
+
         fn launch(&self, resume: bool, shown: bool) -> Option<u32> {
             let mut cmd = std::process::Command::new(&self.main_exe);
             if let Some(dir) = &self.data_dir {
@@ -431,6 +458,10 @@ mod guard {
         let mut backup_running = false;
         let mut schedule_warned: Option<String> = None;
         upkeep::ensure_schedules_file(&ctx.paths.config_dir);
+        let mut worker: Option<std::process::Child> = None;
+        // The first run waits a few minutes after the guard starts (not at sign-in at once).
+        let mut last_worker = Instant::now() - WORKER_EVERY + Duration::from_secs(300);
+        let mut last_busy = Instant::now();
         if launch_at_start && ctx.settings.general.start_hidden {
             if let Some(pid) = ctx.launch(false, false) {
                 sup.watch(pid, Instant::now());
@@ -526,6 +557,9 @@ mod guard {
                     ),
                     CMD_LOGS => win::open_path(&ctx.paths.logs_dir),
                     CMD_QUIT => {
+                        if let Some(mut w) = worker.take() {
+                            let _ = w.kill();
+                        }
                         if let Some(pid) = sup.pid() {
                             sup.on_bye(pid);
                             ctx.send(&IpcRequest::Quit);
@@ -621,6 +655,38 @@ mod guard {
                         ctx.send(&IpcRequest::Reload { what: what.to_owned() });
                     }
                 }
+            }
+
+            // The upkeep worker (D1-D3): while OctoAgent is idle; a task that starts ends it (what
+            // it did stays done, the rest waits for the next run).
+            let busy = sup.beat().is_some_and(|b| b.busy);
+            if busy {
+                last_busy = now;
+            }
+            if let Some(w) = worker.as_mut() {
+                match w.try_wait() {
+                    Ok(Some(status)) => {
+                        tracing::info!(%status, "upkeep worker finished");
+                        worker = None;
+                    }
+                    Ok(None) if busy => {
+                        tracing::info!("a task started; upkeep worker stopped until the next run");
+                        let _ = w.kill();
+                        let _ = w.wait();
+                        worker = None;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::warn!("upkeep worker: {e}");
+                        worker = None;
+                    }
+                }
+            } else if !busy
+                && now.duration_since(last_busy) >= WORKER_IDLE
+                && now.duration_since(last_worker) >= WORKER_EVERY
+            {
+                last_worker = now;
+                worker = ctx.start_worker();
             }
 
             // Daily jobs (when OctoAgent is not working) and scheduled tasks.

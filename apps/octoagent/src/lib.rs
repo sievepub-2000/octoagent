@@ -18,7 +18,9 @@ pub mod journal;
 #[cfg(windows)]
 pub mod installed;
 pub mod knowledge;
+pub mod maintain;
 pub mod memory;
+pub mod model_watch;
 pub mod reading;
 pub mod startup;
 pub mod templates;

@@ -150,17 +150,7 @@ async fn compact_history<M: ChatModel>(
     // None: only the current task is left; it cannot be summarized away.
     let cut = history.compaction_point(cfg.keep_recent_bytes, task_start)?;
     let digest = history.digest_before(cut);
-    let mut req_messages = vec![ChatMessage::System(oa_core::prompts::text(&COMPACT).into_owned())];
-    req_messages.extend(history.messages[..cut].iter().cloned());
-    req_messages.push(ChatMessage::User(vec![ContentPart::Text(
-        "Summarize the conversation above as instructed.".to_string(),
-    )]));
-    let req = ChatRequest {
-        messages: req_messages,
-        tools: Vec::new(),
-        temperature: Some(0.0),
-        max_tokens: Some(1024),
-    };
+    let req = summary_request(&history.messages[..cut]);
     let summary = match tokio::time::timeout(
         Duration::from_secs(30),
         collect_stream(model.stream(req, cancel.child_token()).await, cancel),
@@ -180,6 +170,80 @@ async fn compact_history<M: ChatModel>(
     };
     history.replace_before(cut, &summary);
     Some((cut, summary))
+}
+
+/// The model request that summarizes `older` with the compaction prompt.
+fn summary_request(older: &[ChatMessage]) -> ChatRequest {
+    let mut messages = vec![ChatMessage::System(oa_core::prompts::text(&COMPACT).into_owned())];
+    messages.extend(older.iter().cloned());
+    messages.push(ChatMessage::User(vec![ContentPart::Text(
+        "Summarize the conversation above as instructed.".to_string(),
+    )]));
+    ChatRequest {
+        messages,
+        tools: Vec::new(),
+        temperature: Some(0.0),
+        max_tokens: Some(1024),
+    }
+}
+
+/// Summarize the older part of a saved conversation ahead of time (D1, run by the guard's
+/// upkeep worker while OctoAgent is idle): when the whole conversation is over
+/// `cfg.context_budget_bytes`, everything before the newest `cfg.keep_recent_bytes` is summarized
+/// with the compaction prompt, so reopening it does not wait for the model in the middle of the
+/// next task. Returns how many leading messages the summary stands for, and the summary; `None`
+/// when the conversation fits or the model gave nothing usable (no mechanical digest is kept:
+/// in-task compaction still has that fallback).
+pub async fn summarize_conversation<M: ChatModel>(
+    messages: &[ChatMessage],
+    cfg: &AgentConfig,
+    model: &Arc<M>,
+    cancel: &CancellationToken,
+) -> Option<(usize, String)> {
+    let mut history = History {
+        messages: messages.to_vec(),
+    };
+    if history.size_bytes() <= cfg.context_budget_bytes {
+        return None;
+    }
+    history.truncate_stale_tool_outputs(2, 1024);
+    if history.size_bytes() <= cfg.context_budget_bytes {
+        return None;
+    }
+    let cut = history.compaction_point(cfg.keep_recent_bytes, history.messages.len())?;
+    let req = summary_request(&history.messages[..cut]);
+    // In the background: no user is waiting, a slow local model gets its time.
+    match tokio::time::timeout(
+        Duration::from_secs(180),
+        collect_stream(model.stream(req, cancel.child_token()).await, cancel),
+    )
+    .await
+    {
+        Ok(Ok(resp)) if !resp.text.trim().is_empty() && resp.stop != Some(oa_llm::StopReason::MaxTokens) => {
+            Some((cut, resp.text))
+        }
+        Ok(Ok(_)) => None,
+        Ok(Err(e)) => {
+            tracing::info!(error = %e, "conversation summary not made");
+            None
+        }
+        Err(_) => {
+            tracing::info!("conversation summary timed out");
+            None
+        }
+    }
+}
+
+/// A saved conversation with a stored summary applied: its first `cut` messages replaced by the
+/// summary pair, exactly as compaction would have done. Unchanged when `cut` does not fit.
+#[must_use]
+pub fn with_summary(messages: Vec<ChatMessage>, cut: usize, summary: &str) -> Vec<ChatMessage> {
+    if cut == 0 || cut > messages.len() || summary.trim().is_empty() {
+        return messages;
+    }
+    let mut history = History { messages };
+    history.replace_before(cut, summary);
+    history.messages
 }
 
 /// Lenient tool-argument parsing (§10.3 step 3): plain JSON first, then

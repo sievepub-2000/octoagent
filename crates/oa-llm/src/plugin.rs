@@ -17,6 +17,12 @@ pub struct ModelProfile {
 }
 
 impl ModelProfile {
+    /// A profile outside the kernel (the upkeep worker builds its services directly).
+    #[must_use]
+    pub fn new(config: ModelConfig) -> Self {
+        Self { config }
+    }
+
     pub fn config(&self) -> &ModelConfig {
         &self.config
     }

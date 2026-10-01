@@ -194,6 +194,19 @@ impl ConversationLog {
         Some(rows)
     }
 
+    /// The model's view of conversation `id` saved as `rows`: its messages, with the summary the
+    /// upkeep worker made of the older part (D1) applied while it still fits (nothing was removed
+    /// from the conversation since).
+    pub fn agent_view(&self, id: SessionId, rows: &[MessageRow]) -> Vec<oa_llm::ChatMessage> {
+        let messages = agent_messages(rows);
+        match self.store.as_ref().and_then(|s| s.get_summary(id).ok().flatten()) {
+            Some((cut, made_from, summary)) if made_from <= messages.len() => {
+                oa_agent::engine::with_summary(messages, cut, &summary)
+            }
+            _ => messages,
+        }
+    }
+
     /// Delete conversation `id`. Returns true when it was the one being shown.
     pub fn delete(&mut self, id: SessionId) -> bool {
         if let Some(store) = self.store.as_ref() {
@@ -325,6 +338,29 @@ mod tests {
         assert!(log.delete(second));
         assert!(log.current().is_none());
         assert!(log.sessions(10).is_empty());
+    }
+
+    #[test]
+    fn a_reopened_conversation_starts_from_its_summary_while_it_fits() {
+        let mut log = ConversationLog::in_memory();
+        for i in 0..4 {
+            log.user(&format!("问题{i}"), None, None);
+            log.agent_delta(&format!("回答{i}"));
+            log.task_finished();
+        }
+        let id = log.current().expect("saved");
+        let rows = log.load(id).expect("rows");
+        assert_eq!(agent_messages(&rows).len(), 8);
+        // No summary yet: the conversation as it was.
+        assert_eq!(log.agent_view(id, &rows).len(), 8);
+        // The worker summarized the first 4 of the 8 messages.
+        log.store.as_ref().expect("store").put_summary(id, 4, 8, "earlier: 问题0, 问题1").expect("summary");
+        let view = log.agent_view(id, &rows);
+        assert_eq!(view.len(), 2 + 4, "summary pair + the newest 4");
+        assert!(format!("{:?}", view[0]).contains("earlier: 问题0"));
+        // Made from more messages than there are now (something was removed): not used.
+        log.store.as_ref().expect("store").put_summary(id, 4, 9, "stale").expect("summary");
+        assert_eq!(log.agent_view(id, &rows).len(), 8);
     }
 
     #[test]

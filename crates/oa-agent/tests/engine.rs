@@ -1368,3 +1368,54 @@ async fn the_stop_button_interrupts_a_looping_script() {
     assert_eq!(result.reason, FinishReason::Cancelled);
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
+
+// ---------------------------------------------------------------------------
+// Summaries made ahead of time (D1)
+// ---------------------------------------------------------------------------
+
+fn long_conversation(turns: usize) -> Vec<ChatMessage> {
+    let mut msgs = Vec::new();
+    for i in 0..turns {
+        msgs.push(ChatMessage::User(vec![oa_llm::ContentPart::Text(format!(
+            "question {i} {}",
+            "x".repeat(200)
+        ))]));
+        msgs.push(ChatMessage::Assistant {
+            text: format!("answer {i} {}", "y".repeat(200)),
+            tool_calls: vec![],
+        });
+    }
+    msgs
+}
+
+#[tokio::test]
+async fn a_long_saved_conversation_is_summarized_ahead_of_time() {
+    let cfg = AgentConfig {
+        context_budget_bytes: 4000,
+        keep_recent_bytes: 1000,
+        ..AgentConfig::default()
+    };
+    let msgs = long_conversation(20);
+    let model = ScriptedModel::new(vec![Turn::Text(vec!["earlier: the weekly report".into()])]);
+    let (cut, summary) =
+        oa_agent::engine::summarize_conversation(&msgs, &cfg, &model, &CancellationToken::new())
+            .await
+            .expect("a summary");
+    assert!(cut > 0 && cut < msgs.len(), "{cut}");
+    assert_eq!(summary, "earlier: the weekly report");
+    let applied = oa_agent::engine::with_summary(msgs.clone(), cut, &summary);
+    assert_eq!(applied.len(), msgs.len() - cut + 2);
+    assert!(matches!(&applied[0], ChatMessage::User(parts) if format!("{parts:?}").contains("earlier: the weekly report")));
+    // A cut that no longer fits leaves the conversation as it is.
+    assert_eq!(oa_agent::engine::with_summary(msgs.clone(), msgs.len() + 1, &summary).len(), msgs.len());
+
+    // Short: no model call at all.
+    let quiet = ScriptedModel::new(vec![]);
+    let short = long_conversation(2);
+    assert!(
+        oa_agent::engine::summarize_conversation(&short, &cfg, &quiet, &CancellationToken::new())
+            .await
+            .is_none()
+    );
+    assert_eq!(quiet.requests.lock().unwrap().len(), 0);
+}

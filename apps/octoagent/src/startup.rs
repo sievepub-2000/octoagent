@@ -94,6 +94,11 @@ fn ipc_app_id(args: &Args) -> String {
 }
 
 fn start(args: Args) -> Result<()> {
+    // The upkeep worker the resident guard starts: no window, no single-instance lock.
+    if let Some(jobs) = &args.maintain {
+        return crate::maintain::run(&args, jobs);
+    }
+    crate::guard_link::set_disabled(args.no_guard);
     // A second launch hands its request to the running one and exits (§4.3).
     let ipc = match oa_ipc::acquire(&ipc_app_id(&args), &ipc_requests(&args)) {
         Ok(oa_ipc::Instance::Secondary) => return Ok(()),
@@ -208,6 +213,7 @@ fn start(args: Args) -> Result<()> {
     if ctl.settings().guard.enabled && !args.no_guard {
         ctl.start_guard_link(&ipc_app_id(&args), args.data_dir.clone());
     }
+    crate::model_watch::start(&ctl.settings().llm);
     if args.resume {
         let ctl2 = Rc::clone(&ctl);
         slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || ctl2.resume_task());
@@ -375,7 +381,10 @@ fn new_agent_host(
     let kb_search = kb
         .as_ref()
         .and_then(|kb| crate::knowledge::hybrid(kb, embedding.clone()));
-    if let (Some(kb), Some(search)) = (&kb, &kb_search) {
+    // With the resident guard, its upkeep worker keeps the vectors, memory and summaries up to
+    // date while OctoAgent is idle (D1-D3); without it, this process does as before.
+    let upkeep_elsewhere = crate::guard_link::upkeep_elsewhere(settings);
+    if let (Some(kb), Some(search), false) = (&kb, &kb_search, upkeep_elsewhere) {
         crate::knowledge::sync_in_background(Arc::clone(kb), Arc::clone(search));
     }
     let browser = settings.browser.enabled.then(|| {
@@ -396,7 +405,8 @@ fn new_agent_host(
             .map_err(|e| tracing::warn!("memory cannot read conversations, distillation is off: {e}"))
             .ok()
             .map(|t| Arc::new(t) as Arc<dyn oa_memory::Transcript>);
-        oa_memory::MemoryPlugin::new(data_dir.join("memory.db"), config, transcript, embedding.clone())
+        let plugin = oa_memory::MemoryPlugin::new(data_dir.join("memory.db"), config, transcript, embedding.clone());
+        if upkeep_elsewhere { plugin.without_background() } else { plugin }
     });
     // Tools may insert the pictures they made into documents.
     let made_dirs = [
@@ -427,6 +437,7 @@ fn new_agent_host(
         mcp: ext.enabled_servers(settings),
         cli: ext.enabled_cli_tools(settings),
         prime: ext.enabled_prime(settings),
+        upkeep_elsewhere,
         kb,
         kb_search,
         research: crate::agent_host::research_client(settings),
@@ -486,6 +497,10 @@ fn setting_choices(settings: &Settings) -> settings_ui::Extras {
     );
     extras.choices.insert(
         "image.key_profile",
+        std::iter::once(none.clone()).chain(profiles.iter().cloned()).collect(),
+    );
+    extras.choices.insert(
+        "llm.fallback_profile",
         std::iter::once(none).chain(profiles).collect(),
     );
     extras
@@ -2019,7 +2034,25 @@ impl Controller {
         let built = {
             let st = self.state.borrow();
             let llm = &st.settings.llm;
-            crate::agent_host::chat_profile(llm).map(|profile| {
+            // The default model's service is down and a fallback is configured (D10): this task
+            // uses the fallback, and says so.
+            let profile = crate::agent_host::chat_profile(llm).map(|profile| {
+                match crate::model_watch::fallback_for(llm, profile) {
+                    Some(fallback) => {
+                        let note = tr2(
+                            &self.i18n,
+                            "The model service of {0} cannot be reached; this task uses {1}.",
+                            &profile.name,
+                            &fallback.name,
+                        );
+                        self.chat.borrow_mut().push_system(&note, "", "");
+                        tracing::warn!(from = %profile.id, to = %fallback.id, "model service unreachable; using the fallback");
+                        fallback
+                    }
+                    None => profile,
+                }
+            });
+            profile.map(|profile| {
                 let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))
                     .unwrap_or_else(|e| {
                         tracing::warn!("reading the API key: {e}");
@@ -2451,7 +2484,7 @@ impl Controller {
         self.attachments.borrow_mut().clear();
         self.refresh_attachments();
         if let Some(agent) = self.agent.borrow().as_ref() {
-            agent.load_conversation(crate::history::agent_messages(&rows));
+            agent.load_conversation(self.log.borrow().agent_view(sid, &rows));
         }
         if let Some(app) = self.window.upgrade() {
             app.global::<Nav>().invoke_go(SharedString::from("chat"));
@@ -4018,13 +4051,10 @@ impl Controller {
         );
         *self.agent.borrow_mut() = new;
         // The conversation on screen continues in the new agent.
-        let rows = self
-            .log
-            .borrow()
-            .current()
-            .and_then(|id| self.log.borrow_mut().load(id));
-        if let (Some(rows), Some(agent)) = (rows, self.agent.borrow().as_ref()) {
-            agent.load_conversation(crate::history::agent_messages(&rows));
+        let current = self.log.borrow().current();
+        let rows = current.and_then(|id| self.log.borrow_mut().load(id).map(|rows| (id, rows)));
+        if let (Some((id, rows)), Some(agent)) = (rows, self.agent.borrow().as_ref()) {
+            agent.load_conversation(self.log.borrow().agent_view(id, &rows));
         }
         if let Some(target) = self.docked_target() {
             if let Some(agent) = self.agent.borrow().as_ref() {
@@ -5522,6 +5552,7 @@ impl Controller {
             st.dirty = true;
         }
         self.on_settings_changed();
+        crate::model_watch::follow(&self.settings().llm);
         self.save();
         if shortcuts_changed {
             self.register_hotkeys();

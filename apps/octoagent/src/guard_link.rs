@@ -15,6 +15,28 @@ use std::time::{Duration, Instant};
 use oa_ipc::{Heartbeat, IpcRequest};
 
 const BEAT: Duration = Duration::from_secs(2);
+
+/// `--no-guard` was given.
+static DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Record `--no-guard` (before anything asks [`upkeep_elsewhere`]).
+pub fn set_disabled(disabled: bool) {
+    DISABLED.store(disabled, Ordering::SeqCst);
+}
+
+fn guard_exe() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("octoagent-guard.exe")))
+        .filter(|p| p.is_file())
+}
+
+/// Whether the resident guard (and its upkeep worker) takes the background work: it is on, not
+/// disabled for this run, and installed next to the program.
+#[must_use]
+pub fn upkeep_elsewhere(settings: &oa_core::settings::Settings) -> bool {
+    settings.guard.enabled && !DISABLED.load(Ordering::SeqCst) && guard_exe().is_some()
+}
 /// Time between two starts of the guard.
 const RESPAWN_EVERY: Duration = Duration::from_secs(60);
 
@@ -138,11 +160,7 @@ impl GuardLink {
 
 /// Start `octoagent-guard.exe` from the program's folder.
 fn spawn_guard(app_id: &str, data_dir: Option<&std::path::Path>) {
-    let Some(exe) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("octoagent-guard.exe")))
-        .filter(|p| p.is_file())
-    else {
+    let Some(exe) = guard_exe() else {
         tracing::info!("octoagent-guard.exe is not installed next to the program; running without the guard");
         return;
     };

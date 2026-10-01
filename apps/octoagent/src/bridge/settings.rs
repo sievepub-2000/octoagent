@@ -589,6 +589,13 @@ pub const SPECS: &[Spec] = &[
         Kind::DynamicChoice
     ),
     row!(
+        "llm.fallback_profile",
+        "models",
+        "Fallback model",
+        "Used for a task when the default model's service cannot be reached",
+        Kind::DynamicChoice
+    ),
+    row!(
         "llm.timeout_s",
         "models",
         "Request timeout",
@@ -1367,7 +1374,7 @@ pub const SPECS: &[Spec] = &[
 ];
 
 /// [`Kind::DynamicChoice`] rows backed by an `Option<String>`: the empty choice means `None`.
-pub const OPTIONAL_CHOICES: &[&str] = &["kb.embedding_profile", "image.key_profile"];
+pub const OPTIONAL_CHOICES: &[&str] = &["kb.embedding_profile", "image.key_profile", "llm.fallback_profile"];
 
 /// Runtime-dependent parts of the page.
 #[derive(Default)]

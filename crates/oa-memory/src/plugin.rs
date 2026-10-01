@@ -22,6 +22,9 @@ pub struct MemoryPlugin {
     config: MemoryConfig,
     transcript: Option<Arc<dyn Transcript>>,
     embedding: Option<ModelConfig>,
+    /// Run the distillation scheduler in this process (off when the resident guard's upkeep
+    /// worker does it: finished conversations still queue up in the database for it).
+    background: bool,
 }
 
 impl MemoryPlugin {
@@ -37,7 +40,15 @@ impl MemoryPlugin {
             config,
             transcript,
             embedding,
+            background: true,
         }
+    }
+
+    /// Leave distillation and the daily review to another process (`octoagent --maintain`).
+    #[must_use]
+    pub fn without_background(mut self) -> Self {
+        self.background = false;
+        self
     }
 }
 
@@ -60,7 +71,9 @@ impl Plugin for MemoryPlugin {
         };
         let memory = Arc::new(Memory::open(&self.path, self.config.clone(), deps)?);
         ctx.provide(memory.clone())?;
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if !self.background {
+            tracing::info!("memory: distillation runs in the upkeep worker");
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let cancel = CancellationToken::new();
             runtime.spawn(memory.clone().run_scheduler(cancel.clone()));
             ctx.on_dispose(move || cancel.cancel())?;

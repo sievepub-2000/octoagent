@@ -103,6 +103,7 @@ fn main() -> anyhow::Result<()> {
         mcp: Vec::new(),
         cli: Vec::new(),
         prime: None,
+        upkeep_elsewhere: false,
         kb: None,
         kb_search: None,
         research: octoagent::agent_host::research_client(&settings),

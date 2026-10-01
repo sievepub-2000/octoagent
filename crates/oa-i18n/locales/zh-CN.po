@@ -2818,3 +2818,12 @@ msgstr "{}：任务“{}”：时间必须是 HH:MM 格式"
 
 msgid "{}: task \"{}\": unknown day \"{}\""
 msgstr "{}：任务“{}”：无法识别的星期“{}”"
+
+msgid "Fallback model"
+msgstr "备用模型"
+
+msgid "Used for a task when the default model's service cannot be reached"
+msgstr "默认模型的服务无法连接时，任务改用这个模型"
+
+msgid "The model service of {0} cannot be reached; this task uses {1}."
+msgstr "无法连接 {0} 的模型服务；本次任务改用 {1}。"

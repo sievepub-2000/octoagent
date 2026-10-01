@@ -776,6 +776,9 @@ pub struct LlmSettings {
     pub proxy: Option<String>,
     /// `llm.role_mapping` - per-purpose profile overrides.
     pub role_mapping: RoleMapping,
+    /// `llm.fallback_profile` - profile a task uses when the chat model's service cannot be
+    /// reached (D10); `None` = no fallback.
+    pub fallback_profile: Option<String>,
 }
 
 impl Default for LlmSettings {
@@ -787,6 +790,7 @@ impl Default for LlmSettings {
             retry: 2,
             proxy: None,
             role_mapping: RoleMapping::default(),
+            fallback_profile: None,
         }
     }
 }

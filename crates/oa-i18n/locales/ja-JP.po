@@ -2818,3 +2818,12 @@ msgstr "{}：タスク「{}」：時刻は HH:MM で指定してください"
 
 msgid "{}: task \"{}\": unknown day \"{}\""
 msgstr "{}：タスク「{}」：不明な曜日「{}」"
+
+msgid "Fallback model"
+msgstr "予備のモデル"
+
+msgid "Used for a task when the default model's service cannot be reached"
+msgstr "既定のモデルのサービスに接続できないとき、タスクはこのモデルを使います"
+
+msgid "The model service of {0} cannot be reached; this task uses {1}."
+msgstr "{0} のモデルサービスに接続できないため、このタスクは {1} を使います。"

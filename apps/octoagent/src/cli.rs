@@ -33,6 +33,10 @@ pub struct Args {
     pub resume: bool,
     /// `--no-guard`: do not start the resident guard (tests, portable runs).
     pub no_guard: bool,
+    /// `--maintain <jobs>`: run the upkeep jobs (`memory`, `kb`, `summaries` or `all`, comma
+    /// separated) without a window and exit; the resident guard starts this while OctoAgent is
+    /// idle.
+    pub maintain: Option<String>,
     /// `--help` / `--version` were handled by the caller.
     pub print: Option<Print>,
 }
@@ -61,6 +65,7 @@ octoagent [options] [files…]
   --set-key <profile>        store the API key read from stdin for a model profile
   --resume                   continue the task that was running before a restart
   --no-guard                 do not start the resident guard (octoagent-guard)
+  --maintain <jobs>          run upkeep jobs without a window and exit: memory, kb, summaries, all
   -h, --help                print this help
   -V, --version              print the version
 ";
@@ -102,6 +107,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--set-key" => out.set_key = Some(value("--set-key")?.to_string_lossy().into_owned()),
             "--resume" => out.resume = true,
             "--no-guard" => out.no_guard = true,
+            "--maintain" => out.maintain = Some(value("--maintain")?.to_string_lossy().into_owned()),
             "-h" | "--help" => out.print = Some(Print::Help),
             "-V" | "--version" => out.print = Some(Print::Version),
             other if other.starts_with("--") => return Err(format!("unknown option: {other}")),

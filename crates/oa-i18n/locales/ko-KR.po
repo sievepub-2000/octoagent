@@ -2818,3 +2818,12 @@ msgstr "{}: 작업 \"{}\": 시간은 HH:MM 형식이어야 합니다"
 
 msgid "{}: task \"{}\": unknown day \"{}\""
 msgstr "{}: 작업 \"{}\": 알 수 없는 요일 \"{}\""
+
+msgid "Fallback model"
+msgstr "대체 모델"
+
+msgid "Used for a task when the default model's service cannot be reached"
+msgstr "기본 모델의 서비스에 연결할 수 없을 때 작업에 이 모델을 사용합니다"
+
+msgid "The model service of {0} cannot be reached; this task uses {1}."
+msgstr "{0}의 모델 서비스에 연결할 수 없어 이 작업은 {1}을(를) 사용합니다."
