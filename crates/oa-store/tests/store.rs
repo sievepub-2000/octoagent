@@ -23,7 +23,7 @@ fn session(store: &Store, title: &str) -> SessionId {
 #[test]
 fn migration_sets_schema_version() {
     let s = store();
-    assert_eq!(s.schema_version().expect("version"), 1);
+    assert_eq!(s.schema_version().expect("version"), 2);
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn open_file_and_reopen_keeps_data() {
     let msgs = s.list_messages(id).expect("messages");
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].content, "第一条");
-    assert_eq!(s.schema_version().expect("version"), 1);
+    assert_eq!(s.schema_version().expect("version"), 2);
 }
 
 #[test]
@@ -334,4 +334,19 @@ fn error_codes_are_stable() {
         StoreError::Corrupt("x".into()).code().to_string(),
         "OA-STORE-0004"
     );
+}
+
+#[test]
+fn a_conversation_summary_is_kept_replaced_and_deleted_with_it() {
+    let s = store();
+    let id = session(&s, "long");
+    assert_eq!(s.get_summary(id).expect("get"), None);
+    s.put_summary(id, 10, 30, "earlier: weekly report").expect("put");
+    s.put_summary(id, 20, 50, "earlier: weekly report, then the table").expect("replace");
+    assert_eq!(
+        s.get_summary(id).expect("get"),
+        Some((20, 50, "earlier: weekly report, then the table".to_owned()))
+    );
+    s.delete_session(id).expect("delete");
+    assert_eq!(s.get_summary(id).expect("get"), None, "goes with its conversation");
 }

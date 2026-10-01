@@ -16,6 +16,9 @@ pub enum ApprovalPolicy {
     DangerousOnly,
     /// Fully automatic except `FileSystem` / `Destructive` / first-time network.
     FullAuto,
+    /// Nothing is asked (`agent.approval_policy = "full_access"`); every step goes to the
+    /// operation log. The protections inside the tools still apply.
+    FullAccess,
 }
 
 /// Outcome of the approval matrix for one call.
@@ -31,6 +34,9 @@ pub enum Decision {
 /// (risk, scope) pair; it allows everything except `Destructive`, which is
 /// *always* confirmed regardless of policy or grants.
 pub fn decide(policy: ApprovalPolicy, risk: Risk, granted: bool) -> Decision {
+    if policy == ApprovalPolicy::FullAccess {
+        return Decision::Allow;
+    }
     if risk == Risk::Destructive {
         return Decision::Ask;
     }
@@ -40,9 +46,9 @@ pub fn decide(policy: ApprovalPolicy, risk: Risk, granted: bool) -> Decision {
     let allow = match (risk, policy) {
         (Risk::Read, _) => true,
         (Risk::EditDoc, ApprovalPolicy::EveryStep) => false,
-        (Risk::EditDoc, ApprovalPolicy::DangerousOnly | ApprovalPolicy::FullAuto) => true,
+        (Risk::EditDoc, ApprovalPolicy::DangerousOnly | ApprovalPolicy::FullAuto | ApprovalPolicy::FullAccess) => true,
         (Risk::SaveFile, ApprovalPolicy::EveryStep | ApprovalPolicy::DangerousOnly) => false,
-        (Risk::SaveFile, ApprovalPolicy::FullAuto) => true,
+        (Risk::SaveFile, ApprovalPolicy::FullAuto | ApprovalPolicy::FullAccess) => true,
         (Risk::FileSystem, _) => false,
         (Risk::Network, _) | (Risk::External, _) => false,
         (Risk::Destructive, _) => false,
@@ -138,6 +144,23 @@ mod tests {
     use oa_core::bus::ApprovalDecision;
 
     // --- matrix rows -----------------------------------------------------
+
+    #[test]
+    fn full_access_asks_nothing() {
+        for risk in [
+            Risk::Read,
+            Risk::EditDoc,
+            Risk::SaveFile,
+            Risk::FileSystem,
+            Risk::Network,
+            Risk::External,
+            Risk::Destructive,
+        ] {
+            assert_eq!(decide(ApprovalPolicy::FullAccess, risk, false), Decision::Allow, "{risk:?}");
+        }
+        // Every other policy still asks before anything destructive.
+        assert_eq!(decide(ApprovalPolicy::FullAuto, Risk::Destructive, true), Decision::Ask);
+    }
 
     #[test]
     fn read_is_always_allowed() {

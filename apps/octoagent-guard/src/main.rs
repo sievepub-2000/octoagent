@@ -14,6 +14,8 @@
 #[cfg(windows)]
 mod supervisor;
 #[cfg(windows)]
+mod upkeep;
+#[cfg(windows)]
 mod win;
 
 #[cfg(not(windows))]
@@ -42,6 +44,7 @@ mod guard {
     use oa_ipc::{Instance, IpcRequest};
 
     use crate::supervisor::{Action, Limits, Notice, Observation, Reason, Supervisor};
+    use crate::upkeep::{self, GuardState, Level};
     use crate::win::{self, MenuItem, Process, TrayHandle};
 
     /// The Run value of the guard.
@@ -53,8 +56,17 @@ mod guard {
     const CMD_DOCK: u32 = 2;
     const CMD_SETTINGS: u32 = 3;
     const CMD_LOGS: u32 = 4;
+    const CMD_HEALTH: u32 = 5;
+    const CMD_OPLOG: u32 = 6;
+    const CMD_SCHEDULES: u32 = 7;
+    const CMD_BACKUP: u32 = 8;
     const CMD_QUIT: u32 = 9;
     const CMD_STATUS: u32 = 10;
+    const CMD_RESTORE: u32 = 11;
+    /// Time between two checks of the daily jobs and the scheduled tasks.
+    const JOBS_EVERY: Duration = Duration::from_secs(30);
+    /// The daily jobs wait for OctoAgent to be idle this long.
+    const DAY: u64 = 24 * 3600;
 
     /// Command line.
     #[derive(Debug, Default)]
@@ -85,6 +97,10 @@ mod guard {
     enum Command {
         Menu(u32),
         Ipc(IpcRequest),
+        /// A health check finished on its worker thread (`manual`: asked from the menu).
+        HealthDone { health: upkeep::Health, manual: bool },
+        /// A backup finished.
+        BackupDone { result: Result<PathBuf, String>, manual: bool },
     }
 
     /// State the menu reads (filled by the supervisor thread).
@@ -133,6 +149,7 @@ mod guard {
             also_stderr: false,
             retain_days: 7,
             file_prefix: "octoagent-guard".into(),
+            operations: false,
         })
         .map_err(|e| format!("log: {e}"))?;
         let (settings, stamp) = load_settings(&paths);
@@ -206,6 +223,11 @@ mod guard {
                     enabled: false,
                     ..MenuItem::new(CMD_STATUS, status)
                 },
+                MenuItem::new(CMD_HEALTH, oa_i18n::t("Run the health check")),
+                MenuItem::new(CMD_OPLOG, oa_i18n::t("Operation log")),
+                MenuItem::new(CMD_SCHEDULES, oa_i18n::t("Scheduled tasks…")),
+                MenuItem::new(CMD_BACKUP, oa_i18n::t("Back up now")),
+                MenuItem::new(CMD_RESTORE, oa_i18n::t("Restore the latest backup…")),
                 MenuItem::new(CMD_LOGS, oa_i18n::t("Open the logs folder")),
                 MenuItem::new(CMD_SETTINGS, oa_i18n::t("Settings…")),
                 MenuItem::separator(),
@@ -224,6 +246,7 @@ mod guard {
             shared,
             settings,
             stamp,
+            tx: tx.clone(),
         };
         let launch_main = args.at_login;
         win::run_tray("OctoAgent", CMD_OPEN, menu, on_command, move |tray| {
@@ -264,9 +287,45 @@ mod guard {
         shared: Arc<Mutex<Shared>>,
         settings: Settings,
         stamp: Option<SystemTime>,
+        /// For worker threads to report back.
+        tx: mpsc::Sender<Command>,
     }
 
     impl Context {
+        /// Run the health check on a worker thread.
+        fn start_health(&self, main: upkeep::MainState, manual: bool) {
+            let (paths, settings, tx) = (self.paths.clone(), self.settings.clone(), self.tx.clone());
+            let _ = std::thread::Builder::new().name("guard-health".into()).spawn(move || {
+                let health = upkeep::health_check(&paths, &settings, main);
+                let _ = tx.send(Command::HealthDone { health, manual });
+            });
+        }
+
+        /// Back up on a worker thread.
+        fn start_backup(&self, manual: bool) {
+            let (paths, keep, tx) = (self.paths.clone(), self.settings.guard.backup_keep, self.tx.clone());
+            let _ = std::thread::Builder::new().name("guard-backup".into()).spawn(move || {
+                let result = upkeep::backup(&paths, keep.max(1));
+                let _ = tx.send(Command::BackupDone { result, manual });
+            });
+        }
+
+        /// The newest operation log in Notepad.
+        fn open_operation_log(&self) {
+            let newest = std::fs::read_dir(&self.paths.logs_dir)
+                .ok()
+                .into_iter()
+                .flat_map(|rd| rd.flatten())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("operations."))
+                .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+            match newest {
+                Some(e) => {
+                    let _ = std::process::Command::new("notepad.exe").arg(e.path()).spawn();
+                }
+                None => win::open_path(&self.paths.logs_dir),
+            }
+        }
+
         /// Start the main program; returns its process id.
         fn launch(&self, resume: bool, shown: bool) -> Option<u32> {
             let mut cmd = std::process::Command::new(&self.main_exe);
@@ -364,6 +423,14 @@ mod guard {
         let mut memory_mb = None;
         let mut status = String::new();
         let mut low_memory_warned: Option<Instant> = None;
+        let mut state = GuardState::load(&ctx.paths);
+        let mut last_jobs = Instant::now() - JOBS_EVERY;
+        let mut watch = upkeep::Watch::default();
+        let mut last_watch = Instant::now();
+        let mut health_running = false;
+        let mut backup_running = false;
+        let mut schedule_warned: Option<String> = None;
+        upkeep::ensure_schedules_file(&ctx.paths.config_dir);
         if launch_at_start && ctx.settings.general.start_hidden {
             if let Some(pid) = ctx.launch(false, false) {
                 sup.watch(pid, Instant::now());
@@ -389,8 +456,66 @@ mod guard {
                     }
                     other => tracing::debug!(?other, "request not meant for the guard"),
                 },
+                Ok(Command::HealthDone { health, manual }) => {
+                    health_running = false;
+                    state.last_health = upkeep::unix_now();
+                    state.save(&ctx.paths);
+                    let (problems, repaired) = (health.count(Level::Problem), health.count(Level::Repaired));
+                    tracing::info!(problems, repaired, report = ?health.report, "health check done");
+                    if (manual || problems > 0) && ctx.settings.guard.notifications {
+                        let text = if problems == 0 {
+                            oa_i18n::tf("Everything is in order ({} repaired).", &[&repaired.to_string()])
+                        } else {
+                            let first = health
+                                .findings
+                                .iter()
+                                .find(|f| f.level == Level::Problem)
+                                .map(|f| f.text.clone())
+                                .unwrap_or_default();
+                            oa_i18n::tf("{} problem(s), {} repaired. First: {}", &[&problems.to_string(), &repaired.to_string(), &first])
+                        };
+                        tray.notify(&oa_i18n::t("Health check"), &text, problems > 0);
+                    }
+                    if manual && let Some(report) = &health.report {
+                        let _ = std::process::Command::new("notepad.exe").arg(report).spawn();
+                    }
+                }
+                Ok(Command::BackupDone { result, manual }) => {
+                    backup_running = false;
+                    match result {
+                        Ok(dir) => {
+                            state.last_backup = upkeep::unix_now();
+                            state.save(&ctx.paths);
+                            tracing::info!(dir = %dir.display(), "backup done");
+                            if manual {
+                                tray.notify(&oa_i18n::t("Backup"), &oa_i18n::tf("Backed up to {}", &[&dir.display().to_string()]), false);
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("backup failed: {e}");
+                            if manual || ctx.settings.guard.notifications {
+                                tray.notify(&oa_i18n::t("Backup"), &oa_i18n::tf("The backup failed: {}", &[&e]), true);
+                            }
+                        }
+                    }
+                }
                 Ok(Command::Menu(id)) => match id {
                     CMD_OPEN => open_main(&ctx, &mut sup, Some(IpcRequest::Toggle)),
+                    CMD_HEALTH if !health_running => {
+                        health_running = true;
+                        let main = main_state(&sup);
+                        ctx.start_health(main, true);
+                    }
+                    CMD_OPLOG => ctx.open_operation_log(),
+                    CMD_SCHEDULES => {
+                        let file = upkeep::ensure_schedules_file(&ctx.paths.config_dir);
+                        let _ = std::process::Command::new("notepad.exe").arg(file).spawn();
+                    }
+                    CMD_BACKUP if !backup_running => {
+                        backup_running = true;
+                        ctx.start_backup(true);
+                    }
+                    CMD_RESTORE => restore_latest(&ctx, &mut sup, &mut process, tray),
                     CMD_DOCK => open_main(&ctx, &mut sup, Some(IpcRequest::DockForeground)),
                     CMD_SETTINGS => open_main(
                         &ctx,
@@ -487,6 +612,65 @@ mod guard {
                 }
             }
 
+            // Changes on disk (D15): OctoAgent reloads what changed.
+            if now.duration_since(last_watch) >= Duration::from_secs(5) {
+                last_watch = now;
+                for what in watch.changed(&ctx.paths) {
+                    if sup.pid().is_some() {
+                        tracing::info!(what, "files changed on disk; asking OctoAgent to reload");
+                        ctx.send(&IpcRequest::Reload { what: what.to_owned() });
+                    }
+                }
+            }
+
+            // Daily jobs (when OctoAgent is not working) and scheduled tasks.
+            if now.duration_since(last_jobs) >= JOBS_EVERY {
+                last_jobs = now;
+                let main = main_state(&sup);
+                let today_secs = upkeep::unix_now();
+                if !main.busy {
+                    if ctx.settings.guard.health_check_daily
+                        && !health_running
+                        && today_secs.saturating_sub(state.last_health) >= DAY
+                    {
+                        health_running = true;
+                        ctx.start_health(main, false);
+                    }
+                    if ctx.settings.guard.backup_keep > 0
+                        && !backup_running
+                        && today_secs.saturating_sub(state.last_backup) >= DAY
+                    {
+                        backup_running = true;
+                        ctx.start_backup(false);
+                    }
+                }
+                match upkeep::load_schedules(&ctx.paths.config_dir) {
+                    Ok(tasks) => {
+                        schedule_warned = None;
+                        let local = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+                        for task in upkeep::due(&tasks, local, &state.schedule_runs) {
+                            tracing::info!(name = %task.name, "scheduled task due");
+                            run_scheduled(&ctx, &mut sup, &task.instruction);
+                            state.schedule_runs.insert(
+                                task.name.clone(),
+                                format!("{:04}-{:02}-{:02}", local.year(), u8::from(local.month()), local.day()),
+                            );
+                            state.save(&ctx.paths);
+                        }
+                    }
+                    Err(e) => {
+                        // Said once per distinct problem.
+                        if schedule_warned.as_deref() != Some(e.as_str()) {
+                            tracing::warn!("scheduled tasks: {e}");
+                            if ctx.settings.guard.notifications {
+                                tray.notify(&oa_i18n::t("Scheduled tasks"), &e, true);
+                            }
+                            schedule_warned = Some(e);
+                        }
+                    }
+                }
+            }
+
             // The tooltip and the menu's status line.
             let new_status = match sup.beat() {
                 Some(b) if b.busy => oa_i18n::tf("OctoAgent is working: {}", &[&clip(&b.task, 60)]),
@@ -502,6 +686,86 @@ mod guard {
         }
     }
 
+    fn main_state(sup: &Supervisor) -> upkeep::MainState {
+        upkeep::MainState {
+            running: sup.pid().is_some(),
+            busy: sup.beat().is_some_and(|b| b.busy),
+        }
+    }
+
+    /// Hand a scheduled instruction to OctoAgent, starting it (in the background) first when it
+    /// is not running.
+    fn run_scheduled(ctx: &Context, sup: &mut Supervisor, instruction: &str) {
+        let req = IpcRequest::RunTask {
+            text: instruction.to_owned(),
+        };
+        // Already listening (perhaps before its first heartbeat): no second start.
+        if ctx.send(&req) {
+            return;
+        }
+        if sup.pid().is_none()
+            && let Some(pid) = ctx.launch(false, false)
+        {
+            sup.watch(pid, Instant::now());
+        }
+        // Delivered once it listens.
+        let app_id = ctx.main_app_id.clone();
+        std::thread::spawn(move || {
+            for _ in 0..120 {
+                std::thread::sleep(Duration::from_millis(500));
+                if matches!(oa_ipc::send(&app_id, &req), Ok(true)) {
+                    return;
+                }
+            }
+            tracing::warn!("a scheduled task could not be handed to OctoAgent");
+        });
+    }
+
+    /// Restore the latest backup after asking: OctoAgent is closed first and started again after.
+    fn restore_latest(ctx: &Context, sup: &mut Supervisor, process: &mut Option<Process>, tray: &TrayHandle) {
+        let Some(from) = upkeep::latest_backup(&ctx.paths) else {
+            tray.notify(&oa_i18n::t("Backup"), &oa_i18n::t("There is no backup yet."), true);
+            return;
+        };
+        let question = oa_i18n::tf(
+            "Replace the current conversations, memory, knowledge base and settings with the backup {}? Everything changed since then is lost. OctoAgent is closed while this happens.",
+            &[&from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()],
+        );
+        if !win::confirm(&oa_i18n::t("Restore the backup"), &question) {
+            return;
+        }
+        // Close OctoAgent (on purpose: not a crash) and wait for it to go.
+        let was_running = sup.pid();
+        if let Some(pid) = was_running {
+            sup.on_bye(pid);
+            ctx.send(&IpcRequest::Quit);
+            for _ in 0..40 {
+                if process.as_ref().is_none_or(|p| p.exit_code().is_some()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if let Some(p) = process.as_ref().filter(|p| p.exit_code().is_none()) {
+                p.terminate();
+            }
+        }
+        let result = upkeep::restore(&ctx.paths, &from);
+        match &result {
+            Ok(()) => tracing::warn!(from = %from.display(), "backup restored"),
+            Err(e) => tracing::error!("restore failed: {e}"),
+        }
+        let text = match result {
+            Ok(()) => oa_i18n::t("The backup was restored."),
+            Err(e) => oa_i18n::tf("The backup could not be restored: {}", &[&e]),
+        };
+        tray.notify(&oa_i18n::t("Restore the backup"), &text, false);
+        if was_running.is_some()
+            && let Some(pid) = ctx.launch(false, true)
+        {
+            sup.watch(pid, Instant::now());
+        }
+    }
+
     fn clip(s: &str, n: usize) -> String {
         let t: String = s.chars().take(n).collect();
         if s.chars().count() > n { format!("{t}…") } else { t }
@@ -511,7 +775,8 @@ mod guard {
     /// running.
     fn open_main(ctx: &Context, sup: &mut Supervisor, then: Option<IpcRequest>) {
         let req = then.clone().unwrap_or(IpcRequest::Show);
-        if sup.pid().is_some() && ctx.send(&req) {
+        // Already listening (perhaps before its first heartbeat): no second start.
+        if ctx.send(&req) {
             return;
         }
         // Not running (or not answering yet): a fresh start shows the window; a requested page is

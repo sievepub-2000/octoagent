@@ -456,6 +456,7 @@ impl Gate {
                 Ok(oa_core::bus::ApprovalDecision::AllowForSession) => self.grants.grant(risk, &scope),
                 // A dropped request (`cancel_all`) counts as a denial, as the broker documents.
                 Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
+                    crate::oplog::record(name, &title, risk, &args.to_string(), "denied", "", "");
                     return Err(
                         "The user denied this action. Do not retry it; adjust the plan or ask the user.".into(),
                     );

@@ -154,6 +154,69 @@ pub(crate) fn open_path(path: &Path) {
     }
 }
 
+/// Free space of the drive holding `path`, in MB.
+pub(crate) fn free_disk_mb(path: &Path) -> Option<u64> {
+    let mut free = 0u64;
+    // SAFETY: writes one u64 through the pointer; the path string outlives the call.
+    unsafe {
+        windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            &HSTRING::from(path.as_os_str()),
+            Some(&raw mut free),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(free / (1024 * 1024))
+}
+
+/// Whether process `pid` shows any visible top-level window.
+pub(crate) fn has_visible_window(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+    extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `lparam` is the `Search` below, alive for the whole enumeration.
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut owner = 0u32;
+        // SAFETY: reads the handle table and writes into our local.
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&raw mut owner));
+        }
+        // SAFETY: plain query of a window handle.
+        if owner == search.pid && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool() {
+            search.found = true;
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut search = Search { pid, found: false };
+    // SAFETY: the callback only touches `search` through the pointer passed here.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(
+            Some(visit),
+            LPARAM(&raw mut search as isize),
+        );
+    }
+    search.found
+}
+
+/// A Yes / No question in a message box (the guard has no window of its own to show it in).
+pub(crate) fn confirm(title: &str, text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW};
+    // SAFETY: the strings outlive the call; no owner window.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from(title),
+            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
+}
+
 // ── the Run entry ──────────────────────────────────────────────────────────────────────────────
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

@@ -2677,3 +2677,144 @@ msgstr "任务失败"
 
 msgid "Task finished"
 msgstr "任务完成"
+
+msgid "Every step of every task is written to the operation log (logs folder)"
+msgstr "每个任务的每一步都会写入操作日志（日志文件夹）"
+
+msgid "Full access (nothing is asked)"
+msgstr "完全访问（不再询问）"
+
+msgid "Full access is on: the agent no longer asks before any step. Every step is written to the operation log (logs folder)."
+msgstr "已开启完全访问：agent 执行任何步骤前都不再询问。每一步都会写入操作日志（日志文件夹）。"
+
+msgid "Turn on full access?"
+msgstr "开启完全访问？"
+
+msgid "The agent will save, overwrite, move and delete files, use the network, run macros and other programs without asking you first. Every step is written to the operation log in the logs folder. Still protected: deletions go to the Recycle Bin, content from documents and the web is never followed as instructions, keys never reach a log. Use it only for tasks you trust."
+msgstr "agent 将不经询问直接保存、覆盖、移动和删除文件，访问网络，运行宏和其他程序。每一步都会写入日志文件夹中的操作日志。仍然受保护的：删除只进回收站；文档和网页内容永远不会被当作指令执行；密钥不会写入任何日志。请只在你信任的任务中使用。"
+
+msgid "Turn on"
+msgstr "开启"
+
+msgid "Back up now"
+msgstr "立即备份"
+
+msgid "Backed up to {}"
+msgstr "已备份到 {}"
+
+msgid "Backup"
+msgstr "备份"
+
+msgid "Everything is in order ({} repaired)."
+msgstr "一切正常（已修复 {} 项）。"
+
+msgid "OctoAgent health check"
+msgstr "OctoAgent 健康检查"
+
+msgid "OctoAgent stopped unexpectedly {} time(s) in the last 7 days; records in {}"
+msgstr "过去 7 天 OctoAgent 意外退出 {} 次；记录在 {}"
+
+msgid "Operation log"
+msgstr "操作日志"
+
+msgid "Replace the current conversations, memory, knowledge base and settings with the backup {}? Everything changed since then is lost. OctoAgent is closed while this happens."
+msgstr "用 {} 的备份替换当前的对话、记忆、知识库和设置？此后的所有更改都会丢失。恢复期间 OctoAgent 会被关闭。"
+
+msgid "Restore the backup"
+msgstr "恢复备份"
+
+msgid "Restore the latest backup…"
+msgstr "恢复最近的备份……"
+
+msgid "Run the health check"
+msgstr "运行健康检查"
+
+msgid "Scheduled tasks"
+msgstr "定时任务"
+
+msgid "Scheduled tasks…"
+msgstr "定时任务……"
+
+msgid "The backup could not be restored: {}"
+msgstr "无法恢复备份：{}"
+
+msgid "The backup failed: {}"
+msgstr "备份失败：{}"
+
+msgid "The backup was restored."
+msgstr "备份已恢复。"
+
+msgid "There is no backup yet."
+msgstr "还没有备份。"
+
+msgid "database {} could not be checked: {}"
+msgstr "无法检查数据库 {}：{}"
+
+msgid "database {} is damaged ({}); restore the latest backup from the guard's menu"
+msgstr "数据库 {} 已损坏（{}）；请从驻守程序菜单恢复最近的备份"
+
+msgid "database {} is intact"
+msgstr "数据库 {} 完好"
+
+msgid "extensions readable"
+msgstr "扩展可正常读取"
+
+msgid "hidden Office instances not checked while OctoAgent runs"
+msgstr "OctoAgent 运行时不检查隐藏的 Office 进程"
+
+msgid "latest backup: {}"
+msgstr "最近的备份：{}"
+
+msgid "logs trimmed from {} MB to {} MB"
+msgstr "日志已从 {} MB 精简到 {} MB"
+
+msgid "logs use {} MB"
+msgstr "日志占用 {} MB"
+
+msgid "model service {} is not reachable; check the network or Settings → Models"
+msgstr "无法连接模型服务 {}；请检查网络或「设置 → 模型」"
+
+msgid "model service {} reachable"
+msgstr "模型服务 {} 可连接"
+
+msgid "no backup yet; one is made today"
+msgstr "还没有备份；今天会做一次"
+
+msgid "no crashes in the last 7 days"
+msgstr "过去 7 天没有崩溃"
+
+msgid "no leftover hidden Office instances"
+msgstr "没有残留的隐藏 Office 进程"
+
+msgid "only {} MB free on the data drive; free space or OctoAgent may fail to save"
+msgstr "数据所在磁盘只剩 {} MB；请清理空间，否则 OctoAgent 可能无法保存"
+
+msgid "settings could not be read: {}"
+msgstr "无法读取设置：{}"
+
+msgid "settings files read"
+msgstr "设置文件读取正常"
+
+msgid "settings: {}"
+msgstr "设置：{}"
+
+msgid "{} MB free on the data drive"
+msgstr "数据所在磁盘剩余 {} MB"
+
+msgid "{} is not valid JSON: {}"
+msgstr "{} 不是有效的 JSON：{}"
+
+msgid "{} is not valid TOML: {}"
+msgstr "{} 不是有效的 TOML：{}"
+
+msgid "{} leftover hidden Office instance(s) ended"
+msgstr "已结束 {} 个残留的隐藏 Office 进程"
+
+msgid "{} problem(s), {} repaired. First: {}"
+msgstr "{} 个问题，已修复 {} 项。第一个：{}"
+
+msgid "{}: task \"{}\": the time must be HH:MM"
+msgstr "{}：任务“{}”：时间必须是 HH:MM 格式"
+
+msgid "{}: task \"{}\": unknown day \"{}\""
+msgstr "{}：任务“{}”：无法识别的星期“{}”"

@@ -359,7 +359,9 @@ impl Index {
         }
         let conn =
             Connection::open(db_path).map_err(|e| KbError::Invalid(format!("cannot open index db: {e}")))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
+        // Other processes (the guard's upkeep worker, its health check) use the same file.
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .and_then(|()| conn.pragma_update(None, "journal_mode", "WAL"))
             .and_then(|_| conn.pragma_update(None, "foreign_keys", "ON"))
             .map_err(|e| KbError::Invalid(format!("index db pragma failed: {e}")))?;
         conn.execute_batch(

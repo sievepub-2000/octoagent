@@ -196,6 +196,8 @@ impl VectorStore {
     }
 
     fn init(conn: Connection) -> Result<Self, KbError> {
+        // Other processes (the guard's upkeep worker, its health check) use the same file.
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(db_err)?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))

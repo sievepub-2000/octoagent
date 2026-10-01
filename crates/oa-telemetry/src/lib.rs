@@ -54,6 +54,9 @@ pub struct LogConfig {
     /// File name prefix: `octoagent` (main program) or `octoagent-guard` (the resident guard), so
     /// two processes never write the same file.
     pub file_prefix: String,
+    /// Also write the operation log (`target: "oa_ops"` events) to
+    /// `operations.YYYY-MM-DD.jsonl`, one JSON object per line, kept 30 days (main program only).
+    pub operations: bool,
 }
 
 impl Default for LogConfig {
@@ -65,6 +68,7 @@ impl Default for LogConfig {
             also_stderr: false,
             retain_days: 7,
             file_prefix: "octoagent".to_string(),
+            operations: false,
         }
     }
 }
@@ -75,6 +79,7 @@ impl Default for LogConfig {
 /// non-blocking file appender.
 pub struct LogGuard {
     _guard: tracing_appender::non_blocking::WorkerGuard,
+    _operations: Option<tracing_appender::non_blocking::WorkerGuard>,
 }
 
 /// UTC RFC-3339 style timestamp provider (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
@@ -145,23 +150,54 @@ pub fn init(cfg: &LogConfig) -> Result<LogGuard, TelemetryError> {
         Err(_) => EnvFilter::try_new(&cfg.level).unwrap_or_else(|_| EnvFilter::new("info")),
     };
 
+    use tracing_subscriber::Layer as _;
+    // The operation log has its own file; the program log does not repeat it.
+    let filter = filter.add_directive("oa_ops=off".parse().map_err(|e| TelemetryError::Subscriber(format!("{e}")))?);
     let file_layer = tracing_subscriber::fmt::layer()
         .with_writer(non_blocking)
         .with_ansi(false)
-        .with_timer(UtcRfc3339);
+        .with_timer(UtcRfc3339)
+        .with_filter(filter);
 
-    let registry = tracing_subscriber::registry()
-        .with(file_layer)
-        .with(filter.clone());
+    let (ops_layer, ops_guard) = if cfg.operations {
+        let appender = tracing_appender::rolling::RollingFileAppender::builder()
+            .rotation(tracing_appender::rolling::Rotation::DAILY)
+            .filename_prefix("operations")
+            .filename_suffix("jsonl")
+            .max_log_files(30)
+            .build(&cfg.logs_dir)
+            .map_err(|e| TelemetryError::Io(std::io::Error::other(e.to_string())))?;
+        let (writer, guard) = tracing_appender::non_blocking(appender);
+        let layer = tracing_subscriber::fmt::layer()
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_target(false)
+            .with_writer(writer)
+            .with_timer(UtcRfc3339)
+            .with_filter(tracing_subscriber::filter::filter_fn(|m| m.target() == "oa_ops"));
+        (Some(layer), Some(guard))
+    } else {
+        (None, None)
+    };
+
+    let registry = tracing_subscriber::registry().with(file_layer).with(ops_layer);
     let result = if cfg.also_stderr {
-        let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+        let stderr_filter = EnvFilter::try_new(&cfg.level).unwrap_or_else(|_| EnvFilter::new("info"));
+        let stderr_layer = tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_filter(stderr_filter);
         registry.with(stderr_layer).try_init()
     } else {
         registry.try_init()
     };
 
     match result {
-        Ok(()) => Ok(LogGuard { _guard: guard }),
+        Ok(()) => Ok(LogGuard {
+            _guard: guard,
+            _operations: ops_guard,
+        }),
         Err(e) => Err(TelemetryError::Subscriber(e.to_string())),
     }
 }

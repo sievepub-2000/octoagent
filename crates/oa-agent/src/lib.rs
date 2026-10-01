@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod context;
 pub mod engine;
+mod oplog;
 mod pa_bridge;
 pub mod script;
 pub mod guard;

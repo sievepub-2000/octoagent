@@ -171,6 +171,8 @@ impl Store {
     }
 
     fn from_connection(conn: Connection) -> Result<Store, StoreError> {
+        // Other processes (the guard's upkeep worker, its health check) use the same file.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let ms = migrations::migrations();
@@ -291,6 +293,39 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         Ok(())
+    }
+
+    /// Keep the summary of the first `cut` model messages of a conversation that had `messages`
+    /// model messages when it was made (D1).
+    pub fn put_summary(&self, id: SessionId, cut: usize, messages: usize, summary: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO session_summaries (session_id, cut, messages, summary, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(session_id) DO UPDATE SET cut = ?2, messages = ?3, summary = ?4, created_at = ?5",
+            params![
+                id.to_string(),
+                i64::try_from(cut).unwrap_or(i64::MAX),
+                i64::try_from(messages).unwrap_or(i64::MAX),
+                summary,
+                now_unix()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The summary of a conversation: (cut, messages it was made from, text).
+    pub fn get_summary(&self, id: SessionId) -> Result<Option<(usize, usize, String)>, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT cut, messages, summary FROM session_summaries WHERE session_id = ?1",
+                params![id.to_string()],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(cut, messages, text)| {
+            (usize::try_from(cut).unwrap_or(0), usize::try_from(messages).unwrap_or(0), text)
+        }))
     }
 
     fn touch_session(&self, id: SessionId) -> Result<(), StoreError> {
@@ -610,6 +645,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute_batch(
             "DELETE FROM snapshots;
+             DELETE FROM session_summaries;
              DELETE FROM tool_calls;
              DELETE FROM messages;
              DELETE FROM approvals;

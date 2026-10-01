@@ -570,7 +570,8 @@ pub(crate) async fn run_planned(
 ) -> Result<String, Failure> {
     // Logged before the call too: a call that never returns (a hung Office) is then still
     // attributable to its tool and arguments.
-    tracing::info!(step = ?plan.step, tool = tool.name(), args = %params.to_string().chars().take(300).collect::<String>(), "tool start");
+    let params_text = params.to_string();
+    tracing::info!(step = ?plan.step, tool = tool.name(), args = %params_text.chars().take(300).collect::<String>(), "tool start");
     let _ = run.events.send(AgentEvent::ToolStarted {
         step: plan.step,
         tool: tool.name().to_string(),
@@ -606,6 +607,9 @@ pub(crate) async fn run_planned(
     run.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     // One line per call in the local log, arguments shortened (they may carry document text):
     // enough to see which target an edit used when a result looks wrong afterwards.
+    // The operation log (D5): one record per step, in every approval mode.
+    let doc = run.ctx.doc.get().map(|d| d.label).unwrap_or_default();
+    crate::oplog::record(tool.name(), &plan.title, plan.risk, &params_text, if ok { "done" } else { "failed" }, &summary, &doc);
     tracing::info!(
         step = ?plan.step,
         tool = tool.name(),

@@ -1518,6 +1518,7 @@ pub fn agent_config(s: &oa_core::settings::AgentSettings, ui_locale: &str) -> Ag
             P::EveryStep => ApprovalPolicy::EveryStep,
             P::DangerousOnly => ApprovalPolicy::DangerousOnly,
             P::FullAuto => ApprovalPolicy::FullAuto,
+            P::FullAccess => ApprovalPolicy::FullAccess,
         },
         reply_language: match s.language {
             AgentLanguage::FollowUi => ui_locale.to_owned(),

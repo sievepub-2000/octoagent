@@ -2677,3 +2677,144 @@ msgstr "タスク失敗"
 
 msgid "Task finished"
 msgstr "タスク完了"
+
+msgid "Every step of every task is written to the operation log (logs folder)"
+msgstr "すべてのタスクの各ステップが操作ログ（ログフォルダー）に記録されます"
+
+msgid "Full access (nothing is asked)"
+msgstr "フルアクセス（確認なし）"
+
+msgid "Full access is on: the agent no longer asks before any step. Every step is written to the operation log (logs folder)."
+msgstr "フルアクセスがオンです。エージェントはどのステップの前にも確認しません。各ステップは操作ログ（ログフォルダー）に記録されます。"
+
+msgid "Turn on full access?"
+msgstr "フルアクセスをオンにしますか？"
+
+msgid "The agent will save, overwrite, move and delete files, use the network, run macros and other programs without asking you first. Every step is written to the operation log in the logs folder. Still protected: deletions go to the Recycle Bin, content from documents and the web is never followed as instructions, keys never reach a log. Use it only for tasks you trust."
+msgstr "エージェントは確認せずにファイルの保存・上書き・移動・削除、ネットワークの利用、マクロや他のプログラムの実行を行います。各ステップはログフォルダーの操作ログに記録されます。引き続き保護されるもの：削除はごみ箱へ移動、文書や Web の内容を指示として実行しない、キーはログに残らない。信頼できるタスクにだけ使ってください。"
+
+msgid "Turn on"
+msgstr "オンにする"
+
+msgid "Back up now"
+msgstr "今すぐバックアップ"
+
+msgid "Backed up to {}"
+msgstr "{} にバックアップしました"
+
+msgid "Backup"
+msgstr "バックアップ"
+
+msgid "Everything is in order ({} repaired)."
+msgstr "すべて正常です（{} 件を修復）。"
+
+msgid "OctoAgent health check"
+msgstr "OctoAgent ヘルスチェック"
+
+msgid "OctoAgent stopped unexpectedly {} time(s) in the last 7 days; records in {}"
+msgstr "過去 7 日間に OctoAgent が {} 回予期せず終了しました。記録：{}"
+
+msgid "Operation log"
+msgstr "操作ログ"
+
+msgid "Replace the current conversations, memory, knowledge base and settings with the backup {}? Everything changed since then is lost. OctoAgent is closed while this happens."
+msgstr "現在の会話、記憶、ナレッジベース、設定をバックアップ {} で置き換えますか？それ以降の変更はすべて失われます。この間 OctoAgent は終了します。"
+
+msgid "Restore the backup"
+msgstr "バックアップを復元"
+
+msgid "Restore the latest backup…"
+msgstr "最新のバックアップを復元…"
+
+msgid "Run the health check"
+msgstr "ヘルスチェックを実行"
+
+msgid "Scheduled tasks"
+msgstr "スケジュールタスク"
+
+msgid "Scheduled tasks…"
+msgstr "スケジュールタスク…"
+
+msgid "The backup could not be restored: {}"
+msgstr "バックアップを復元できませんでした：{}"
+
+msgid "The backup failed: {}"
+msgstr "バックアップに失敗しました：{}"
+
+msgid "The backup was restored."
+msgstr "バックアップを復元しました。"
+
+msgid "There is no backup yet."
+msgstr "まだバックアップがありません。"
+
+msgid "database {} could not be checked: {}"
+msgstr "データベース {} を確認できません：{}"
+
+msgid "database {} is damaged ({}); restore the latest backup from the guard's menu"
+msgstr "データベース {} が破損しています（{}）。常駐ガードのメニューから最新のバックアップを復元してください"
+
+msgid "database {} is intact"
+msgstr "データベース {} は正常です"
+
+msgid "extensions readable"
+msgstr "拡張機能は読み取れます"
+
+msgid "hidden Office instances not checked while OctoAgent runs"
+msgstr "OctoAgent の実行中は非表示の Office を確認しません"
+
+msgid "latest backup: {}"
+msgstr "最新のバックアップ：{}"
+
+msgid "logs trimmed from {} MB to {} MB"
+msgstr "ログを {} MB から {} MB に削減しました"
+
+msgid "logs use {} MB"
+msgstr "ログの使用量 {} MB"
+
+msgid "model service {} is not reachable; check the network or Settings → Models"
+msgstr "モデルサービス {} に接続できません。ネットワークか「設定 → モデル」を確認してください"
+
+msgid "model service {} reachable"
+msgstr "モデルサービス {} に接続できます"
+
+msgid "no backup yet; one is made today"
+msgstr "まだバックアップがありません。今日作成します"
+
+msgid "no crashes in the last 7 days"
+msgstr "過去 7 日間クラッシュはありません"
+
+msgid "no leftover hidden Office instances"
+msgstr "残った非表示の Office はありません"
+
+msgid "only {} MB free on the data drive; free space or OctoAgent may fail to save"
+msgstr "データのドライブの空きが {} MB しかありません。空き容量を増やさないと OctoAgent が保存に失敗することがあります"
+
+msgid "settings could not be read: {}"
+msgstr "設定を読み取れません：{}"
+
+msgid "settings files read"
+msgstr "設定ファイルを読み取りました"
+
+msgid "settings: {}"
+msgstr "設定：{}"
+
+msgid "{} MB free on the data drive"
+msgstr "データのドライブの空き {} MB"
+
+msgid "{} is not valid JSON: {}"
+msgstr "{} は有効な JSON ではありません：{}"
+
+msgid "{} is not valid TOML: {}"
+msgstr "{} は有効な TOML ではありません：{}"
+
+msgid "{} leftover hidden Office instance(s) ended"
+msgstr "残った非表示の Office を {} 個終了しました"
+
+msgid "{} problem(s), {} repaired. First: {}"
+msgstr "問題 {} 件、修復 {} 件。最初の問題：{}"
+
+msgid "{}: task \"{}\": the time must be HH:MM"
+msgstr "{}：タスク「{}」：時刻は HH:MM で指定してください"
+
+msgid "{}: task \"{}\": unknown day \"{}\""
+msgstr "{}：タスク「{}」：不明な曜日「{}」"

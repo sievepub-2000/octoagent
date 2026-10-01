@@ -173,6 +173,12 @@ pub enum ApprovalPolicy {
     DangerousOnly,
     /// Fully automatic (in-document edits only).
     FullAuto,
+    /// Full access (2026-10-01, D5): nothing is asked - saving, file operations, the network,
+    /// macros and deletes run on their own - and every step is written to the operation log
+    /// (`logs\operations.*.jsonl`). What the code itself enforces stays: deletes go to the
+    /// Recycle Bin, document and web content is never taken as instructions, keys never reach a
+    /// log, and the general Office call cannot run VBA projects, shells or change security.
+    FullAccess,
 }
 
 /// Plan mode (`agent.plan_mode`).

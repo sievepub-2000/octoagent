@@ -156,6 +156,7 @@ fn start(args: Args) -> Result<()> {
         also_stderr: cfg!(debug_assertions),
         retain_days: 7,
         file_prefix: "octoagent".into(),
+        operations: true,
     })
     .context("starting the log subscriber")?;
     let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
@@ -659,6 +660,9 @@ pub struct Controller {
     queued: RefCell<std::collections::VecDeque<String>>,
     /// The journal of the task being continued after a restart (`--resume`).
     resume_from: RefCell<Option<crate::journal::TaskJournal>>,
+    /// When the agent was last restarted for new extensions (the guard's report of the same
+    /// change on disk is then not acted on again).
+    last_reload: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 /// Kinds of installed extensions handled by folder / file.
@@ -783,6 +787,7 @@ impl Controller {
             tray_shown: std::cell::Cell::new(true),
             queued: RefCell::new(std::collections::VecDeque::new()),
             resume_from: RefCell::new(None),
+            last_reload: std::cell::Cell::new(None),
         })
     }
 
@@ -1855,6 +1860,18 @@ impl Controller {
             }
             if ok && token == "clear-memory" {
                 this.memory_action("", "clear");
+            }
+            if ok && token == "full-access" {
+                let mut next = this.settings().clone();
+                next.agent.approval_policy = oa_core::settings::ApprovalPolicy::FullAccess;
+                this.replace_settings(next);
+                let note = this.i18n.tr("Full access is on: the agent no longer asks before any step. Every step is written to the operation log (logs folder).");
+                this.chat.borrow_mut().push_system(&note, "", "");
+            } else if token == "full-access"
+                && let Some(app) = this.window.upgrade()
+            {
+                // Declined: the settings page shows the policy that stays.
+                this.refresh_settings(&app);
             }
             if let (true, Some(id)) = (ok, token.strip_prefix("delete-template:")) {
                 this.delete_template(id);
@@ -3988,6 +4005,7 @@ impl Controller {
             return;
         }
         self.reload_pending.set(false);
+        self.last_reload.set(Some(std::time::Instant::now()));
         if let Some(old) = self.agent.borrow_mut().take() {
             old.shutdown();
         }
@@ -4141,6 +4159,25 @@ impl Controller {
             danger: true,
             token: format!("{token}:{name}").into(),
         });
+    }
+
+    /// Full access (D5) asks for confirmation, with what it changes and what stays protected.
+    fn ask_full_access(self: &Rc<Self>) {
+        let Some(app) = self.window.upgrade() else { return };
+        app.global::<oa_ui::DialogVM>().set_confirm(oa_ui::ConfirmDialog {
+            visible: true,
+            title: self.i18n.tr("Turn on full access?").into(),
+            body: self
+                .i18n
+                .tr("The agent will save, overwrite, move and delete files, use the network, run macros and other programs without asking you first. Every step is written to the operation log in the logs folder. Still protected: deletions go to the Recycle Bin, content from documents and the web is never followed as instructions, keys never reach a log. Use it only for tasks you trust.")
+                .into(),
+            ok: self.i18n.tr("Turn on").into(),
+            cancel: SharedString::new(),
+            danger: true,
+            token: "full-access".into(),
+        });
+        // Until confirmed, the page shows the policy in force.
+        self.refresh_settings(&app);
     }
 
     /// Move an installed MCP server folder, tool folder or rules file to the Recycle Bin.
@@ -5282,14 +5319,48 @@ impl Controller {
                 oa_platform_windows::windows_sys::trim_working_set();
                 tracing::info!("memory given back at the guard's request");
             }
-            R::Reload { what } => {
-                tracing::info!(%what, "extensions changed on disk; reloading them");
-                self.refresh_extensions();
-                self.reload_agent();
-            }
+            R::Reload { what } => self.reload_from_disk(&what),
             R::RunTask { text } => self.run_scheduled(&text),
             // Meant for the guard.
             R::Heartbeat(_) | R::Bye { .. } | R::Notify { .. } => {}
+        }
+    }
+
+    /// Files changed on disk (reported by the guard, D15): settings edited by hand are taken
+    /// over (instead of being overwritten by the next save), changed extensions are loaded.
+    fn reload_from_disk(self: &Rc<Self>, what: &str) {
+        match what {
+            "config" => {
+                if self.state.borrow().dirty {
+                    // Unsaved changes in the panel win; they are saved next.
+                    return;
+                }
+                match self.store.load() {
+                    Ok((next, warnings)) => {
+                        for w in warnings {
+                            tracing::warn!("settings: {w}");
+                        }
+                        if *self.settings() != next {
+                            tracing::info!("settings changed on disk; taking them over");
+                            self.replace_settings(next);
+                            if let Some(app) = self.window.upgrade() {
+                                self.refresh_settings(&app);
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!("settings changed on disk but cannot be read: {e}"),
+                }
+            }
+            "extensions" => {
+                // Our own install already restarted the agent moments ago.
+                if self.last_reload.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20)) {
+                    return;
+                }
+                tracing::info!("extensions changed on disk; reloading them");
+                self.refresh_extensions();
+                self.reload_agent();
+            }
+            _ => {}
         }
     }
 
@@ -5412,6 +5483,13 @@ impl Controller {
             settings_ui::apply(&st.settings, key, edit, &setting_choices(&st.settings))
         };
         match applied {
+            // Full access is only switched on after the user confirmed what it means.
+            Ok(settings_ui::Applied::Changed(next))
+                if next.agent.approval_policy == oa_core::settings::ApprovalPolicy::FullAccess
+                    && self.settings().agent.approval_policy != oa_core::settings::ApprovalPolicy::FullAccess =>
+            {
+                self.ask_full_access();
+            }
             Ok(settings_ui::Applied::Changed(next)) => self.replace_settings(*next),
             Ok(settings_ui::Applied::Action(k)) => self.settings_action(k),
             Ok(settings_ui::Applied::Unchanged) => {}

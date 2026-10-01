@@ -71,6 +71,8 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Self, MemoryError> {
+        // Other processes (the guard's upkeep worker, its health check) use the same file.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };

@@ -103,7 +103,19 @@ CREATE INDEX idx_messages_session ON messages(session_id, seq);
 CREATE INDEX idx_sessions_doc ON sessions(doc_key, updated_at DESC);
 "#;
 
+/// Version 2 (2026-10-01, D1): summaries of the older part of long conversations, made ahead
+/// of time by the guard's upkeep worker so reopening one does not wait for the model.
+const SCHEMA_V2: &str = r#"
+CREATE TABLE session_summaries (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    cut INTEGER NOT NULL,
+    messages INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+"#;
+
 /// All migrations, oldest first.
 pub(crate) fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA_V1)])
+    Migrations::new(vec![M::up(SCHEMA_V1), M::up(SCHEMA_V2)])
 }

@@ -449,9 +449,10 @@ impl Scheduler {
         let model = Arc::new(model);
 
         let mut cfg = self.deps.agent_config.clone();
-        if wf.mode == WorkMode::Background {
+        if wf.mode == WorkMode::Background && cfg.policy != ApprovalPolicy::FullAccess {
             // Batch generation does not pop an approval per step; `decide` still asks for
-            // Destructive, which is exactly the safety line we keep (§10.5).
+            // Destructive, which is exactly the safety line we keep (§10.5) - unless the user
+            // chose full access, which a batch keeps.
             cfg.policy = ApprovalPolicy::FullAuto;
         }
         let doc = DocSlot::new(None);
