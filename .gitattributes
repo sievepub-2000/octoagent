@@ -1,0 +1,5 @@
+# rustfmt.toml sets newline_style = "Unix"; keep sources LF whatever the editor writes.
+*.rs    text eol=lf
+*.slint text eol=lf
+*.toml  text eol=lf
+*.po    text eol=lf
