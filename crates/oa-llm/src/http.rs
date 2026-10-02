@@ -266,17 +266,19 @@ where
 {
     async fn next_delta(&mut self) -> Option<Result<ChatDelta, LlmError>> {
         if self.finished {
-            return None;
+            // `[DONE]` or the end of the transport came with several deltas parsed at once (the
+            // last packet often holds the final arguments, `finish_reason`, `usage` and `[DONE]`):
+            // they all go out before the end. Returning `None` here dropped every one but the
+            // first, `Done` included.
+            return self.ready.pop_front().map(Ok);
         }
         loop {
             if let Some(d) = self.ready.pop_front() {
                 return Some(Ok(d));
             }
-            if self.parser.done_seen() {
-                self.finished = true;
-                return None;
-            }
-            // Try to parse another complete event out of the buffer.
+            // Every complete event out of the buffer. The parser marks `[DONE]` as seen as soon
+            // as a chunk containing it is pushed, while the events before it in that chunk are
+            // still queued: those come first (checking `done_seen` before draining lost them).
             while let Some(ev) = self.parser.next_event() {
                 if ev.is_done() {
                     self.finished = true;

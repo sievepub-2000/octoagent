@@ -52,7 +52,9 @@ impl OpenAiModel {
             // Some local servers render chain-of-thought as think-tag blocks
             // inside the ordinary `content` text; split them into Reasoning
             // deltas and flush the splitter before the terminal `Done`.
-            let stream: DeltaStream = Box::pin(inner);
+            // Fused: after a stream that ended without `Done`, the splitter's flush is followed by
+            // one more poll of it, which an ended `unfold` answers with a panic.
+            let stream: DeltaStream = Box::pin(inner.fuse());
             // State: the stream, the splitter, and whether it was flushed. It is flushed before
             // `Done`, or at the end of a stream that stopped without one (dropped connection),
             // so text held back while looking for a tag is never lost.
@@ -534,6 +536,100 @@ mod tests {
         let h = auth_headers(&c);
         assert_eq!(h[0].0, "authorization");
         assert_eq!(h[0].1, "Bearer sk-test");
+    }
+
+    /// A whole answer in one network packet through the real pump (what the last packet of a
+    /// stream often is: the final arguments, `finish_reason`, `usage` and `[DONE]` together).
+    async fn one_packet_answer(think_tags: bool) -> Vec<ChatDelta> {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                // The whole request first: closing with unread bytes resets the connection, and
+                // Windows then drops what the client had not read yet.
+                let mut got = Vec::new();
+                let mut buf = [0u8; 16 * 1024];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, rest)| {
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(str::trim)
+                                    .and_then(|v| v.parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        rest.len() >= len
+                    });
+                    if n == 0 || complete {
+                        break;
+                    }
+                }
+                let body = concat!(
+                    r#"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#,
+                    "\n\n",
+                    r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"document.edit","arguments":""}}]}}]}"#,
+                    "\n\n",
+                    r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"a\":1}"}}]}}]}"#,
+                    "\n\n",
+                    r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5,"completion_tokens":7}}"#,
+                    "\n\n",
+                    "data: [DONE]\n\n",
+                );
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(reply.as_bytes());
+                // The client closes first.
+                let _ = s.read(&mut buf);
+            }
+        });
+        let mut c = cfg();
+        c.base_url = format!("http://127.0.0.1:{port}/v1");
+        c.compat.think_tags = think_tags;
+        c.retries = 0;
+        let model = std::sync::Arc::new(OpenAiModel::new(c).expect("model"));
+        let req = ChatRequest {
+            messages: vec![ChatMessage::User(vec![ContentPart::Text("hi".into())])],
+            tools: Vec::new(),
+            temperature: None,
+            max_tokens: None,
+        };
+        let stream = model
+            .stream_boxed(req, CancellationToken::new())
+            .await
+            .expect("stream opens");
+        stream.map(|d| d.expect("delta")).collect().await
+    }
+
+    #[tokio::test]
+    async fn every_delta_of_a_one_packet_answer_arrives() {
+        for think_tags in [false, true] {
+            let deltas = one_packet_answer(think_tags).await;
+            assert!(
+                deltas.iter().any(
+                    |d| matches!(d, ChatDelta::ToolCallArgs { fragment, .. } if fragment == "{\"a\":1}")
+                ),
+                "think_tags={think_tags}: {deltas:?}"
+            );
+            assert!(
+                deltas
+                    .iter()
+                    .any(|d| matches!(d, ChatDelta::Usage(u) if u.completion_tokens == 7)),
+                "think_tags={think_tags}: {deltas:?}"
+            );
+            assert_eq!(
+                deltas.last(),
+                Some(&ChatDelta::Done(StopReason::ToolCalls)),
+                "think_tags={think_tags}: {deltas:?}"
+            );
+        }
     }
 
     #[tokio::test]
