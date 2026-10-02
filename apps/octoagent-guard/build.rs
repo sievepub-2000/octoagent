@@ -5,5 +5,8 @@
 mod icon_res;
 
 fn main() {
-    icon_res::embed(std::path::Path::new("../../assets/brand/octoagent.ico"));
+    icon_res::embed(
+        std::path::Path::new("../../assets/brand/octoagent.ico"),
+        "OctoAgent",
+    );
 }
