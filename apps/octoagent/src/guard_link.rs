@@ -40,10 +40,10 @@ pub fn upkeep_elsewhere(settings: &oa_core::settings::Settings) -> bool {
 /// Time between two starts of the guard.
 const RESPAWN_EVERY: Duration = Duration::from_secs(60);
 
+/// Milliseconds on a monotonic clock (a wall-clock change must not look like a frozen window).
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The connection to the guard.
@@ -84,7 +84,14 @@ impl GuardLink {
             .spawn(move || {
                 let mut last_spawn: Option<Instant> = None;
                 let mut misses = 0u32;
+                let mut last_round = Instant::now();
                 while !stop.load(Ordering::SeqCst) {
+                    // A round takes about one beat; a much longer one means the computer slept.
+                    // The window did not stall then, nothing ran: do not report it as frozen.
+                    if last_round.elapsed() > BEAT * 5 {
+                        ui_tick.store(now_ms(), Ordering::SeqCst);
+                    }
+                    last_round = Instant::now();
                     let mut beat = state.lock().unwrap_or_else(PoisonError::into_inner).clone();
                     // The UI thread ticks every 30 ms; more than a beat behind means it is stuck.
                     let behind = now_ms().saturating_sub(ui_tick.load(Ordering::SeqCst));

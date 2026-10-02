@@ -71,6 +71,8 @@ mod guard {
     const WORKER_EVERY: Duration = Duration::from_secs(30 * 60);
     /// OctoAgent idle this long before the worker starts.
     const WORKER_IDLE: Duration = Duration::from_secs(120);
+    /// A pass of the supervisor loop takes about `TICK`; one this long means the computer slept.
+    const SUSPEND_GAP: Duration = Duration::from_secs(15);
 
     /// Command line.
     #[derive(Debug, Default)]
@@ -350,7 +352,6 @@ mod guard {
             }
         }
 
-        /// Start the main program; returns its process id.
         /// Start the upkeep worker (`octoagent --maintain all`) without a window, below normal
         /// priority.
         fn start_worker(&self) -> Option<std::process::Child> {
@@ -374,6 +375,7 @@ mod guard {
             }
         }
 
+        /// Start the main program; returns its process id.
         fn launch(&self, resume: bool, shown: bool) -> Option<u32> {
             let mut cmd = std::process::Command::new(&self.main_exe);
             if let Some(dir) = &self.data_dir {
@@ -492,6 +494,7 @@ mod guard {
         // The first run waits a few minutes after the guard starts (not at sign-in at once).
         let mut last_worker = Instant::now() - WORKER_EVERY + Duration::from_secs(300);
         let mut last_busy = Instant::now();
+        let mut last_pass = Instant::now();
         if launch_at_start && ctx.settings.general.start_hidden {
             if let Some(pid) = ctx.launch(false, false) {
                 sup.watch(pid, Instant::now());
@@ -587,7 +590,19 @@ mod guard {
                         backup_running = true;
                         ctx.start_backup(true);
                     }
-                    CMD_RESTORE => restore_latest(&ctx, &mut sup, &mut process, tray),
+                    CMD_RESTORE if backup_running => tray.notify(
+                        &oa_i18n::t("Restore the backup"),
+                        &oa_i18n::t("A backup is being made; try again in a minute."),
+                        true,
+                    ),
+                    CMD_RESTORE => {
+                        // The upkeep worker has the databases open: it goes first.
+                        if let Some(mut w) = worker.take() {
+                            let _ = w.kill();
+                            let _ = w.wait();
+                        }
+                        restore_latest(&ctx, &mut sup, &mut process, tray);
+                    }
                     CMD_DOCK => open_main(&ctx, &mut sup, Some(IpcRequest::DockForeground)),
                     CMD_SETTINGS => open_main(
                         &ctx,
@@ -616,6 +631,14 @@ mod guard {
             }
 
             let now = Instant::now();
+            if now.duration_since(last_pass) >= SUSPEND_GAP {
+                tracing::info!(
+                    secs = now.duration_since(last_pass).as_secs(),
+                    "the computer was asleep; OctoAgent gets a fresh grace period"
+                );
+                sup.resumed(now);
+            }
+            last_pass = now;
             // Settings changed on disk (the settings page, or by hand).
             if now.duration_since(last_settings_check) >= Duration::from_secs(5) {
                 last_settings_check = now;

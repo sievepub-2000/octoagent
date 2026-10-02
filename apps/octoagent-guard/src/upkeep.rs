@@ -615,13 +615,40 @@ pub(crate) fn backup(paths: &Paths, keep: u32) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+/// Whether another process has `path` open (it exists and cannot be opened without sharing).
+fn in_use(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    path.is_file()
+        && std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(path)
+            .is_err()
+}
+
 /// Put the backup in `from` back in place. OctoAgent must not be running.
 pub(crate) fn restore(paths: &Paths, from: &Path) -> Result<(), String> {
     if !from.join("BACKUP-COMPLETE").is_file() {
         return Err(format!("{} is not a complete backup", from.display()));
     }
-    // Leftover journal files of the current databases would be replayed into the restored ones.
-    for (db, _) in databases(&paths.data_dir) {
+    let restored = databases(&from.join("data"));
+    // A database still open somewhere (OctoAgent not gone yet, a tool) would be replaced only
+    // half: nothing is touched unless every one can be had alone.
+    if let Some(rel) = restored
+        .iter()
+        .map(|(_, rel)| rel)
+        .find(|rel| in_use(&paths.data_dir.join(rel)))
+    {
+        return Err(format!(
+            "{} is in use; close OctoAgent and try again",
+            rel.display()
+        ));
+    }
+    // Leftover journal files of the replaced databases would be replayed into the restored
+    // ones. (Databases the backup does not have keep theirs: those are not replaced.)
+    for (_, rel) in &restored {
+        let db = paths.data_dir.join(rel);
         for ext in ["db-wal", "db-shm", "db-journal"] {
             let _ = std::fs::remove_file(db.with_extension(ext));
         }
@@ -933,6 +960,29 @@ mod tests {
             "schema_version = 1\n"
         );
         assert!(p.kb_dir.join("notes.md").is_file());
+        drop(c);
+        let _ = std::fs::remove_dir_all(p.data_dir.parent().unwrap_or(&p.data_dir));
+    }
+
+    #[test]
+    fn a_restore_changes_nothing_while_a_database_is_open() {
+        let p = tmp("restore-busy");
+        let db = p.data_dir.join("octoagent.db");
+        let c = rusqlite::Connection::open(&db).expect("db");
+        c.execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('backed up');")
+            .expect("sql");
+        let from = backup(&p, 7).expect("backup");
+        c.execute("UPDATE t SET v = 'newer'", []).expect("sql");
+        // Still open (OctoAgent did not quit): refused, and the newer data is untouched.
+        let err = restore(&p, &from).expect_err("in use");
+        assert!(err.contains("octoagent.db"), "{err}");
+        let v: String = c.query_row("SELECT v FROM t", [], |r| r.get(0)).expect("row");
+        assert_eq!(v, "newer");
+        drop(c);
+        restore(&p, &from).expect("closed now");
+        let c = rusqlite::Connection::open(&db).expect("db");
+        let v: String = c.query_row("SELECT v FROM t", [], |r| r.get(0)).expect("row");
+        assert_eq!(v, "backed up");
         drop(c);
         let _ = std::fs::remove_dir_all(p.data_dir.parent().unwrap_or(&p.data_dir));
     }

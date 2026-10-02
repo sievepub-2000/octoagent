@@ -180,6 +180,19 @@ impl Supervisor {
         }
     }
 
+    /// The computer slept (or the guard itself was held up): `Instant` kept counting while nothing
+    /// ran, so the silence since the last heartbeat says nothing. The watched program gets a fresh
+    /// grace period instead of being taken for hung on wake-up.
+    pub(crate) fn resumed(&mut self, now: Instant) {
+        if let Some(w) = self.watched.as_mut() {
+            w.since = now;
+            if w.last_beat.is_some() {
+                w.last_beat = Some(now);
+            }
+            w.beat.ui_stall_ms = 0;
+        }
+    }
+
     /// The program is quitting on purpose.
     pub(crate) fn on_bye(&mut self, pid: u32) {
         if let Some(w) = self.watched.as_mut().filter(|w| w.pid == pid) {
@@ -401,6 +414,25 @@ mod tests {
         assert!(
             s.tick(Observation::default(), t0)
                 .contains(&Action::Terminate { pid: 8 })
+        );
+    }
+
+    #[test]
+    fn waking_from_sleep_is_not_a_hang() {
+        let t0 = Instant::now();
+        let mut s = Supervisor::new(limits());
+        s.on_heartbeat(beat(7, true), t0);
+        // An hour asleep: the first tick after waking comes before the next heartbeat.
+        let wake = t0 + Duration::from_secs(3600);
+        s.resumed(wake);
+        assert!(
+            !s.tick(Observation::default(), wake)
+                .contains(&Action::Terminate { pid: 7 })
+        );
+        // Still silent a full hang period later: then it is a hang.
+        assert!(
+            s.tick(Observation::default(), wake + Duration::from_secs(91))
+                .contains(&Action::Terminate { pid: 7 })
         );
     }
 

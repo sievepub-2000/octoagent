@@ -2827,3 +2827,6 @@ msgstr "默认模型的服务无法连接时，任务改用这个模型"
 
 msgid "The model service of {0} cannot be reached; this task uses {1}."
 msgstr "无法连接 {0} 的模型服务；本次任务改用 {1}。"
+
+msgid "A backup is being made; try again in a minute."
+msgstr "正在备份，请一分钟后再试。"

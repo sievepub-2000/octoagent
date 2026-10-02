@@ -2827,3 +2827,6 @@ msgstr "기본 모델의 서비스에 연결할 수 없을 때 작업에 이 모
 
 msgid "The model service of {0} cannot be reached; this task uses {1}."
 msgstr "{0}의 모델 서비스에 연결할 수 없어 이 작업은 {1}을(를) 사용합니다."
+
+msgid "A backup is being made; try again in a minute."
+msgstr "백업 중입니다. 1분 후에 다시 시도하세요."

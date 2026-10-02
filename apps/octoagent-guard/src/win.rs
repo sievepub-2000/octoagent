@@ -190,9 +190,8 @@ pub(crate) fn has_visible_window(pid: u32) -> bool {
             windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&raw mut owner));
         }
         // SAFETY: plain query of a window handle.
-        if owner == search.pid
-            && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool()
-        {
+        let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool();
+        if owner == search.pid && visible {
             search.found = true;
             return windows::core::BOOL(0);
         }
