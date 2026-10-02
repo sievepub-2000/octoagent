@@ -561,7 +561,7 @@ impl AgentTool for ToolAdapter {
                     title: self.tool.title(&params),
                     risk: self.tool.risk(&params),
                 });
-            match run_planned(&self.run, &self.tool, plan, params).await {
+            match run_planned(&self.run, &self.tool, plan, params, Delivery::Model).await {
                 Ok(content) => Ok(AgentToolResult::text(content)),
                 Err(Failure::Cancelled) => Err(pa_agent::abort::aborted_error()),
                 Err(Failure::Failed(content)) => Err(anyhow::Error::msg(content)),
@@ -569,6 +569,19 @@ impl AgentTool for ToolAdapter {
         })
     }
 }
+
+/// Where a result goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// To the model: capped, and untrusted output inside its envelope.
+    Model,
+    /// To a `script.run` program: as the tool wrote it, so JSON stays JSON. The script's own
+    /// output, which may carry it on, gets the envelope instead (see `script`).
+    Script,
+}
+
+/// A script keeps tool results in its memory, not in the context: a generous cap only.
+pub(crate) const SCRIPT_RESULT_MAX: usize = 8 * 1024 * 1024;
 
 /// How a tool run ended badly.
 pub(crate) enum Failure {
@@ -578,12 +591,14 @@ pub(crate) enum Failure {
     Failed(String),
 }
 
-/// Run one admitted call: its step card, the tool itself, the output cap and envelope, the log.
+/// Run one admitted call: its step card, the tool itself, the output cap and envelope (for the
+/// model), the log.
 pub(crate) async fn run_planned(
     run: &ToolRun,
     tool: &Arc<dyn Tool>,
     plan: StepPlan,
     params: serde_json::Value,
+    delivery: Delivery,
 ) -> Result<String, Failure> {
     // Logged before the call too: a call that never returns (a hung Office) is then still
     // attributable to its tool and arguments.
@@ -600,11 +615,12 @@ pub(crate) async fn run_planned(
     let result = tool.run(&ctx, params).await;
     let (ok, content, summary, undo) = match result {
         Ok(out) => {
-            let content = clamp_output(&out.content, run.output_max);
-            let content = if tool.untrusted() {
-                wrap_untrusted(tool.name(), &content)
-            } else {
-                content
+            let content = match delivery {
+                Delivery::Script => clamp_output(&out.content, SCRIPT_RESULT_MAX),
+                Delivery::Model if tool.untrusted() => {
+                    wrap_untrusted(tool.name(), &clamp_output(&out.content, run.output_max))
+                }
+                Delivery::Model => clamp_output(&out.content, run.output_max),
             };
             (true, content, out.summary, out.undo)
         }

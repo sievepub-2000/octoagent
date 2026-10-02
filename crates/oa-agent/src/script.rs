@@ -14,14 +14,16 @@
 //!   thread, gone when the task ends). Memory is capped and a script that computes for too long
 //!   is interrupted; time spent inside tool calls does not count.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use pa_agent::abort::AbortSignal;
 use pa_agent::types::{AgentTool, AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode};
 
+use crate::context::{UNTRUSTED_HEADROOM, clamp_output, wrap_untrusted};
 use crate::engine::Gate;
-use crate::pa_bridge::{Failure, ToolRun, run_planned};
+use crate::pa_bridge::{Delivery, Failure, ToolRun, run_planned};
 
 /// The tool's name.
 pub const SCRIPT_TOOL: &str = "script.run";
@@ -267,6 +269,10 @@ pub(crate) struct ScriptTool {
     run: Arc<ToolRun>,
     session: Mutex<Option<Session>>,
     schema: serde_json::Value,
+    /// A call of this task's scripts read untrusted content (a document, a web page): it may sit
+    /// in a variable and be printed by any later script, so from then on every output of
+    /// `script.run` goes to the model inside the untrusted envelope.
+    tainted: AtomicBool,
 }
 
 impl ScriptTool {
@@ -275,6 +281,7 @@ impl ScriptTool {
             gate,
             run,
             session: Mutex::new(None),
+            tainted: AtomicBool::new(false),
             schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -282,6 +289,16 @@ impl ScriptTool {
                 },
                 "required": ["code"]
             }),
+        }
+    }
+
+    /// What the model gets of a script's output or error: capped, and enveloped once tainted.
+    fn deliver(&self, text: &str) -> String {
+        if self.tainted.load(Ordering::SeqCst) {
+            let room = self.run.output_max.saturating_sub(UNTRUSTED_HEADROOM).max(1024);
+            wrap_untrusted(SCRIPT_TOOL, &clamp_output(text, room))
+        } else {
+            clamp_output(text, self.run.output_max)
         }
     }
 
@@ -343,14 +360,19 @@ impl AgentTool for ScriptTool {
                 tokio::select! {
                     Some(call) = calls.recv() => {
                         let outcome = match self.gate.admit(&call.name, &call.args).await {
-                            Ok((tool, plan)) => match run_planned(&self.run, &tool, plan, call.args).await {
+                            Ok((tool, plan)) => {
+                                if tool.untrusted() {
+                                    self.tainted.store(true, Ordering::SeqCst);
+                                }
+                                match run_planned(&self.run, &tool, plan, call.args, Delivery::Script).await {
                                 Ok(content) => Ok(content),
                                 Err(Failure::Cancelled) => {
                                     let _ = call.reply.send(Err("the user stopped the task".into()));
                                     return Err(pa_agent::abort::aborted_error());
                                 }
                                 Err(Failure::Failed(content)) => Err(content),
-                            },
+                                }
+                            }
                             Err(why) => Err(why),
                         };
                         let _ = call.reply.send(outcome);
@@ -360,8 +382,9 @@ impl AgentTool for ScriptTool {
                             return Err(pa_agent::abort::aborted_error());
                         }
                         return match result {
-                            Ok(Ok(text)) => Ok(AgentToolResult::text(crate::context::clamp_output(&text, self.run.output_max))),
-                            Ok(Err(why)) => Err(anyhow::Error::msg(format!("ERROR: the script failed: {why}"))),
+                            Ok(Ok(text)) => Ok(AgentToolResult::text(self.deliver(&text))),
+                            // An error message can carry document text too (`throw new Error(p.text)`).
+                            Ok(Err(why)) => Err(anyhow::Error::msg(format!("ERROR: the script failed: {}", self.deliver(&why)))),
                             Err(_) => Err(anyhow::Error::msg("ERROR: the script interpreter stopped")),
                         };
                     }

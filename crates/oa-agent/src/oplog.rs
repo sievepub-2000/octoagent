@@ -47,7 +47,9 @@ pub(crate) fn mask_secrets(text: &str) -> String {
 /// `"api_key": "…"` (and password / token / secret fields) with the value masked.
 fn mask_secret_fields(text: &str) -> String {
     const NAMES: [&str; 5] = ["key\"", "password\"", "token\"", "secret\"", "authorization\""];
-    let lower = text.to_lowercase();
+    // ASCII lowercase keeps every byte offset of `text` (full Unicode lowercase does not: `İ`
+    // grows a byte, and slicing `text` at its offsets would panic).
+    let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some((pos, name)) = NAMES
@@ -119,5 +121,14 @@ mod tests {
         // Short or ordinary words are left alone.
         assert_eq!(mask_secrets("ask-me sk-short"), "ask-me sk-short");
         assert_eq!(mask_secrets("{\"title\": \"周报\"}"), "{\"title\": \"周报\"}");
+    }
+
+    #[test]
+    fn text_whose_lowercase_is_longer_does_not_shift_the_mask() {
+        let masked = mask_secrets(r#"{"text": "İİİİ İstanbul", "token": "abcdef123456"}"#);
+        assert!(
+            masked.contains("İstanbul") && !masked.contains("abcdef123456"),
+            "{masked}"
+        );
     }
 }
