@@ -644,10 +644,18 @@ pub(crate) async fn run_planned(
         }
         // An error of a tool that reads from outside can quote it (a program's output, a page):
         // the model gets it as data too.
-        Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => {
-            (false, format!("ERROR: {}", error_text(tool, delivery, &m)), m, None)
-        }
-        Err(ToolError::Fatal(m)) => (false, format!("FATAL: {}", error_text(tool, delivery, &m)), m, None),
+        Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => (
+            false,
+            format!("ERROR: {}", error_text(tool, delivery, &m)),
+            m,
+            None,
+        ),
+        Err(ToolError::Fatal(m)) => (
+            false,
+            format!("FATAL: {}", error_text(tool, delivery, &m)),
+            m,
+            None,
+        ),
         Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
     };
     run.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
