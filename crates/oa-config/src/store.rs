@@ -151,6 +151,9 @@ impl SettingsStore {
     /// over the target.
     pub fn save(&self, s: &Settings) -> Result<(), ConfigError> {
         let mut main = toml::Table::try_from(s).map_err(|e| ConfigError::Serialize(e.to_string()))?;
+        for (_, value) in main.iter_mut() {
+            tidy_floats(value);
+        }
         for part in &self.parts {
             let mut own = toml::Table::new();
             for group in part.groups {
@@ -166,6 +169,21 @@ impl SettingsStore {
     /// The main file (`settings.toml`).
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+/// Settings hold `f32` values; written as TOML (`f64`) they would read `0.30000001192092896` in a
+/// file meant for people. Six significant digits are more than any setting needs.
+fn tidy_floats(value: &mut toml::Value) {
+    match value {
+        toml::Value::Float(f) if f.is_finite() && *f != 0.0 => {
+            let digits = 6 - (f.abs().log10().floor() as i32) - 1;
+            let scale = 10f64.powi(digits.clamp(-300, 300));
+            *f = (*f * scale).round() / scale;
+        }
+        toml::Value::Array(items) => items.iter_mut().for_each(tidy_floats),
+        toml::Value::Table(table) => table.iter_mut().for_each(|(_, v)| tidy_floats(v)),
+        _ => {}
     }
 }
 
@@ -388,6 +406,19 @@ mod tests {
             "schema lacks properties: {schema}"
         );
         assert!(schema["properties"].get("general").is_some());
+    }
+
+    #[test]
+    fn floats_are_written_as_people_would_write_them() {
+        let mut v: toml::Value = toml::Value::Float(f64::from(0.3f32));
+        tidy_floats(&mut v);
+        assert_eq!(v.to_string(), "0.3");
+        let mut v = toml::Value::Float(f64::from(1234.5f32));
+        tidy_floats(&mut v);
+        assert_eq!(v.to_string(), "1234.5");
+        let mut v = toml::Value::Float(f64::from(0.85f32));
+        tidy_floats(&mut v);
+        assert_eq!(v.to_string(), "0.85");
     }
 
     #[test]
