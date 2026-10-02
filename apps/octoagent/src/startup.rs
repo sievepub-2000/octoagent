@@ -219,8 +219,11 @@ fn start(args: Args) -> Result<()> {
     // The resident guard (2026-10-01): it watches the program and owns the tray icon while it
     // runs. Started with `--resume` (by the guard, after a crash), the interrupted task continues;
     // otherwise a journal left behind is stale.
-    if ctl.settings().guard.enabled && !args.no_guard {
-        ctl.start_guard_link(&ipc_app_id(&args), args.data_dir.clone());
+    if !args.no_guard {
+        *ctl.guard_args.borrow_mut() = Some((ipc_app_id(&args), args.data_dir.clone()));
+        if ctl.settings().guard.enabled {
+            ctl.start_guard_link(&ipc_app_id(&args), args.data_dir.clone());
+        }
     }
     crate::model_watch::start(&ctl.settings().llm);
     if args.resume {
@@ -684,6 +687,9 @@ pub struct Controller {
     guard: RefCell<Option<crate::guard_link::GuardLink>>,
     /// Keeps the guard bookkeeping timer alive.
     guard_timer: RefCell<Option<slint::Timer>>,
+    /// This run's listener name and portable data folder (`None` until the panel is up, and for
+    /// `--no-guard`): what a guard started later, from the settings page, is given.
+    guard_args: RefCell<Option<(String, Option<std::path::PathBuf>)>>,
     /// The program's own tray icon, hidden while the guard shows its own.
     tray: RefCell<Option<slint::Weak<oa_ui::AppTray>>>,
     tray_shown: std::cell::Cell<bool>,
@@ -814,6 +820,7 @@ impl Controller {
             pending_send: RefCell::new(None),
             guard: RefCell::new(None),
             guard_timer: RefCell::new(None),
+            guard_args: RefCell::new(None),
             tray: RefCell::new(None),
             tray_shown: std::cell::Cell::new(true),
             queued: RefCell::new(std::collections::VecDeque::new()),
@@ -5106,6 +5113,34 @@ impl Controller {
         *self.tray.borrow_mut() = Some(tray.as_weak());
     }
 
+    /// Start or end the resident guard as `guard.enabled` says (at start-up, and when the setting
+    /// changes while the program runs).
+    fn follow_guard_setting(self: &Rc<Self>) {
+        let Some((app_id, data_dir)) = self.guard_args.borrow().clone() else {
+            return;
+        };
+        let want = self.settings().guard.enabled;
+        let have = self.guard.borrow().is_some();
+        if want && !have {
+            self.start_guard_link(&app_id, data_dir);
+        } else if !want && have {
+            if let Some(link) = self.guard.borrow_mut().take() {
+                link.close();
+            }
+            *self.guard_timer.borrow_mut() = None;
+            // Its icon goes with it: ours comes back.
+            if let Some(tray) = self.tray.borrow().as_ref().and_then(slint::Weak::upgrade) {
+                tray.set_shown(true);
+            }
+            self.tray_shown.set(true);
+            tracing::info!("the resident guard was switched off");
+        } else {
+            return;
+        }
+        // Background upkeep moves to or from the guard's worker with it.
+        self.reload_agent();
+    }
+
     /// Start the link to the resident guard and the timer that keeps it informed.
     fn start_guard_link(self: &Rc<Self>, app_id: &str, data_dir: Option<std::path::PathBuf>) {
         *self.guard.borrow_mut() = Some(crate::guard_link::GuardLink::start(app_id, data_dir));
@@ -5675,6 +5710,7 @@ impl Controller {
         if let Some(app) = self.window.upgrade() {
             self.apply_theme(&app);
         }
+        self.follow_guard_setting();
     }
 
     fn save(self: &Rc<Self>) {

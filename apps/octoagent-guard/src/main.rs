@@ -647,6 +647,19 @@ mod guard {
                     let (settings, stamp) = load_settings(&ctx.paths);
                     ctx.settings = settings;
                     ctx.stamp = stamp;
+                    // Switched off (on the settings page or in the file): the guard leaves.
+                    if !ctx.settings.guard.enabled {
+                        tracing::info!("the guard was switched off in the settings; leaving");
+                        if ctx.data_dir.is_none() {
+                            sync_run_entry(&ctx.settings);
+                        }
+                        if let Some(mut w) = worker.take() {
+                            let _ = w.kill();
+                        }
+                        win::keep_awake(false);
+                        tray.quit();
+                        return;
+                    }
                     sup.set_limits(Limits::from_settings(&ctx.settings.guard));
                     if ctx.data_dir.is_none() {
                         sync_run_entry(&ctx.settings);

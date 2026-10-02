@@ -165,6 +165,12 @@ impl GuardLink {
         );
     }
 
+    /// The guard was switched off: stop the heartbeat, say goodbye and ask the guard to leave.
+    pub fn close(&self) {
+        self.bye();
+        let _ = oa_ipc::send(&self.guard_id, &IpcRequest::Quit);
+    }
+
     /// Quitting so the guard starts the program again (it asked): no goodbye.
     pub fn leave_for_restart(&self) {
         self.stop.store(true, Ordering::SeqCst);
