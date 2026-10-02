@@ -1,5 +1,5 @@
-//! Watching the chat model's service (D10, 2026-10-01): whether its address accepts a
-//! connection, checked every 30 s on a background thread, so starting a task never waits for the
+//! Watching the chat model's service (D10, 2026-10-01): whether it answers (see
+//! `oa_core::probe`), checked every 30 s on a background thread, so starting a task never waits for the
 //! network. When it cannot be reached and `llm.fallback_profile` names a model whose service can,
 //! the next task uses that one.
 
@@ -19,30 +19,10 @@ struct Watch {
 
 static WATCH: OnceLock<Watch> = OnceLock::new();
 
-/// Whether `url`'s host accepts a TCP connection; `None` when the address cannot be read.
+/// Whether the service of `url` answers; `None` when the address cannot be read.
 #[must_use]
 pub fn reachable(url: &str) -> Option<bool> {
-    use std::net::ToSocketAddrs;
-    let rest = url.split("://").nth(1)?;
-    let host_port = rest.split('/').next()?;
-    if host_port.is_empty() {
-        return None;
-    }
-    let default_port = if url.starts_with("https") { 443 } else { 80 };
-    let with_port = if host_port
-        .rsplit_once(':')
-        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
-    {
-        host_port.to_owned()
-    } else {
-        format!("{host_port}:{default_port}")
-    };
-    let addrs: Vec<_> = with_port.to_socket_addrs().ok()?.collect();
-    Some(
-        addrs
-            .iter()
-            .any(|a| std::net::TcpStream::connect_timeout(a, CONNECT).is_ok()),
-    )
+    oa_core::probe::reachable(url, CONNECT)
 }
 
 fn chat_url(llm: &LlmSettings) -> String {

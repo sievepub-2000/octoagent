@@ -480,26 +480,9 @@ fn extension_problems(paths: &Paths) -> Vec<String> {
     out
 }
 
-/// Whether the host of `url` accepts a connection (None when the address cannot be read).
+/// Whether the model service of `url` answers (None when the address cannot be read).
 fn reachable(url: &str) -> Option<bool> {
-    use std::net::ToSocketAddrs;
-    let rest = url.split("://").nth(1)?;
-    let host_port = rest.split('/').next()?;
-    let default_port = if url.starts_with("https") { 443 } else { 80 };
-    let with_port = if host_port
-        .rsplit_once(':')
-        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
-    {
-        host_port.to_owned()
-    } else {
-        format!("{host_port}:{default_port}")
-    };
-    let addrs: Vec<_> = with_port.to_socket_addrs().ok()?.collect();
-    Some(
-        addrs
-            .iter()
-            .any(|a| std::net::TcpStream::connect_timeout(a, Duration::from_secs(3)).is_ok()),
-    )
+    oa_core::probe::reachable(url, Duration::from_secs(3))
 }
 
 // ── backups ────────────────────────────────────────────────────────────────────────────────────

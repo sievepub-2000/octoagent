@@ -168,6 +168,15 @@ fn start(args: Args) -> Result<()> {
         operations: true,
     })
     .context("starting the log subscriber")?;
+    // One settings.toml of an older version (or just migrated), or none at all: the three files
+    // are written now, so providers.toml and plugins.toml are there to edit by hand from the
+    // first start rather than after the first change on the settings page.
+    if store.files().iter().any(|f| !f.exists()) {
+        match store.save(&settings) {
+            Ok(()) => tracing::info!("settings written as settings.toml, providers.toml and plugins.toml"),
+            Err(e) => tracing::warn!("settings could not be written: {e}"),
+        }
+    }
     let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     let _ = oa_telemetry::prune_logs(
         &paths.logs_dir,

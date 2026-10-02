@@ -8,6 +8,7 @@ pub mod bus;
 pub mod defaults;
 pub mod error;
 pub mod ids;
+pub mod probe;
 pub mod prompts;
 pub mod settings;
 
