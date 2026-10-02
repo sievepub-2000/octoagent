@@ -137,7 +137,11 @@ pub fn init(cfg: &LogConfig) -> Result<LogGuard, TelemetryError> {
 
     let file_appender = tracing_appender::rolling::RollingFileAppender::builder()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix(if cfg.file_prefix.is_empty() { "octoagent" } else { cfg.file_prefix.as_str() })
+        .filename_prefix(if cfg.file_prefix.is_empty() {
+            "octoagent"
+        } else {
+            cfg.file_prefix.as_str()
+        })
         .filename_suffix("log")
         .build(&cfg.logs_dir)
         .map_err(|e| TelemetryError::Io(std::io::Error::other(e.to_string())))?;
@@ -152,7 +156,11 @@ pub fn init(cfg: &LogConfig) -> Result<LogGuard, TelemetryError> {
 
     use tracing_subscriber::Layer as _;
     // The operation log has its own file; the program log does not repeat it.
-    let filter = filter.add_directive("oa_ops=off".parse().map_err(|e| TelemetryError::Subscriber(format!("{e}")))?);
+    let filter = filter.add_directive(
+        "oa_ops=off"
+            .parse()
+            .map_err(|e| TelemetryError::Subscriber(format!("{e}")))?,
+    );
     let file_layer = tracing_subscriber::fmt::layer()
         .with_writer(non_blocking)
         .with_ansi(false)
@@ -546,7 +554,10 @@ mod tests {
 
     #[test]
     fn the_guard_logs_are_pruned_too_and_other_files_are_kept() {
-        assert_eq!(parse_log_date("octoagent-guard.2026-01-02.log"), Some((2026, 1, 2)));
+        assert_eq!(
+            parse_log_date("octoagent-guard.2026-01-02.log"),
+            Some((2026, 1, 2))
+        );
         assert_eq!(parse_log_date("octoagent.2026-01-02.log"), Some((2026, 1, 2)));
         assert_eq!(parse_log_date("other.2026-01-02.log"), None);
         assert_eq!(parse_log_date("octoagent.log"), None);
@@ -556,7 +567,11 @@ mod tests {
     fn day_counts_are_right_across_years() {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2026, 1, 1) - days_from_civil(2025, 12, 31), 1);
-        assert_eq!(days_from_civil(2026, 9, 25), 20_721, "agrees with civil_from_days");
+        assert_eq!(
+            days_from_civil(2026, 9, 25),
+            20_721,
+            "agrees with civil_from_days"
+        );
     }
 
     #[test]

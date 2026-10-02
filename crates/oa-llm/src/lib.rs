@@ -94,7 +94,9 @@ pub type PartialToolCall = (String, String, String);
 /// The slot for streamed tool call `index`, grown on demand; `None` (the fragment is dropped)
 /// past [`MAX_TOOL_CALLS_PER_TURN`].
 pub fn tool_slot(partial: &mut Vec<PartialToolCall>, index: u32) -> Option<&mut PartialToolCall> {
-    let slot = usize::try_from(index).ok().filter(|s| *s < MAX_TOOL_CALLS_PER_TURN);
+    let slot = usize::try_from(index)
+        .ok()
+        .filter(|s| *s < MAX_TOOL_CALLS_PER_TURN);
     let Some(slot) = slot else {
         tracing::warn!(index, "tool call index out of range; fragment dropped");
         return None;

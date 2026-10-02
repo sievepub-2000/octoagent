@@ -251,15 +251,31 @@ mod tests {
         assert!(check(&call("Shapes", "AddOLEObject", OmCallKind::Call, vec![])).is_err());
         assert!(check(&call("Sheets(1).QueryTables", "Add", OmCallKind::Call, vec![])).is_err());
         assert!(
-            check(&call("Fields", "Add", OmCallKind::Call, vec![json!("MACROBUTTON Run x")])).is_err()
+            check(&call(
+                "Fields",
+                "Add",
+                OmCallKind::Call,
+                vec![json!("MACROBUTTON Run x")]
+            ))
+            .is_err()
         );
         assert!(
-            check(&call("Fields", "Add", OmCallKind::Call, vec![json!("LINK Excel.Sheet.12 c:\\a.xlsx")]))
-                .is_err()
+            check(&call(
+                "Fields",
+                "Add",
+                OmCallKind::Call,
+                vec![json!("LINK Excel.Sheet.12 c:\\a.xlsx")]
+            ))
+            .is_err()
         );
         assert!(
-            check(&call("Fields", "Add", OmCallKind::Call, vec![json!("HYPERLINK \"https://example.com\"")]))
-                .is_ok()
+            check(&call(
+                "Fields",
+                "Add",
+                OmCallKind::Call,
+                vec![json!("HYPERLINK \"https://example.com\"")]
+            ))
+            .is_ok()
         );
     }
 

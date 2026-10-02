@@ -629,7 +629,10 @@ mod snippet_tests {
 
     #[test]
     fn a_word_is_marked_where_it_is() {
-        assert_eq!(make_snippet("The Budget for 2026", "budget"), "The «Budget» for 2026");
+        assert_eq!(
+            make_snippet("The Budget for 2026", "budget"),
+            "The «Budget» for 2026"
+        );
         assert_eq!(make_snippet("年度预算说明", "预算"), "年度«预算»说明");
     }
 

@@ -103,8 +103,13 @@ fn read_tool(dir: &Path, folder: &str) -> Result<CliSpec, String> {
         .name
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| folder.to_owned());
-    if !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-        return Err(format!("tool.json: name {name:?} may only hold letters, digits, - _ ."));
+    if !name
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!(
+            "tool.json: name {name:?} may only hold letters, digits, - _ ."
+        ));
     }
     let command = PathBuf::from(m.command.trim());
     let program = if command.is_relative() && dir.join(&command).is_file() {
@@ -137,7 +142,9 @@ fn scalar(key: &str, v: &serde_json::Value) -> Result<String, String> {
         serde_json::Value::Number(n) => Ok(n.to_string()),
         serde_json::Value::Bool(b) => Ok(b.to_string()),
         serde_json::Value::Null => Ok(String::new()),
-        _ => Err(format!("parameter {key} must be text, a number or true/false here")),
+        _ => Err(format!(
+            "parameter {key} must be text, a number or true/false here"
+        )),
     }
 }
 
@@ -173,7 +180,9 @@ pub fn expand_args(templates: &[String], values: &serde_json::Value) -> Result<V
         let mut arg = String::new();
         let mut rest = template.as_str();
         while let Some(open) = rest.find('{') {
-            let Some(close) = rest[open..].find('}') else { break };
+            let Some(close) = rest[open..].find('}') else {
+                break;
+            };
             let key = &rest[open + 1..open + close];
             arg.push_str(&rest[..open]);
             match values.get(key) {
@@ -217,7 +226,13 @@ pub async fn run(spec: &CliSpec, arguments: &serde_json::Value) -> Result<(i32, 
         .map_err(|e| format!("cannot start {}: {e}", spec.program.display()))?;
     let output = tokio::time::timeout(spec.timeout, child.wait_with_output())
         .await
-        .map_err(|_| format!("{} did not finish within {} s and was stopped", spec.name, spec.timeout.as_secs()))?
+        .map_err(|_| {
+            format!(
+                "{} did not finish within {} s and was stopped",
+                spec.name,
+                spec.timeout.as_secs()
+            )
+        })?
         .map_err(|e| format!("{}: {e}", spec.name))?;
     Ok((
         output.status.code().unwrap_or(-1),
@@ -319,9 +334,12 @@ impl Tool for CliRun {
                 .0
                 .iter()
                 .find(|t| t.name.eq_ignore_ascii_case(args.tool.trim()))
-                .ok_or_else(|| ToolError::InvalidArgs(format!("no tool named {:?}; see cli.list", args.tool)))?;
+                .ok_or_else(|| {
+                    ToolError::InvalidArgs(format!("no tool named {:?}; see cli.list", args.tool))
+                })?;
             let (code, stdout, stderr) = run(spec, &args.arguments).await.map_err(ToolError::Retryable)?;
-            let content = serde_json::json!({"exit_code": code, "stdout": stdout, "stderr": stderr}).to_string();
+            let content =
+                serde_json::json!({"exit_code": code, "stdout": stdout, "stderr": stderr}).to_string();
             let summary = oa_i18n::tf("{} finished (exit code {})", &[&spec.name, &code.to_string()]);
             if code == 0 {
                 Ok(ToolOutput {
@@ -354,8 +372,14 @@ mod tests {
         // A value with shell syntax stays one plain argument.
         let argv = expand_args(&t(&["{input}"]), &json!({"input": "a.pdf & del *"})).expect("argv");
         assert_eq!(argv, t(&["a.pdf & del *"]));
-        assert!(expand_args(&t(&["--out={output}"]), &json!({})).is_err(), "needed inside an argument");
-        assert!(expand_args(&t(&["{x}"]), &json!({"x": {"a": 1}})).is_err(), "objects are refused");
+        assert!(
+            expand_args(&t(&["--out={output}"]), &json!({})).is_err(),
+            "needed inside an argument"
+        );
+        assert!(
+            expand_args(&t(&["{x}"]), &json!({"x": {"a": 1}})).is_err(),
+            "objects are refused"
+        );
     }
 
     #[test]
@@ -382,8 +406,13 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         #[cfg(windows)]
         {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-            let (code, out, _) = rt.block_on(run(&tools[0], &json!({"text": "你好"}))).expect("run");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
+            let (code, out, _) = rt
+                .block_on(run(&tools[0], &json!({"text": "你好"})))
+                .expect("run");
             assert_eq!(code, 0);
             assert!(!out.trim().is_empty());
         }

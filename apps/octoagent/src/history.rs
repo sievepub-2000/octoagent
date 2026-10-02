@@ -354,12 +354,20 @@ mod tests {
         // No summary yet: the conversation as it was.
         assert_eq!(log.agent_view(id, &rows).len(), 8);
         // The worker summarized the first 4 of the 8 messages.
-        log.store.as_ref().expect("store").put_summary(id, 4, 8, "earlier: 问题0, 问题1").expect("summary");
+        log.store
+            .as_ref()
+            .expect("store")
+            .put_summary(id, 4, 8, "earlier: 问题0, 问题1")
+            .expect("summary");
         let view = log.agent_view(id, &rows);
         assert_eq!(view.len(), 2 + 4, "summary pair + the newest 4");
         assert!(format!("{:?}", view[0]).contains("earlier: 问题0"));
         // Made from more messages than there are now (something was removed): not used.
-        log.store.as_ref().expect("store").put_summary(id, 4, 9, "stale").expect("summary");
+        log.store
+            .as_ref()
+            .expect("store")
+            .put_summary(id, 4, 9, "stale")
+            .expect("summary");
         assert_eq!(log.agent_view(id, &rows).len(), 8);
     }
 

@@ -79,25 +79,31 @@ impl GuardLink {
             Arc::clone(&link.stop),
         );
         let app_id = app_id.to_owned();
-        let spawned = std::thread::Builder::new().name("oa-guard-link".into()).spawn(move || {
-            let mut last_spawn: Option<Instant> = None;
-            let mut misses = 0u32;
-            while !stop.load(Ordering::SeqCst) {
-                let mut beat = state.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                // The UI thread ticks every 30 ms; more than a beat behind means it is stuck.
-                let behind = now_ms().saturating_sub(ui_tick.load(Ordering::SeqCst));
-                beat.ui_stall_ms = if behind > BEAT.as_millis() as u64 { behind } else { 0 };
-                let delivered = matches!(oa_ipc::send(&guard_id, &IpcRequest::Heartbeat(beat)), Ok(true));
-                up.store(delivered, Ordering::SeqCst);
-                misses = if delivered { 0 } else { misses + 1 };
-                // Not there (first start, or it stopped): start it, at most once a minute.
-                if misses >= 1 && last_spawn.is_none_or(|t| t.elapsed() >= RESPAWN_EVERY) {
-                    last_spawn = Some(Instant::now());
-                    spawn_guard(&app_id, data_dir.as_deref());
+        let spawned = std::thread::Builder::new()
+            .name("oa-guard-link".into())
+            .spawn(move || {
+                let mut last_spawn: Option<Instant> = None;
+                let mut misses = 0u32;
+                while !stop.load(Ordering::SeqCst) {
+                    let mut beat = state.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    // The UI thread ticks every 30 ms; more than a beat behind means it is stuck.
+                    let behind = now_ms().saturating_sub(ui_tick.load(Ordering::SeqCst));
+                    beat.ui_stall_ms = if behind > BEAT.as_millis() as u64 {
+                        behind
+                    } else {
+                        0
+                    };
+                    let delivered = matches!(oa_ipc::send(&guard_id, &IpcRequest::Heartbeat(beat)), Ok(true));
+                    up.store(delivered, Ordering::SeqCst);
+                    misses = if delivered { 0 } else { misses + 1 };
+                    // Not there (first start, or it stopped): start it, at most once a minute.
+                    if misses >= 1 && last_spawn.is_none_or(|t| t.elapsed() >= RESPAWN_EVERY) {
+                        last_spawn = Some(Instant::now());
+                        spawn_guard(&app_id, data_dir.as_deref());
+                    }
+                    std::thread::sleep(BEAT);
                 }
-                std::thread::sleep(BEAT);
-            }
-        });
+            });
         if let Err(e) = spawned {
             tracing::warn!("guard link thread: {e}");
         }

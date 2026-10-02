@@ -245,22 +245,42 @@ async fn well_supported_lessons_become_skill_drafts_the_user_decides_on() {
     let added = m.refine_now(&["meeting-minutes".to_owned()]).await.unwrap();
     assert_eq!(added, 1);
     let asked = h.chat.calls().last().cloned().unwrap();
-    assert!(asked.1.contains("Installed skills: meeting-minutes") && asked.1.contains("[o1] (habit"), "{}", asked.1);
-    let pending = m.skill_proposals(Some(oa_memory::ProposalStatus::Pending)).unwrap();
+    assert!(
+        asked.1.contains("Installed skills: meeting-minutes") && asked.1.contains("[o1] (habit"),
+        "{}",
+        asked.1
+    );
+    let pending = m
+        .skill_proposals(Some(oa_memory::ProposalStatus::Pending))
+        .unwrap();
     assert_eq!(pending.len(), 1);
     let p = &pending[0];
     assert_eq!(p.name, "weekly-report");
     assert_eq!(p.sources.len(), 2, "unknown aliases are dropped");
-    assert!(!p.body.contains("sk-abcdefghijklmnopqrstuvwxyz"), "secrets are masked: {}", p.body);
+    assert!(
+        !p.body.contains("sk-abcdefghijklmnopqrstuvwxyz"),
+        "secrets are masked: {}",
+        p.body
+    );
     assert!(p.skill_md(&p.body).starts_with("---\nname: weekly-report\n"));
 
     // Not again within a day, and never the same skill again once dismissed.
     assert_eq!(m.refine_if_due(&[]).await, None, "a pass ran just now");
-    m.settle_skill_proposal(&p.id, oa_memory::ProposalStatus::Dismissed).unwrap();
+    m.settle_skill_proposal(&p.id, oa_memory::ProposalStatus::Dismissed)
+        .unwrap();
     h.clock.advance(common::DAY + 1);
-    h.chat.push(r#"{"skills":[{"name":"weekly-report","description":"d","body":"1. b","sources":["o1","o2"]}]}"#);
+    h.chat.push(
+        r#"{"skills":[{"name":"weekly-report","description":"d","body":"1. b","sources":["o1","o2"]}]}"#,
+    );
     assert_eq!(m.refine_if_due(&[]).await, Some(0));
-    assert!(h.chat.calls().last().unwrap().1.contains("weekly-report (dismissed)"));
+    assert!(
+        h.chat
+            .calls()
+            .last()
+            .unwrap()
+            .1
+            .contains("weekly-report (dismissed)")
+    );
 
     // "Forget everything" includes the drafts.
     m.clear().unwrap();
@@ -271,5 +291,9 @@ async fn well_supported_lessons_become_skill_drafts_the_user_decides_on() {
 async fn no_skills_are_drafted_from_too_little() {
     let h = harness(MemoryConfig::default());
     assert_eq!(h.memory.refine_now(&[]).await.unwrap(), 0);
-    assert_eq!(h.chat.call_count(), 0, "the model is not asked without active observations");
+    assert_eq!(
+        h.chat.call_count(),
+        0,
+        "the model is not asked without active observations"
+    );
 }

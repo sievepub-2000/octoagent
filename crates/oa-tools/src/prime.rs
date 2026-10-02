@@ -106,7 +106,8 @@ pub fn read(dir: &Path) -> Result<Option<PrimeSpec>, String> {
     let Ok(text) = std::fs::read_to_string(dir.join(CONFIG_FILE)) else {
         return Ok(None);
     };
-    let c: Config = toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{CONFIG_FILE}: {e}"))?;
+    let c: Config =
+        toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{CONFIG_FILE}: {e}"))?;
     let command = c.command.trim();
     if command.is_empty() {
         return Ok(None);
@@ -122,7 +123,12 @@ pub fn read(dir: &Path) -> Result<Option<PrimeSpec>, String> {
         program,
         provider: some(c.provider),
         model: some(c.model),
-        timeout: Duration::from_secs(60 * c.timeout_min.unwrap_or(DEFAULT_TIMEOUT_MIN).clamp(1, MAX_TIMEOUT_MIN)),
+        timeout: Duration::from_secs(
+            60 * c
+                .timeout_min
+                .unwrap_or(DEFAULT_TIMEOUT_MIN)
+                .clamp(1, MAX_TIMEOUT_MIN),
+        ),
         extra_args: c.extra_args,
     }))
 }
@@ -188,7 +194,11 @@ fn kill_tree(pid: Option<u32>) {
 /// How a run ended.
 #[derive(Debug)]
 pub enum Ended {
-    Finished { code: i32, stdout: String, stderr: String },
+    Finished {
+        code: i32,
+        stdout: String,
+        stderr: String,
+    },
     TimedOut,
     Cancelled,
 }
@@ -306,7 +316,10 @@ impl Tool for PrimeDelegate {
                 None => crate::file_ops::default_dir(ctx),
             };
             if !folder.is_dir() {
-                return Err(ToolError::InvalidArgs(format!("“{}” is not a folder", folder.display())));
+                return Err(ToolError::InvalidArgs(format!(
+                    "“{}” is not a folder",
+                    folder.display()
+                )));
             }
             let control = ctx.control.clone();
             let ended = run(&self.0, &args.task, &folder, || control.is_cancelled())
@@ -351,7 +364,10 @@ mod tests {
             std::fs::write(p, text).expect("write");
         }
         assert_eq!(read(&dir), Ok(None), "the shipped file leaves it off");
-        assert!(crate::skills::read_plugin(&dir).is_some(), "listed in Manage → Plugins");
+        assert!(
+            crate::skills::read_plugin(&dir).is_some(),
+            "listed in Manage → Plugins"
+        );
         std::fs::write(
             dir.join(CONFIG_FILE),
             "command = \"prime-agent\"\nmodel = \"qwen\"\ntimeout_min = 0\nextra_args = [\"--thinking\", \"low\"]\n",
@@ -360,7 +376,11 @@ mod tests {
         let spec = read(&dir).expect("valid").expect("set up");
         assert_eq!(spec.program, PathBuf::from("prime-agent"));
         assert_eq!(spec.provider, None);
-        assert_eq!(spec.timeout, Duration::from_secs(60), "clamped to at least a minute");
+        assert_eq!(
+            spec.timeout,
+            Duration::from_secs(60),
+            "clamped to at least a minute"
+        );
         std::fs::write(dir.join(CONFIG_FILE), "command = \"x\"\nunknown = 1\n").expect("edit");
         assert!(read(&dir).is_err(), "typos are reported, not ignored");
         let _ = std::fs::remove_dir_all(&dir);
@@ -378,10 +398,23 @@ mod tests {
         let a = argv(&spec, "merge a.xlsx & del *", Path::new("C:\\work"));
         assert_eq!(
             a,
-            ["-p", "merge a.xlsx & del *", "--no-session", "--cwd", "C:\\work", "--provider", "openai", "--thinking", "low"]
+            [
+                "-p",
+                "merge a.xlsx & del *",
+                "--no-session",
+                "--cwd",
+                "C:\\work",
+                "--provider",
+                "openai",
+                "--thinking",
+                "low"
+            ]
         );
         assert_eq!(argv(&spec, "--help", Path::new("C:\\w"))[1], "Task: --help");
-        assert_eq!(argv(&spec, "@secrets.txt", Path::new("C:\\w"))[1], "Task: @secrets.txt");
+        assert_eq!(
+            argv(&spec, "@secrets.txt", Path::new("C:\\w"))[1],
+            "Task: @secrets.txt"
+        );
     }
 
     #[test]
@@ -413,7 +446,10 @@ mod tests {
             timeout: Duration::from_secs(30),
             extra_args: Vec::new(),
         };
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
         match rt.block_on(run(&spec, "count", &dir, || false)).expect("run") {
             Ended::Finished { code, stdout, .. } => {
                 assert_eq!(code, 0);
@@ -424,7 +460,10 @@ mod tests {
         // A run that would take a minute, stopped at once.
         let slow = dir.join("slow-prime.cmd");
         std::fs::write(&slow, "@echo off\r\nping -n 60 127.0.0.1 >nul\r\n").expect("slow");
-        let spec = PrimeSpec { program: slow, ..spec };
+        let spec = PrimeSpec {
+            program: slow,
+            ..spec
+        };
         let started = std::time::Instant::now();
         let ended = rt.block_on(run(&spec, "wait", &dir, || true)).expect("run");
         assert!(matches!(ended, Ended::Cancelled), "{ended:?}");

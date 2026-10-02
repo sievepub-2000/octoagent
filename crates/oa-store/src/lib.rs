@@ -297,7 +297,13 @@ impl Store {
 
     /// Keep the summary of the first `cut` model messages of a conversation that had `messages`
     /// model messages when it was made (D1).
-    pub fn put_summary(&self, id: SessionId, cut: usize, messages: usize, summary: &str) -> Result<(), StoreError> {
+    pub fn put_summary(
+        &self,
+        id: SessionId,
+        cut: usize,
+        messages: usize,
+        summary: &str,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO session_summaries (session_id, cut, messages, summary, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5) \
@@ -324,7 +330,11 @@ impl Store {
             )
             .optional()?;
         Ok(row.map(|(cut, messages, text)| {
-            (usize::try_from(cut).unwrap_or(0), usize::try_from(messages).unwrap_or(0), text)
+            (
+                usize::try_from(cut).unwrap_or(0),
+                usize::try_from(messages).unwrap_or(0),
+                text,
+            )
         }))
     }
 

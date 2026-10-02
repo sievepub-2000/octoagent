@@ -14,5 +14,6 @@ pub mod types;
 pub use scheduler::{ModelFactory, Scheduler, SchedulerDeps, job_prompt};
 pub use tool::{SubmitArgs, WorkflowSubmit, register};
 pub use types::{
-    Budget, BudgetKind, Job, JobId, JobOutcome, JobSpec, OutputKind, WorkMode, Workflow, WorkflowEvent, WorkflowId,
+    Budget, BudgetKind, Job, JobId, JobOutcome, JobSpec, OutputKind, WorkMode, Workflow, WorkflowEvent,
+    WorkflowId,
 };

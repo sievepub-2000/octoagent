@@ -29,9 +29,15 @@ fn operation_records_have_their_own_file() {
     let record: serde_json::Value = serde_json::from_str(line).expect("JSON");
     assert_eq!(record["tool"], "document.edit");
     assert_eq!(record["doc"], "Word · 周报.docx");
-    assert!(record["timestamp"].as_str().is_some_and(|t| t.ends_with('Z')), "{record}");
+    assert!(
+        record["timestamp"].as_str().is_some_and(|t| t.ends_with('Z')),
+        "{record}"
+    );
     assert!(!ops.contains("an ordinary line"));
     let main = read("octoagent.");
-    assert!(main.contains("an ordinary line") && !main.contains("document.edit"), "{main}");
+    assert!(
+        main.contains("an ordinary line") && !main.contains("document.edit"),
+        "{main}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

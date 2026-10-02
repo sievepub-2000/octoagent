@@ -29,17 +29,26 @@ pub fn reachable(url: &str) -> Option<bool> {
         return None;
     }
     let default_port = if url.starts_with("https") { 443 } else { 80 };
-    let with_port = if host_port.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
+    let with_port = if host_port
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+    {
         host_port.to_owned()
     } else {
         format!("{host_port}:{default_port}")
     };
     let addrs: Vec<_> = with_port.to_socket_addrs().ok()?.collect();
-    Some(addrs.iter().any(|a| std::net::TcpStream::connect_timeout(a, CONNECT).is_ok()))
+    Some(
+        addrs
+            .iter()
+            .any(|a| std::net::TcpStream::connect_timeout(a, CONNECT).is_ok()),
+    )
 }
 
 fn chat_url(llm: &LlmSettings) -> String {
-    crate::agent_host::chat_profile(llm).map(|p| p.base_url.clone()).unwrap_or_default()
+    crate::agent_host::chat_profile(llm)
+        .map(|p| p.base_url.clone())
+        .unwrap_or_default()
 }
 
 /// Start watching the chat model of `llm` (once per process).
@@ -54,18 +63,20 @@ pub fn start(llm: &LlmSettings) {
     {
         return;
     }
-    let spawned = std::thread::Builder::new().name("oa-model-watch".into()).spawn(|| {
-        let Some(w) = WATCH.get() else { return };
-        loop {
-            let url = w.url.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            // An address that cannot be read is not reported as down: the request will say why.
-            let up = reachable(&url).unwrap_or(true);
-            if w.reachable.swap(up, Ordering::SeqCst) != up {
-                tracing::warn!(%url, up, "model service reachability changed");
+    let spawned = std::thread::Builder::new()
+        .name("oa-model-watch".into())
+        .spawn(|| {
+            let Some(w) = WATCH.get() else { return };
+            loop {
+                let url = w.url.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                // An address that cannot be read is not reported as down: the request will say why.
+                let up = reachable(&url).unwrap_or(true);
+                if w.reachable.swap(up, Ordering::SeqCst) != up {
+                    tracing::warn!(%url, up, "model service reachability changed");
+                }
+                std::thread::sleep(EVERY);
             }
-            std::thread::sleep(EVERY);
-        }
-    });
+        });
     if let Err(e) = spawned {
         tracing::warn!("model watch thread: {e}");
     }
@@ -89,7 +100,8 @@ pub fn follow(llm: &LlmSettings) {
 #[must_use]
 pub fn fallback_for<'a>(llm: &'a LlmSettings, profile: &LlmProfile) -> Option<&'a LlmProfile> {
     let down = WATCH.get().is_some_and(|w| {
-        !w.reachable.load(Ordering::SeqCst) && *w.url.lock().unwrap_or_else(PoisonError::into_inner) == profile.base_url
+        !w.reachable.load(Ordering::SeqCst)
+            && *w.url.lock().unwrap_or_else(PoisonError::into_inner) == profile.base_url
     });
     if !down {
         return None;

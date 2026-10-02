@@ -1457,9 +1457,27 @@ impl Settings {
         );
 
         clamp(&mut self.agent.max_steps, 10, 200, "agent.max_steps", &mut notes);
-        clamp(&mut self.guard.hang_seconds, 30, 600, "guard.hang_seconds", &mut notes);
-        clamp(&mut self.guard.memory_soft_mb, 300, 32_000, "guard.memory_soft_mb", &mut notes);
-        clamp(&mut self.guard.memory_hard_mb, 500, 64_000, "guard.memory_hard_mb", &mut notes);
+        clamp(
+            &mut self.guard.hang_seconds,
+            30,
+            600,
+            "guard.hang_seconds",
+            &mut notes,
+        );
+        clamp(
+            &mut self.guard.memory_soft_mb,
+            300,
+            32_000,
+            "guard.memory_soft_mb",
+            &mut notes,
+        );
+        clamp(
+            &mut self.guard.memory_hard_mb,
+            500,
+            64_000,
+            "guard.memory_hard_mb",
+            &mut notes,
+        );
         if self.guard.memory_hard_mb <= self.guard.memory_soft_mb {
             self.guard.memory_hard_mb = (self.guard.memory_soft_mb * 2).min(64_000);
             notes.push(format!(
@@ -1467,7 +1485,13 @@ impl Settings {
                 self.guard.memory_hard_mb
             ));
         }
-        clamp(&mut self.guard.backup_keep, 0, 60, "guard.backup_keep", &mut notes);
+        clamp(
+            &mut self.guard.backup_keep,
+            0,
+            60,
+            "guard.backup_keep",
+            &mut notes,
+        );
         clamp(
             &mut self.agent.background_concurrency,
             1,
@@ -1475,9 +1499,27 @@ impl Settings {
             "agent.background_concurrency",
             &mut notes,
         );
-        clamp(&mut self.agent.batch_max_minutes, 0, 1440, "agent.batch_max_minutes", &mut notes);
-        clamp(&mut self.agent.batch_max_steps, 0, 10_000, "agent.batch_max_steps", &mut notes);
-        clamp(&mut self.agent.batch_max_tokens_k, 0, 100_000, "agent.batch_max_tokens_k", &mut notes);
+        clamp(
+            &mut self.agent.batch_max_minutes,
+            0,
+            1440,
+            "agent.batch_max_minutes",
+            &mut notes,
+        );
+        clamp(
+            &mut self.agent.batch_max_steps,
+            0,
+            10_000,
+            "agent.batch_max_steps",
+            &mut notes,
+        );
+        clamp(
+            &mut self.agent.batch_max_tokens_k,
+            0,
+            100_000,
+            "agent.batch_max_tokens_k",
+            &mut notes,
+        );
         clamp(
             &mut self.agent.context_budget_kb,
             64,

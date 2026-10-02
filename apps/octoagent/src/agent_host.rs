@@ -401,7 +401,10 @@ impl AgentHost {
             for t in &opts.cli {
                 skill_index.push((
                     format!("cli:{}", t.name),
-                    format!("command-line tool - {} (see cli.list, run with cli.run)", t.description),
+                    format!(
+                        "command-line tool - {} (see cli.list, run with cli.run)",
+                        t.description
+                    ),
                 ));
             }
             let tools = Arc::new(opts.cli.clone());
@@ -543,9 +546,12 @@ impl AgentHost {
         // the window the user watches: offering the batch tool there made it split a paper into
         // twelve chapter "jobs" that never appeared in the visible document (2026-09-26).
         if mode == WorkMode::Background {
-            loaded.push(ctx.plugin(
-                WorkflowPlugin::new(mode, self.concurrency, self.scheduler_deps(mode, office)).with_budget(self.budget),
-            )?);
+            loaded.push(
+                ctx.plugin(
+                    WorkflowPlugin::new(mode, self.concurrency, self.scheduler_deps(mode, office))
+                        .with_budget(self.budget),
+                )?,
+            );
         }
         *self.mode_plugins.borrow_mut() = loaded;
         self.mode.set(mode);
@@ -1128,7 +1134,9 @@ fn apply_change(conv: &mut Conversation, pending: &Mutex<Option<ConversationChan
     // The typed-ahead queue belongs to the host, not to one conversation.
     let steering = conv.steering();
     match change {
-        Some(ConversationChange::Fresh) => *conv = Conversation::with_steering(AgentConfig::default(), steering),
+        Some(ConversationChange::Fresh) => {
+            *conv = Conversation::with_steering(AgentConfig::default(), steering)
+        }
         Some(ConversationChange::Restore(messages)) => {
             *conv = Conversation::with_steering(AgentConfig::default(), steering);
             conv.restore(messages);
@@ -1411,7 +1419,10 @@ pub fn hook_rules(
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")))
                 .filter(|p| {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     !settings
                         .extensions
                         .disabled_hooks
@@ -1450,7 +1461,11 @@ pub fn hook_rules(
         tracing::warn!("hook rules: {p}");
     }
     if plugin.is_empty() {
-        return if problems.is_empty() { Ok(None) } else { Err(problems.join("; ")) };
+        return if problems.is_empty() {
+            Ok(None)
+        } else {
+            Err(problems.join("; "))
+        };
     }
     tracing::info!(rules = plugin.len(), files = texts.len(), "hook rules loaded");
     Ok(Some(plugin))
@@ -1516,7 +1531,9 @@ fn thinking_level(t: ThinkingSetting) -> oa_llm::ThinkingLevel {
 /// Engine configuration from `agent.*` settings.
 pub fn agent_config(s: &oa_core::settings::AgentSettings, ui_locale: &str) -> AgentConfig {
     use oa_core::settings::ApprovalPolicy as P;
-    let budget = usize::try_from(s.context_budget_kb).unwrap_or(256).saturating_mul(1024);
+    let budget = usize::try_from(s.context_budget_kb)
+        .unwrap_or(256)
+        .saturating_mul(1024);
     AgentConfig {
         max_steps: s.max_steps,
         context_budget_bytes: budget,
@@ -1848,7 +1865,10 @@ mod tests {
             ..Default::default()
         };
         let cfg = agent_config(&s, "zh-CN");
-        assert!(cfg.keep_recent_bytes < cfg.context_budget_bytes, "compaction can always get under the budget");
+        assert!(
+            cfg.keep_recent_bytes < cfg.context_budget_bytes,
+            "compaction can always get under the budget"
+        );
         assert_eq!(cfg.policy, ApprovalPolicy::FullAuto);
         assert_eq!(cfg.context_budget_bytes, 128 * 1024);
         assert_eq!(cfg.reply_language, "zh-CN");

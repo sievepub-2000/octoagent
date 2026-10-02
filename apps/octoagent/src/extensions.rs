@@ -41,7 +41,12 @@ fn listed(list: &[String], name: &str) -> bool {
 }
 
 impl Extensions {
-    pub fn new(skills_root: PathBuf, plugins_root: PathBuf, mcp_root: PathBuf, tools_root: PathBuf) -> Extensions {
+    pub fn new(
+        skills_root: PathBuf,
+        plugins_root: PathBuf,
+        mcp_root: PathBuf,
+        tools_root: PathBuf,
+    ) -> Extensions {
         for dir in [&skills_root, &plugins_root, &mcp_root, &tools_root] {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -254,7 +259,9 @@ pub fn import_source(picked: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     match name.as_str() {
-        "tool.json" | "server.json" | ".mcp.json" | "mcp.json" => picked.parent().map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
+        "tool.json" | "server.json" | ".mcp.json" | "mcp.json" => picked
+            .parent()
+            .map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
         "skill.md" => picked
             .parent()
             .map_or_else(|| picked.to_path_buf(), Path::to_path_buf),
@@ -299,7 +306,10 @@ pub fn hook_files(hooks_dir: &Path) -> Vec<(String, Result<usize, String>)> {
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")))
                 .map(|p| {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     let rules = std::fs::read_to_string(&p)
                         .map_err(|e| e.to_string())
                         .and_then(|t| oa_hooks::RulesFile::from_toml(&t).map_err(|e| e.to_string()))

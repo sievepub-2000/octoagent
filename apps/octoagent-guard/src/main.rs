@@ -102,9 +102,15 @@ mod guard {
         Menu(u32),
         Ipc(IpcRequest),
         /// A health check finished on its worker thread (`manual`: asked from the menu).
-        HealthDone { health: upkeep::Health, manual: bool },
+        HealthDone {
+            health: upkeep::Health,
+            manual: bool,
+        },
         /// A backup finished.
-        BackupDone { result: Result<PathBuf, String>, manual: bool },
+        BackupDone {
+            result: Result<PathBuf, String>,
+            manual: bool,
+        },
     }
 
     /// State the menu reads (filled by the supervisor thread).
@@ -218,7 +224,11 @@ mod guard {
 
         let menu_shared = Arc::clone(&shared);
         let menu = move || {
-            let status = menu_shared.lock().unwrap_or_else(PoisonError::into_inner).status.clone();
+            let status = menu_shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .status
+                .clone();
             vec![
                 MenuItem::new(CMD_OPEN, oa_i18n::t("Open OctoAgent")),
                 MenuItem::new(CMD_DOCK, oa_i18n::t("Dock to the current window")),
@@ -274,7 +284,9 @@ mod guard {
             .map(|exe| format!("\"{}\" --at-login", exe.display()));
         let current = win::run_entry(RUN_VALUE);
         let result = match (want, command) {
-            (true, Some(cmd)) if current.as_deref() != Some(cmd.as_str()) => win::set_run_entry(RUN_VALUE, Some(&cmd)),
+            (true, Some(cmd)) if current.as_deref() != Some(cmd.as_str()) => {
+                win::set_run_entry(RUN_VALUE, Some(&cmd))
+            }
             (false, _) if current.is_some() => win::set_run_entry(RUN_VALUE, None),
             _ => Ok(()),
         };
@@ -299,19 +311,27 @@ mod guard {
         /// Run the health check on a worker thread.
         fn start_health(&self, main: upkeep::MainState, manual: bool) {
             let (paths, settings, tx) = (self.paths.clone(), self.settings.clone(), self.tx.clone());
-            let _ = std::thread::Builder::new().name("guard-health".into()).spawn(move || {
-                let health = upkeep::health_check(&paths, &settings, main);
-                let _ = tx.send(Command::HealthDone { health, manual });
-            });
+            let _ = std::thread::Builder::new()
+                .name("guard-health".into())
+                .spawn(move || {
+                    let health = upkeep::health_check(&paths, &settings, main);
+                    let _ = tx.send(Command::HealthDone { health, manual });
+                });
         }
 
         /// Back up on a worker thread.
         fn start_backup(&self, manual: bool) {
-            let (paths, keep, tx) = (self.paths.clone(), self.settings.guard.backup_keep, self.tx.clone());
-            let _ = std::thread::Builder::new().name("guard-backup".into()).spawn(move || {
-                let result = upkeep::backup(&paths, keep.max(1));
-                let _ = tx.send(Command::BackupDone { result, manual });
-            });
+            let (paths, keep, tx) = (
+                self.paths.clone(),
+                self.settings.guard.backup_keep,
+                self.tx.clone(),
+            );
+            let _ = std::thread::Builder::new()
+                .name("guard-backup".into())
+                .spawn(move || {
+                    let result = upkeep::backup(&paths, keep.max(1));
+                    let _ = tx.send(Command::BackupDone { result, manual });
+                });
         }
 
         /// The newest operation log in Notepad.
@@ -397,7 +417,9 @@ mod guard {
                 })
                 .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
             let Some(entry) = newest else { return String::new() };
-            let text = std::fs::read(entry.path()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let text = std::fs::read(entry.path())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
             let all: Vec<&str> = text.lines().collect();
             all[all.len().saturating_sub(lines)..].join("\n")
         }
@@ -405,7 +427,9 @@ mod guard {
         fn record_crash(&self, pid: u32, reason: Reason) {
             let stamp = time::OffsetDateTime::now_local()
                 .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
-                .format(&time::macros::format_description!("[year][month][day]-[hour][minute][second]"))
+                .format(&time::macros::format_description!(
+                    "[year][month][day]-[hour][minute][second]"
+                ))
                 .unwrap_or_default();
             let path = self.paths.crashes_dir.join(format!("guard-{stamp}-{pid}.txt"));
             let body = format!(
@@ -413,8 +437,11 @@ mod guard {
                 version = env!("CARGO_PKG_VERSION"),
                 tail = self.log_tail(200),
             );
-            match std::fs::create_dir_all(&self.paths.crashes_dir).and_then(|()| std::fs::write(&path, body)) {
-                Ok(()) => tracing::warn!(?reason, pid, file = %path.display(), "OctoAgent stopped; record written"),
+            match std::fs::create_dir_all(&self.paths.crashes_dir).and_then(|()| std::fs::write(&path, body))
+            {
+                Ok(()) => {
+                    tracing::warn!(?reason, pid, file = %path.display(), "OctoAgent stopped; record written")
+                }
                 Err(e) => tracing::warn!(?reason, pid, "crash record not written: {e}"),
             }
         }
@@ -429,7 +456,10 @@ mod guard {
         match notice {
             Notice::Restarted(r) => (
                 oa_i18n::t("OctoAgent was restarted"),
-                oa_i18n::tf("OctoAgent was restarted because {}; it continues its task.", &[&why(r)]),
+                oa_i18n::tf(
+                    "OctoAgent was restarted because {}; it continues its task.",
+                    &[&why(r)],
+                ),
             ),
             Notice::GaveUp(r) => (
                 oa_i18n::t("OctoAgent keeps stopping"),
@@ -503,7 +533,10 @@ mod guard {
                                 .find(|f| f.level == Level::Problem)
                                 .map(|f| f.text.clone())
                                 .unwrap_or_default();
-                            oa_i18n::tf("{} problem(s), {} repaired. First: {}", &[&problems.to_string(), &repaired.to_string(), &first])
+                            oa_i18n::tf(
+                                "{} problem(s), {} repaired. First: {}",
+                                &[&problems.to_string(), &repaired.to_string(), &first],
+                            )
                         };
                         tray.notify(&oa_i18n::t("Health check"), &text, problems > 0);
                     }
@@ -519,13 +552,21 @@ mod guard {
                             state.save(&ctx.paths);
                             tracing::info!(dir = %dir.display(), "backup done");
                             if manual {
-                                tray.notify(&oa_i18n::t("Backup"), &oa_i18n::tf("Backed up to {}", &[&dir.display().to_string()]), false);
+                                tray.notify(
+                                    &oa_i18n::t("Backup"),
+                                    &oa_i18n::tf("Backed up to {}", &[&dir.display().to_string()]),
+                                    false,
+                                );
                             }
                         }
                         Err(e) => {
                             tracing::warn!("backup failed: {e}");
                             if manual || ctx.settings.guard.notifications {
-                                tray.notify(&oa_i18n::t("Backup"), &oa_i18n::tf("The backup failed: {}", &[&e]), true);
+                                tray.notify(
+                                    &oa_i18n::t("Backup"),
+                                    &oa_i18n::tf("The backup failed: {}", &[&e]),
+                                    true,
+                                );
                             }
                         }
                     }
@@ -596,7 +637,9 @@ mod guard {
                 process = sup.pid().and_then(Process::open);
                 memory_mb = None;
             }
-            let exited = process.as_ref().and_then(|p| p.exit_code().map(|code| (p.pid(), code)));
+            let exited = process
+                .as_ref()
+                .and_then(|p| p.exit_code().map(|code| (p.pid(), code)));
             if now.duration_since(last_memory) >= Duration::from_secs(5) {
                 last_memory = now;
                 memory_mb = process.as_ref().and_then(Process::memory_mb);
@@ -652,7 +695,9 @@ mod guard {
                 for what in watch.changed(&ctx.paths) {
                     if sup.pid().is_some() {
                         tracing::info!(what, "files changed on disk; asking OctoAgent to reload");
-                        ctx.send(&IpcRequest::Reload { what: what.to_owned() });
+                        ctx.send(&IpcRequest::Reload {
+                            what: what.to_owned(),
+                        });
                     }
                 }
             }
@@ -713,13 +758,19 @@ mod guard {
                 match upkeep::load_schedules(&ctx.paths.config_dir) {
                     Ok(tasks) => {
                         schedule_warned = None;
-                        let local = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+                        let local = time::OffsetDateTime::now_local()
+                            .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
                         for task in upkeep::due(&tasks, local, &state.schedule_runs) {
                             tracing::info!(name = %task.name, "scheduled task due");
                             run_scheduled(&ctx, &mut sup, &task.instruction);
                             state.schedule_runs.insert(
                                 task.name.clone(),
-                                format!("{:04}-{:02}-{:02}", local.year(), u8::from(local.month()), local.day()),
+                                format!(
+                                    "{:04}-{:02}-{:02}",
+                                    local.year(),
+                                    u8::from(local.month()),
+                                    local.day()
+                                ),
                             );
                             state.save(&ctx.paths);
                         }
@@ -790,12 +841,19 @@ mod guard {
     /// Restore the latest backup after asking: OctoAgent is closed first and started again after.
     fn restore_latest(ctx: &Context, sup: &mut Supervisor, process: &mut Option<Process>, tray: &TrayHandle) {
         let Some(from) = upkeep::latest_backup(&ctx.paths) else {
-            tray.notify(&oa_i18n::t("Backup"), &oa_i18n::t("There is no backup yet."), true);
+            tray.notify(
+                &oa_i18n::t("Backup"),
+                &oa_i18n::t("There is no backup yet."),
+                true,
+            );
             return;
         };
         let question = oa_i18n::tf(
             "Replace the current conversations, memory, knowledge base and settings with the backup {}? Everything changed since then is lost. OctoAgent is closed while this happens.",
-            &[&from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()],
+            &[&from
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()],
         );
         if !win::confirm(&oa_i18n::t("Restore the backup"), &question) {
             return;
@@ -834,7 +892,11 @@ mod guard {
 
     fn clip(s: &str, n: usize) -> String {
         let t: String = s.chars().take(n).collect();
-        if s.chars().count() > n { format!("{t}…") } else { t }
+        if s.chars().count() > n {
+            format!("{t}…")
+        } else {
+            t
+        }
     }
 
     /// Bring OctoAgent up: send `then` to the running program, or start it (shown) when it is not
@@ -864,5 +926,4 @@ mod guard {
             }
         }
     }
-
 }

@@ -525,7 +525,9 @@ mod win {
         if start > data.len() {
             return block;
         }
-        let end = start.saturating_add(block.len().saturating_mul(2)).min(data.len());
+        let end = start
+            .saturating_add(block.len().saturating_mul(2))
+            .min(data.len());
         &data[start..end]
     }
 

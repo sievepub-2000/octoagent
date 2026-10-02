@@ -533,12 +533,30 @@ mod tests {
             ui_stall_ms: 0,
         });
         assert!(send(&id, &beat).expect("send"));
-        assert!(send(&id, &IpcRequest::RunTask { text: "日报".into() }).expect("send"));
+        assert!(
+            send(
+                &id,
+                &IpcRequest::RunTask {
+                    text: "日报".into()
+                }
+            )
+            .expect("send")
+        );
         let got: Vec<IpcRequest> = (0..2)
-            .map(|_| primary.requests().recv_timeout(Duration::from_secs(2)).expect("request"))
+            .map(|_| {
+                primary
+                    .requests()
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("request")
+            })
             .collect();
         assert_eq!(got[0], beat);
-        assert_eq!(got[1], IpcRequest::RunTask { text: "日报".into() });
+        assert_eq!(
+            got[1],
+            IpcRequest::RunTask {
+                text: "日报".into()
+            }
+        );
     }
 
     #[test]

@@ -356,7 +356,9 @@ pub fn servers_in(root: &std::path::Path, disabled: &[String]) -> (Vec<(String, 
         let read = |name: &str| -> Option<Result<serde_json::Value, String>> {
             let path = dir.join(name);
             let text = std::fs::read_to_string(&path).ok()?;
-            Some(serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{name}: {e}")))
+            Some(
+                serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{name}: {e}")),
+            )
         };
         let root_text = dir.display().to_string();
         let expand = |s: &str| s.replace("${SERVER_ROOT}", &root_text);
@@ -584,7 +586,11 @@ mod tests {
         assert_eq!(names, vec!["a", "b", "kb"]);
         let kb = &servers[2].1;
         assert!(kb.program.ends_with("server.exe") && std::path::Path::new(&kb.program).is_absolute());
-        assert!(kb.args[1].starts_with(&one.display().to_string()), "{:?}", kb.args);
+        assert!(
+            kb.args[1].starts_with(&one.display().to_string()),
+            "{:?}",
+            kb.args
+        );
         assert_eq!(problems.len(), 1, "{problems:?}");
         let _ = std::fs::remove_dir_all(&tmp);
     }

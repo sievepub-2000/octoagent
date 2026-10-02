@@ -1,0 +1,4 @@
+# Vendored from prime-agent: keep upstream's (default) formatting so diffs against upstream stay small.
+edition = "2021"
+newline_style = "Unix"
+

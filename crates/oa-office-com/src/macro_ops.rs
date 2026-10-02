@@ -285,7 +285,10 @@ mod tests {
   x = \"报告\" & 季度报告汇总表格 & ActiveDocument.Name
 End Sub";
         let out = bind_to_own_document(code);
-        assert!(out.contains("ThisDocument.Name") && out.contains("季度报告汇总表格"), "{out}");
+        assert!(
+            out.contains("ThisDocument.Name") && out.contains("季度报告汇总表格"),
+            "{out}"
+        );
     }
 
     #[test]

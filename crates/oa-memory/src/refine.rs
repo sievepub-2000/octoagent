@@ -145,7 +145,11 @@ Answer with JSON only: {\"skills\":[{\"name\":\"weekly-report\",\"description\":
 
 fn clip(s: &str, n: usize) -> String {
     let t: String = s.chars().take(n).collect();
-    if s.chars().count() > n { format!("{t}…") } else { t }
+    if s.chars().count() > n {
+        format!("{t}…")
+    } else {
+        t
+    }
 }
 
 /// A folder-safe skill name: letters and digits of any script, other runs as one `-`.
@@ -274,7 +278,10 @@ impl Memory {
         if self.now() - last < REFINE_INTERVAL {
             return None;
         }
-        let waiting = self.skill_proposals(Some(ProposalStatus::Pending)).map(|p| p.len()).unwrap_or(0);
+        let waiting = self
+            .skill_proposals(Some(ProposalStatus::Pending))
+            .map(|p| p.len())
+            .unwrap_or(0);
         if waiting >= MAX_PENDING {
             return None;
         }
@@ -336,7 +343,10 @@ impl Memory {
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            let (description, body) = (clean(&d.description, DESCRIPTION_CHARS), clean(&d.body, BODY_CHARS));
+            let (description, body) = (
+                clean(&d.description, DESCRIPTION_CHARS),
+                clean(&d.body, BODY_CHARS),
+            );
             if sources.len() < MIN_OBSERVATIONS || description.is_empty() || body.is_empty() {
                 continue;
             }
@@ -370,7 +380,10 @@ mod tests {
         assert_eq!(skill_name("  周报 / 模板 ").as_deref(), Some("周报-模板"));
         assert_eq!(skill_name("..\\..\\evil").as_deref(), Some("evil"));
         assert_eq!(skill_name("a"), None);
-        assert_eq!(skill_name("x".repeat(80).as_str()).map(|n| n.chars().count()), Some(NAME_CHARS));
+        assert_eq!(
+            skill_name("x".repeat(80).as_str()).map(|n| n.chars().count()),
+            Some(NAME_CHARS)
+        );
     }
 
     #[test]
@@ -386,7 +399,9 @@ mod tests {
             created_at: 0,
         };
         let md = p.skill_md("1. edited\n2. b");
-        assert!(md.starts_with("---\nname: weekly-report\ndescription: \"Writing the  weekly  report: every Friday\"\n---\n"));
+        assert!(md.starts_with(
+            "---\nname: weekly-report\ndescription: \"Writing the  weekly  report: every Friday\"\n---\n"
+        ));
         assert!(md.ends_with("1. edited\n2. b\n"));
     }
 }

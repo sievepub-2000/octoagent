@@ -61,7 +61,9 @@ pub fn read(path: &Path) -> Option<TaskJournal> {
 }
 
 pub fn write(path: &Path, journal: &TaskJournal) {
-    let Ok(text) = serde_json::to_string_pretty(journal) else { return };
+    let Ok(text) = serde_json::to_string_pretty(journal) else {
+        return;
+    };
     let tmp = path.with_extension("json.tmp");
     let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {

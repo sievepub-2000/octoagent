@@ -87,7 +87,9 @@ pub fn run(args: &Args, jobs: &str) -> Result<()> {
 /// The chat model of the settings, with its key from the credential store.
 fn chat_model(settings: &Settings) -> Option<oa_llm::ModelConfig> {
     let profile = crate::agent_host::chat_profile(&settings.llm)?;
-    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id)).ok().flatten();
+    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))
+        .ok()
+        .flatten();
     Some(crate::agent_host::model_config(profile, &settings.llm, key))
 }
 
@@ -95,7 +97,9 @@ fn chat_model(settings: &Settings) -> Option<oa_llm::ModelConfig> {
 fn embedding_model(settings: &Settings) -> Option<oa_llm::ModelConfig> {
     let id = settings.kb.embedding_profile.as_deref()?;
     let profile = settings.llm.profiles.iter().find(|p| p.id == id)?;
-    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id)).ok().flatten();
+    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))
+        .ok()
+        .flatten();
     Some(crate::agent_host::model_config(profile, &settings.llm, key))
 }
 
@@ -111,7 +115,9 @@ fn memory_job(paths: &Paths, settings: &Settings) -> JobFuture {
         let transcript = crate::memory::StoreTranscript::open(&paths.data_dir.join("octoagent.db"))
             .map_err(anyhow::Error::msg)?;
         let deps = oa_memory::MemoryDeps {
-            chat: Some(Arc::new(oa_memory::ProfileChat(Arc::new(oa_llm::ModelProfile::new(model))))),
+            chat: Some(Arc::new(oa_memory::ProfileChat(Arc::new(
+                oa_llm::ModelProfile::new(model),
+            )))),
             embedder: embedding_model(&settings).map(|c| Arc::new(oa_memory::ProfileEmbedder(c)) as _),
             transcript: Some(Arc::new(transcript)),
             clock: Arc::new(oa_memory::SystemClock),
@@ -129,7 +135,11 @@ fn memory_job(paths: &Paths, settings: &Settings) -> JobFuture {
                     paths.mcp_dir.clone(),
                     paths.tools_dir.clone(),
                 );
-                let installed: Vec<String> = ext.enabled_skills(&settings).into_iter().map(|s| s.name).collect();
+                let installed: Vec<String> = ext
+                    .enabled_skills(&settings)
+                    .into_iter()
+                    .map(|s| s.name)
+                    .collect();
                 if let Some(n) = memory.refine_if_due(&installed).await {
                     report.push_str(&format!("; {n} skill draft(s)"));
                 }

@@ -76,7 +76,12 @@ pub fn safe_stem(title: &str) -> String {
         return "新建文档".to_owned();
     }
     // `CON.docx`, `nul.docx`, ... name devices on Windows, on the Desktop as anywhere.
-    let first = cleaned.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let first = cleaned
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
     let reserved = matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (first.len() == 4
             && (first.starts_with("COM") || first.starts_with("LPT"))

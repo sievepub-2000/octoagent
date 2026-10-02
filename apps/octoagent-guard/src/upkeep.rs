@@ -124,7 +124,10 @@ pub(crate) struct Health {
 
 impl Health {
     fn push(&mut self, level: Level, text: impl Into<String>) {
-        self.findings.push(Finding { level, text: text.into() });
+        self.findings.push(Finding {
+            level,
+            text: text.into(),
+        });
     }
 
     pub(crate) fn count(&self, level: Level) -> usize {
@@ -142,7 +145,9 @@ impl Health {
             oa_i18n::t("OctoAgent health check"),
             time::OffsetDateTime::now_local()
                 .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
-                .format(&time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]"))
+                .format(&time::macros::format_description!(
+                    "[year]-[month]-[day] [hour]:[minute]"
+                ))
                 .unwrap_or_default()
         );
         for f in &self.findings {
@@ -171,7 +176,10 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
                 h.push(Level::Repaired, oa_i18n::tf("settings: {}", &[&w]));
             }
         }
-        Err(e) => h.push(Level::Problem, oa_i18n::tf("settings could not be read: {}", &[&e.to_string()])),
+        Err(e) => h.push(
+            Level::Problem,
+            oa_i18n::tf("settings could not be read: {}", &[&e.to_string()]),
+        ),
     }
 
     // Databases.
@@ -182,7 +190,10 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
                 c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
             });
         match verdict {
-            Ok(v) if v == "ok" => h.push(Level::Ok, oa_i18n::tf("database {} is intact", &[&rel.display().to_string()])),
+            Ok(v) if v == "ok" => h.push(
+                Level::Ok,
+                oa_i18n::tf("database {} is intact", &[&rel.display().to_string()]),
+            ),
             Ok(v) => h.push(
                 Level::Problem,
                 oa_i18n::tf(
@@ -192,7 +203,10 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
             ),
             Err(e) => h.push(
                 Level::Problem,
-                oa_i18n::tf("database {} could not be checked: {}", &[&rel.display().to_string(), &e.to_string()]),
+                oa_i18n::tf(
+                    "database {} could not be checked: {}",
+                    &[&rel.display().to_string(), &e.to_string()],
+                ),
             ),
         }
     }
@@ -201,9 +215,15 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
     match crate::win::free_disk_mb(&paths.data_dir) {
         Some(mb) if mb < 1024 => h.push(
             Level::Problem,
-            oa_i18n::tf("only {} MB free on the data drive; free space or OctoAgent may fail to save", &[&mb.to_string()]),
+            oa_i18n::tf(
+                "only {} MB free on the data drive; free space or OctoAgent may fail to save",
+                &[&mb.to_string()],
+            ),
         ),
-        Some(mb) => h.push(Level::Ok, oa_i18n::tf("{} MB free on the data drive", &[&mb.to_string()])),
+        Some(mb) => h.push(
+            Level::Ok,
+            oa_i18n::tf("{} MB free on the data drive", &[&mb.to_string()]),
+        ),
         None => {}
     }
 
@@ -216,17 +236,26 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
             Level::Repaired,
             oa_i18n::tf(
                 "logs trimmed from {} MB to {} MB",
-                &[&(before / 1_048_576).to_string(), &(after / 1_048_576).to_string()],
+                &[
+                    &(before / 1_048_576).to_string(),
+                    &(after / 1_048_576).to_string(),
+                ],
             ),
         );
     } else {
-        h.push(Level::Ok, oa_i18n::tf("logs use {} MB", &[&(before / 1_048_576).to_string()]));
+        h.push(
+            Level::Ok,
+            oa_i18n::tf("logs use {} MB", &[&(before / 1_048_576).to_string()]),
+        );
     }
 
     // Office instances OctoAgent started in the background and left behind: only while it is
     // not running at all (even idle, it may keep a hidden instance for its next batch).
     if main.running {
-        h.push(Level::Ok, oa_i18n::t("hidden Office instances not checked while OctoAgent runs"));
+        h.push(
+            Level::Ok,
+            oa_i18n::t("hidden Office instances not checked while OctoAgent runs"),
+        );
     } else {
         let orphans = leftover_office();
         if orphans.is_empty() {
@@ -240,7 +269,10 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
             }
             h.push(
                 Level::Repaired,
-                oa_i18n::tf("{} leftover hidden Office instance(s) ended", &[&orphans.len().to_string()]),
+                oa_i18n::tf(
+                    "{} leftover hidden Office instance(s) ended",
+                    &[&orphans.len().to_string()],
+                ),
             );
         }
     }
@@ -259,7 +291,11 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
     let crashes = std::fs::read_dir(&paths.crashes_dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= week_ago))
+                .filter(|e| {
+                    e.metadata()
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| t >= week_ago)
+                })
                 .count()
         })
         .unwrap_or(0);
@@ -284,7 +320,10 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
         .or_else(|| settings.llm.profiles.first())
     {
         match reachable(&profile.base_url) {
-            Some(true) => h.push(Level::Ok, oa_i18n::tf("model service {} reachable", &[&profile.base_url])),
+            Some(true) => h.push(
+                Level::Ok,
+                oa_i18n::tf("model service {} reachable", &[&profile.base_url]),
+            ),
             Some(false) => h.push(
                 Level::Problem,
                 oa_i18n::tf(
@@ -299,7 +338,10 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
     // Backups.
     if settings.guard.backup_keep > 0 {
         match latest_backup(paths) {
-            Some(dir) => h.push(Level::Ok, oa_i18n::tf("latest backup: {}", &[&dir.display().to_string()])),
+            Some(dir) => h.push(
+                Level::Ok,
+                oa_i18n::tf("latest backup: {}", &[&dir.display().to_string()]),
+            ),
             None => h.push(Level::Problem, oa_i18n::t("no backup yet; one is made today")),
         }
     }
@@ -307,7 +349,9 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
     // Report (the newest ten are kept).
     let stamp = time::OffsetDateTime::now_local()
         .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
-        .format(&time::macros::format_description!("[year][month][day]-[hour][minute][second]"))
+        .format(&time::macros::format_description!(
+            "[year][month][day]-[hour][minute][second]"
+        ))
         .unwrap_or_default();
     let report = paths.logs_dir.join(format!("health-{stamp}.txt"));
     if std::fs::write(&report, h.text()).is_ok() {
@@ -383,7 +427,11 @@ fn leftover_office() -> Vec<(u32, String)> {
         .filter_map(|r| {
             let pid = u32::try_from(r.get("ProcessId")?.as_u64()?).ok()?;
             let name = r.get("Name")?.as_str()?.to_owned();
-            let cmd = r.get("CommandLine").and_then(|c| c.as_str()).unwrap_or("").to_lowercase();
+            let cmd = r
+                .get("CommandLine")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_lowercase();
             let automation = cmd.contains("/automation") || cmd.contains("-embedding");
             (automation && !crate::win::has_visible_window(pid)).then_some((pid, name))
         })
@@ -397,7 +445,10 @@ fn extension_problems(paths: &Paths) -> Vec<String> {
         if let Ok(text) = std::fs::read_to_string(&file)
             && let Err(e) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
         {
-            out.push(oa_i18n::tf("{} is not valid JSON: {}", &[&file.display().to_string(), &e.to_string()]));
+            out.push(oa_i18n::tf(
+                "{} is not valid JSON: {}",
+                &[&file.display().to_string(), &e.to_string()],
+            ));
         }
     };
     for (root, names) in [
@@ -419,7 +470,10 @@ fn extension_problems(paths: &Paths) -> Vec<String> {
                 && let Ok(text) = std::fs::read_to_string(&p)
                 && let Err(e) = toml::from_str::<toml::Value>(text.trim_start_matches('\u{feff}'))
             {
-                out.push(oa_i18n::tf("{} is not valid TOML: {}", &[&p.display().to_string(), &e.to_string()]));
+                out.push(oa_i18n::tf(
+                    "{} is not valid TOML: {}",
+                    &[&p.display().to_string(), &e.to_string()],
+                ));
             }
         }
     }
@@ -432,7 +486,10 @@ fn reachable(url: &str) -> Option<bool> {
     let rest = url.split("://").nth(1)?;
     let host_port = rest.split('/').next()?;
     let default_port = if url.starts_with("https") { 443 } else { 80 };
-    let with_port = if host_port.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
+    let with_port = if host_port
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+    {
         host_port.to_owned()
     } else {
         format!("{host_port}:{default_port}")
@@ -489,7 +546,10 @@ fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> std::io::R
 }
 
 fn is_db_file(p: &Path) -> bool {
-    let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let n = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     n.ends_with(".db") || n.ends_with(".db-wal") || n.ends_with(".db-shm") || n.ends_with(".db-journal")
 }
 
@@ -512,7 +572,8 @@ pub(crate) fn backup(paths: &Paths, keep: u32) -> Result<PathBuf, String> {
         }
         let src = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("{}: {e}", rel.display()))?;
-        src.busy_timeout(Duration::from_secs(10)).map_err(|e| e.to_string())?;
+        src.busy_timeout(Duration::from_secs(10))
+            .map_err(|e| e.to_string())?;
         src.backup(rusqlite::MAIN_DB, &target, None)
             .map_err(|e| format!("{}: {e}", rel.display()))?;
     }
@@ -521,10 +582,22 @@ pub(crate) fn backup(paths: &Paths, keep: u32) -> Result<PathBuf, String> {
     // left to the user's own backup.
     let kb_size = dir_size(&paths.kb_dir);
     if kb_size <= 1024 * 1024 * 1024 {
-        copy_tree(&paths.kb_dir, &data_dest.join(paths.kb_dir.strip_prefix(&paths.data_dir).unwrap_or(Path::new("kb"))), &is_db_file)
-            .map_err(|e| format!("knowledge base: {e}"))?;
+        copy_tree(
+            &paths.kb_dir,
+            &data_dest.join(
+                paths
+                    .kb_dir
+                    .strip_prefix(&paths.data_dir)
+                    .unwrap_or(Path::new("kb")),
+            ),
+            &is_db_file,
+        )
+        .map_err(|e| format!("knowledge base: {e}"))?;
     } else {
-        tracing::warn!(mb = kb_size / 1_048_576, "knowledge-base files too large for the daily backup; databases only");
+        tracing::warn!(
+            mb = kb_size / 1_048_576,
+            "knowledge-base files too large for the daily backup; databases only"
+        );
     }
     std::fs::write(dest.join("BACKUP-COMPLETE"), &today).map_err(|e| e.to_string())?;
     // The oldest go.
@@ -618,10 +691,17 @@ pub(crate) fn load_schedules(config_dir: &Path) -> Result<Vec<Scheduled>, String
     let file: ScheduleFile =
         toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{SCHEDULES_FILE}: {e}"))?;
     for t in &file.tasks {
-        parse_time(&t.time)
-            .ok_or_else(|| oa_i18n::tf("{}: task \"{}\": the time must be HH:MM", &[SCHEDULES_FILE, &t.name]))?;
+        parse_time(&t.time).ok_or_else(|| {
+            oa_i18n::tf(
+                "{}: task \"{}\": the time must be HH:MM",
+                &[SCHEDULES_FILE, &t.name],
+            )
+        })?;
         if let Some(d) = t.days.iter().find(|d| weekday(d).is_none()) {
-            return Err(oa_i18n::tf("{}: task \"{}\": unknown day \"{}\"", &[SCHEDULES_FILE, &t.name, d]));
+            return Err(oa_i18n::tf(
+                "{}: task \"{}\": unknown day \"{}\"",
+                &[SCHEDULES_FILE, &t.name, d],
+            ));
         }
     }
     Ok(file.tasks)
@@ -702,7 +782,10 @@ impl Watch {
     /// What changed since the last call and has been still since (call every few seconds).
     pub(crate) fn changed(&mut self, paths: &Paths) -> Vec<&'static str> {
         let mut out = Vec::new();
-        for (what, dir) in [("extensions", &paths.extensions_dir), ("config", &paths.config_dir)] {
+        for (what, dir) in [
+            ("extensions", &paths.extensions_dir),
+            ("config", &paths.config_dir),
+        ] {
             let stamp = newest(dir);
             match self.seen.get(what) {
                 None => {
@@ -765,12 +848,19 @@ mod tests {
             },
         ];
         // 2026-10-02 is a Friday.
-        let at = |h, m| time::macros::datetime!(2026-10-02 00:00 UTC).replace_time(time::Time::from_hms(h, m, 0).expect("time"));
+        let at = |h, m| {
+            time::macros::datetime!(2026-10-02 00:00 UTC)
+                .replace_time(time::Time::from_hms(h, m, 0).expect("time"))
+        };
         let mut runs = BTreeMap::new();
         let names = |v: Vec<&Scheduled>| v.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
         assert!(due(&tasks, at(17, 29), &runs).is_empty());
         assert_eq!(names(due(&tasks, at(17, 30), &runs)), ["weekly"]);
-        assert_eq!(names(due(&tasks, at(17, 59), &runs)), ["weekly"], "the computer may have slept");
+        assert_eq!(
+            names(due(&tasks, at(17, 59), &runs)),
+            ["weekly"],
+            "the computer may have slept"
+        );
         assert!(due(&tasks, at(18, 0), &runs).is_empty());
         runs.insert("weekly".to_owned(), "2026-10-02".to_owned());
         assert!(due(&tasks, at(17, 31), &runs).is_empty(), "once a day");
@@ -785,7 +875,11 @@ mod tests {
         let p = tmp("sched");
         assert_eq!(load_schedules(&p.config_dir), Ok(Vec::new()), "no file, no tasks");
         ensure_schedules_file(&p.config_dir);
-        assert_eq!(load_schedules(&p.config_dir), Ok(Vec::new()), "the template has only comments");
+        assert_eq!(
+            load_schedules(&p.config_dir),
+            Ok(Vec::new()),
+            "the template has only comments"
+        );
         std::fs::write(
             p.config_dir.join(SCHEDULES_FILE),
             "[[task]]\nname = \"a\"\ntime = \"7:05\"\ninstruction = \"go\"\n",
@@ -814,8 +908,10 @@ mod tests {
         let db = p.data_dir.join("memory.db");
         {
             let c = rusqlite::Connection::open(&db).expect("db");
-            c.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('kept');")
-                .expect("sql");
+            c.execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('kept');",
+            )
+            .expect("sql");
             // Left open, in WAL mode, as OctoAgent keeps it while running.
             std::fs::write(p.config_dir.join("settings.toml"), "schema_version = 1\n").expect("settings");
             std::fs::create_dir_all(&p.kb_dir).expect("kb");
@@ -832,7 +928,10 @@ mod tests {
         let c = rusqlite::Connection::open(&db).expect("db");
         let v: String = c.query_row("SELECT v FROM t", [], |r| r.get(0)).expect("row");
         assert_eq!(v, "kept");
-        assert_eq!(std::fs::read_to_string(p.config_dir.join("settings.toml")).expect("s"), "schema_version = 1\n");
+        assert_eq!(
+            std::fs::read_to_string(p.config_dir.join("settings.toml")).expect("s"),
+            "schema_version = 1\n"
+        );
         assert!(p.kb_dir.join("notes.md").is_file());
         drop(c);
         let _ = std::fs::remove_dir_all(p.data_dir.parent().unwrap_or(&p.data_dir));

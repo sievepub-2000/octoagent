@@ -25,7 +25,9 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::types::{BudgetKind, Job, JobId, JobOutcome, OutputKind, WorkMode, Workflow, WorkflowEvent, WorkflowId};
+use crate::types::{
+    BudgetKind, Job, JobId, JobOutcome, OutputKind, WorkMode, Workflow, WorkflowEvent, WorkflowId,
+};
 
 /// Extra turns a sub-agent gets to fix what verification flagged (§11.3: at most 2).
 const MAX_FIX_ROUNDS: usize = 2;
@@ -382,7 +384,9 @@ impl Scheduler {
             workflow: wf.id,
             job: job.id,
         });
-        let outcome = self.produce_artefact(wf, job, &meter.stop, meter, factory_override).await;
+        let outcome = self
+            .produce_artefact(wf, job, &meter.stop, meter, factory_override)
+            .await;
         let outcome = match outcome {
             JobOutcome::Cancelled => meter.stopped(cancel),
             other => other,
@@ -657,7 +661,16 @@ impl Scheduler {
         tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> JobOutcome {
         self.run_turn_generic(
-            conv, SharedJobModel(Arc::clone(model)), registry, grants, broker, tool_ctx, text, job, cancel, tx,
+            conv,
+            SharedJobModel(Arc::clone(model)),
+            registry,
+            grants,
+            broker,
+            tool_ctx,
+            text,
+            job,
+            cancel,
+            tx,
         )
         .await
     }

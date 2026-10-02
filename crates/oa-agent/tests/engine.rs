@@ -1227,7 +1227,11 @@ async fn a_message_typed_during_a_task_reaches_the_model_after_the_current_step(
         Turn::Text(vec!["done, with the title changed".into()]),
     ]);
     let steering = oa_agent::engine::Steering::default();
-    let mut h = Harness::new(model, vec![Arc::new(TypingDuringTool(steering.clone()))], AgentConfig::default());
+    let mut h = Harness::new(
+        model,
+        vec![Arc::new(TypingDuringTool(steering.clone()))],
+        AgentConfig::default(),
+    );
     h.conv = Conversation::with_steering(AgentConfig::default(), steering);
     let result = h.run().await;
     assert_eq!(result.reason, FinishReason::Answered);
@@ -1241,7 +1245,9 @@ async fn a_message_typed_during_a_task_reaches_the_model_after_the_current_step(
     // It stays in the transcript, after the tool result and before the answer.
     let hist = h.conv.history();
     assert!(matches!(&hist[3], ChatMessage::User(_)), "{hist:?}");
-    assert!(matches!(hist.last(), Some(ChatMessage::Assistant { text, .. }) if text.contains("title changed")));
+    assert!(
+        matches!(hist.last(), Some(ChatMessage::Assistant { text, .. }) if text.contains("title changed"))
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1257,7 +1263,13 @@ fn script_turn(code: &str) -> Turn {
 
 #[tokio::test]
 async fn a_script_calls_tools_and_keeps_its_variables() {
-    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec!["text"], false);
+    let tool = FakeTool::new(
+        "word.write_text",
+        AppMask::WORD,
+        Risk::EditDoc,
+        vec!["text"],
+        false,
+    );
     let model = ScriptedModel::new(vec![
         script_turn(
             "let n = 0; for (const t of ['a', 'b']) { const r = oa.call('word.write_text', {text: t}); if (r === 'done') n++; } \
@@ -1289,7 +1301,9 @@ async fn a_script_calls_tools_and_keeps_its_variables() {
 async fn a_script_call_passes_the_same_approval() {
     let tool = FakeTool::new("file.copy", AppMask::ALWAYS, Risk::FileSystem, vec![], false);
     let model = ScriptedModel::new(vec![
-        script_turn("try { oa.call('file.copy', {text: 'x'}); print('copied'); } catch (e) { print('blocked:', e.message); }"),
+        script_turn(
+            "try { oa.call('file.copy', {text: 'x'}); print('copied'); } catch (e) { print('blocked:', e.message); }",
+        ),
         Turn::Text(vec!["ok".into()]),
     ]);
     let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
@@ -1329,7 +1343,10 @@ async fn a_script_reaches_only_the_tools_of_the_task() {
     assert_eq!(result.reason, FinishReason::Answered);
     assert_eq!(excel.call_count(), 0);
     let out = tool_result_of(&h, 2);
-    assert!(out.contains("the script failed") && out.contains("unknown tool `excel.write`"), "{out}");
+    assert!(
+        out.contains("the script failed") && out.contains("unknown tool `excel.write`"),
+        "{out}"
+    );
 }
 
 #[tokio::test]
@@ -1342,7 +1359,10 @@ async fn a_script_has_no_files_or_network() {
     let mut h = Harness::new(model, vec![tool], AgentConfig::default());
     let result = h.run().await;
     assert_eq!(result.reason, FinishReason::Answered);
-    assert_eq!(tool_result_of(&h, 2), "undefined,undefined,undefined,undefined,undefined");
+    assert_eq!(
+        tool_result_of(&h, 2),
+        "undefined,undefined,undefined,undefined,undefined"
+    );
 }
 
 #[tokio::test]
@@ -1356,7 +1376,10 @@ async fn no_script_tool_without_tools() {
 #[tokio::test]
 async fn the_stop_button_interrupts_a_looping_script() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
-    let model = ScriptedModel::new(vec![script_turn("while (true) {}"), Turn::Text(vec!["never".into()])]);
+    let model = ScriptedModel::new(vec![
+        script_turn("while (true) {}"),
+        Turn::Text(vec!["never".into()]),
+    ]);
     let mut h = Harness::new(model, vec![tool], AgentConfig::default());
     let cancel = h.cancel.clone();
     tokio::spawn(async move {
@@ -1405,9 +1428,14 @@ async fn a_long_saved_conversation_is_summarized_ahead_of_time() {
     assert_eq!(summary, "earlier: the weekly report");
     let applied = oa_agent::engine::with_summary(msgs.clone(), cut, &summary);
     assert_eq!(applied.len(), msgs.len() - cut + 2);
-    assert!(matches!(&applied[0], ChatMessage::User(parts) if format!("{parts:?}").contains("earlier: the weekly report")));
+    assert!(
+        matches!(&applied[0], ChatMessage::User(parts) if format!("{parts:?}").contains("earlier: the weekly report"))
+    );
     // A cut that no longer fits leaves the conversation as it is.
-    assert_eq!(oa_agent::engine::with_summary(msgs.clone(), msgs.len() + 1, &summary).len(), msgs.len());
+    assert_eq!(
+        oa_agent::engine::with_summary(msgs.clone(), msgs.len() + 1, &summary).len(),
+        msgs.len()
+    );
 
     // Short: no model call at all.
     let quiet = ScriptedModel::new(vec![]);

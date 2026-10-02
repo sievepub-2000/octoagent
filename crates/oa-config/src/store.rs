@@ -106,7 +106,10 @@ impl SettingsStore {
                                 path.display(),
                                 b.display()
                             ),
-                            None => format!("{} has invalid values ({e}); could not back it up", path.display()),
+                            None => format!(
+                                "{} has invalid values ({e}); could not back it up",
+                                path.display()
+                            ),
                         });
                     }
                 }
@@ -249,7 +252,12 @@ fn quarantine(path: &Path) -> Option<PathBuf> {
             match std::fs::rename(path, &candidate) {
                 Ok(()) => return Some(candidate),
                 Err(e) => {
-                    tracing::error!("could not move {} to {}: {}", path.display(), candidate.display(), e);
+                    tracing::error!(
+                        "could not move {} to {}: {}",
+                        path.display(),
+                        candidate.display(),
+                        e
+                    );
                     return None;
                 }
             }
@@ -264,7 +272,10 @@ fn read_with_retries(path: &Path) -> std::io::Result<String> {
     for attempt in 0..3 {
         match std::fs::read_to_string(path) {
             Ok(text) => return Ok(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::InvalidData => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.kind() == std::io::ErrorKind::InvalidData =>
+            {
                 return Err(e);
             }
             Err(e) => {
@@ -389,9 +400,19 @@ mod tests {
         settings.browser.enabled = true;
         store.save(&settings).expect("save");
         let read = |name: &str| std::fs::read_to_string(tmp.path().join(name)).expect(name);
-        let (main, providers, plugins) = (read("settings.toml"), read("providers.toml"), read("plugins.toml"));
-        assert!(!main.contains("[llm") && providers.contains("[llm"), "llm lives in providers.toml");
-        assert!(!main.contains("[browser") && plugins.contains("[browser"), "browser lives in plugins.toml");
+        let (main, providers, plugins) = (
+            read("settings.toml"),
+            read("providers.toml"),
+            read("plugins.toml"),
+        );
+        assert!(
+            !main.contains("[llm") && providers.contains("[llm"),
+            "llm lives in providers.toml"
+        );
+        assert!(
+            !main.contains("[browser") && plugins.contains("[browser"),
+            "browser lives in plugins.toml"
+        );
         let (loaded, warnings) = store.load().expect("load");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(loaded, settings);
@@ -407,7 +428,10 @@ mod tests {
         .expect("write");
         let store = SettingsStore::split(tmp.path());
         let (loaded, _) = store.load().expect("load");
-        assert_eq!((loaded.agent.max_steps, loaded.llm.default_profile.as_str()), (21, "old"));
+        assert_eq!(
+            (loaded.agent.max_steps, loaded.llm.default_profile.as_str()),
+            (21, "old")
+        );
         store.save(&loaded).expect("save");
         let main = std::fs::read_to_string(tmp.path().join("settings.toml")).expect("main");
         assert!(!main.contains("[llm"), "moved to providers.toml: {main}");
@@ -429,13 +453,20 @@ mod tests {
         std::fs::write(tmp.path().join("plugins.toml"), "[browser]\nenabled = \"yes\"\n").expect("bad type");
         let (loaded, warnings) = store.load().expect("load");
         assert_eq!(loaded.agent.max_steps, 44);
-        assert!(warnings.iter().any(|w| w.contains("plugins.toml")), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|w| w.contains("plugins.toml")),
+            "{warnings:?}"
+        );
     }
 
     #[test]
     fn a_file_saved_by_notepad_with_a_byte_order_mark_is_read() {
         let tmp = tempfile::tempdir().expect("temp dir");
-        std::fs::write(tmp.path().join("settings.toml"), "\u{feff}[agent]\nmax_steps = 12\n").expect("write");
+        std::fs::write(
+            tmp.path().join("settings.toml"),
+            "\u{feff}[agent]\nmax_steps = 12\n",
+        )
+        .expect("write");
         let (loaded, warnings) = SettingsStore::split(tmp.path()).load().expect("load");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(loaded.agent.max_steps, 12);

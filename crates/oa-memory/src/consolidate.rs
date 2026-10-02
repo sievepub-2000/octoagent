@@ -216,7 +216,10 @@ impl Memory {
                     )
                 })
                 .collect();
-            let Ok(completion) = chat.complete(&oa_core::prompts::text(&prompts::CONSOLIDATION), &lines, 600).await else {
+            let Ok(completion) = chat
+                .complete(&oa_core::prompts::text(&prompts::CONSOLIDATION), &lines, 600)
+                .await
+            else {
                 // Only the model may decide two memories say the same thing.
                 return (merged, candidates, Some(ConsolidationSkip::ModelUnavailable));
             };

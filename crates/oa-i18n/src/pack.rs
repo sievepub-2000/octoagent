@@ -101,7 +101,9 @@ pub(crate) fn read_zip_entry<R: Read + std::io::Seek>(
     let mut buf = Vec::new();
     (&mut file).take(MAX_PACK_BYTES + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > MAX_PACK_BYTES {
-        return Err(I18nError::InvalidPack(format!("{name} expands beyond {MAX_PACK_BYTES} bytes")));
+        return Err(I18nError::InvalidPack(format!(
+            "{name} expands beyond {MAX_PACK_BYTES} bytes"
+        )));
     }
     Ok(Some(buf))
 }

@@ -80,7 +80,9 @@ impl Paths {
         {
             return Ok(Paths::under(Path::new(&root)));
         }
-        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf))
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(Path::to_path_buf))
             && Paths::is_install_root(&dir)
         {
             return Ok(Paths::under(&dir));
@@ -320,7 +322,10 @@ mod tests {
     #[test]
     fn settings_and_database_files_use_expected_names() {
         let p = Paths::under(Path::new("/tmp/octo-root"));
-        assert_eq!(p.settings_file(), Path::new("/tmp/octo-root/config/settings.toml"));
+        assert_eq!(
+            p.settings_file(),
+            Path::new("/tmp/octo-root/config/settings.toml")
+        );
         assert_eq!(p.database_file(), Path::new("/tmp/octo-root/data/octoagent.db"));
     }
 
@@ -362,11 +367,17 @@ mod tests {
         std::fs::write(new.data_dir.join("octoagent.db"), "new db").expect("db");
         let notes = new.migrate_from(&old);
         assert!(!notes.is_empty());
-        assert_eq!(std::fs::read_to_string(new.data_dir.join("octoagent.db")).expect("db"), "new db");
+        assert_eq!(
+            std::fs::read_to_string(new.data_dir.join("octoagent.db")).expect("db"),
+            "new db"
+        );
         assert!(new.settings_file().is_file());
         assert!(new.kb_dir.join("wiki").join("a.md").is_file());
         assert!(new.plugins_dir.join("p1").join("plugin.json").is_file());
-        assert!(!new.data_dir.join("plugins").exists(), "plugins go to extensions, not data");
+        assert!(
+            !new.data_dir.join("plugins").exists(),
+            "plugins go to extensions, not data"
+        );
         assert!(new.skills_dir.join("s1").join("SKILL.md").is_file());
         assert!(new.hooks_dir.join("user.toml").is_file());
         assert!(old.data_dir.join("octoagent.db").is_file(), "the originals stay");

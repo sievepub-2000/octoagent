@@ -175,7 +175,9 @@ impl BudgetKind {
                 limit.div_ceil(60)
             ),
             BudgetKind::Steps => {
-                format!("stopped: the batch reached its step limit ({limit} tool steps, agent.batch_max_steps)")
+                format!(
+                    "stopped: the batch reached its step limit ({limit} tool steps, agent.batch_max_steps)"
+                )
             }
             BudgetKind::Tokens => format!(
                 "stopped: the batch reached its token limit ({} thousand tokens, agent.batch_max_tokens_k)",

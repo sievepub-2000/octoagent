@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 
 pub mod context;
 pub mod engine;
+pub mod guard;
 mod oplog;
 mod pa_bridge;
-pub mod script;
-pub mod guard;
 pub mod policy;
 pub mod registry;
+pub mod script;
 
 /// Risk class of a tool invocation (§10.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

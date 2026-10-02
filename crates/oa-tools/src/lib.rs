@@ -8,11 +8,11 @@
 //! [`register_all`] is the one call the app makes to offer the tool set (five document tools
 //! plus `file.write`); [`verify`] is what the scheduler runs over each finished artefact (§11.3).
 
+pub mod cli;
 pub mod describe;
 pub mod document;
 pub mod file;
 pub mod file_ops;
-pub mod cli;
 pub mod mcp;
 pub mod plugin;
 pub mod prime;

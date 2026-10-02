@@ -762,19 +762,21 @@ async fn a_panicking_job_reports_failed_without_sinking_the_batch() {
 /// A factory whose jobs each write their own file, every model turn taking `delay`.
 fn slow_writers(names: &'static [&'static str], delay: Duration) -> oa_workflow::scheduler::ScriptedFactory {
     let next = Arc::new(AtomicUsize::new(0));
-    Arc::new(move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
-        let i = next.fetch_add(1, Ordering::SeqCst).min(names.len() - 1);
-        Ok(ScriptedModel::with_delay(
-            vec![
-                Turn::Tool {
-                    name: "file.write".into(),
-                    args: serde_json::json!({ "name": names[i], "content": "内容", "overwrite": false }),
-                },
-                text("done"),
-            ],
-            delay,
-        ) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
-    })
+    Arc::new(
+        move || -> Result<Arc<dyn oa_workflow::scheduler::DynChatModel>, String> {
+            let i = next.fetch_add(1, Ordering::SeqCst).min(names.len() - 1);
+            Ok(ScriptedModel::with_delay(
+                vec![
+                    Turn::Tool {
+                        name: "file.write".into(),
+                        args: serde_json::json!({ "name": names[i], "content": "内容", "overwrite": false }),
+                    },
+                    text("done"),
+                ],
+                delay,
+            ) as Arc<dyn oa_workflow::scheduler::DynChatModel>)
+        },
+    )
 }
 
 #[tokio::test]
@@ -792,11 +794,16 @@ async fn the_step_budget_stops_the_rest_of_the_batch_and_says_why() {
     let factory = slow_writers(&["甲.md", "乙.md", "丙.md"], Duration::from_millis(80));
     let outcomes = tokio::time::timeout(
         Duration::from_secs(10),
-        h.scheduler.run_with_factory(wf, CancellationToken::new(), factory),
+        h.scheduler
+            .run_with_factory(wf, CancellationToken::new(), factory),
     )
     .await
     .expect("no hang");
-    assert!(matches!(outcomes[0].1, JobOutcome::Done { .. }), "{:?}", outcomes[0].1);
+    assert!(
+        matches!(outcomes[0].1, JobOutcome::Done { .. }),
+        "{:?}",
+        outcomes[0].1
+    );
     for (_, o) in &outcomes[1..] {
         assert!(
             matches!(o, JobOutcome::Failed { error } if error.contains("step limit (1 tool steps")),
@@ -806,7 +813,16 @@ async fn the_step_budget_stops_the_rest_of_the_batch_and_says_why() {
     let events = h.drain();
     let exceeded: Vec<_> = events
         .iter()
-        .filter(|e| matches!(e, WorkflowEvent::BudgetExceeded { kind: oa_workflow::BudgetKind::Steps, limit: 1, .. }))
+        .filter(|e| {
+            matches!(
+                e,
+                WorkflowEvent::BudgetExceeded {
+                    kind: oa_workflow::BudgetKind::Steps,
+                    limit: 1,
+                    ..
+                }
+            )
+        })
         .collect();
     assert_eq!(exceeded.len(), 1, "reported once");
 }
@@ -815,7 +831,13 @@ async fn the_step_budget_stops_the_rest_of_the_batch_and_says_why() {
 async fn the_time_budget_stops_a_slow_batch() {
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(None);
-    let mut wf = workflow(WorkMode::Background, &["慢"], OutputKind::Markdown, 1, Some(dir.path()));
+    let mut wf = workflow(
+        WorkMode::Background,
+        &["慢"],
+        OutputKind::Markdown,
+        1,
+        Some(dir.path()),
+    );
     wf.budget = oa_workflow::Budget {
         max_time: Some(Duration::from_millis(100)),
         ..oa_workflow::Budget::default()
@@ -823,8 +845,11 @@ async fn the_time_budget_stops_a_slow_batch() {
     let started = std::time::Instant::now();
     let outcomes = tokio::time::timeout(
         Duration::from_secs(5),
-        h.scheduler
-            .run_with_factory(wf, CancellationToken::new(), slow_writers(&["慢.md"], Duration::from_millis(600))),
+        h.scheduler.run_with_factory(
+            wf,
+            CancellationToken::new(),
+            slow_writers(&["慢.md"], Duration::from_millis(600)),
+        ),
     )
     .await
     .expect("the time limit must end the batch");
@@ -840,18 +865,37 @@ async fn the_time_budget_stops_a_slow_batch() {
 async fn a_user_cancel_stays_a_cancel_and_an_unused_budget_changes_nothing() {
     let dir = tempfile::tempdir().expect("temp dir");
     let h = Harness::background(None);
-    let mut wf = workflow(WorkMode::Background, &["甲"], OutputKind::Markdown, 1, Some(dir.path()));
+    let mut wf = workflow(
+        WorkMode::Background,
+        &["甲"],
+        OutputKind::Markdown,
+        1,
+        Some(dir.path()),
+    );
     wf.budget = oa_workflow::Budget::from_settings(60, 100, 1000);
     let outcomes = tokio::time::timeout(
         Duration::from_secs(10),
-        h.scheduler
-            .run_with_factory(wf, CancellationToken::new(), slow_writers(&["甲.md"], Duration::from_millis(1))),
+        h.scheduler.run_with_factory(
+            wf,
+            CancellationToken::new(),
+            slow_writers(&["甲.md"], Duration::from_millis(1)),
+        ),
     )
     .await
     .expect("no hang");
-    assert!(matches!(outcomes[0].1, JobOutcome::Done { .. }), "{:?}", outcomes[0].1);
+    assert!(
+        matches!(outcomes[0].1, JobOutcome::Done { .. }),
+        "{:?}",
+        outcomes[0].1
+    );
 
-    let mut wf = workflow(WorkMode::Background, &["乙"], OutputKind::Markdown, 1, Some(dir.path()));
+    let mut wf = workflow(
+        WorkMode::Background,
+        &["乙"],
+        OutputKind::Markdown,
+        1,
+        Some(dir.path()),
+    );
     wf.budget = oa_workflow::Budget::from_settings(60, 100, 1000);
     let cancel = CancellationToken::new();
     let cancel2 = cancel.clone();

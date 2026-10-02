@@ -1374,7 +1374,11 @@ pub const SPECS: &[Spec] = &[
 ];
 
 /// [`Kind::DynamicChoice`] rows backed by an `Option<String>`: the empty choice means `None`.
-pub const OPTIONAL_CHOICES: &[&str] = &["kb.embedding_profile", "image.key_profile", "llm.fallback_profile"];
+pub const OPTIONAL_CHOICES: &[&str] = &[
+    "kb.embedding_profile",
+    "image.key_profile",
+    "llm.fallback_profile",
+];
 
 /// Runtime-dependent parts of the page.
 #[derive(Default)]

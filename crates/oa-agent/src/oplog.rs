@@ -27,7 +27,8 @@ pub(crate) fn mask_secrets(text: &str) -> String {
         };
         if let Some(skip) = token_start {
             let mut j = i + skip;
-            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '-' | '_' | '.')) {
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '-' | '_' | '.'))
+            {
                 j += 1;
             }
             if j - (i + skip) >= 12 {
@@ -75,7 +76,15 @@ fn mask_secret_fields(text: &str) -> String {
 }
 
 /// Write one record. `outcome` is "done", "failed" or "denied".
-pub(crate) fn record(tool: &str, title: &str, risk: Risk, args: &str, outcome: &str, summary: &str, doc: &str) {
+pub(crate) fn record(
+    tool: &str,
+    title: &str,
+    risk: Risk,
+    args: &str,
+    outcome: &str,
+    summary: &str,
+    doc: &str,
+) {
     let args: String = mask_secrets(args).chars().take(ARGS_CHARS).collect();
     let summary: String = summary.chars().take(300).collect();
     tracing::info!(
@@ -103,7 +112,10 @@ mod tests {
         assert!(!masked.contains("abcdef123456"), "{masked}");
         assert!(!masked.contains("ABCDEFGHIJKLMNOP"), "{masked}");
         assert!(!masked.contains("eyJhbGciOiJIUzI1NiJ9"), "{masked}");
-        assert!(masked.contains("use sk-**** now") && masked.contains("\"text\""), "{masked}");
+        assert!(
+            masked.contains("use sk-**** now") && masked.contains("\"text\""),
+            "{masked}"
+        );
         // Short or ordinary words are left alone.
         assert_eq!(mask_secrets("ask-me sk-short"), "ask-me sk-short");
         assert_eq!(mask_secrets("{\"title\": \"周报\"}"), "{\"title\": \"周报\"}");

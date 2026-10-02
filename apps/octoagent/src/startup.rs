@@ -75,7 +75,11 @@ fn ipc_requests(args: &Args) -> Vec<oa_ipc::IpcRequest> {
     if let Some(path) = &args.install_language {
         out.push(IpcRequest::InstallLanguage { path: path.clone() });
     }
-    out.extend(args.files.iter().map(|path| IpcRequest::Open { path: path.clone() }));
+    out.extend(
+        args.files
+            .iter()
+            .map(|path| IpcRequest::Open { path: path.clone() }),
+    );
     out
 }
 
@@ -174,13 +178,18 @@ fn start(args: Args) -> Result<()> {
         tracing::warn!("settings: {w}");
     }
     match &prompt_files {
-        Ok(written) if !written.is_empty() => tracing::info!(count = written.len(), "built-in prompts written for editing"),
+        Ok(written) if !written.is_empty() => {
+            tracing::info!(count = written.len(), "built-in prompts written for editing")
+        }
         Ok(_) => {}
         Err(e) => tracing::warn!("prompts folder: {e}"),
     }
     for r in &builtin_files {
         match r {
-            Ok(rep) if !rep.written.is_empty() => tracing::info!(count = rep.written.len(), "built-in catalogs / themes written for editing"),
+            Ok(rep) if !rep.written.is_empty() => tracing::info!(
+                count = rep.written.len(),
+                "built-in catalogs / themes written for editing"
+            ),
             Ok(_) => {}
             Err(e) => tracing::warn!("built-in files: {e}"),
         }
@@ -405,8 +414,13 @@ fn new_agent_host(
             .map_err(|e| tracing::warn!("memory cannot read conversations, distillation is off: {e}"))
             .ok()
             .map(|t| Arc::new(t) as Arc<dyn oa_memory::Transcript>);
-        let plugin = oa_memory::MemoryPlugin::new(data_dir.join("memory.db"), config, transcript, embedding.clone());
-        if upkeep_elsewhere { plugin.without_background() } else { plugin }
+        let plugin =
+            oa_memory::MemoryPlugin::new(data_dir.join("memory.db"), config, transcript, embedding.clone());
+        if upkeep_elsewhere {
+            plugin.without_background()
+        } else {
+            plugin
+        }
     });
     // Tools may insert the pictures they made into documents.
     let made_dirs = [
@@ -497,7 +511,9 @@ fn setting_choices(settings: &Settings) -> settings_ui::Extras {
     );
     extras.choices.insert(
         "image.key_profile",
-        std::iter::once(none.clone()).chain(profiles.iter().cloned()).collect(),
+        std::iter::once(none.clone())
+            .chain(profiles.iter().cloned())
+            .collect(),
     );
     extras.choices.insert(
         "llm.fallback_profile",
@@ -1963,7 +1979,11 @@ impl Controller {
         }
         // `/refine`: draft skills from what was learned (they wait in the memory page).
         if text.eq_ignore_ascii_case("/refine") {
-            self.chat.borrow_mut().push_system(&self.i18n.tr("Drafting skills from what was learned…"), "", "");
+            self.chat.borrow_mut().push_system(
+                &self.i18n.tr("Drafting skills from what was learned…"),
+                "",
+                "",
+            );
             if let Some(agent) = self.agent.borrow().as_ref() {
                 agent.refine_skills();
             }
@@ -2096,7 +2116,11 @@ impl Controller {
                 tracing::info!(target = %t.title, "the agent holds another document; attaching the docked one first");
                 *self.pending_send.borrow_mut() = Some((text.to_owned(), images_png));
                 agent.attach(t);
-                let note = tr1(&self.i18n, "Connecting to {0}; the instruction runs as soon as it is connected.", &t.title);
+                let note = tr1(
+                    &self.i18n,
+                    "Connecting to {0}; the instruction runs as soon as it is connected.",
+                    &t.title,
+                );
                 self.chat.borrow_mut().push_system(&note, "", "");
                 return;
             }
@@ -2127,7 +2151,9 @@ impl Controller {
         };
         agent.set_conversation(self.log.borrow().current().map(|id| id.to_string()));
         let doc_label = doc.as_ref().map(|d| d.label.clone()).unwrap_or_default();
-        let window = target.cloned().or_else(|| doc.as_ref().and_then(|d| d.window.clone()));
+        let window = target
+            .cloned()
+            .or_else(|| doc.as_ref().and_then(|d| d.window.clone()));
         if let Some(task) = agent.send(model, cfg, input) {
             // The journal the guard's restart continues from (D4); a resumed task keeps its
             // original instruction, finished steps and count.
@@ -3163,7 +3189,9 @@ impl Controller {
                 .borrow()
                 .as_ref()
                 .and_then(crate::agent_host::AgentHost::memory);
-            let (Some(app), Some(memory)) = (this.window.upgrade(), memory) else { return };
+            let (Some(app), Some(memory)) = (this.window.upgrade(), memory) else {
+                return;
+            };
             if let Ok(p) = memory.skill_proposal(&id) {
                 let vm = app.global::<oa_ui::MemoryVM>();
                 vm.set_edit_text(p.body.into());
@@ -3529,7 +3557,9 @@ impl Controller {
             .as_ref()
             .and_then(crate::agent_host::AgentHost::memory);
         let Some(memory) = memory else { return };
-        let Ok(mut proposal) = memory.skill_proposal(id) else { return };
+        let Ok(mut proposal) = memory.skill_proposal(id) else {
+            return;
+        };
         // A folder of that name already there (a skill named differently inside): the next free one.
         let root = self.ext.skills_root.clone();
         let mut name = proposal.name.clone();
@@ -3540,14 +3570,19 @@ impl Controller {
         }
         proposal.name = name;
         let dir = root.join(&proposal.name);
-        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("SKILL.md"), proposal.skill_md(body)));
+        let written = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join("SKILL.md"), proposal.skill_md(body)));
         let note = match written {
             Ok(()) => {
                 if let Err(e) = memory.settle_skill_proposal(id, oa_memory::ProposalStatus::Accepted) {
                     tracing::warn!(error = %e, "marking the skill draft accepted");
                 }
                 tracing::info!(dir = %dir.display(), "drafted skill added");
-                tr1(&self.i18n, "Added the skill \"{0}\" to your skills. It is offered from the next instruction on.", &proposal.name)
+                tr1(
+                    &self.i18n,
+                    "Added the skill \"{0}\" to your skills. It is offered from the next instruction on.",
+                    &proposal.name,
+                )
             }
             Err(e) => tr1(&self.i18n, "Could not add the skill: {0}", &e.to_string()),
         };
@@ -3988,7 +4023,11 @@ impl Controller {
         let mut tool_rows: Vec<oa_ui::PluginItem> = tools
             .into_iter()
             .map(|t| {
-                let folder = t.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = t
+                    .dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 oa_ui::PluginItem {
                     enabled: !off(&ext.disabled_tools, &folder),
                     detail: format!("{} · {} s", t.program.display(), t.timeout.as_secs()).into(),
@@ -3999,13 +4038,24 @@ impl Controller {
             })
             .collect();
         tool_rows.extend(broken.into_iter().map(|why| {
-            let folder = why.split(": ").next().and_then(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            let folder = why
+                .split(": ")
+                .next()
+                .and_then(|p| {
+                    std::path::Path::new(p)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
             oa_ui::PluginItem {
                 enabled: false,
                 detail: why.clone().into(),
                 id: folder.clone().into(),
                 name: folder.into(),
-                description: self.i18n.tr("Not loaded: its tool.json is missing or invalid.").into(),
+                description: self
+                    .i18n
+                    .tr("Not loaded: its tool.json is missing or invalid.")
+                    .into(),
             }
         }));
         vm.set_cli_tools(ModelRc::from(Rc::new(VecModel::from(tool_rows))));
@@ -4097,13 +4147,15 @@ impl Controller {
     fn import_folder_extension(self: &Rc<Self>, kind: ExtKind) {
         let (title, label, patterns, root) = match kind {
             ExtKind::Mcp => (
-                self.i18n.tr("Install an MCP server: its server.json / .mcp.json or a .zip"),
+                self.i18n
+                    .tr("Install an MCP server: its server.json / .mcp.json or a .zip"),
                 self.i18n.tr("MCP server (server.json, .mcp.json, .zip)"),
                 "server.json;.mcp.json;mcp.json;*.zip",
                 self.paths.mcp_dir.clone(),
             ),
             _ => (
-                self.i18n.tr("Install a command-line tool: its tool.json or a .zip"),
+                self.i18n
+                    .tr("Install a command-line tool: its tool.json or a .zip"),
                 self.i18n.tr("Tool (tool.json, .zip)"),
                 "tool.json;*.zip",
                 self.paths.tools_dir.clone(),
@@ -4120,15 +4172,28 @@ impl Controller {
                 return;
             }
         };
-        let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let problem = match kind {
             ExtKind::Mcp => {
                 let (found, problems) = oa_tools::mcp::servers_in(&root, &[]);
-                (!found.iter().any(|(f, _)| *f == folder)).then(|| problems.into_iter().find(|p| p.contains(&folder)).unwrap_or_default())
+                (!found.iter().any(|(f, _)| *f == folder)).then(|| {
+                    problems
+                        .into_iter()
+                        .find(|p| p.contains(&folder))
+                        .unwrap_or_default()
+                })
             }
             _ => {
                 let (found, problems) = oa_tools::cli::tools_in(&root, &[]);
-                (!found.iter().any(|t| t.dir == dir)).then(|| problems.into_iter().find(|p| p.contains(&folder)).unwrap_or_default())
+                (!found.iter().any(|t| t.dir == dir)).then(|| {
+                    problems
+                        .into_iter()
+                        .find(|p| p.contains(&folder))
+                        .unwrap_or_default()
+                })
             }
         };
         if let Some(why) = problem {
@@ -4158,11 +4223,17 @@ impl Controller {
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         }
-        let name = picked.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "rules.toml".into());
+        let name = picked
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "rules.toml".into());
         let target = free_file_name(&self.paths.hooks_dir, &name);
-        let copied = std::fs::create_dir_all(&self.paths.hooks_dir).and_then(|()| std::fs::copy(&picked, &target));
+        let copied =
+            std::fs::create_dir_all(&self.paths.hooks_dir).and_then(|()| std::fs::copy(&picked, &target));
         if let Err(e) = copied {
-            self.chat.borrow_mut().push_system(&format!("{}: {e}", target.display()), "", "");
+            self.chat
+                .borrow_mut()
+                .push_system(&format!("{}: {e}", target.display()), "", "");
             return;
         }
         self.refresh_extensions();
@@ -4181,7 +4252,8 @@ impl Controller {
             title: title.into(),
             body: format!(
                 "「{name}」\n\n{}",
-                self.i18n.tr("It goes to the Recycle Bin, where it can be restored.")
+                self.i18n
+                    .tr("It goes to the Recycle Bin, where it can be restored.")
             )
             .into(),
             ok: self.i18n.tr("Uninstall").into(),
@@ -5062,7 +5134,11 @@ impl Controller {
             (busy, doc)
         };
         let visible = self.window.upgrade().is_some_and(|a| a.window().is_visible());
-        let task = if busy { self.task_title.borrow().clone() } else { String::new() };
+        let task = if busy {
+            self.task_title.borrow().clone()
+        } else {
+            String::new()
+        };
         guard.update(busy, &task, &doc, visible);
         // The guard's icon replaces ours while it answers; ours comes back when it does not.
         let want_own = !guard.is_up();
@@ -5082,7 +5158,9 @@ impl Controller {
     /// document window when it is still open - unless it was resumed too often already.
     fn resume_task(self: &Rc<Self>) {
         let path = self.journal_path();
-        let Some(mut journal) = crate::journal::read(&path) else { return };
+        let Some(mut journal) = crate::journal::read(&path) else {
+            return;
+        };
         let what: String = journal.text.chars().take(80).collect();
         journal.attempts += 1;
         if journal.attempts > crate::journal::MAX_ATTEMPTS {
@@ -5099,9 +5177,16 @@ impl Controller {
             return;
         }
         crate::journal::write(&path, &journal);
-        let note = tr1(&self.i18n, "OctoAgent was restarted during a task and continues it: {0}", &what);
+        let note = tr1(
+            &self.i18n,
+            "OctoAgent was restarted during a task and continues it: {0}",
+            &what,
+        );
         self.chat.borrow_mut().push_system(&note, "", "");
-        tracing::info!(attempt = journal.attempts, "continuing the task interrupted by a restart");
+        tracing::info!(
+            attempt = journal.attempts,
+            "continuing the task interrupted by a restart"
+        );
         #[cfg(windows)]
         let target = journal
             .window
@@ -5313,7 +5398,11 @@ impl Controller {
             R::InstallLanguage { path } => {
                 let note = match self.i18n.install_pack(&path) {
                     Ok(info) => tr1(&self.i18n, "Language pack installed: {0}", &info.name),
-                    Err(e) => tr1(&self.i18n, "Could not install the language pack: {0}", &e.to_string()),
+                    Err(e) => tr1(
+                        &self.i18n,
+                        "Could not install the language pack: {0}",
+                        &e.to_string(),
+                    ),
                 };
                 let _ = app.show();
                 self.chat.borrow_mut().push_system(&note, "", "");
@@ -5336,7 +5425,10 @@ impl Controller {
             R::OpenPage { page } => {
                 // Only pages a menu may open; anything else just shows the panel.
                 let _ = app.show();
-                if matches!(page.as_str(), "settings" | "about" | "memory" | "manage" | "inbox" | "history") {
+                if matches!(
+                    page.as_str(),
+                    "settings" | "about" | "memory" | "manage" | "inbox" | "history"
+                ) {
                     app.global::<Nav>().invoke_go(SharedString::from(page.as_str()));
                 }
             }
@@ -5383,7 +5475,11 @@ impl Controller {
             }
             "extensions" => {
                 // Our own install already restarted the agent moments ago.
-                if self.last_reload.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20)) {
+                if self
+                    .last_reload
+                    .get()
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20))
+                {
                     return;
                 }
                 tracing::info!("extensions changed on disk; reloading them");
@@ -5516,7 +5612,8 @@ impl Controller {
             // Full access is only switched on after the user confirmed what it means.
             Ok(settings_ui::Applied::Changed(next))
                 if next.agent.approval_policy == oa_core::settings::ApprovalPolicy::FullAccess
-                    && self.settings().agent.approval_policy != oa_core::settings::ApprovalPolicy::FullAccess =>
+                    && self.settings().agent.approval_policy
+                        != oa_core::settings::ApprovalPolicy::FullAccess =>
             {
                 self.ask_full_access();
             }

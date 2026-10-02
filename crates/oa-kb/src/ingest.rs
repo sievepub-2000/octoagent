@@ -196,7 +196,9 @@ async fn fetch_url(
         }
         hops += 1;
         if hops > MAX_REDIRECTS {
-            return Err(KbError::Http(format!("{url}: more than {MAX_REDIRECTS} redirects")));
+            return Err(KbError::Http(format!(
+                "{url}: more than {MAX_REDIRECTS} redirects"
+            )));
         }
         let location = resp
             .headers()

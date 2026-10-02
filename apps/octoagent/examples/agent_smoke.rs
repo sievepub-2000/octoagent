@@ -241,7 +241,9 @@ fn run_until_ended(host: &AgentHost) -> anyhow::Result<()> {
                             println!("  [job {}] {summary}", if ok { "ok" } else { "FAIL" });
                         }
                         E::JobFinished { outcome, .. } => println!("  [job] {outcome:?}"),
-                        E::BudgetExceeded { kind, limit, .. } => println!("  [budget] {kind:?} limit {limit} reached"),
+                        E::BudgetExceeded { kind, limit, .. } => {
+                            println!("  [budget] {kind:?} limit {limit} reached")
+                        }
                         E::Finished {
                             done,
                             failed,

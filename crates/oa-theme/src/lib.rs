@@ -91,15 +91,26 @@ impl ThemeRegistry {
         // The editable copies in themes\builtin (layout decision 2026-10-01): a copy that parses,
         // keeps its id and passes the same checks replaces the compiled one.
         for b in &mut builtins {
-            let Some(id) = b.meta.as_ref().map(|m| m.id.clone()) else { continue };
+            let Some(id) = b.meta.as_ref().map(|m| m.id.clone()) else {
+                continue;
+            };
             let path = themes_dir.join("builtin").join(format!("{id}.toml"));
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             match toml::from_str::<ThemeFile>(text.trim_start_matches('\u{feff}')) {
-                Ok(edited) if edited.meta.as_ref().is_some_and(|m| m.id == id) && edited.clone().resolve().is_ok() => {
+                Ok(edited)
+                    if edited.meta.as_ref().is_some_and(|m| m.id == id)
+                        && edited.clone().resolve().is_ok() =>
+                {
                     *b = edited;
                 }
-                Ok(_) => tracing::warn!(file = %path.display(), "ignoring an edited built-in theme: wrong id or invalid values"),
-                Err(e) => tracing::warn!(file = %path.display(), error = %e, "ignoring a broken edited built-in theme"),
+                Ok(_) => {
+                    tracing::warn!(file = %path.display(), "ignoring an edited built-in theme: wrong id or invalid values")
+                }
+                Err(e) => {
+                    tracing::warn!(file = %path.display(), error = %e, "ignoring a broken edited built-in theme")
+                }
             }
         }
         let mut reg = ThemeRegistry {

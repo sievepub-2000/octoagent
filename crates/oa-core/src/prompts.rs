@@ -69,7 +69,10 @@ fn read_file(path: &Path, prompt: &'static Prompt) -> Option<String> {
     }
     let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some((when, len, text)) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(prompt.name)
+    if let Some((when, len, text)) = cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(prompt.name)
         && *when == modified
         && *len == meta.len()
     {

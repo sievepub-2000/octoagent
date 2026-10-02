@@ -137,11 +137,18 @@ pub fn normalize_url(url: &str) -> Result<String, KbError> {
 /// not allow in a file name (`a.md:stream` is an alternate data stream) and names it silently
 /// rewrites (a trailing dot or space).
 fn check_component(rel: &str, name: &str) -> Result<(), KbError> {
-    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
     if device
         || name.contains([':', '<', '>', '"', '|', '?', '*'])
         || name.ends_with(['.', ' '])

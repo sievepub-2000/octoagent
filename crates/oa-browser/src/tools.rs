@@ -386,4 +386,3 @@ mod tests {
         assert_eq!(open.risk(&serde_json::json!({})), Risk::Network);
     }
 }
-

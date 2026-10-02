@@ -166,7 +166,11 @@ fn a_locale_that_is_not_a_folder_name_is_rejected() {
 fn rooted_and_drive_qualified_entries_are_rejected() {
     for evil in [r"\evil.txt", "C:evil.txt", r"messages\..\..\evil.txt"] {
         let (_d, i18n, packs) = setup();
-        let pack = common::write_pack(&packs, "evil.oalang", &common::build_zipslip_pack_named("xx-XX", evil));
+        let pack = common::write_pack(
+            &packs,
+            "evil.oalang",
+            &common::build_zipslip_pack_named("xx-XX", evil),
+        );
         let err = i18n.install_pack(&pack).expect_err("must reject");
         assert!(matches!(err, I18nError::InvalidPack(_)), "{evil}: got {err:?}");
     }

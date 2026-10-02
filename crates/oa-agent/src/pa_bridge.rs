@@ -50,8 +50,15 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
 }
 
 pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| B64.iter().position(|x| *x == c).and_then(|p| u32::try_from(p).ok());
-    let bytes: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=').collect();
+    let val = |c: u8| {
+        B64.iter()
+            .position(|x| *x == c)
+            .and_then(|p| u32::try_from(p).ok())
+    };
+    let bytes: Vec<u8> = s
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
     let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
     for chunk in bytes.chunks(4) {
         let mut n = 0u32;
@@ -170,7 +177,10 @@ pub(crate) fn to_agent_messages(history: &[ChatMessage], model: &Model) -> Vec<A
             }
             ChatMessage::Tool { call_id, content } => out.push(AgentMessage::from(ToolResultMessage {
                 tool_call_id: call_id.clone(),
-                tool_name: names.get(call_id.as_str()).map(|n| (*n).to_owned()).unwrap_or_default(),
+                tool_name: names
+                    .get(call_id.as_str())
+                    .map(|n| (*n).to_owned())
+                    .unwrap_or_default(),
                 content: vec![ToolResultContent::text(content.clone())],
                 details: None,
                 is_error: is_error_text(content),
@@ -265,7 +275,11 @@ impl StreamStats {
 }
 
 /// The LLM-bound context as OctoAgent's request.
-pub(crate) fn request_of(context: &LlmContext, temperature: Option<f32>, max_tokens: Option<u32>) -> ChatRequest {
+pub(crate) fn request_of(
+    context: &LlmContext,
+    temperature: Option<f32>,
+    max_tokens: Option<u32>,
+) -> ChatRequest {
     let mut messages = Vec::with_capacity(context.messages.len() + 1);
     if let Some(system) = context.system_prompt.as_ref().filter(|s| !s.is_empty()) {
         messages.push(ChatMessage::System(system.clone()));
@@ -302,22 +316,24 @@ pub(crate) fn stream_fn<M: ChatModel + 'static>(
     max_tokens: Option<u32>,
     stats: StreamStats,
 ) -> StreamFn {
-    Arc::new(move |pa_model: Model, context: LlmContext, _options: StreamRequestOptions| {
-        let (model, cancel, stats) = (Arc::clone(&model), cancel.clone(), stats.clone());
-        Box::pin(async move {
-            let request = request_of(&context, temperature, max_tokens);
-            let started = Instant::now();
-            *stats.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            let deltas = match model.stream(request, cancel.child_token()).await {
-                Ok(s) => s,
-                Err(oa_llm::LlmError::Cancelled) => return Err(pa_agent::abort::aborted_error()),
-                Err(e) => return Err(anyhow::Error::new(ModelError(e.to_string()))),
-            };
-            let (handle, consumer) = pa_agent::stream::event_stream();
-            tokio::spawn(pump(deltas, handle, pa_model, started, stats));
-            Ok(Box::new(consumer) as Box<dyn ModelStream>)
-        })
-    })
+    Arc::new(
+        move |pa_model: Model, context: LlmContext, _options: StreamRequestOptions| {
+            let (model, cancel, stats) = (Arc::clone(&model), cancel.clone(), stats.clone());
+            Box::pin(async move {
+                let request = request_of(&context, temperature, max_tokens);
+                let started = Instant::now();
+                *stats.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                let deltas = match model.stream(request, cancel.child_token()).await {
+                    Ok(s) => s,
+                    Err(oa_llm::LlmError::Cancelled) => return Err(pa_agent::abort::aborted_error()),
+                    Err(e) => return Err(anyhow::Error::new(ModelError(e.to_string()))),
+                };
+                let (handle, consumer) = pa_agent::stream::event_stream();
+                tokio::spawn(pump(deltas, handle, pa_model, started, stats));
+                Ok(Box::new(consumer) as Box<dyn ModelStream>)
+            })
+        },
+    )
 }
 
 /// A model request that failed before streaming (its text is shown as "Model error: …").
@@ -338,32 +354,33 @@ async fn pump(
     let mut thinking = String::new();
     let mut calls: Vec<oa_llm::PartialToolCall> = Vec::new();
     let mut first = true;
-    let snapshot = |text: &str, thinking: &str, calls: &[oa_llm::PartialToolCall], base: &AssistantMessage| {
-        let mut m = base.clone();
-        m.content.clear();
-        if !thinking.is_empty() {
-            m.content.push(AssistantContent::Thinking(ThinkingContent {
-                thinking: thinking.to_owned(),
-                thinking_signature: None,
-                redacted: None,
-            }));
-        }
-        if !text.is_empty() {
-            m.content.push(AssistantContent::Text(TextContent {
-                text: text.to_owned(),
-                text_signature: None,
-            }));
-        }
-        for (id, name, args) in calls.iter().filter(|(_, n, _)| !n.is_empty()) {
-            m.content.push(AssistantContent::ToolCall(ToolCall {
-                id: id.clone(),
-                name: name.clone(),
-                arguments: args_value(args),
-                thought_signature: None,
-            }));
-        }
-        m
-    };
+    let snapshot =
+        |text: &str, thinking: &str, calls: &[oa_llm::PartialToolCall], base: &AssistantMessage| {
+            let mut m = base.clone();
+            m.content.clear();
+            if !thinking.is_empty() {
+                m.content.push(AssistantContent::Thinking(ThinkingContent {
+                    thinking: thinking.to_owned(),
+                    thinking_signature: None,
+                    redacted: None,
+                }));
+            }
+            if !text.is_empty() {
+                m.content.push(AssistantContent::Text(TextContent {
+                    text: text.to_owned(),
+                    text_signature: None,
+                }));
+            }
+            for (id, name, args) in calls.iter().filter(|(_, n, _)| !n.is_empty()) {
+                m.content.push(AssistantContent::ToolCall(ToolCall {
+                    id: id.clone(),
+                    name: name.clone(),
+                    arguments: args_value(args),
+                    thought_signature: None,
+                }));
+            }
+            m
+        };
     out.push(AssistantMessageEvent::Start {
         partial: partial.clone(),
     });
@@ -609,7 +626,15 @@ pub(crate) async fn run_planned(
     // enough to see which target an edit used when a result looks wrong afterwards.
     // The operation log (D5): one record per step, in every approval mode.
     let doc = run.ctx.doc.get().map(|d| d.label).unwrap_or_default();
-    crate::oplog::record(tool.name(), &plan.title, plan.risk, &params_text, if ok { "done" } else { "failed" }, &summary, &doc);
+    crate::oplog::record(
+        tool.name(),
+        &plan.title,
+        plan.risk,
+        &params_text,
+        if ok { "done" } else { "failed" },
+        &summary,
+        &doc,
+    );
     tracing::info!(
         step = ?plan.step,
         tool = tool.name(),
@@ -623,9 +648,12 @@ pub(crate) async fn run_planned(
         summary,
         undo,
     });
-    if ok { Ok(content) } else { Err(Failure::Failed(content)) }
+    if ok {
+        Ok(content)
+    } else {
+        Err(Failure::Failed(content))
+    }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -645,7 +673,10 @@ mod tests {
     fn transcripts_survive_the_round_trip() {
         let model = Model::unknown();
         let history = vec![
-            ChatMessage::User(vec![ContentPart::Text("写一段".into()), ContentPart::ImagePng(vec![1, 2, 3])]),
+            ChatMessage::User(vec![
+                ContentPart::Text("写一段".into()),
+                ContentPart::ImagePng(vec![1, 2, 3]),
+            ]),
             ChatMessage::Assistant {
                 text: "ok".into(),
                 tool_calls: vec![oa_llm::ToolCall {

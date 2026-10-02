@@ -365,11 +365,18 @@ pub(crate) fn safe_name(name: &str) -> String {
         return "download".into();
     }
     // `CON.docx`, `nul.txt`, ... name devices on Windows, in any folder.
-    let stem = cleaned.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
+    let stem = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.ends_with(|c: char| c.is_ascii_digit() && c != '0'));
     if reserved { format!("_{cleaned}") } else { cleaned }
 }
 

@@ -496,7 +496,10 @@ impl Gate {
         lock_state(&self.state).guards.on_known_tool();
         let missing = missing_required(&tool.schema(), args);
         if !missing.is_empty() {
-            return Err(format!("ERROR: missing required field(s): {}", missing.join(", ")));
+            return Err(format!(
+                "ERROR: missing required field(s): {}",
+                missing.join(", ")
+            ));
         }
         // Approval (§10.5).
         let step = oa_core::StepId::new();
@@ -522,7 +525,8 @@ impl Gate {
                 Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
                     crate::oplog::record(name, &title, risk, &args.to_string(), "denied", "", "");
                     return Err(
-                        "The user denied this action. Do not retry it; adjust the plan or ask the user.".into(),
+                        "The user denied this action. Do not retry it; adjust the plan or ask the user."
+                            .into(),
                     );
                 }
             }
@@ -664,7 +668,10 @@ impl Conversation {
             .registry
             .available(input.app)
             .into_iter()
-            .map(|t| Arc::new(crate::pa_bridge::ToolAdapter::new(t, Arc::clone(&run))) as Arc<dyn pa_agent::types::AgentTool>)
+            .map(|t| {
+                Arc::new(crate::pa_bridge::ToolAdapter::new(t, Arc::clone(&run)))
+                    as Arc<dyn pa_agent::types::AgentTool>
+            })
             .collect();
         let state = Arc::new(std::sync::Mutex::new(TaskState {
             guards: Guards::new(GuardConfig {
@@ -716,7 +723,12 @@ impl Conversation {
             events: events.clone(),
             policy: cfg.policy,
             scope_base: input.scope.clone(),
-            offered: deps.registry.available(input.app).iter().map(|t| t.name()).collect(),
+            offered: deps
+                .registry
+                .available(input.app)
+                .iter()
+                .map(|t| t.name())
+                .collect(),
         });
         {
             let (state, gate, run) = (Arc::clone(&state), Arc::clone(&gate), Arc::clone(&run));
@@ -796,7 +808,10 @@ impl Conversation {
                 let state = Arc::clone(&state);
                 Box::pin(async move {
                     let raw = crate::pa_bridge::args_text(&call.args);
-                    let hint = lock_state(&state).guards.on_tool_result(&call.tool_call.name, &raw, !call.is_error);
+                    let hint =
+                        lock_state(&state)
+                            .guards
+                            .on_tool_result(&call.tool_call.name, &raw, !call.is_error);
                     Ok(hint.map(|hint| {
                         let mut content = call.result.content.clone();
                         content.push(pa_agent::types::ToolResultContent::text(format!("\n{hint}")));
@@ -832,7 +847,8 @@ impl Conversation {
         {
             let steering = self.steering.clone();
             loop_cfg.get_steering_messages = Some(Arc::new(move || {
-                let messages: Vec<AgentMessage> = steering.drain().into_iter().map(AgentMessage::user).collect();
+                let messages: Vec<AgentMessage> =
+                    steering.drain().into_iter().map(AgentMessage::user).collect();
                 Box::pin(async move { Ok(messages) })
             }));
         }
@@ -856,8 +872,14 @@ impl Conversation {
                     pa_model.clone(),
                 );
                 Box::pin(async move {
-                    let chat: Vec<ChatMessage> = messages.iter().filter_map(crate::pa_bridge::to_chat_message).collect();
-                    let done = compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                    let chat: Vec<ChatMessage> = messages
+                        .iter()
+                        .filter_map(crate::pa_bridge::to_chat_message)
+                        .collect();
+                    let done = compaction
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
                     let mut history = History { messages: chat };
                     let mut start = task_start;
                     if let Some(c) = &done {
@@ -874,7 +896,9 @@ impl Conversation {
                             Some(c) => c.cut + cut_now.saturating_sub(2),
                             None => cut_now,
                         };
-                        *compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        *compaction
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
                             Some(Compaction { cut, summary });
                     }
                     Ok(crate::pa_bridge::to_agent_messages(&history.messages, &pa_model))
@@ -919,7 +943,10 @@ impl Conversation {
         };
 
         if !tools.is_empty() {
-            tools.push(Arc::new(crate::script::ScriptTool::new(Arc::clone(&gate), Arc::clone(&run))));
+            tools.push(Arc::new(crate::script::ScriptTool::new(
+                Arc::clone(&gate),
+                Arc::clone(&run),
+            )));
         }
         let prior = crate::pa_bridge::to_agent_messages(&self.history.messages[..task_start], &pa_model);
         let prompts = crate::pa_bridge::to_agent_messages(std::slice::from_ref(&prompt), &pa_model);
@@ -949,7 +976,11 @@ impl Conversation {
                 match a.stop_reason {
                     pa_agent::types::StopReason::Aborted => continue,
                     pa_agent::types::StopReason::Error => {
-                        model_failure = Some(a.error_message.clone().unwrap_or_else(|| "the response failed".into()));
+                        model_failure = Some(
+                            a.error_message
+                                .clone()
+                                .unwrap_or_else(|| "the response failed".into()),
+                        );
                         continue;
                     }
                     _ => {}
@@ -969,7 +1000,8 @@ impl Conversation {
         if cancel.is_cancelled() {
             for m in &mut appended {
                 if let ChatMessage::Tool { content, .. } = m
-                    && (content == pa_agent::abort::ABORT_ERROR_MESSAGE || content == "Tool execution aborted")
+                    && (content == pa_agent::abort::ABORT_ERROR_MESSAGE
+                        || content == "Tool execution aborted")
                 {
                     *content = stopped_note.to_owned();
                 }
@@ -977,7 +1009,11 @@ impl Conversation {
         }
         self.history.messages.extend(appended);
         // Apply the compaction the turns used to the kept transcript as well.
-        if let Some(c) = compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+        if let Some(c) = compaction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
             self.history.replace_before(c.cut, &c.summary);
         }
         let (tripped, wrap_up) = {
@@ -1000,7 +1036,9 @@ impl Conversation {
             return self.finish_tripped(&events, &trip, steps);
         }
         if wrap_up {
-            return self.wrap_up(&system, deps, &cfg, &cancel, &events, task_start, steps).await;
+            return self
+                .wrap_up(&system, deps, &cfg, &cancel, &events, task_start, steps)
+                .await;
         }
         let text = match self.history.messages.last() {
             Some(ChatMessage::Assistant { text, tool_calls }) if tool_calls.is_empty() => text.clone(),
@@ -1035,12 +1073,16 @@ impl Conversation {
         };
         let stream = match deps.model.stream(req, cancel.child_token()).await {
             Ok(s) => s,
-            Err(oa_llm::LlmError::Cancelled) => return self.finish_cancelled(deps, events, task_start, steps),
+            Err(oa_llm::LlmError::Cancelled) => {
+                return self.finish_cancelled(deps, events, task_start, steps);
+            }
             Err(e) => return self.fail_model(events, &e.to_string(), task_start, steps),
         };
         let resp = match collect_stream_with_events(stream, cancel, events).await {
             Ok(r) => r,
-            Err(oa_llm::LlmError::Cancelled) => return self.finish_cancelled(deps, events, task_start, steps),
+            Err(oa_llm::LlmError::Cancelled) => {
+                return self.finish_cancelled(deps, events, task_start, steps);
+            }
             Err(e) => return self.fail_model(events, &e.to_string(), task_start, steps),
         };
         let _ = events.send(AgentEvent::Usage {
@@ -1064,7 +1106,10 @@ impl Conversation {
             text
         };
         match self.history.messages.last_mut() {
-            Some(ChatMessage::Assistant { text: last, tool_calls }) if tool_calls.is_empty() => {
+            Some(ChatMessage::Assistant {
+                text: last,
+                tool_calls,
+            }) if tool_calls.is_empty() => {
                 last.clone_from(&text);
             }
             _ => self.history.messages.push(ChatMessage::Assistant {

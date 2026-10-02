@@ -13,25 +13,26 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    TerminateProcess, WaitForSingleObject,
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW,
+    NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    GetCursorPos, GetMessageW, GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW,
-    LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, SetForegroundWindow,
-    SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WINDOW_EX_STYLE, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON,
+    LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -132,7 +133,11 @@ pub(crate) fn memory_load() -> Option<u32> {
 /// Keep the computer from sleeping (`true`) or let it sleep again. Applies to the calling thread,
 /// which must stay alive while it is on.
 pub(crate) fn keep_awake(on: bool) {
-    let flags = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+    let flags = if on {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
     // SAFETY: plain call without pointers.
     unsafe {
         SetThreadExecutionState(flags);
@@ -185,7 +190,9 @@ pub(crate) fn has_visible_window(pid: u32) -> bool {
             windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&raw mut owner));
         }
         // SAFETY: plain query of a window handle.
-        if owner == search.pid && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool() {
+        if owner == search.pid
+            && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool()
+        {
             search.found = true;
             return windows::core::BOOL(0);
         }
@@ -204,7 +211,9 @@ pub(crate) fn has_visible_window(pid: u32) -> bool {
 
 /// A Yes / No question in a message box (the guard has no window of its own to show it in).
 pub(crate) fn confirm(title: &str, text: &str) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+    };
     // SAFETY: the strings outlive the call; no owner window.
     let answer = unsafe {
         MessageBoxW(
@@ -224,9 +233,17 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 fn run_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
     let mut key = HKEY::default();
     // SAFETY: writes one HKEY into our local, closed by the caller.
-    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), Some(0), access, &raw mut key) }
-        .ok()
-        .ok()?;
+    unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(RUN_KEY),
+            Some(0),
+            access,
+            &raw mut key,
+        )
+    }
+    .ok()
+    .ok()?;
     Some(key)
 }
 
@@ -313,7 +330,11 @@ impl MenuItem {
 
 enum Update {
     Tip(String),
-    Balloon { title: String, text: String, warning: bool },
+    Balloon {
+        title: String,
+        text: String,
+        warning: bool,
+    },
     Quit,
 }
 
@@ -326,7 +347,10 @@ pub(crate) struct TrayHandle {
 
 impl TrayHandle {
     fn push(&self, u: Update) {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner).push_back(u);
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(u);
         // SAFETY: posting to our own window; the handle value stays valid until it is destroyed,
         // after which the post simply fails.
         unsafe {
@@ -447,8 +471,12 @@ fn show_menu(hwnd: HWND, items: &[MenuItem], default_command: u32) -> u32 {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let handled = TRAY.with(|cell| {
-        let Ok(state_ref) = cell.try_borrow() else { return false };
-        let Some(state) = state_ref.as_ref() else { return false };
+        let Ok(state_ref) = cell.try_borrow() else {
+            return false;
+        };
+        let Some(state) = state_ref.as_ref() else {
+            return false;
+        };
         match msg {
             WM_TRAY => {
                 let event = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
@@ -480,8 +508,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 true
             }
             WM_GUARD => {
-                let updates: Vec<Update> =
-                    state.queue.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect();
+                let updates: Vec<Update> = state
+                    .queue
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .drain(..)
+                    .collect();
                 drop(state_ref);
                 for u in updates {
                     apply(hwnd, u);

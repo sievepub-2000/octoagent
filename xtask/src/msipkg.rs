@@ -349,7 +349,11 @@ pub(crate) fn rows(
                 vec![s("ProgramMenuFolder"), s("TARGETDIR"), s(".")],
             ]
             .into_iter()
-            .chain(FOLDERS.iter().map(|(dir, parent, name)| vec![s(dir), s(parent), s(name)]))
+            .chain(
+                FOLDERS
+                    .iter()
+                    .map(|(dir, parent, name)| vec![s(dir), s(parent), s(name)]),
+            )
             .collect(),
         ),
         (
@@ -374,7 +378,11 @@ pub(crate) fn rows(
             programs
                 .iter()
                 .map(|(_, component, _, _)| vec![s("Complete"), s(component)])
-                .chain(FOLDERS.iter().map(|(dir, _, _)| vec![s("Complete"), s(&format!("Folder_{dir}"))]))
+                .chain(
+                    FOLDERS
+                        .iter()
+                        .map(|(dir, _, _)| vec![s("Complete"), s(&format!("Folder_{dir}"))]),
+                )
                 .collect(),
         ),
         ("File", files),
@@ -797,8 +805,18 @@ mod tests {
             .map(|sql| (sql.split('`').nth(1).unwrap_or("").to_owned(), columns(sql)))
             .collect();
         let programs = [
-            ("OctoAgentExe", "MainExecutable", "OCTOAG~1.EXE|octoagent.exe", 1000),
-            ("OctoAgentGuardExe", "GuardExecutable", "OCTOAG~2.EXE|octoagent-guard.exe", 500),
+            (
+                "OctoAgentExe",
+                "MainExecutable",
+                "OCTOAG~1.EXE|octoagent.exe",
+                1000,
+            ),
+            (
+                "OctoAgentGuardExe",
+                "GuardExecutable",
+                "OCTOAG~2.EXE|octoagent-guard.exe",
+                500,
+            ),
         ];
         let rows = rows("0.1.8", &programs, Path::new("i.ico"), Path::new("c.cab")).unwrap_or_default();
         for (table, rows) in rows {

@@ -46,7 +46,10 @@ pub fn decide(policy: ApprovalPolicy, risk: Risk, granted: bool) -> Decision {
     let allow = match (risk, policy) {
         (Risk::Read, _) => true,
         (Risk::EditDoc, ApprovalPolicy::EveryStep) => false,
-        (Risk::EditDoc, ApprovalPolicy::DangerousOnly | ApprovalPolicy::FullAuto | ApprovalPolicy::FullAccess) => true,
+        (
+            Risk::EditDoc,
+            ApprovalPolicy::DangerousOnly | ApprovalPolicy::FullAuto | ApprovalPolicy::FullAccess,
+        ) => true,
         (Risk::SaveFile, ApprovalPolicy::EveryStep | ApprovalPolicy::DangerousOnly) => false,
         (Risk::SaveFile, ApprovalPolicy::FullAuto | ApprovalPolicy::FullAccess) => true,
         (Risk::FileSystem, _) => false,
@@ -117,7 +120,10 @@ impl ApprovalBroker {
     ) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, tx);
         (id, rx)
     }
 
@@ -156,10 +162,17 @@ mod tests {
             Risk::External,
             Risk::Destructive,
         ] {
-            assert_eq!(decide(ApprovalPolicy::FullAccess, risk, false), Decision::Allow, "{risk:?}");
+            assert_eq!(
+                decide(ApprovalPolicy::FullAccess, risk, false),
+                Decision::Allow,
+                "{risk:?}"
+            );
         }
         // Every other policy still asks before anything destructive.
-        assert_eq!(decide(ApprovalPolicy::FullAuto, Risk::Destructive, true), Decision::Ask);
+        assert_eq!(
+            decide(ApprovalPolicy::FullAuto, Risk::Destructive, true),
+            Decision::Ask
+        );
     }
 
     #[test]

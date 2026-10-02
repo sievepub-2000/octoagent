@@ -14,9 +14,9 @@ pub mod extensions;
 pub mod guard_link;
 pub mod history;
 pub mod i18n;
-pub mod journal;
 #[cfg(windows)]
 pub mod installed;
+pub mod journal;
 pub mod knowledge;
 pub mod maintain;
 pub mod memory;

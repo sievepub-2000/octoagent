@@ -75,15 +75,23 @@ pub(crate) enum Notice {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
     /// Start the main program; `resume` continues the journaled task, `shown` shows the window.
-    Launch { resume: bool, shown: bool },
+    Launch {
+        resume: bool,
+        shown: bool,
+    },
     /// Send a request to the main program.
     Send(IpcRequest),
     /// End the process.
-    Terminate { pid: u32 },
+    Terminate {
+        pid: u32,
+    },
     /// Keep the computer awake (`true`) or let it sleep again.
     KeepAwake(bool),
     /// Write a crash record (exit code when it exited on its own).
-    RecordCrash { pid: u32, reason: Reason },
+    RecordCrash {
+        pid: u32,
+        reason: Reason,
+    },
     Notify(Notice),
 }
 
@@ -142,7 +150,10 @@ impl Supervisor {
     /// The last heartbeat of the watched process.
     #[must_use]
     pub(crate) fn beat(&self) -> Option<&Heartbeat> {
-        self.watched.as_ref().filter(|w| w.last_beat.is_some()).map(|w| &w.beat)
+        self.watched
+            .as_ref()
+            .filter(|w| w.last_beat.is_some())
+            .map(|w| &w.beat)
     }
 
     /// A process the guard started (or that started on its own and said hello).
@@ -177,7 +188,11 @@ impl Supervisor {
     }
 
     fn may_restart(&mut self, now: Instant) -> bool {
-        while self.restarts.front().is_some_and(|t| now.duration_since(*t) > RESTART_WINDOW) {
+        while self
+            .restarts
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > RESTART_WINDOW)
+        {
             self.restarts.pop_front();
         }
         self.restarts.len() < MAX_RESTARTS
@@ -204,8 +219,14 @@ impl Supervisor {
                     }
                 }
             } else if !w.said_bye {
-                let silent_for = w.last_beat.map_or_else(|| now.duration_since(w.since), |t| now.duration_since(t));
-                let grace = if w.last_beat.is_none() { STARTUP_GRACE.max(limits.hang) } else { limits.hang };
+                let silent_for = w
+                    .last_beat
+                    .map_or_else(|| now.duration_since(w.since), |t| now.duration_since(t));
+                let grace = if w.last_beat.is_none() {
+                    STARTUP_GRACE.max(limits.hang)
+                } else {
+                    limits.hang
+                };
                 let stalled = Duration::from_millis(w.beat.ui_stall_ms) >= limits.hang;
                 match w.stopping {
                     // Asked to quit, or ended: it must be gone soon.
@@ -236,7 +257,8 @@ impl Supervisor {
                 }
             }
         }
-        let want_awake = limits.prevent_sleep && self.watched.as_ref().is_some_and(|w| w.beat.busy && !w.said_bye);
+        let want_awake =
+            limits.prevent_sleep && self.watched.as_ref().is_some_and(|w| w.beat.busy && !w.said_bye);
         if want_awake != self.awake {
             self.awake = want_awake;
             out.push(Action::KeepAwake(want_awake));
@@ -326,7 +348,10 @@ mod tests {
             );
             launches += acts.iter().filter(|a| matches!(a, Action::Launch { .. })).count();
             if i == 3 {
-                assert!(acts.contains(&Action::Notify(Notice::GaveUp(Reason::Crashed(1)))), "{acts:?}");
+                assert!(
+                    acts.contains(&Action::Notify(Notice::GaveUp(Reason::Crashed(1)))),
+                    "{acts:?}"
+                );
             }
         }
         assert_eq!(launches, 3);
@@ -348,7 +373,10 @@ mod tests {
         let t0 = Instant::now();
         let mut s = Supervisor::new(limits());
         s.on_heartbeat(beat(7, false), t0);
-        assert!(s.tick(Observation::default(), t0 + Duration::from_secs(30)).is_empty());
+        assert!(
+            s.tick(Observation::default(), t0 + Duration::from_secs(30))
+                .is_empty()
+        );
         let acts = s.tick(Observation::default(), t0 + Duration::from_secs(91));
         assert_eq!(acts, vec![Action::Terminate { pid: 7 }]);
         // Its exit is then a restart for the hang, not a crash.
@@ -370,7 +398,10 @@ mod tests {
         let mut frozen = beat(8, true);
         frozen.ui_stall_ms = 95_000;
         s.on_heartbeat(frozen, t0);
-        assert!(s.tick(Observation::default(), t0).contains(&Action::Terminate { pid: 8 }));
+        assert!(
+            s.tick(Observation::default(), t0)
+                .contains(&Action::Terminate { pid: 8 })
+        );
     }
 
     #[test]
@@ -378,7 +409,10 @@ mod tests {
         let t0 = Instant::now();
         let mut s = Supervisor::new(limits());
         s.watch(5, t0);
-        assert!(s.tick(Observation::default(), t0 + Duration::from_secs(80)).is_empty());
+        assert!(
+            s.tick(Observation::default(), t0 + Duration::from_secs(80))
+                .is_empty()
+        );
         assert_eq!(
             s.tick(Observation::default(), t0 + Duration::from_secs(91)),
             vec![Action::Terminate { pid: 5 }]
@@ -394,8 +428,14 @@ mod tests {
             memory_mb: Some(mb),
             ..Observation::default()
         };
-        assert_eq!(s.tick(mem(1600), t0), vec![Action::Send(IpcRequest::ReleaseMemory)]);
-        assert!(s.tick(mem(1600), t0 + Duration::from_secs(60)).is_empty(), "not again so soon");
+        assert_eq!(
+            s.tick(mem(1600), t0),
+            vec![Action::Send(IpcRequest::ReleaseMemory)]
+        );
+        assert!(
+            s.tick(mem(1600), t0 + Duration::from_secs(60)).is_empty(),
+            "not again so soon"
+        );
         s.on_heartbeat(beat(3, false), t0 + Duration::from_secs(301));
         assert_eq!(
             s.tick(mem(1600), t0 + Duration::from_secs(301)),
@@ -403,9 +443,18 @@ mod tests {
         );
         s.on_heartbeat(beat(3, true), t0 + Duration::from_secs(302));
         let acts = s.tick(mem(3100), t0 + Duration::from_secs(302));
-        assert!(acts.contains(&Action::Send(IpcRequest::PrepareRestart)), "{acts:?}");
-        assert!(!s.tick(mem(3100), t0 + Duration::from_secs(310)).contains(&Action::Terminate { pid: 3 }));
-        assert!(s.tick(mem(3100), t0 + Duration::from_secs(323)).contains(&Action::Terminate { pid: 3 }));
+        assert!(
+            acts.contains(&Action::Send(IpcRequest::PrepareRestart)),
+            "{acts:?}"
+        );
+        assert!(
+            !s.tick(mem(3100), t0 + Duration::from_secs(310))
+                .contains(&Action::Terminate { pid: 3 })
+        );
+        assert!(
+            s.tick(mem(3100), t0 + Duration::from_secs(323))
+                .contains(&Action::Terminate { pid: 3 })
+        );
         let acts = s.tick(
             Observation {
                 exited: Some((3, 0)),
@@ -428,7 +477,10 @@ mod tests {
             ..limits()
         });
         s.on_heartbeat(beat(3, false), t0);
-        assert!(s.tick(Observation::default(), t0 + Duration::from_secs(500)).is_empty());
+        assert!(
+            s.tick(Observation::default(), t0 + Duration::from_secs(500))
+                .is_empty()
+        );
         let acts = s.tick(
             Observation {
                 exited: Some((3, 1)),

@@ -746,7 +746,10 @@ impl Memory {
                         .map(|o| format!("- ({} times) {}", o.proof, o.statement))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    match chat.complete(&oa_core::prompts::text(&MODEL_SYSTEM), &list, MODEL_TOKENS).await {
+                    match chat
+                        .complete(&oa_core::prompts::text(&MODEL_SYSTEM), &list, MODEL_TOKENS)
+                        .await
+                    {
                         Ok(c) if !c.truncated && c.text.trim().starts_with('-') => c.text.trim().to_owned(),
                         _ => plain,
                     }

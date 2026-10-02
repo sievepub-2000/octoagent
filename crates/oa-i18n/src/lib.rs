@@ -168,7 +168,9 @@ impl I18n {
                     if let Ok(text) = std::fs::read_to_string(&edited) {
                         match parse_po(text.trim_start_matches('\u{feff}')) {
                             Ok(user) => catalog.overlay(Catalog::from_po(&user)),
-                            Err(e) => warn!(file = %edited.display(), error = %e, "ignoring a broken copy of a built-in catalog"),
+                            Err(e) => {
+                                warn!(file = %edited.display(), error = %e, "ignoring a broken copy of a built-in catalog")
+                            }
                         }
                     }
                     catalogs.insert((*locale).to_string(), catalog);

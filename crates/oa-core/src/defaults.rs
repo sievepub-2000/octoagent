@@ -65,7 +65,10 @@ pub fn sync(dir: &Path, files: &[(String, String)]) -> std::io::Result<SyncRepor
             std::fs::write(&path, content.as_bytes())?;
             record.insert(rel.clone(), new_hash);
             report.written.push(path);
-        } else if on_disk.as_ref().is_some_and(|b| written_hash.as_deref() != Some(hash(b).as_str())) {
+        } else if on_disk
+            .as_ref()
+            .is_some_and(|b| written_hash.as_deref() != Some(hash(b).as_str()))
+        {
             report.kept.push(path);
         } else if on_disk.is_none() && written_hash.is_some() {
             // Deleted on purpose: remember the current default so a later version can bring
@@ -93,7 +96,10 @@ mod tests {
         ];
         let r = sync(&tmp, &v1).expect("first");
         assert_eq!(r.written.len(), 2);
-        assert_eq!(std::fs::read_to_string(tmp.join("sub").join("b.md")).expect("b"), "two");
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("sub").join("b.md")).expect("b"),
+            "two"
+        );
         // The user edits a.md; a new version changes both texts.
         std::fs::write(tmp.join("a.md"), "mine").expect("edit");
         let v2 = vec![
@@ -101,8 +107,15 @@ mod tests {
             ("sub/b.md".to_owned(), "two v2".to_owned()),
         ];
         let r = sync(&tmp, &v2).expect("second");
-        assert_eq!(std::fs::read_to_string(tmp.join("a.md")).expect("a"), "mine", "edited: kept");
-        assert_eq!(std::fs::read_to_string(tmp.join("sub").join("b.md")).expect("b"), "two v2");
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("a.md")).expect("a"),
+            "mine",
+            "edited: kept"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("sub").join("b.md")).expect("b"),
+            "two v2"
+        );
         assert_eq!(r.kept.len(), 1);
         // Deleted by the user: stays deleted until the default changes again.
         std::fs::remove_file(tmp.join("sub").join("b.md")).expect("rm");
@@ -110,7 +123,10 @@ mod tests {
         assert!(!tmp.join("sub").join("b.md").exists());
         let v3 = vec![("sub/b.md".to_owned(), "two v3".to_owned())];
         sync(&tmp, &v3).expect("fourth");
-        assert_eq!(std::fs::read_to_string(tmp.join("sub").join("b.md")).expect("b"), "two v3");
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("sub").join("b.md")).expect("b"),
+            "two v3"
+        );
         // A file that was there before any record is the user's.
         std::fs::write(tmp.join("c.md"), "hand made").expect("c");
         sync(&tmp, &[("c.md".to_owned(), "built-in".to_owned())]).expect("fifth");

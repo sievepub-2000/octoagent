@@ -56,7 +56,11 @@ struct Clock {
 impl Clock {
     /// The stop button was pressed while the script runs.
     fn stopped(&self) -> bool {
-        self.started.is_some() && self.control.as_ref().is_some_and(oa_office::RunControl::is_cancelled)
+        self.started.is_some()
+            && self
+                .control
+                .as_ref()
+                .is_some_and(oa_office::RunControl::is_cancelled)
     }
 
     fn over(&self) -> bool {
@@ -173,7 +177,10 @@ fn interpreter(jobs: &mpsc::Receiver<Job>) {
             let call = rquickjs::Function::new(ctx.clone(), move |name: String, args: String| -> String {
                 let args = serde_json::from_str(&args).unwrap_or(serde_json::Value::Null);
                 let (reply, answer) = mpsc::channel();
-                clock_for_calls.lock().unwrap_or_else(PoisonError::into_inner).pause_since = Some(Instant::now());
+                clock_for_calls
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .pause_since = Some(Instant::now());
                 let sent = calls.send(NestedCall { name, args, reply }).is_ok();
                 let outcome = if sent {
                     answer.recv().unwrap_or_else(|_| Err("the task stopped".into()))
@@ -198,7 +205,8 @@ fn interpreter(jobs: &mpsc::Receiver<Job>) {
             .map_err(|e| e.to_string())?;
             globals.set("__oa_call", call).map_err(|e| e.to_string())?;
             let tools = serde_json::to_string(&job.tools).unwrap_or_else(|_| "[]".into());
-            let list = rquickjs::Function::new(ctx.clone(), move || -> String { tools.clone() }).map_err(|e| e.to_string())?;
+            let list = rquickjs::Function::new(ctx.clone(), move || -> String { tools.clone() })
+                .map_err(|e| e.to_string())?;
             globals.set("__oa_tools", list).map_err(|e| e.to_string())?;
             let out = Arc::clone(&output);
             let print = rquickjs::Function::new(ctx.clone(), move |line: String| {
@@ -229,7 +237,10 @@ fn interpreter(jobs: &mpsc::Receiver<Job>) {
                     let msg = if c.stopped() {
                         "the user stopped the task".to_owned()
                     } else if c.over() {
-                        format!("the script computed for more than {} s and was stopped", COMPUTE_LIMIT.as_secs())
+                        format!(
+                            "the script computed for more than {} s and was stopped",
+                            COMPUTE_LIMIT.as_secs()
+                        )
                     } else {
                         msg
                     };

@@ -342,11 +342,16 @@ fn a_conversation_summary_is_kept_replaced_and_deleted_with_it() {
     let id = session(&s, "long");
     assert_eq!(s.get_summary(id).expect("get"), None);
     s.put_summary(id, 10, 30, "earlier: weekly report").expect("put");
-    s.put_summary(id, 20, 50, "earlier: weekly report, then the table").expect("replace");
+    s.put_summary(id, 20, 50, "earlier: weekly report, then the table")
+        .expect("replace");
     assert_eq!(
         s.get_summary(id).expect("get"),
         Some((20, 50, "earlier: weekly report, then the table".to_owned()))
     );
     s.delete_session(id).expect("delete");
-    assert_eq!(s.get_summary(id).expect("get"), None, "goes with its conversation");
+    assert_eq!(
+        s.get_summary(id).expect("get"),
+        None,
+        "goes with its conversation"
+    );
 }

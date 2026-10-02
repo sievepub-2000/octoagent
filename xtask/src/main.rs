@@ -51,7 +51,9 @@ fn msi_only(args: &[String]) -> Result<(), String> {
     let icon = std::fs::read(workspace_root().join("assets/brand/octoagent.ico"))
         .map_err(|e| format!("icon: {e}"))?;
     // --guard <octoagent-guard.exe>: the resident program goes into the package too.
-    let guard = arg("--guard").map(|g| std::fs::read(&g).map_err(|e| format!("{g}: {e}"))).transpose()?;
+    let guard = arg("--guard")
+        .map(|g| std::fs::read(&g).map_err(|e| format!("{g}: {e}")))
+        .transpose()?;
     let mut programs = vec![msipkg::main_program(&bytes)];
     if let Some(g) = &guard {
         programs.push(msipkg::guard_program(g));

@@ -33,10 +33,10 @@ pub(crate) async fn prepare_tool_call(
         .find(|t| t.name() == tool_call.name)
     else {
         // OctoAgent patch (PATCHES.md): the host may word the unknown-tool error itself.
-        let message = config
-            .unknown_tool_message
-            .as_ref()
-            .map_or_else(|| format!("Tool {} not found", tool_call.name), |m| m(tool_call));
+        let message = config.unknown_tool_message.as_ref().map_or_else(
+            || format!("Tool {} not found", tool_call.name),
+            |m| m(tool_call),
+        );
         return Preparation::Immediate {
             result: AgentToolResult::error(message),
             is_error: true,
