@@ -591,6 +591,15 @@ pub(crate) enum Failure {
     Failed(String),
 }
 
+/// The message of a failed call as the model gets it: in the envelope for an untrusted tool.
+fn error_text(tool: &Arc<dyn Tool>, delivery: Delivery, message: &str) -> String {
+    if delivery == Delivery::Model && tool.untrusted() {
+        wrap_untrusted(tool.name(), message)
+    } else {
+        message.to_owned()
+    }
+}
+
 /// Run one admitted call: its step card, the tool itself, the output cap and envelope (for the
 /// model), the log.
 pub(crate) async fn run_planned(
@@ -633,8 +642,12 @@ pub(crate) async fn run_planned(
             });
             return Err(Failure::Cancelled);
         }
-        Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => (false, format!("ERROR: {m}"), m, None),
-        Err(ToolError::Fatal(m)) => (false, format!("FATAL: {m}"), m, None),
+        // An error of a tool that reads from outside can quote it (a program's output, a page):
+        // the model gets it as data too.
+        Err(ToolError::InvalidArgs(m) | ToolError::Retryable(m)) => {
+            (false, format!("ERROR: {}", error_text(tool, delivery, &m)), m, None)
+        }
+        Err(ToolError::Fatal(m)) => (false, format!("FATAL: {}", error_text(tool, delivery, &m)), m, None),
         Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
     };
     run.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

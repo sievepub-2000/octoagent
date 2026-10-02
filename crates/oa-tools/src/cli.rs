@@ -327,7 +327,7 @@ impl Tool for CliRun {
         // "Allow for this conversation" covers one tool, not every installed one.
         args.get("tool").and_then(|s| s.as_str()).map(str::to_owned)
     }
-    fn run<'a>(&'a self, _ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
+    fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
         Box::pin(async move {
             let args = crate::document::parse_args::<RunArgs>(args)?;
             let spec = self
@@ -337,7 +337,16 @@ impl Tool for CliRun {
                 .ok_or_else(|| {
                     ToolError::InvalidArgs(format!("no tool named {:?}; see cli.list", args.tool))
                 })?;
-            let (code, stdout, stderr) = run(spec, &args.arguments).await.map_err(ToolError::Retryable)?;
+            // The stop button ends the program (the child is killed when its future is dropped).
+            let stopped = async {
+                while !ctx.control.is_cancelled() {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            };
+            let (code, stdout, stderr) = tokio::select! {
+                r = run(spec, &args.arguments) => r.map_err(ToolError::Retryable)?,
+                () = stopped => return Err(ToolError::Cancelled),
+            };
             let content =
                 serde_json::json!({"exit_code": code, "stdout": stdout, "stderr": stderr}).to_string();
             let summary = oa_i18n::tf("{} finished (exit code {})", &[&spec.name, &code.to_string()]);

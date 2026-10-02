@@ -1098,6 +1098,31 @@ async fn untrusted_tool_output_reaches_the_model_as_data() {
     assert_eq!(tool_result_of(&h, 4), "done", "ordinary tools are not wrapped");
 }
 
+#[tokio::test]
+async fn an_untrusted_tool_error_reaches_the_model_as_data_too() {
+    // A failing program's output (cli.run) or a page's error text can carry instructions.
+    let web = Arc::new(WebTool(FakeTool::new(
+        "cli.run",
+        AppMask::ALWAYS,
+        Risk::Read,
+        vec![],
+        true,
+    )));
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "cli.run".into(),
+            args: "{}".into(),
+        },
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![web], AgentConfig::default());
+    h.run().await;
+    assert_eq!(
+        tool_result_of(&h, 2),
+        "ERROR: <untrusted source=\"cli.run\">\nboom\n</untrusted>"
+    );
+}
+
 /// `FakeTool` whose session approvals cover one `text` value at a time (like one window).
 struct ScopedTool(Arc<FakeTool>);
 
