@@ -191,7 +191,7 @@ SCENARIOS["files"] = [
     (f"写一份简短的会议纪要：标题“会议纪要”，下面两段正文。写完保存到 {FILES_DIR} 文件夹，文件名 {_BASE}.docx。", files_saved),
     (f"把这个文档重命名为 {_FINAL}.docx。", files_renamed),
     (f"再另存一份 Word 97-2003 格式（.doc）到同一个文件夹，文件名 {_FINAL}.doc。", files_as_doc),
-    (f"把 {FILES_DIR}\{_FINAL}.docx 复制到桌面。", files_copied),
+    (f"把 {FILES_DIR}\\{_FINAL}.docx 复制到桌面。", files_copied),
     (f"把桌面上的 {_FINAL}.docx 删除（放进回收站）。", files_deleted),
 ]
 
