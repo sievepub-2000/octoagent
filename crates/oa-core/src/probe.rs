@@ -1,4 +1,5 @@
-//! Whether a model service answers (the health check, and the switch to the fallback model).
+//! Whether a service answers: a model service (the health check, and the switch to the fallback
+//! model) or a background service's health address (the guard's services).
 //!
 //! A TCP connection alone proves nothing on a computer whose proxy runs in TUN mode (Clash,
 //! mihomo): the proxy accepts every connection itself and only then finds the host unreachable.
@@ -10,10 +11,21 @@ use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-/// `Some(true)` when the service of `url` answers within `timeout`, `Some(false)` when it does
-/// not, `None` when the address cannot be read.
+/// `Some(true)` when the model service of `url` (an OpenAI-style base address) answers within
+/// `timeout`, `Some(false)` when it does not, `None` when the address cannot be read. Its
+/// `/models` is asked.
 #[must_use]
 pub fn reachable(url: &str, timeout: Duration) -> Option<bool> {
+    request(url, timeout, true)
+}
+
+/// Whether `url` itself answers with any HTTP status (a service's health address).
+#[must_use]
+pub fn answers(url: &str, timeout: Duration) -> Option<bool> {
+    request(url, timeout, false)
+}
+
+fn request(url: &str, timeout: Duration, models: bool) -> Option<bool> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let https = scheme.eq_ignore_ascii_case("https");
     let (host_port, path) = match rest.find('/') {
@@ -44,7 +56,11 @@ pub fn reachable(url: &str, timeout: Duration) -> Option<bool> {
         }
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(timeout));
-        let path = format!("{}/models", path.trim_end_matches('/'));
+        let path = if models {
+            format!("{}/models", path.trim_end_matches('/'))
+        } else {
+            path.to_owned()
+        };
         let request = format!("GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
         if stream.write_all(request.as_bytes()).is_err() {
             return false;

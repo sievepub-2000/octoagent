@@ -12,6 +12,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod services;
+#[cfg(windows)]
 mod supervisor;
 #[cfg(windows)]
 mod upkeep;
@@ -43,6 +45,7 @@ mod guard {
     use oa_core::settings::Settings;
     use oa_ipc::{Instance, IpcRequest};
 
+    use crate::services::{self, Services};
     use crate::supervisor::{Action, Limits, Notice, Observation, Reason, Supervisor};
     use crate::upkeep::{self, GuardState, Level};
     use crate::win::{self, MenuItem, Process, TrayHandle};
@@ -490,6 +493,15 @@ mod guard {
         let mut backup_running = false;
         let mut schedule_warned: Option<String> = None;
         upkeep::ensure_schedules_file(&ctx.paths.config_dir);
+        // Background services (extensions\services): up before OctoAgent needs them; stopped
+        // when this function returns (Drop).
+        let services_root = ctx.paths.extensions_dir.join("services");
+        let _ = std::fs::create_dir_all(&services_root);
+        let (mut services, events, problems) = Services::start(&services_root, &ctx.paths.logs_dir);
+        for p in problems {
+            tracing::warn!("service not used: {p}");
+        }
+        notify_services(&ctx, tray, events);
         let mut worker: Option<std::process::Child> = None;
         // The first run waits a few minutes after the guard starts (not at sign-in at once).
         let mut last_worker = Instant::now() - WORKER_EVERY + Duration::from_secs(300);
@@ -728,6 +740,8 @@ mod guard {
             // Changes on disk (D15): OctoAgent reloads what changed.
             if now.duration_since(last_watch) >= Duration::from_secs(5) {
                 last_watch = now;
+                let events = services.tick(now);
+                notify_services(&ctx, tray, events);
                 for what in watch.changed(&ctx.paths) {
                     if sup.pid().is_some() {
                         tracing::info!(what, "files changed on disk; asking OctoAgent to reload");
@@ -835,6 +849,36 @@ mod guard {
                 status = new_status;
                 tray.tip(&format!("OctoAgent · {status}"));
                 ctx.shared.lock().unwrap_or_else(PoisonError::into_inner).status = status.clone();
+            }
+        }
+    }
+
+    /// Tell the user about services that were restarted or given up.
+    fn notify_services(ctx: &Context, tray: &TrayHandle, events: Vec<services::Event>) {
+        for e in events {
+            let (text, warning) = match &e {
+                services::Event::Restarted(name) => (
+                    oa_i18n::tf(
+                        "The background service {} stopped and was started again.",
+                        &[name],
+                    ),
+                    false,
+                ),
+                services::Event::GaveUp(name) => (
+                    oa_i18n::tf(
+                        "The background service {} keeps stopping; it was left stopped. See its log in the logs folder.",
+                        &[name],
+                    ),
+                    true,
+                ),
+                services::Event::StartFailed { name, why } => (
+                    oa_i18n::tf("The background service {} could not be started: {}", &[name, why]),
+                    true,
+                ),
+            };
+            tracing::info!(?e, "service event");
+            if ctx.settings.guard.notifications {
+                tray.notify(&oa_i18n::t("Background services"), &text, warning);
             }
         }
     }

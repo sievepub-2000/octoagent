@@ -75,6 +75,8 @@ const FOLDERS: &[(&str, &str, &str)] = &[
     ("EXTSKILLSDIR", "EXTDIR", "skills"),
     ("EXTHOOKSDIR", "EXTDIR", "hooks"),
     ("EXTTOOLSDIR", "EXTDIR", "tools"),
+    // Background services the guard keeps running (a knowledge-base server, an embedding model).
+    ("EXTSERVICESDIR", "EXTDIR", "SERVIC~1|services"),
 ];
 
 /// SYSTEM and Administrators: full control; Users: modify (0x1301bf), inherited by everything

@@ -286,6 +286,28 @@ pub(crate) fn health_check(paths: &Paths, settings: &Settings, main: MainState) 
         h.push(Level::Problem, p);
     }
 
+    // Background services (extensions\services).
+    let (services, problems) = crate::services::services_in(&paths.extensions_dir.join("services"));
+    for p in problems {
+        h.push(Level::Problem, oa_i18n::tf("not a usable service: {}", &[&p]));
+    }
+    for s in &services {
+        match (crate::services::healthy(s), &s.health) {
+            (Some(true), _) => h.push(
+                Level::Ok,
+                oa_i18n::tf("background service {} answers", &[&s.name]),
+            ),
+            (Some(false), Some(url)) => h.push(
+                Level::Problem,
+                oa_i18n::tf(
+                    "background service {} does not answer at {}; see logs\\service-{}.log",
+                    &[&s.name, url, &s.name],
+                ),
+            ),
+            _ => {}
+        }
+    }
+
     // Crashes in the last week.
     let week_ago = SystemTime::now() - Duration::from_secs(7 * 24 * 3600);
     let crashes = std::fs::read_dir(&paths.crashes_dir)

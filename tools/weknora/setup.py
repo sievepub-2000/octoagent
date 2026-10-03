@@ -1,0 +1,254 @@
+"""Install WeKnora Lite and a local embedding model as OctoAgent background services, and connect
+OctoAgent to them (2026-10-03).
+
+    python tools/weknora/setup.py install  --octoagent "D:\\Program Files\\OctoAgent" \\
+        --weknora-exe <WeKnora-lite.exe> --weknora-src <WeKnora source tree> \\
+        --llama-dir <llama.cpp build> --model <bge-m3 GGUF>
+    python tools/weknora/setup.py provision --octoagent "D:\\Program Files\\OctoAgent"
+
+`install` copies the programs into extensions\\services\\{embedding,weknora} with a service.toml
+each; the resident guard starts them (restart OctoAgent, or its guard, afterwards).
+`provision` (once both answer) creates the local WeKnora account, registers the embedding model,
+creates the knowledge base and an MCP endpoint, and writes OctoAgent's side:
+extensions\\mcp\\weknora\\server.json and the `local-embed` model profile used by OctoAgent's own
+knowledge base (kb.embedding_profile). Both steps can be run again; what exists is kept.
+
+Secrets (WeKnora's AES / JWT keys, the local account, the endpoint token) are generated here and
+written only to files under the install folder; nothing is printed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import secrets
+import shutil
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+EMBED_PORT = 8090
+WEKNORA_PORT = 8080
+EMBED_URL = f"http://127.0.0.1:{EMBED_PORT}/v1"
+WEKNORA = f"http://127.0.0.1:{WEKNORA_PORT}"
+MODEL_ALIAS = "bge-m3"
+DIMENSION = 1024
+KB_NAME = "OctoAgent 知识库"
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    for f in src.rglob("*"):
+        if f.is_file():
+            t = dst / f.relative_to(src)
+            t.parent.mkdir(parents=True, exist_ok=True)
+            if not t.exists() or t.stat().st_size != f.stat().st_size:
+                shutil.copy2(f, t)
+
+
+def install(a) -> None:
+    root = Path(a.octoagent) / "extensions" / "services"
+    # -- the embedding model (llama.cpp server, OpenAI-compatible /v1/embeddings) --
+    emb = root / "embedding"
+    copy_tree(Path(a.llama_dir), emb)
+    model = emb / "models" / Path(a.model).name
+    if not model.exists():
+        model.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(a.model, model)
+    write(emb / "service.toml", f'''# Local embedding model for OctoAgent's knowledge base and WeKnora (OpenAI-compatible).
+name = "embedding"
+description = "bge-m3 embeddings at {EMBED_URL} (llama.cpp server)"
+command = "llama-server.exe"
+args = ["-m", "models/{model.name}", "--embedding", "--pooling", "cls", "--host", "127.0.0.1",
+        "--port", "{EMBED_PORT}", "-c", "8192", "-b", "8192", "-ub", "8192", "--alias", "{MODEL_ALIAS}"]
+health = "http://127.0.0.1:{EMBED_PORT}/health"
+''')
+    # -- WeKnora Lite --
+    wk = root / "weknora"
+    wk.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(a.weknora_exe, wk / "WeKnora-lite.exe")
+    src = Path(a.weknora_src)
+    copy_tree(src / "migrations", wk / "migrations")
+    if not (wk / "config" / "config.yaml").exists():
+        copy_tree(src / "config", wk / "config")
+    cfg = wk / "config" / "config.yaml"
+    text = cfg.read_text(encoding="utf-8")
+    # Only this computer may reach it.
+    cfg.write_text(re.sub(r'(?m)^  host: "0\.0\.0\.0"', '  host: "127.0.0.1"', text), encoding="utf-8", newline="\n")
+    (wk / "data" / "files").mkdir(parents=True, exist_ok=True)
+    env = wk / ".env.lite"
+    if not env.exists():
+        lines = [l for l in (src / ".env.lite.example").read_text(encoding="utf-8").splitlines()
+                 if l.strip() and not l.lstrip().startswith("#")]
+        values = {
+            "GIN_MODE": "release", "LOG_LEVEL": "info",
+            "SYSTEM_AES_KEY": secrets.token_hex(16), "JWT_SECRET": secrets.token_hex(32),
+            "OLLAMA_BASE_URL": "http://127.0.0.1:11434",
+        }
+        out = []
+        for l in lines:
+            k = l.split("=", 1)[0].strip()
+            out.append(f"{k}={values[k]}" if k in values else l)
+        write(env, "\n".join(out) + "\n")
+    write(wk / "service.toml", f'''# WeKnora Lite (Tencent, MIT): knowledge base with document parsing, keyword + vector search
+# and an MCP server (Streamable HTTP) that OctoAgent uses. Only reachable from this computer.
+name = "weknora"
+description = "WeKnora knowledge base at {WEKNORA} (MCP: /mcp/<endpoint>)"
+command = "WeKnora-lite.exe"
+env_file = ".env.lite"
+health = "{WEKNORA}/health"
+after = ["embedding"]
+
+[env]
+NO_PROXY = "127.0.0.1,localhost"
+''')
+    print("installed:", emb, wk)
+
+
+def call(method: str, path: str, body=None, token: str | None = None):
+    req = urllib.request.Request(WEKNORA + path, data=None if body is None else json.dumps(body).encode(), method=method)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with opener.open(req, timeout=120) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:
+            return e.code, {}
+
+
+def wait_for(url: str, seconds: int) -> bool:
+    t = time.time()
+    while time.time() - t < seconds:
+        try:
+            with opener.open(url, timeout=5):
+                return True
+        except urllib.error.HTTPError:
+            return True
+        except Exception:
+            time.sleep(3)
+    return False
+
+
+def provision(a) -> None:
+    oa = Path(a.octoagent)
+    wk = oa / "extensions" / "services" / "weknora"
+    state_file = wk / "data" / "octoagent.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    for name, url in [("embedding", f"http://127.0.0.1:{EMBED_PORT}/health"), ("weknora", f"{WEKNORA}/health")]:
+        if not wait_for(url, 300):
+            sys.exit(f"{name} does not answer at {url}: is OctoAgent's guard running?")
+    if "account" not in state:
+        acc = {"username": "octoagent", "email": "octoagent@localhost.test", "password": secrets.token_urlsafe(18)}
+        st, r = call("POST", "/api/v1/auth/register", acc)
+        if st not in (200, 201):
+            sys.exit(f"register: {st} {r.get('message') or r}")
+        state["account"] = acc
+        state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    acc = state["account"]
+    st, r = call("POST", "/api/v1/auth/login", {"email": acc["email"], "password": acc["password"]})
+    token = r.get("token") or (r.get("data") or {}).get("token")
+    if not token:
+        sys.exit(f"login: {st} {r.get('message')}")
+    if "model" not in state:
+        st, r = call("POST", "/api/v1/models", {
+            "name": MODEL_ALIAS, "display_name": "bge-m3（本机）", "type": "Embedding", "source": "remote",
+            "description": "OctoAgent local embedding service",
+            "parameters": {"base_url": EMBED_URL, "api_key": "local", "provider": "generic",
+                           "embedding_parameters": {"dimension": DIMENSION}},
+        }, token)
+        model_id = (r.get("data") or {}).get("id")
+        if not model_id:
+            sys.exit(f"model: {st} {r.get('message') or r}")
+        state["model"] = model_id
+        state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    if "kb" not in state:
+        st, r = call("POST", "/api/v1/knowledge-bases", {
+            "name": KB_NAME, "description": "OctoAgent 的增强知识库（WeKnora）",
+            "embedding_model_id": state["model"],
+            "indexing_strategy": {"vector_enabled": True, "keyword_enabled": True, "wiki_enabled": False, "graph_enabled": False},
+        }, token)
+        kb_id = (r.get("data") or {}).get("id")
+        if not kb_id:
+            sys.exit(f"knowledge base: {st} {r.get('message') or r}")
+        state["kb"] = kb_id
+        state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    if "endpoint" not in state:
+        st, r = call("POST", "/api/v1/mcp-endpoints", {
+            "name": "octoagent", "description": "OctoAgent", "knowledge_base_ids": [state["kb"]]}, token)
+        d = r.get("data") or {}
+        if not (d.get("id") and d.get("token")):
+            sys.exit(f"MCP endpoint: {st} {r.get('message') or list(d)}")
+        state["endpoint"] = {"id": d["id"], "token": d["token"]}
+        state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    # -- OctoAgent: WeKnora as an MCP server --
+    ep = state["endpoint"]
+    write(oa / "extensions" / "mcp" / "weknora" / "server.json", json.dumps({
+        "name": "weknora", "type": "http", "url": f"{WEKNORA}/mcp/{ep['id']}",
+        "headers": {"Authorization": f"Bearer {ep['token']}"},
+    }, ensure_ascii=False, indent=2) + "\n")
+    # -- OctoAgent: the embedding model for its own knowledge base --
+    providers = oa / "config" / "providers.toml"
+    ptext = providers.read_text(encoding="utf-8")
+    if 'id = "local-embed"' not in ptext:
+        ptext = ptext.rstrip("\n") + f'''
+
+[[llm.profiles]]
+id = "local-embed"
+name = "本机向量模型 · bge-m3"
+provider = "open_ai_compatible"
+base_url = "{EMBED_URL}"
+model = "{MODEL_ALIAS}"
+context_tokens = 8192
+max_output_tokens = 1
+temperature = 0.0
+supports_tools = false
+supports_vision = false
+timeout_s = 60
+preset = ""
+thinking = "off"
+'''
+        tomllib.loads(ptext)
+        write(providers, ptext)
+    plugins = oa / "config" / "plugins.toml"
+    gtext = plugins.read_text(encoding="utf-8") if plugins.exists() else ""
+    if re.search(r'(?m)^embedding_profile\s*=', gtext):
+        gtext = re.sub(r'(?m)^embedding_profile\s*=.*$', 'embedding_profile = "local-embed"', gtext)
+    elif re.search(r'(?m)^\[kb\]\s*$', gtext):
+        gtext = re.sub(r'(?m)^\[kb\]\s*$', '[kb]\nembedding_profile = "local-embed"', gtext, count=1)
+    else:
+        gtext = gtext.rstrip("\n") + '\n\n[kb]\nembedding_profile = "local-embed"\n'
+    tomllib.loads(gtext)
+    write(plugins, gtext)
+    print("provisioned: knowledge base, MCP endpoint, OctoAgent server.json and kb.embedding_profile")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    i = sub.add_parser("install")
+    i.add_argument("--octoagent", required=True)
+    i.add_argument("--weknora-exe", required=True)
+    i.add_argument("--weknora-src", required=True)
+    i.add_argument("--llama-dir", required=True)
+    i.add_argument("--model", required=True)
+    v = sub.add_parser("provision")
+    v.add_argument("--octoagent", required=True)
+    a = p.parse_args()
+    install(a) if a.cmd == "install" else provision(a)
+
+
+if __name__ == "__main__":
+    main()

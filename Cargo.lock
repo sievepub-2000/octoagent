@@ -3875,7 +3875,7 @@ dependencies = [
 
 [[package]]
 name = "oa-agent"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3895,7 +3895,7 @@ dependencies = [
 
 [[package]]
 name = "oa-browser"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3920,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "oa-config"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "directories",
  "keyring",
@@ -3936,7 +3936,7 @@ dependencies = [
 
 [[package]]
 name = "oa-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "schemars",
  "serde",
@@ -3947,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "oa-desktop"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "image",
  "oa-agent",
@@ -3970,7 +3970,7 @@ dependencies = [
 
 [[package]]
 name = "oa-diagram"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-agent",
  "oa-core",
@@ -3989,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "oa-dock"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "oa-platform",
@@ -4001,7 +4001,7 @@ dependencies = [
 
 [[package]]
 name = "oa-hooks"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-agent",
  "oa-kernel",
@@ -4014,7 +4014,7 @@ dependencies = [
 
 [[package]]
 name = "oa-i18n"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "semver",
@@ -4029,7 +4029,7 @@ dependencies = [
 
 [[package]]
 name = "oa-image"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "image",
  "oa-agent",
@@ -4049,7 +4049,7 @@ dependencies = [
 
 [[package]]
 name = "oa-ipc"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "interprocess",
  "serde",
@@ -4060,7 +4060,7 @@ dependencies = [
 
 [[package]]
 name = "oa-kb"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "dom_smoothie",
  "encoding_rs",
@@ -4090,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "oa-kernel"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "parking_lot",
  "proptest",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "oa-llm"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "eventsource-stream",
  "futures-util",
@@ -4117,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "oa-m365"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-agent",
  "oa-i18n",
@@ -4134,7 +4134,7 @@ dependencies = [
 
 [[package]]
 name = "oa-memory"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "hex",
  "oa-agent",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "oa-office"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "oa-kernel",
@@ -4176,7 +4176,7 @@ dependencies = [
 
 [[package]]
 name = "oa-office-com"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-agent",
  "oa-core",
@@ -4199,7 +4199,7 @@ dependencies = [
 
 [[package]]
 name = "oa-platform"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "thiserror 2.0.20",
@@ -4207,7 +4207,7 @@ dependencies = [
 
 [[package]]
 name = "oa-platform-windows"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "oa-platform",
@@ -4220,7 +4220,7 @@ dependencies = [
 
 [[package]]
 name = "oa-research"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "futures-util",
  "oa-agent",
@@ -4238,7 +4238,7 @@ dependencies = [
 
 [[package]]
 name = "oa-setup"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-config",
  "tempfile",
@@ -4249,7 +4249,7 @@ dependencies = [
 
 [[package]]
 name = "oa-store"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "rusqlite",
@@ -4263,7 +4263,7 @@ dependencies = [
 
 [[package]]
 name = "oa-telemetry"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "serde",
@@ -4278,7 +4278,7 @@ dependencies = [
 
 [[package]]
 name = "oa-theme"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "semver",
@@ -4292,7 +4292,7 @@ dependencies = [
 
 [[package]]
 name = "oa-tools"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-agent",
  "oa-config",
@@ -4316,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "oa-typing"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-core",
  "oa-office",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "oa-ui"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-theme",
  "pulldown-cmark",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "oa-workflow"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "futures-util",
  "oa-agent",
@@ -4733,7 +4733,7 @@ dependencies = [
 
 [[package]]
 name = "octoagent"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "image",
@@ -4778,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "octoagent-guard"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "oa-config",
  "oa-core",
@@ -8491,7 +8491,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "cab",
  "oa-setup",

@@ -2830,3 +2830,24 @@ msgstr "无法连接 {0} 的模型服务；本次任务改用 {1}。"
 
 msgid "A backup is being made; try again in a minute."
 msgstr "正在备份，请一分钟后再试。"
+
+msgid "Background services"
+msgstr "后台服务"
+
+msgid "The background service {} stopped and was started again."
+msgstr "后台服务 {} 停止了，已重新启动。"
+
+msgid "The background service {} keeps stopping; it was left stopped. See its log in the logs folder."
+msgstr "后台服务 {} 反复停止，已不再重启。请查看 logs 文件夹中的日志。"
+
+msgid "The background service {} could not be started: {}"
+msgstr "后台服务 {} 无法启动：{}"
+
+msgid "not a usable service: {}"
+msgstr "无法使用的服务：{}"
+
+msgid "background service {} answers"
+msgstr "后台服务 {} 运行正常"
+
+msgid "background service {} does not answer at {}; see logs\\service-{}.log"
+msgstr "后台服务 {} 在 {} 没有响应；请查看 logs\\service-{}.log"

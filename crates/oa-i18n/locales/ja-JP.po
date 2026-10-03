@@ -2830,3 +2830,24 @@ msgstr "{0} のモデルサービスに接続できないため、このタス�
 
 msgid "A backup is being made; try again in a minute."
 msgstr "バックアップ中です。1 分後にもう一度お試しください。"
+
+msgid "Background services"
+msgstr "バックグラウンドサービス"
+
+msgid "The background service {} stopped and was started again."
+msgstr "バックグラウンドサービス {} が停止したため、再起動しました。"
+
+msgid "The background service {} keeps stopping; it was left stopped. See its log in the logs folder."
+msgstr "バックグラウンドサービス {} が繰り返し停止するため、停止したままにしました。logs フォルダーのログを確認してください。"
+
+msgid "The background service {} could not be started: {}"
+msgstr "バックグラウンドサービス {} を起動できませんでした：{}"
+
+msgid "not a usable service: {}"
+msgstr "使用できないサービス：{}"
+
+msgid "background service {} answers"
+msgstr "バックグラウンドサービス {} は応答しています"
+
+msgid "background service {} does not answer at {}; see logs\\service-{}.log"
+msgstr "バックグラウンドサービス {} が {} で応答しません。logs\\service-{}.log を確認してください"
