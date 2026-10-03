@@ -296,6 +296,11 @@ pub(crate) fn rows(
             ]
         })
         .collect();
+    // The programs carry a version resource of the same version (tools/build/icon_res.rs). The
+    // File table must say so: Windows Installer keeps a versioned file on disk rather than replace
+    // it with one it believes unversioned, and the upgrade's RemoveExistingProducts then deleted
+    // the kept file - 0.1.9 -> 0.1.10 left no program at all (found 2026-10-03).
+    let file_version = format!("{product_version}.0");
     let mut files = Vec::new();
     for (i, (key, component, name, len)) in programs.iter().enumerate() {
         let size = i32::try_from(*len).map_err(|_| format!("{} is larger than 2 GB", long_name(name)))?;
@@ -304,7 +309,7 @@ pub(crate) fn rows(
             s(component),
             s(name),
             Cell::I(size),
-            Cell::Null,
+            s(&file_version),
             Cell::Null,
             Cell::I(0),
             Cell::I(i32::try_from(i + 1).unwrap_or(1)),
@@ -819,6 +824,15 @@ mod tests {
             ),
         ];
         let rows = rows("0.1.8", &programs, Path::new("i.ico"), Path::new("c.cab")).unwrap_or_default();
+        // Programs are versioned files: without a Version an upgrade keeps the old file, which
+        // removing the old product then deletes.
+        let files = &rows.iter().find(|(t, _)| *t == "File").expect("File table").1;
+        assert!(
+            files
+                .iter()
+                .all(|r| matches!(&r[4], Cell::S(v) if v == "0.1.8.0")),
+            "{files:?}"
+        );
         for (table, rows) in rows {
             let want = if table == "_Streams" { 2 } else { schema[table] };
             assert_eq!(columns_of(table).len(), want, "{table} columns");
