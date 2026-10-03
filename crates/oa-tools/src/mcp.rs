@@ -701,7 +701,7 @@ pub struct ListArgs {
 pub struct CallArgs {
     pub server: String,
     pub tool: String,
-    /// The tool's arguments, as its input schema describes.
+    /// The tool's arguments: a JSON object as its input schema describes (not a string).
     #[serde(default)]
     pub arguments: serde_json::Value,
 }
@@ -762,6 +762,27 @@ impl Tool for McpList {
     }
 }
 
+/// The `arguments` of `mcp.call` as the JSON object MCP requires. Models often send the object
+/// written out as a string (`"{\"query\": \"…\"}"`); the server would then see no arguments
+/// at all and answer "query is required" however often the call is repeated.
+fn call_arguments(arguments: serde_json::Value) -> Result<serde_json::Value, ToolError> {
+    let value = match arguments {
+        serde_json::Value::Null => return Ok(serde_json::json!({})),
+        serde_json::Value::String(s) if s.trim().is_empty() => return Ok(serde_json::json!({})),
+        serde_json::Value::String(s) => serde_json::from_str(&s).map_err(|_| {
+            ToolError::InvalidArgs("arguments must be a JSON object, e.g. {\"query\": \"…\"}".into())
+        })?,
+        v => v,
+    };
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(ToolError::InvalidArgs(
+            "arguments must be a JSON object, e.g. {\"query\": \"…\"}".into(),
+        ))
+    }
+}
+
 impl Tool for McpCall {
     fn name(&self) -> &'static str {
         "mcp.call"
@@ -799,11 +820,7 @@ impl Tool for McpCall {
     ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<CallArgs>(args)?;
-            let arguments = if args.arguments.is_null() {
-                serde_json::json!({})
-            } else {
-                args.arguments
-            };
+            let arguments = call_arguments(args.arguments)?;
             let text = self
                 .0
                 .call(&args.server, &args.tool, arguments)
@@ -825,6 +842,27 @@ impl Tool for McpCall {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn call_arguments_written_out_as_a_string_are_read_as_the_object() {
+        use super::call_arguments;
+        let q = serde_json::json!({ "query": "睡眠", "limit": 5 });
+        assert_eq!(call_arguments(q.clone()).unwrap(), q);
+        assert_eq!(
+            call_arguments(serde_json::Value::String(q.to_string())).unwrap(),
+            q
+        );
+        assert_eq!(
+            call_arguments(serde_json::Value::Null).unwrap(),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            call_arguments(serde_json::json!(" ")).unwrap(),
+            serde_json::json!({})
+        );
+        assert!(call_arguments(serde_json::json!("睡眠")).is_err());
+        assert!(call_arguments(serde_json::json!(["睡眠"])).is_err());
+    }
+
     #[test]
     fn server_folders_are_read() {
         let tmp = std::env::temp_dir().join(format!("oa-mcp-dir-{}", std::process::id()));
