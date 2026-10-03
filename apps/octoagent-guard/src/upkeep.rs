@@ -785,12 +785,17 @@ pub(crate) fn due<'a>(
 // ── watching the editable folders ──────────────────────────────────────────────────────────────
 
 /// Newest modification time under `dir` (three levels deep).
-fn newest(dir: &Path) -> Option<SystemTime> {
+/// Newest modification time under `dir` (three levels deep), leaving out the top-level folders
+/// named in `skip`.
+fn newest(dir: &Path, skip: &[&str]) -> Option<SystemTime> {
     let mut best: Option<SystemTime> = None;
     let mut stack = vec![(dir.to_path_buf(), 0)];
     while let Some((d, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
+            if depth == 0 && skip.iter().any(|s| e.file_name().eq_ignore_ascii_case(s)) {
+                continue;
+            }
             let Ok(m) = e.metadata() else { continue };
             if let Ok(t) = m.modified() {
                 best = Some(best.map_or(t, |b| b.max(t)));
@@ -814,11 +819,13 @@ impl Watch {
     /// What changed since the last call and has been still since (call every few seconds).
     pub(crate) fn changed(&mut self, paths: &Paths) -> Vec<&'static str> {
         let mut out = Vec::new();
-        for (what, dir) in [
-            ("extensions", &paths.extensions_dir),
-            ("config", &paths.config_dir),
+        // Background services (`extensions\services`) are the guard's own and write their data
+        // there all the time; OctoAgent has nothing to reload for them.
+        for (what, dir, skip) in [
+            ("extensions", &paths.extensions_dir, &["services"][..]),
+            ("config", &paths.config_dir, &[][..]),
         ] {
-            let stamp = newest(dir);
+            let stamp = newest(dir, skip);
             match self.seen.get(what) {
                 None => {
                     self.seen.insert(what, stamp);
@@ -1001,6 +1008,13 @@ mod tests {
         std::fs::write(p.tools_dir.join("tool.json"), "{}").expect("write");
         assert!(w.changed(&p).is_empty(), "not yet settled");
         assert_eq!(w.changed(&p), ["extensions"]);
+        assert!(w.changed(&p).is_empty());
+        // A background service writing its data is not a change to reload.
+        let data = p.extensions_dir.join("services").join("kb").join("data");
+        std::fs::create_dir_all(&data).expect("mkdir");
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(data.join("db"), "x").expect("write");
+        assert!(w.changed(&p).is_empty());
         assert!(w.changed(&p).is_empty());
         let _ = std::fs::remove_dir_all(p.data_dir.parent().unwrap_or(&p.data_dir));
     }

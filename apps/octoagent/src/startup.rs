@@ -220,14 +220,13 @@ fn start(args: Args) -> Result<()> {
     let ctl = Controller::new(app.as_weak(), store, settings, Arc::clone(&i18n), paths);
     ctl.install(&app);
 
-    let tray = oa_ui::AppTray::new().context("creating the tray icon")?;
-    oa_ui::i18n::bind_global(&tray.global::<oa_ui::I18n>(), Rc::new(Tr(Arc::clone(&i18n))));
-    ctl.install_tray(&tray);
-    tray.show().context("showing the tray icon")?;
-
     // The resident guard (2026-10-01): it watches the program and owns the tray icon while it
-    // runs. Started with `--resume` (by the guard, after a crash), the interrupted task continues;
-    // otherwise a journal left behind is stale.
+    // runs; the program shows its own icon only without it (`guard_tick`). Started with
+    // `--resume` (by the guard, after a crash), the interrupted task continues; otherwise a
+    // journal left behind is stale.
+    if args.no_guard || !ctl.settings().guard.enabled {
+        ctl.set_own_tray(true);
+    }
     if !args.no_guard {
         *ctl.guard_args.borrow_mut() = Some((ipc_app_id(&args), args.data_dir.clone()));
         if ctl.settings().guard.enabled {
@@ -699,9 +698,12 @@ pub struct Controller {
     /// This run's listener name and portable data folder (`None` until the panel is up, and for
     /// `--no-guard`): what a guard started later, from the settings page, is given.
     guard_args: RefCell<Option<(String, Option<std::path::PathBuf>)>>,
-    /// The program's own tray icon, hidden while the guard shows its own.
-    tray: RefCell<Option<slint::Weak<oa_ui::AppTray>>>,
-    tray_shown: std::cell::Cell<bool>,
+    /// The program's own tray icon, only while the guard does not show its own. It is dropped,
+    /// not hidden: on Windows 11 Slint's hidden state (`NIS_HIDDEN`) left a second icon in the
+    /// overflow area, and only dropping the item removes it (`NIM_DELETE`).
+    tray: RefCell<Option<oa_ui::AppTray>>,
+    /// Seconds the guard has not answered; the own icon returns after [`OWN_TRAY_AFTER_S`].
+    guard_silent_s: std::cell::Cell<u32>,
     /// Instructions of scheduled tasks waiting for the agent to be free.
     queued: RefCell<std::collections::VecDeque<String>>,
     /// The journal of the task being continued after a restart (`--resume`).
@@ -753,6 +755,8 @@ enum Bg {
 }
 
 /// Id of the OCR-capture shortcut (`shortcuts.ocr_capture`).
+/// Seconds without an answer from the resident guard before the program shows its own tray icon.
+const OWN_TRAY_AFTER_S: u32 = 5;
 const HOTKEY_OCR: i32 = 1;
 
 impl Controller {
@@ -831,7 +835,7 @@ impl Controller {
             guard_timer: RefCell::new(None),
             guard_args: RefCell::new(None),
             tray: RefCell::new(None),
-            tray_shown: std::cell::Cell::new(true),
+            guard_silent_s: std::cell::Cell::new(0),
             queued: RefCell::new(std::collections::VecDeque::new()),
             resume_from: RefCell::new(None),
             last_reload: std::cell::Cell::new(None),
@@ -5116,11 +5120,30 @@ impl Controller {
         }
     }
 
-    /// Tray icon menu (§6.10).
-    fn install_tray(self: &Rc<Self>, tray: &oa_ui::AppTray) {
+    /// Shows (creates) or removes (drops) the program's own tray icon with its menu (§6.10).
+    fn set_own_tray(self: &Rc<Self>, on: bool) {
+        if on == self.tray.borrow().is_some() {
+            return;
+        }
+        if !on {
+            self.tray.borrow_mut().take();
+            return;
+        }
+        let tray = match oa_ui::AppTray::new() {
+            Ok(tray) => tray,
+            Err(e) => {
+                tracing::warn!(error = %e, "creating the tray icon");
+                return;
+            }
+        };
+        oa_ui::i18n::bind_global(&tray.global::<oa_ui::I18n>(), Rc::new(Tr(Arc::clone(&self.i18n))));
         let this = Rc::clone(self);
         tray.on_activate(move |id| this.tray_action(&id));
-        *self.tray.borrow_mut() = Some(tray.as_weak());
+        if let Err(e) = tray.show() {
+            tracing::warn!(error = %e, "showing the tray icon");
+            return;
+        }
+        *self.tray.borrow_mut() = Some(tray);
     }
 
     /// Start or end the resident guard as `guard.enabled` says (at start-up, and when the setting
@@ -5139,10 +5162,7 @@ impl Controller {
             }
             *self.guard_timer.borrow_mut() = None;
             // Its icon goes with it: ours comes back.
-            if let Some(tray) = self.tray.borrow().as_ref().and_then(slint::Weak::upgrade) {
-                tray.set_shown(true);
-            }
-            self.tray_shown.set(true);
+            self.set_own_tray(true);
             tracing::info!("the resident guard was switched off");
         } else {
             return;
@@ -5185,14 +5205,17 @@ impl Controller {
             String::new()
         };
         guard.update(busy, &task, &doc, visible);
-        // The guard's icon replaces ours while it answers; ours comes back when it does not.
-        let want_own = !guard.is_up();
-        if want_own != self.tray_shown.get()
-            && let Some(tray) = self.tray.borrow().as_ref().and_then(slint::Weak::upgrade)
-        {
-            tray.set_shown(want_own);
-            self.tray_shown.set(want_own);
-        }
+        // The guard's icon replaces ours while it answers; ours comes back when it has been
+        // silent for a while (not at once: the guard needs a moment to start, and a heartbeat
+        // may be late).
+        let silent = if guard.is_up() {
+            0
+        } else {
+            self.guard_silent_s.get().saturating_add(1)
+        };
+        self.guard_silent_s.set(silent);
+        drop(guard_ref);
+        self.set_own_tray(silent >= OWN_TRAY_AFTER_S);
     }
 
     fn journal_path(&self) -> std::path::PathBuf {
