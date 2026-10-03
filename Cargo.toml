@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "xtask", "third_party/pa-agent"]
 exclude = ["spikes", "research", "target"]
 
 [workspace.package]
-version = "0.1.12"
+version = "0.1.14"
 edition = "2024"
 rust-version = "1.85"
 license = "LicenseRef-OctoAgent-Proprietary"
