@@ -137,7 +137,14 @@ impl Extensions {
                 ServerRow {
                     id: format!("s:{i}"),
                     name: e.name.clone(),
-                    spec: ServerSpec::from_command_line(&e.name, &command),
+                    // A command line, or else the address of a server reached over HTTP.
+                    spec: if command.trim().is_empty() {
+                        e.url
+                            .as_deref()
+                            .and_then(|u| ServerSpec::from_command_line(&e.name, u))
+                    } else {
+                        ServerSpec::from_command_line(&e.name, &command)
+                    },
                     command: if command.is_empty() {
                         e.url.clone().unwrap_or_default()
                     } else {
@@ -158,10 +165,7 @@ impl Extensions {
             out.push(ServerRow {
                 id: format!("m:{folder}:{}", spec.name),
                 name: spec.name.clone(),
-                command: std::iter::once(spec.program.clone())
-                    .chain(spec.args.iter().cloned())
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                command: spec.display(),
                 origin: format!("extensions\\mcp\\{folder}"),
                 kind: "installed",
                 enabled: !listed(&s.extensions.disabled_servers, &folder),
@@ -174,10 +178,12 @@ impl Extensions {
                 out.push(ServerRow {
                     id: format!("p:{}:{}", p.name, srv.name),
                     name: srv.name.clone(),
-                    command: std::iter::once(srv.command.clone())
-                        .chain(srv.args.iter().cloned())
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                    command: srv.url.clone().unwrap_or_else(|| {
+                        std::iter::once(srv.command.clone())
+                            .chain(srv.args.iter().cloned())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    }),
                     origin: p.name.clone(),
                     kind: "plugin",
                     enabled: on,
@@ -186,6 +192,8 @@ impl Extensions {
                         program: srv.command,
                         args: srv.args,
                         env: srv.env,
+                        url: srv.url,
+                        headers: srv.headers,
                     }),
                 });
             }

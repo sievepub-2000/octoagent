@@ -23,6 +23,8 @@ time.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 zip.workspace = true
+# MCP servers reached over HTTP (Streamable HTTP transport).
+reqwest.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

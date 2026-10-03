@@ -1,7 +1,13 @@
-//! MCP client over stdio (Model Context Protocol, JSON-RPC 2.0, one message per line) —
-//! 2026-09-26. Servers come from Settings → MCP (`mcp.client_servers`) and from plugins'
-//! `.mcp.json`. They start lazily, on the first `mcp.list` / `mcp.call` that needs them (or
-//! "Test" in Manage), and stay up for the agent's lifetime; no window is ever shown.
+//! MCP client (Model Context Protocol, JSON-RPC 2.0) — 2026-09-26. Servers come from Settings → MCP
+//! (`mcp.client_servers`), from `extensions\mcp` and from plugins' `.mcp.json`. They start lazily,
+//! on the first `mcp.list` / `mcp.call` that needs them (or "Test" in Manage), and stay up for the
+//! agent's lifetime; no window is ever shown.
+//!
+//! Two transports: a local program over stdio (one message per line), and, since 2026-10-03, a
+//! server at an `http(s)://` address over the Streamable HTTP transport of protocol 2025-06-18
+//! (every message is a POST; the answer is JSON or an event stream; the session id the server
+//! hands out at `initialize` goes with every later request). A server whose session ended answers
+//! 404; the connection is then dropped and the next call starts a new session.
 //!
 //! `mcp.list` shows servers and their tools; `mcp.call` runs one tool — `Risk::External`, so it
 //! always asks the user first (an MCP server is an external program).
@@ -22,27 +28,58 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// Characters of a tool result returned to the model.
 const MAX_RESULT: usize = 24_000;
 
-/// How to start one server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// How to reach one server: a program to start (`program`, `args`, `env`), or an `http(s)://`
+/// address (`url`, with extra request `headers` such as an authorization).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerSpec {
     pub name: String,
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub url: Option<String>,
+    pub headers: Vec<(String, String)>,
 }
 
 impl ServerSpec {
-    /// From a single command line (Settings → MCP): quotes group words.
+    /// From a single command line (Settings → MCP): quotes group words. A line that is an
+    /// `http://` or `https://` address is a server reached over HTTP.
     pub fn from_command_line(name: &str, line: &str) -> Option<ServerSpec> {
+        let line = line.trim();
+        if is_http_url(line) {
+            return Some(ServerSpec {
+                name: name.to_owned(),
+                url: Some(line.to_owned()),
+                ..ServerSpec::default()
+            });
+        }
         let words = split_command_line(line);
         let (program, args) = words.split_first()?;
         Some(ServerSpec {
             name: name.to_owned(),
             program: program.clone(),
             args: args.to_vec(),
-            env: Vec::new(),
+            ..ServerSpec::default()
         })
     }
+
+    /// What Manage shows for it: the address, or the command line.
+    #[must_use]
+    pub fn display(&self) -> String {
+        match &self.url {
+            Some(url) => url.clone(),
+            None => std::iter::once(self.program.clone())
+                .chain(self.args.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
+/// `http://…` or `https://…` (any case).
+#[must_use]
+pub fn is_http_url(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 /// Split a command line on whitespace, keeping "quoted parts" together.
@@ -84,30 +121,60 @@ pub struct McpTool {
     pub input_schema: serde_json::Value,
 }
 
-struct Conn {
+/// A program started for the server, talked to over its stdin / stdout.
+struct Stdio {
     _child: Child,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
+}
+
+/// A server at an address (Streamable HTTP).
+struct Http {
+    client: reqwest::Client,
+    url: String,
+    headers: Vec<(String, String)>,
+    /// `Mcp-Session-Id` from the server's answer to `initialize`.
+    session: Option<String>,
+    /// The protocol version agreed at `initialize`, sent with every later request.
+    protocol: Option<String>,
+}
+
+enum Transport {
+    // Boxed: the child process and its pipes are much larger than an HTTP link.
+    Stdio(Box<Stdio>),
+    Http(Http),
+}
+
+struct Conn {
+    transport: Transport,
     next_id: u64,
     tools: Vec<McpTool>,
 }
 
 impl Conn {
     async fn start(spec: &ServerSpec) -> Result<Conn, String> {
-        let mut cmd = command_for(spec);
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", spec.program))?;
-        let stdin = child.stdin.take().ok_or("no stdin")?;
-        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let transport = match &spec.url {
+            Some(url) => Transport::Http(Http::new(url, &spec.headers)?),
+            None => {
+                let mut cmd = command_for(spec);
+                cmd.stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true);
+                let mut child = cmd
+                    .spawn()
+                    .map_err(|e| format!("cannot start {}: {e}", spec.program))?;
+                let stdin = child.stdin.take().ok_or("no stdin")?;
+                let stdout = child.stdout.take().ok_or("no stdout")?;
+                Transport::Stdio(Box::new(Stdio {
+                    _child: child,
+                    stdin,
+                    reader: BufReader::new(stdout),
+                }))
+            }
+        };
         let mut conn = Conn {
-            _child: child,
-            stdin,
-            reader: BufReader::new(stdout),
+            transport,
             next_id: 1,
             tools: Vec::new(),
         };
@@ -116,7 +183,7 @@ impl Conn {
             "capabilities": {},
             "clientInfo": { "name": "OctoAgent", "version": env!("CARGO_PKG_VERSION") }
         });
-        tokio::time::timeout(START_TIMEOUT, conn.request("initialize", init))
+        let answer = tokio::time::timeout(START_TIMEOUT, conn.request("initialize", init))
             .await
             .map_err(|_| {
                 format!(
@@ -125,6 +192,15 @@ impl Conn {
                     START_TIMEOUT.as_secs()
                 )
             })??;
+        if let Transport::Http(http) = &mut conn.transport {
+            http.protocol = Some(
+                answer
+                    .get("protocolVersion")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(PROTOCOL)
+                    .to_owned(),
+            );
+        }
         conn.notify("notifications/initialized", serde_json::json!({}))
             .await?;
         let listed = tokio::time::timeout(START_TIMEOUT, conn.request("tools/list", serde_json::json!({})))
@@ -135,6 +211,38 @@ impl Conn {
         Ok(conn)
     }
 
+    async fn notify(&mut self, method: &str, params: serde_json::Value) -> Result<(), String> {
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        match &mut self.transport {
+            Transport::Stdio(s) => s.send(&msg).await,
+            Transport::Http(h) => h.post(&msg, None).await.map(|_| ()),
+        }
+    }
+
+    async fn request(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let answer = match &mut self.transport {
+            Transport::Stdio(s) => s.request(&msg, id).await?,
+            Transport::Http(h) => h.post(&msg, Some(id)).await?.ok_or("the server sent no answer")?,
+        };
+        if let Some(err) = answer.get("error") {
+            return Err(err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("error")
+                .to_owned());
+        }
+        Ok(answer.get("result").cloned().unwrap_or_default())
+    }
+}
+
+impl Stdio {
     async fn send(&mut self, msg: &serde_json::Value) -> Result<(), String> {
         let mut line = msg.to_string();
         line.push('\n');
@@ -145,20 +253,9 @@ impl Conn {
         self.stdin.flush().await.map_err(|e| e.to_string())
     }
 
-    async fn notify(&mut self, method: &str, params: serde_json::Value) -> Result<(), String> {
-        self.send(&serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }))
-            .await
-    }
-
-    async fn request(
-        &mut self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
-            .await?;
+    /// Send request `id` and wait for its answer (the whole JSON-RPC message).
+    async fn request(&mut self, msg: &serde_json::Value, id: u64) -> Result<serde_json::Value, String> {
+        self.send(msg).await?;
         let mut line = String::new();
         loop {
             line.clear();
@@ -184,15 +281,174 @@ impl Conn {
             if msg.get("id").and_then(serde_json::Value::as_u64) != Some(id) {
                 continue;
             }
-            if let Some(err) = msg.get("error") {
-                return Err(err
-                    .get("message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("error")
-                    .to_owned());
-            }
-            return Ok(msg.get("result").cloned().unwrap_or_default());
+            return Ok(msg);
         }
+    }
+}
+
+/// Characters of an HTTP error body kept in the message.
+const HTTP_ERROR_BODY: usize = 300;
+
+impl Http {
+    fn new(url: &str, headers: &[(String, String)]) -> Result<Http, String> {
+        let parsed = reqwest::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+        let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+        // A server on this computer or the local network is never reached through a proxy.
+        if parsed.host_str().is_some_and(is_local_host) {
+            builder = builder.no_proxy();
+        }
+        Ok(Http {
+            client: builder.build().map_err(|e| format!("http client: {e}"))?,
+            url: url.to_owned(),
+            headers: headers.to_vec(),
+            session: None,
+            protocol: None,
+        })
+    }
+
+    /// POST one message. A request (`want` = its id) returns the server's answer to it; a
+    /// notification returns `None` once the server accepted it.
+    async fn post(
+        &mut self,
+        msg: &serde_json::Value,
+        want: Option<u64>,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let mut req = self
+            .client
+            .post(&self.url)
+            .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(msg.to_string());
+        if let Some(session) = &self.session {
+            req = req.header("Mcp-Session-Id", session);
+        }
+        if let Some(protocol) = &self.protocol {
+            req = req.header("MCP-Protocol-Version", protocol);
+        }
+        for (k, v) in &self.headers {
+            req = req.header(k, v);
+        }
+        let mut resp = req.send().await.map_err(|e| format!("{}: {e}", self.url))?;
+        if let Some(session) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+            self.session = Some(session.to_owned());
+        }
+        let status = resp.status();
+        if !status.is_success() {
+            let body: String = resp
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(HTTP_ERROR_BODY)
+                .collect();
+            return Err(format!("HTTP {status}: {}", body.trim()));
+        }
+        let Some(id) = want else {
+            return Ok(None);
+        };
+        let event_stream = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| t.to_ascii_lowercase().starts_with("text/event-stream"));
+        let mut replies = Vec::new();
+        let answer = if event_stream {
+            // Events until the one answering us; requests the server makes meanwhile (a ping) are
+            // answered after it.
+            let mut parser = crate::mcp::SseLines::default();
+            let mut found = None;
+            'read: while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+                for data in parser.push(&String::from_utf8_lossy(&chunk)) {
+                    match classify(&data, id) {
+                        Incoming::Ours(v) => {
+                            found = Some(v);
+                            break 'read;
+                        }
+                        Incoming::Request(req_id) => replies.push(req_id),
+                        Incoming::Other => {}
+                    }
+                }
+            }
+            found
+        } else {
+            let text = resp.text().await.map_err(|e| e.to_string())?;
+            match serde_json::from_str::<serde_json::Value>(text.trim()) {
+                // A batch: the element answering us.
+                Ok(serde_json::Value::Array(items)) => items
+                    .into_iter()
+                    .find(|m| m.get("id").and_then(serde_json::Value::as_u64) == Some(id)),
+                Ok(single) => Some(single),
+                Err(e) => return Err(format!("the server's answer is not JSON: {e}")),
+            }
+        };
+        for req_id in replies {
+            let reply = serde_json::json!({ "jsonrpc": "2.0", "id": req_id, "result": {} });
+            Box::pin(self.post(&reply, None)).await?;
+        }
+        Ok(answer)
+    }
+}
+
+/// What one message of an event stream is to a waiting request.
+enum Incoming {
+    Ours(serde_json::Value),
+    /// A request from the server, by its id.
+    Request(serde_json::Value),
+    Other,
+}
+
+fn classify(data: &str, id: u64) -> Incoming {
+    let Ok(msg) = serde_json::from_str::<serde_json::Value>(data) else {
+        return Incoming::Other;
+    };
+    if msg.get("method").is_some() {
+        return msg.get("id").cloned().map_or(Incoming::Other, Incoming::Request);
+    }
+    if msg.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
+        Incoming::Ours(msg)
+    } else {
+        Incoming::Other
+    }
+}
+
+/// `data:` payloads of a server-sent event stream, fed chunk by chunk.
+#[derive(Default)]
+pub(crate) struct SseLines {
+    buf: String,
+    data: Vec<String>,
+}
+
+impl SseLines {
+    /// The payloads of the events completed by `chunk`.
+    pub(crate) fn push(&mut self, chunk: &str) -> Vec<String> {
+        self.buf.push_str(chunk);
+        let mut out = Vec::new();
+        while let Some(end) = self.buf.find('\n') {
+            let line: String = self.buf.drain(..=end).collect();
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    out.push(self.data.join("\n"));
+                    self.data.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                self.data.push(rest.strip_prefix(' ').unwrap_or(rest).to_owned());
+            }
+        }
+        out
+    }
+}
+
+/// `localhost`, loopback and private-network addresses.
+fn is_local_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback() || (v6.segments()[0] & 0xffc0) == 0xfe80,
+        Err(_) => false,
     }
 }
 
@@ -383,15 +639,21 @@ pub fn servers_in(root: &std::path::Path, disabled: &[String]) -> (Vec<(String, 
                 let all = serde_json::json!({ "mcpServers": wrapped });
                 let found = crate::skills::mcp_servers_of(&all, &folder, &dir);
                 if found.is_empty() {
-                    Err("server.json: `command` is missing".into())
+                    Err("server.json: `command` or `url` is missing".into())
                 } else {
                     Ok(found
                         .into_iter()
                         .map(|s| ServerSpec {
-                            name: s.name,
-                            program: resolve(&expand(&s.command)),
+                            program: if s.url.is_some() {
+                                String::new()
+                            } else {
+                                resolve(&expand(&s.command))
+                            },
                             args: s.args.iter().map(|a| expand(a)).collect(),
                             env: s.env.into_iter().map(|(k, v)| (k, expand(&v))).collect(),
+                            name: s.name,
+                            url: s.url,
+                            headers: s.headers,
                         })
                         .collect())
                 }
@@ -401,10 +663,16 @@ pub fn servers_in(root: &std::path::Path, disabled: &[String]) -> (Vec<(String, 
                 crate::skills::mcp_servers_of(&v, &folder, &dir)
                     .into_iter()
                     .map(|s| ServerSpec {
-                        name: s.name,
-                        program: resolve(&expand(&s.command)),
+                        program: if s.url.is_some() {
+                            String::new()
+                        } else {
+                            resolve(&expand(&s.command))
+                        },
                         args: s.args.iter().map(|a| expand(a)).collect(),
                         env: s.env.into_iter().map(|(k, v)| (k, expand(&v))).collect(),
+                        name: s.name,
+                        url: s.url,
+                        headers: s.headers,
                     })
                     .collect()
             })
@@ -616,6 +884,194 @@ mod tests {
         assert_eq!(result_text(&r), "hello\n[image content]\n");
     }
 
+    #[test]
+    fn http_servers_are_read_from_settings_and_manifests() {
+        let s = ServerSpec::from_command_line("kb", "  HTTP://127.0.0.1:9000/mcp ").expect("spec");
+        assert_eq!(s.url.as_deref(), Some("HTTP://127.0.0.1:9000/mcp"));
+        assert!(s.program.is_empty());
+        let v = serde_json::json!({ "mcpServers": {
+            "weknora": { "type": "http", "url": "http://127.0.0.1:9000/mcp", "headers": { "Authorization": "Bearer x" } },
+            "old": { "type": "sse", "url": "http://127.0.0.1:9001/sse" },
+            "local": { "command": "node", "args": ["a.js"] }
+        }});
+        let found = crate::skills::mcp_servers_of(&v, "p", std::path::Path::new("."));
+        let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["local", "weknora"],
+            "the old SSE transport is left out"
+        );
+        let w = found.iter().find(|s| s.name == "weknora").expect("weknora");
+        assert_eq!(
+            w.headers,
+            vec![("Authorization".to_owned(), "Bearer x".to_owned())]
+        );
+        assert!(is_local_host("127.0.0.1") && is_local_host("192.168.10.4") && is_local_host("[::1]"));
+        assert!(!is_local_host("example.com") && !is_local_host("8.8.8.8"));
+    }
+
+    #[test]
+    fn event_stream_payloads_are_split_across_chunks() {
+        let mut p = SseLines::default();
+        assert!(p.push("event: message\r\ndata: {\"a\":").is_empty());
+        assert_eq!(p.push("1}\r\n\r\ndata: x\n"), vec!["{\"a\":1}".to_owned()]);
+        assert_eq!(p.push("data: y\n\n"), vec!["x\ny".to_owned()]);
+    }
+
+    /// One HTTP exchange of the test server: (method, session header, JSON-RPC message).
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<String>, serde_json::Value)>>>;
+
+    /// A tiny Streamable HTTP MCP server: `initialize` hands out a session (JSON answer),
+    /// `tools/list` answers as an event stream (after a ping), `tools/call` echoes; a request with
+    /// a session other than the current one gets 404, as an expired session does.
+    fn http_server(sessions: &'static [&'static str]) -> (String, Seen) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!(
+            "http://127.0.0.1:{}/mcp",
+            listener.local_addr().expect("addr").port()
+        );
+        let seen: Seen = Seen::default();
+        let log = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let mut current = 0usize;
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut got = Vec::new();
+                let mut buf = [0u8; 8192];
+                let (head, body) = loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= len {
+                            break (head.to_owned(), body[..len].to_owned());
+                        }
+                    }
+                    if n == 0 {
+                        break (String::new(), String::new());
+                    }
+                };
+                let session = head.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("mcp-session-id")
+                        .then(|| v.trim().to_owned())
+                });
+                let msg: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let method = msg
+                    .get("method")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                log.lock()
+                    .expect("log")
+                    .push((method.clone(), session.clone(), msg.clone()));
+                let id = msg.get("id").cloned();
+                let reply = |status: &str, ctype: &str, extra: &str, body: &str| {
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+                        body.len()
+                    )
+                };
+                let out = if method == "initialize" {
+                    let sid = sessions[current.min(sessions.len() - 1)];
+                    let body = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}).to_string();
+                    reply(
+                        "200 OK",
+                        "application/json",
+                        &format!("Mcp-Session-Id: {sid}\r\n"),
+                        &body,
+                    )
+                } else if session.as_deref() != Some(sessions[current.min(sessions.len() - 1)]) {
+                    reply("404 Not Found", "text/plain", "", "session expired")
+                } else if id.is_none() {
+                    reply("202 Accepted", "text/plain", "", "")
+                } else if method == "tools/list" {
+                    let ping = serde_json::json!({"jsonrpc":"2.0","id":"p1","method":"ping"});
+                    let ans = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]}});
+                    reply(
+                        "200 OK",
+                        "text/event-stream",
+                        "",
+                        &format!("event: message\ndata: {ping}\n\nevent: message\ndata: {ans}\n\n"),
+                    )
+                } else if method == "tools/call" {
+                    let text = format!(
+                        "echo: {}",
+                        msg["params"]["arguments"]["text"].as_str().unwrap_or("")
+                    );
+                    let ans = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":text}]}});
+                    if text.contains("expire") {
+                        current += 1; // the next request finds its session gone
+                    }
+                    reply("200 OK", "application/json", "", &ans.to_string())
+                } else {
+                    reply("202 Accepted", "text/plain", "", "")
+                };
+                let _ = s.write_all(out.as_bytes());
+                let _ = s.read(&mut buf);
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn an_http_server_keeps_its_session_and_a_lost_one_is_started_again() {
+        let (url, seen) = http_server(&["s-1", "s-2"]);
+        let spec = ServerSpec::from_command_line("web", &url).expect("spec");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let hub = McpHub::new(vec![spec]);
+            let tools = hub.tools("web").await.expect("tools");
+            assert_eq!(tools[0].name, "echo");
+            let out = hub
+                .call("web", "echo", serde_json::json!({ "text": "你好 expire" }))
+                .await
+                .expect("call");
+            assert_eq!(out.trim(), "echo: 你好 expire");
+            // The server forgot session s-1: this call fails and drops the connection…
+            let gone = hub
+                .call("web", "echo", serde_json::json!({ "text": "again" }))
+                .await;
+            assert!(gone.is_err_and(|e| e.contains("404")));
+            // …and the next one starts a new session.
+            let out = hub
+                .call("web", "echo", serde_json::json!({ "text": "again" }))
+                .await
+                .expect("new session");
+            assert_eq!(out.trim(), "echo: again");
+        });
+        let seen = seen.lock().expect("log");
+        let by = |m: &str| seen.iter().filter(|(x, _, _)| x == m).collect::<Vec<_>>();
+        assert!(
+            by("initialize").iter().all(|(_, s, _)| s.is_none()),
+            "no session before it is given"
+        );
+        assert_eq!(by("notifications/initialized")[0].1.as_deref(), Some("s-1"));
+        assert_eq!(by("tools/list")[0].1.as_deref(), Some("s-1"));
+        // The server's ping inside the event stream was answered.
+        assert!(
+            seen.iter()
+                .any(|(m, s, v)| m.is_empty() && v["id"] == "p1" && s.as_deref() == Some("s-1"))
+        );
+        assert_eq!(by("initialize").len(), 2);
+        assert_eq!(
+            by("tools/call").last().and_then(|(_, s, _)| s.as_deref()),
+            Some("s-2")
+        );
+    }
+
     /// A real round trip against a tiny MCP server written in PowerShell (Windows only).
     #[cfg(windows)]
     #[test]
@@ -646,7 +1102,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 "-File".into(),
                 path.display().to_string(),
             ],
-            env: Vec::new(),
+            ..ServerSpec::default()
         };
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

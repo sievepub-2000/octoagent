@@ -45,9 +45,14 @@ pub struct CommandInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginServer {
     pub name: String,
+    /// Empty for a server reached over HTTP.
     pub command: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// `http(s)://` address of a server reached over HTTP (`"type": "http"`).
+    pub url: Option<String>,
+    /// Extra request headers of an HTTP server.
+    pub headers: Vec<(String, String)>,
     pub plugin: String,
 }
 
@@ -245,7 +250,9 @@ pub fn read_plugin(dir: &Path) -> Option<PluginInfo> {
     })
 }
 
-/// `{"mcpServers": {"name": {"command": "...", "args": [...], "env": {...}}}}` (stdio servers only).
+/// `{"mcpServers": {"name": {"command": "...", "args": [...], "env": {...}}}}`, and servers at an
+/// address: `{"type": "http", "url": "https://...", "headers": {...}}` (the Streamable HTTP
+/// transport; the older `"type": "sse"` transport is not supported and is left out).
 pub(crate) fn mcp_servers_of(v: &serde_json::Value, plugin: &str, dir: &Path) -> Vec<PluginServer> {
     let map = v
         .get("mcpServers")
@@ -259,6 +266,31 @@ pub(crate) fn mcp_servers_of(v: &serde_json::Value, plugin: &str, dir: &Path) ->
     };
     map.iter()
         .filter_map(|(name, spec)| {
+            let strings = |key: &str| -> Vec<(String, String)> {
+                spec.get(key)
+                    .and_then(|e| e.as_object())
+                    .map(|e| {
+                        e.iter()
+                            .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), expand(v))))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let kind = spec.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if let Some(url) = spec.get("url").and_then(|u| u.as_str()) {
+                if kind.eq_ignore_ascii_case("sse") || !crate::mcp::is_http_url(url) {
+                    return None;
+                }
+                return Some(PluginServer {
+                    name: name.clone(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                    url: Some(expand(url)),
+                    headers: strings("headers"),
+                    plugin: plugin.to_owned(),
+                });
+            }
             let command = spec.get("command")?.as_str()?;
             let args = spec
                 .get("args")
@@ -279,6 +311,8 @@ pub(crate) fn mcp_servers_of(v: &serde_json::Value, plugin: &str, dir: &Path) ->
                 command: expand(command),
                 args,
                 env,
+                url: None,
+                headers: Vec::new(),
                 plugin: plugin.to_owned(),
             })
         })
