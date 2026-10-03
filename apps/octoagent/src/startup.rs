@@ -379,7 +379,7 @@ fn new_agent_host(
         })
     };
     let model = crate::agent_host::chat_profile(&settings.llm)
-        .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(&p.id)));
+        .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(p.key_id())));
     let image_key = settings
         .image
         .key_profile
@@ -398,7 +398,7 @@ fn new_agent_host(
         .embedding_profile
         .as_deref()
         .and_then(|id| settings.llm.profiles.iter().find(|p| p.id == id))
-        .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(&p.id)));
+        .map(|p| crate::agent_host::model_config(p, &settings.llm, secret(p.key_id())));
     let kb_search = kb
         .as_ref()
         .and_then(|kb| crate::knowledge::hybrid(kb, embedding.clone()));
@@ -2089,7 +2089,7 @@ impl Controller {
                 }
             });
             profile.map(|profile| {
-                let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))
+                let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile.key_id()))
                     .unwrap_or_else(|e| {
                         tracing::warn!("reading the API key: {e}");
                         None
@@ -3016,7 +3016,8 @@ impl Controller {
         let st = self.state.borrow();
         let llm = &st.settings.llm;
         crate::agent_host::chat_profile(llm).map(|profile| {
-            let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id)).unwrap_or(None);
+            let key =
+                oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile.key_id())).unwrap_or(None);
             crate::agent_host::model_config(profile, llm, key)
         })
     }

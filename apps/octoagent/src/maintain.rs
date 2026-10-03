@@ -87,7 +87,7 @@ pub fn run(args: &Args, jobs: &str) -> Result<()> {
 /// The chat model of the settings, with its key from the credential store.
 fn chat_model(settings: &Settings) -> Option<oa_llm::ModelConfig> {
     let profile = crate::agent_host::chat_profile(&settings.llm)?;
-    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))
+    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile.key_id()))
         .ok()
         .flatten();
     Some(crate::agent_host::model_config(profile, &settings.llm, key))
@@ -97,7 +97,7 @@ fn chat_model(settings: &Settings) -> Option<oa_llm::ModelConfig> {
 fn embedding_model(settings: &Settings) -> Option<oa_llm::ModelConfig> {
     let id = settings.kb.embedding_profile.as_deref()?;
     let profile = settings.llm.profiles.iter().find(|p| p.id == id)?;
-    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))
+    let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile.key_id()))
         .ok()
         .flatten();
     Some(crate::agent_host::model_config(profile, &settings.llm, key))

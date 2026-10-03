@@ -64,7 +64,7 @@ fn main() -> anyhow::Result<()> {
         OfficeMode::Foreground
     };
     let startup_model = chat_profile(&settings.llm).map(|p| {
-        let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&p.id))
+        let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(p.key_id()))
             .ok()
             .flatten();
         model_config(p, &settings.llm, key)
@@ -130,7 +130,7 @@ fn main() -> anyhow::Result<()> {
             println!("\n==================== USER: {prompt}");
             let llm = &settings.llm;
             let profile = chat_profile(llm).ok_or_else(|| anyhow::anyhow!("no profile"))?;
-            let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(&profile.id))?;
+            let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile.key_id()))?;
             let config = model_config(profile, llm, key);
             host.set_job_model(config.clone());
             let model = oa_llm::client(config)?;

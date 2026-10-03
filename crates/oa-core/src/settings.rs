@@ -722,6 +722,18 @@ pub struct LlmProfile {
     pub preset: String,
     /// Thinking level for this model.
     pub thinking: ThinkingSetting,
+    /// The profile whose stored API key this one uses (empty: its own). For the same service
+    /// at a second address - a wired and a wireless one - so the key is stored once.
+    pub key_from: String,
+}
+
+impl LlmProfile {
+    /// The profile id the API key is stored under (`key_from`, or the profile's own id).
+    #[must_use]
+    pub fn key_id(&self) -> &str {
+        let from = self.key_from.trim();
+        if from.is_empty() { &self.id } else { from }
+    }
 }
 
 impl Default for LlmProfile {
@@ -742,6 +754,7 @@ impl Default for LlmProfile {
             // ends up in `content` (measured 2026-09-25).
             preset: "vllm".to_string(),
             thinking: ThinkingSetting::Off,
+            key_from: String::new(),
         }
     }
 }
@@ -1592,6 +1605,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_may_use_another_profiles_key() {
+        let mut p = LlmProfile::default();
+        assert_eq!(p.key_id(), "local-qwen");
+        p.id = "local-qwen-wifi".into();
+        p.key_from = " local-qwen ".into();
+        assert_eq!(p.key_id(), "local-qwen");
+        // Older files without the field read as "its own key".
+        let old: LlmProfile = serde_json::from_str(r#"{"id": "x"}"#).expect("profile");
+        assert_eq!(old.key_id(), "x");
+    }
 
     #[test]
     fn default_general_group_matches_doc() {
