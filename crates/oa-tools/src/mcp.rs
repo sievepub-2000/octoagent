@@ -1076,6 +1076,7 @@ mod tests {
     /// `OA_MCP_HTTP_URL=… OA_MCP_HTTP_TOKEN=… cargo test -p oa-tools -- --ignored live_http`.
     #[test]
     #[ignore = "needs a running MCP server: OA_MCP_HTTP_URL, OA_MCP_HTTP_TOKEN"]
+    #[allow(clippy::print_stdout)] // a live test reports what the server offered
     fn live_http_server_lists_and_runs_a_tool() {
         let Ok(url) = std::env::var("OA_MCP_HTTP_URL") else {
             return;
@@ -1103,7 +1104,11 @@ mod tests {
                     && (t.name.contains("list") || t.name.contains("search"))
             }) {
                 let out = hub.call("live", &t.name, serde_json::json!({})).await;
-                println!("{} -> {:?}", t.name, out.as_ref().map(|s| s.chars().take(300).collect::<String>()));
+                println!(
+                    "{} -> {:?}",
+                    t.name,
+                    out.as_ref().map(|s| s.chars().take(300).collect::<String>())
+                );
                 assert!(out.is_ok(), "{out:?}");
             }
         });
