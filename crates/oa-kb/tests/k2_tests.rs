@@ -38,6 +38,58 @@ fn index_chinese_substring_search() {
 }
 
 #[test]
+fn a_chinese_question_finds_the_passage_that_answers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let idx = open_index(dir.path());
+    idx.upsert_page(
+        "wiki/通用.md",
+        "# 通用\n\n开机启动：登录 Windows 后自动启动 OctoAgent，默认关闭。\n",
+        800,
+    )
+    .unwrap();
+    idx.upsert_page(
+        "wiki/卸载.md",
+        "# 安装与卸载\n\n在“设置 → 应用”里找到 OctoAgent，点卸载即可；你的数据会保留。\n",
+        800,
+    )
+    .unwrap();
+    idx.upsert_page("wiki/外观.md", "# 外观\n\n主题与透明度在外观页调整。\n", 800)
+        .unwrap();
+    // As phrases these questions are nowhere in the text.
+    let hits = idx.search("怎么设置开机自动启动", 3, None).unwrap();
+    assert_eq!(
+        hits.first().map(|h| h.path.as_str()),
+        Some("wiki/通用.md"),
+        "{hits:?}"
+    );
+    assert!(hits[0].snippet.contains('«'), "{}", hits[0].snippet);
+    let hits = idx.search("如何卸载程序", 3, None).unwrap();
+    assert_eq!(
+        hits.first().map(|h| h.path.as_str()),
+        Some("wiki/卸载.md"),
+        "{hits:?}"
+    );
+    // Nothing of the question in the pages: nothing found.
+    assert!(idx.search("怎么订购火车票", 3, None).unwrap().is_empty());
+}
+
+#[test]
+fn an_exact_phrase_still_ranks_above_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let idx = open_index(dir.path());
+    idx.upsert_page("wiki/a.md", "# 甲\n\n开机自动启动的说明。\n", 800)
+        .unwrap();
+    idx.upsert_page("wiki/b.md", "# 乙\n\n开机后启动程序，自动运行。\n", 800)
+        .unwrap();
+    let hits = idx.search("开机自动启动", 3, None).unwrap();
+    assert_eq!(hits[0].path, "wiki/a.md", "{hits:?}");
+    assert!(
+        hits[0].score >= 1.0 && hits.iter().skip(1).all(|h| h.score < 1.0),
+        "{hits:?}"
+    );
+}
+
+#[test]
 fn index_short_query_falls_back_to_like() {
     let dir = tempfile::tempdir().unwrap();
     let idx = open_index(dir.path());
@@ -356,7 +408,11 @@ fn kb_reindex_skips_unchanged_and_removes_deleted() {
     let third = kb.reindex().unwrap();
     assert_eq!(third.chunks, 0, "removing a page re-chunks nothing: {third:?}");
     let hits = kb.search("增量索引测试内容乙", 5).unwrap();
-    assert!(hits.is_empty(), "deleted file must leave the index");
+    // The near-identical a.md may still match by its pieces; b.md itself must be gone.
+    assert!(
+        !hits.iter().any(|h| h.path == "wiki/b.md"),
+        "deleted file must leave the index: {hits:?}"
+    );
     let (wiki, raw) = kb.stats().unwrap();
     assert_eq!(wiki, 1);
     assert_eq!(raw, 0);

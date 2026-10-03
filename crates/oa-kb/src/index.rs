@@ -277,6 +277,143 @@ fn short_words(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// Words that carry a Chinese question rather than its subject (怎么、哪里、是什么…), and particles.
+/// Longer ones first: they are matched greedily.
+const CJK_STOP: &[&str] = &[
+    "能不能",
+    "有没有",
+    "有哪些",
+    "是什么",
+    "在哪里",
+    "怎么样",
+    "为什么",
+    "哪几种",
+    "怎么",
+    "怎样",
+    "如何",
+    "什么",
+    "哪里",
+    "哪儿",
+    "哪个",
+    "哪些",
+    "哪种",
+    "几种",
+    "是否",
+    "能否",
+    "可以",
+    "请问",
+    "一下",
+    "我的",
+    "我们",
+    "你们",
+    "在哪",
+    "的",
+    "了",
+    "吗",
+    "呢",
+    "吧",
+    "啊",
+    "和",
+    "与",
+    "及",
+    "或",
+    "把",
+    "被",
+    "在",
+    "是",
+    "有",
+    "我",
+    "你",
+];
+
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}')
+}
+
+/// A question decomposed for matching without a word segmenter: the Chinese runs split at the
+/// words in [`CJK_STOP`], and the other words (ASCII, two letters or more), lower-cased.
+#[derive(Debug, Default, PartialEq)]
+struct Terms {
+    segments: Vec<String>,
+    words: Vec<String>,
+}
+
+impl Terms {
+    fn of(query: &str) -> Terms {
+        let mut t = Terms::default();
+        let chars: Vec<char> = query.chars().collect();
+        let mut i = 0;
+        let mut seg = String::new();
+        let mut word = String::new();
+        let flush = |s: &mut String, out: &mut Vec<String>| {
+            if !s.is_empty() {
+                out.push(std::mem::take(s));
+            }
+        };
+        while i < chars.len() {
+            let c = chars[i];
+            if is_cjk(c) {
+                flush(&mut word, &mut t.words);
+                let rest: String = chars[i..chars.len().min(i + 3)].iter().collect();
+                if let Some(stop) = CJK_STOP.iter().find(|s| rest.starts_with(**s)) {
+                    flush(&mut seg, &mut t.segments);
+                    i += stop.chars().count();
+                    continue;
+                }
+                seg.push(c);
+            } else if c.is_alphanumeric() {
+                flush(&mut seg, &mut t.segments);
+                word.extend(c.to_lowercase());
+            } else {
+                flush(&mut seg, &mut t.segments);
+                flush(&mut word, &mut t.words);
+            }
+            i += 1;
+        }
+        flush(&mut seg, &mut t.segments);
+        flush(&mut word, &mut t.words);
+        t.words.retain(|w| w.chars().count() >= 2);
+        t.segments.retain(|s| s.chars().count() >= 2);
+        t
+    }
+
+    /// Overlapping `n`-character pieces of the Chinese segments.
+    fn grams(&self, n: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for s in &self.segments {
+            let cs: Vec<char> = s.chars().collect();
+            for w in cs.windows(n) {
+                let g: String = w.iter().collect();
+                if !out.contains(&g) {
+                    out.push(g);
+                }
+            }
+        }
+        out
+    }
+
+    /// Share of the question's pieces (two-character pieces, words counting double) found in
+    /// `body`, 0..=1.
+    fn coverage(&self, body: &str) -> f32 {
+        let lower = body.to_lowercase();
+        let grams = self.grams(2);
+        let total = grams.len() + 2 * self.words.len();
+        if total == 0 {
+            return 0.0;
+        }
+        let found = grams.iter().filter(|g| body.contains(g.as_str())).count()
+            + 2 * self.words.iter().filter(|w| lower.contains(w.as_str())).count();
+        found as f32 / total as f32
+    }
+}
+
+/// Scores of hits found by the question's pieces: below any full-text match of the query
+/// itself ([`FTS_SCORE_BASE`]), above the flat LIKE fallback (0.1).
+const PIECES_SCORE_BASE: f32 = 0.2;
+const PIECES_SCORE_SPAN: f32 = 0.7;
+/// A chunk must hold at least this share of the question's pieces.
+const PIECES_MIN_COVERAGE: f32 = 0.3;
+
 fn escape_like(word: &str) -> String {
     // SQLite LIKE has no default escape character, so `%` and `_` are
     // stripped from the bound pattern instead of being backslash-escaped.
@@ -574,6 +711,90 @@ impl Index {
                 if keep {
                     hits.insert(path, hit);
                 }
+            }
+        }
+
+        // A question in Chinese ("怎么设置开机自动启动") is one long "word": as a phrase it is
+        // rarely in the text. When the query holds such a run and the passes above found too
+        // little, its pieces are matched instead and chunks scored by how many they contain.
+        if hits.len() < top_k
+            && query
+                .split_whitespace()
+                .any(|w| w.chars().filter(|c| is_cjk(*c)).count() >= 3)
+        {
+            let terms = Terms::of(query);
+            let limit = (top_k.saturating_mul(8) + 16) as i64;
+            let mut rows: Vec<(String, String, String, String)> = Vec::new();
+            let mut fts_terms: Vec<String> = terms.grams(3);
+            fts_terms.extend(terms.words.iter().filter(|w| w.chars().count() >= 3).cloned());
+            if !fts_terms.is_empty() {
+                let expr = fts_terms
+                    .iter()
+                    .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                let sql = "SELECT chunks.path, p.title, chunks.heading_path, chunks.body
+                     FROM chunks JOIN pages p ON p.path = chunks.path
+                     WHERE chunks MATCH ?1 ORDER BY bm25(chunks) LIMIT ?2";
+                let mut stmt = guard
+                    .prepare(sql)
+                    .map_err(|e| KbError::Invalid(format!("index query failed: {e}")))?;
+                let found = stmt
+                    .query_map(params![expr, limit], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })
+                    .map_err(|e| KbError::Invalid(format!("index query failed: {e}")))?;
+                for row in found {
+                    rows.push(row.map_err(|e| KbError::Invalid(format!("index row failed: {e}")))?);
+                }
+            }
+            // Two-character pieces (开机, 卸载) are below the trigram tokenizer.
+            let mut short: Vec<String> = terms.grams(2);
+            short.extend(terms.words.iter().filter(|w| w.chars().count() == 2).cloned());
+            for piece in short {
+                let mut stmt = guard
+                    .prepare(LIKE_SQL)
+                    .map_err(|e| KbError::Invalid(format!("index query failed: {e}")))?;
+                let found = stmt
+                    .query_map(params![format!("%{}%", escape_like(&piece)), limit], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })
+                    .map_err(|e| KbError::Invalid(format!("index query failed: {e}")))?;
+                for row in found {
+                    rows.push(row.map_err(|e| KbError::Invalid(format!("index row failed: {e}")))?);
+                }
+            }
+            let marks: String = terms
+                .grams(2)
+                .into_iter()
+                .chain(terms.words.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            for (path, title, heading_path, body) in rows {
+                if let Some(f) = &folder {
+                    if !in_folder(&path, f) {
+                        continue;
+                    }
+                }
+                let coverage = terms.coverage(&body);
+                if coverage < PIECES_MIN_COVERAGE {
+                    continue;
+                }
+                let score = PIECES_SCORE_BASE + PIECES_SCORE_SPAN * coverage;
+                if hits.get(&path).is_some_and(|old| old.score >= score) {
+                    continue;
+                }
+                let snippet = make_snippet(&body, &marks);
+                hits.insert(
+                    path.clone(),
+                    Hit {
+                        path,
+                        title,
+                        heading_path,
+                        snippet,
+                        score,
+                    },
+                );
             }
         }
 

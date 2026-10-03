@@ -1072,6 +1072,43 @@ mod tests {
         );
     }
 
+    /// A real Streamable HTTP server, e.g. a WeKnora endpoint (`/mcp/<id>`):
+    /// `OA_MCP_HTTP_URL=… OA_MCP_HTTP_TOKEN=… cargo test -p oa-tools -- --ignored live_http`.
+    #[test]
+    #[ignore = "needs a running MCP server: OA_MCP_HTTP_URL, OA_MCP_HTTP_TOKEN"]
+    fn live_http_server_lists_and_runs_a_tool() {
+        let Ok(url) = std::env::var("OA_MCP_HTTP_URL") else {
+            return;
+        };
+        let mut spec = ServerSpec::from_command_line("live", &url).expect("spec");
+        if let Ok(token) = std::env::var("OA_MCP_HTTP_TOKEN") {
+            spec.headers = vec![("Authorization".into(), format!("Bearer {token}"))];
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let hub = McpHub::new(vec![spec]);
+            let tools = hub.tools("live").await.expect("tools");
+            let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+            println!("{} tools: {names:?}", names.len());
+            assert!(!tools.is_empty());
+            // A read-only tool without required arguments, when there is one.
+            if let Some(t) = tools.iter().find(|t| {
+                t.input_schema
+                    .get("required")
+                    .and_then(|r| r.as_array())
+                    .is_none_or(Vec::is_empty)
+                    && (t.name.contains("list") || t.name.contains("search"))
+            }) {
+                let out = hub.call("live", &t.name, serde_json::json!({})).await;
+                println!("{} -> {:?}", t.name, out.as_ref().map(|s| s.chars().take(300).collect::<String>()));
+                assert!(out.is_ok(), "{out:?}");
+            }
+        });
+    }
+
     /// A real round trip against a tiny MCP server written in PowerShell (Windows only).
     #[cfg(windows)]
     #[test]
