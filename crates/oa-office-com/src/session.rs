@@ -8,7 +8,7 @@ use oa_office::{
     SaveTarget, Target, UndoToken, WriteMode,
 };
 
-use crate::dispatch::Dispatch;
+use crate::dispatch::{Arg, Dispatch};
 
 /// An attached document. Lives only on its STA thread.
 pub(crate) struct Session {
@@ -23,10 +23,105 @@ pub(crate) struct Session {
     pub(crate) window: Dispatch,
 }
 
+/// What the session table keeps of an attached document between requests.
+///
+/// Excel stays alive for as long as any client holds its `Application` or one of its `Window`
+/// objects: after the user closes the last workbook and quits, EXCEL.EXE only hides and waits for
+/// those references to go (measured 2026-10-03 — a workbook created from the panel's Excel tile
+/// left a hidden EXCEL.EXE behind; when the holder is killed instead, COM's cleanup of its
+/// references does not end Excel either, so it stayed for good). A held `Workbook` does not keep it
+/// alive: Excel disconnects it on close. So for Excel only the workbook is kept, plus the handle of
+/// the window we work through, and `Application` / `Window` are looked up again for each request
+/// and released when it ends. Word and PowerPoint quit regardless of outside references and keep
+/// all three.
+pub(crate) struct Held {
+    id: DocSession,
+    app: AppKind,
+    kind: DocKind,
+    document: Dispatch,
+    /// `(Application, window)` of Word / PowerPoint; `None` for Excel.
+    parts: Option<(Dispatch, Dispatch)>,
+    /// Excel: `Window.Hwnd` of the window the session was opened through.
+    window_hwnd: Option<i64>,
+}
+
+impl Held {
+    /// Keep `s` in the session table, dropping what would keep Excel running.
+    pub(crate) fn keep(s: Session) -> Self {
+        let Session {
+            id,
+            app,
+            kind,
+            application,
+            document,
+            window,
+        } = s;
+        if kind == DocKind::Excel {
+            Self {
+                id,
+                app,
+                kind,
+                document,
+                parts: None,
+                window_hwnd: crate::word::window_hwnd(&window),
+            }
+        } else {
+            Self {
+                id,
+                app,
+                kind,
+                document,
+                parts: Some((application, window)),
+                window_hwnd: None,
+            }
+        }
+    }
+
+    /// The full session for one request. Excel's `Application` and `Window` come from the
+    /// workbook again: `Workbook.Application`, and among `Workbook.Windows` the one with the
+    /// remembered handle (the first window when it is gone or Excel predates `Window.Hwnd`).
+    pub(crate) fn session(&self) -> Result<Session, OfficeError> {
+        let (application, window) = match &self.parts {
+            Some((application, window)) => (application.clone(), window.clone()),
+            None => (
+                self.document.obj("Application")?,
+                excel_window(&self.document, self.window_hwnd)?,
+            ),
+        };
+        Ok(Session {
+            id: self.id,
+            app: self.app,
+            kind: self.kind,
+            application,
+            document: self.document.clone(),
+            window,
+        })
+    }
+}
+
+fn excel_window(book: &Dispatch, hwnd: Option<i64>) -> Result<Dispatch, OfficeError> {
+    let windows = book.obj("Windows")?;
+    let item = |i: i64| {
+        windows
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+    };
+    if let Some(hwnd) = hwnd {
+        for i in 1..=windows.int("Count").unwrap_or(0) {
+            if let Ok(w) = item(i) {
+                if crate::word::window_hwnd(&w) == Some(hwnd) {
+                    return Ok(w);
+                }
+            }
+        }
+    }
+    item(1)
+}
+
 /// State owned by one STA worker.
 #[derive(Default)]
 pub(crate) struct StaState {
-    pub(crate) sessions: HashMap<DocSession, Session>,
+    pub(crate) sessions: HashMap<DocSession, Held>,
     /// Background mode: the hidden application instance started per document family, keyed by the
     /// worker's `launcher_key` (§11.3). One instance per family, reused by every `Create`, and
     /// quit only by `ComDriver::shutdown`.
@@ -37,8 +132,12 @@ pub(crate) struct StaState {
 }
 
 impl StaState {
-    pub(crate) fn session(&self, id: DocSession) -> Result<&Session, OfficeError> {
-        self.sessions.get(&id).ok_or(OfficeError::UnknownSession)
+    /// The session `id` for one request; drop it when the request is done (see [`Held`]).
+    pub(crate) fn session(&self, id: DocSession) -> Result<Session, OfficeError> {
+        self.sessions
+            .get(&id)
+            .ok_or(OfficeError::UnknownSession)?
+            .session()
     }
 }
 

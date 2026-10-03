@@ -694,3 +694,107 @@ fn excel_snapshot_limit_is_the_configured_one() {
         "{summary}"
     );
 }
+
+/// Is process `pid` still running?
+fn process_alive(pid: u32) -> bool {
+    let out = std::process::Command::new("tasklist")
+        .args(["/fo", "csv", "/nh", "/fi", &format!("PID eq {pid}")])
+        .output()
+        .expect("tasklist");
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
+/// Polls until `pid` is gone or `secs` have passed; returns the seconds it took, `None` if alive.
+fn wait_exit(pid: u32, secs: u64) -> Option<u64> {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs() < secs {
+        if !process_alive(pid) {
+            return Some(t0.elapsed().as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    None
+}
+
+/// The Excel tile (2026-10-02 install test): a workbook created through the driver must not keep
+/// EXCEL.EXE alive once the user closes Excel — here through the object model from another
+/// process, as `tools/harness/office_close.ps1` does — while the driver still holds its sessions.
+#[test]
+#[ignore = "needs Microsoft Excel"]
+fn excel_created_by_the_driver_exits_when_the_user_closes_it() {
+    use oa_office::{OfficeDriver, OfficeRequest, OfficeResponse};
+    let driver = crate::ComDriver::new(15_000, false);
+    let created = driver
+        .submit(OfficeRequest::Create {
+            kind: oa_core::DocKind::Excel,
+            template: None,
+            visible: true,
+        })
+        .blocking_recv()
+        .expect("reply")
+        .expect("create");
+    let OfficeResponse::Created { session, window, .. } = created else {
+        panic!("unexpected reply {created:?}");
+    };
+    let window = window.expect("window of the new workbook");
+    let pid = crate::watchdog::pid_of_window(i64::try_from(window.id.0).expect("hwnd")).expect("pid");
+    let ask = |req| driver.submit(req).blocking_recv().expect("reply");
+    // The session still works with `Application` and `Window` looked up per request: an edit (it
+    // selects and scrolls through the window), a read of the selection, and an attach through the
+    // window as the panel does when it docks.
+    let ops: Vec<oa_office::EditOp> =
+        serde_json::from_value(json!([{ "op": "write_range", "top_left": "B2", "values": [["linger"]] }]))
+            .expect("ops");
+    ask(OfficeRequest::Apply {
+        session,
+        ops,
+        mode: WriteMode::Instant,
+        label: "OA test".into(),
+        control: RunControl::new(),
+        progress: Arc::new(|_| {}),
+    })
+    .expect("apply");
+    let read = ask(OfficeRequest::Read {
+        session,
+        query: oa_office::ReadQuery::Selection,
+    })
+    .expect("read selection");
+    assert!(format!("{read:?}").contains("linger"), "{read:?}");
+    let attached = ask(OfficeRequest::Attach {
+        window: oa_core::WindowRef { pid, ..window },
+    })
+    .expect("attach");
+    println!("attached: {attached:?}");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/harness/office_close.ps1"
+    );
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script,
+            "-App",
+            "excel",
+            "-Discard",
+        ])
+        .output()
+        .expect("office_close.ps1");
+    println!("close: {}", String::from_utf8_lossy(&out.stdout).trim());
+    let exited = wait_exit(pid, 30);
+    if exited.is_none() {
+        // Leave nothing behind for the next test.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/f", "/pid", &pid.to_string()])
+            .output();
+    }
+    println!("EXCEL.EXE {pid} exited after {exited:?} s");
+    drop(driver);
+    assert!(
+        exited.is_some(),
+        "EXCEL.EXE {pid} still running 30 s after the user closed Excel"
+    );
+}

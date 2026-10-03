@@ -166,7 +166,7 @@ pub(crate) fn watch(pids: &PidTable, key: u32, kind: DocKind, limit: Duration) -
     Watch { _done: tx, fired }
 }
 
-fn pid_of_window(hwnd: i64) -> Option<u32> {
+pub(crate) fn pid_of_window(hwnd: i64) -> Option<u32> {
     if hwnd == 0 {
         return None;
     }

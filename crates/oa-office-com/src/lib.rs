@@ -87,7 +87,7 @@ mod driver {
 
     use crate::background::{Acquisition, ArgSpec};
     use crate::dispatch::Arg;
-    use crate::session::{Adapter, ApplyCtx, Session, StaState};
+    use crate::session::{Adapter, ApplyCtx, Held, Session, StaState};
     use crate::sta::StaWorker;
 
     fn adapter(kind: DocKind) -> &'static dyn Adapter {
@@ -486,7 +486,7 @@ mod driver {
                             window: win,
                         };
                         let info = a.info(&s)?;
-                        st.sessions.insert(id, s);
+                        st.sessions.insert(id, Held::keep(s));
                         Ok(OfficeResponse::Attached { session: id, info })
                     });
                 }
@@ -548,7 +548,7 @@ mod driver {
                             process: String::new(),
                             class: String::new(),
                         });
-                        st.sessions.insert(id, s);
+                        st.sessions.insert(id, Held::keep(s));
                         if let (false, Some(h)) = (background, handle) {
                             hwnds.lock().insert(id, h as isize);
                         }
@@ -640,7 +640,7 @@ mod driver {
         req: OfficeRequest,
         snapshot_cells: u32,
     ) -> Result<OfficeResponse, OfficeError> {
-        let s = st.session(session)?;
+        let s = &st.session(session)?;
         let a = adapter(s.kind);
         match req {
             OfficeRequest::Info { .. } => Ok(OfficeResponse::Info(a.info(s)?)),
