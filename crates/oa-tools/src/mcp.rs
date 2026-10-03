@@ -1111,6 +1111,17 @@ mod tests {
                 );
                 assert!(out.is_ok(), "{out:?}");
             }
+            // A named call, e.g. OA_MCP_HTTP_CALL=knowledge_search OA_MCP_HTTP_ARGS='{"query":"…"}';
+            // OA_MCP_HTTP_EXPECT must then appear in the answer.
+            if let Ok(name) = std::env::var("OA_MCP_HTTP_CALL") {
+                let args = std::env::var("OA_MCP_HTTP_ARGS").unwrap_or_else(|_| "{}".into());
+                let args: serde_json::Value = serde_json::from_str(&args).expect("OA_MCP_HTTP_ARGS");
+                let out = hub.call("live", &name, args).await.expect("call");
+                println!("{name} -> {}", out.chars().take(600).collect::<String>());
+                if let Ok(want) = std::env::var("OA_MCP_HTTP_EXPECT") {
+                    assert!(out.contains(&want), "{want:?} not in the answer");
+                }
+            }
         });
     }
 

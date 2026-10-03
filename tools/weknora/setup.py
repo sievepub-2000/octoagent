@@ -37,6 +37,7 @@ WEKNORA = f"http://127.0.0.1:{WEKNORA_PORT}"
 MODEL_ALIAS = "bge-m3"
 DIMENSION = 1024
 KB_NAME = "OctoAgent 知识库"
+PDF_RULE = {"file_types": ["pdf"], "engine": "anydoc"}
 
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -110,6 +111,8 @@ after = ["embedding"]
 
 [env]
 NO_PROXY = "127.0.0.1,localhost"
+# WeKnora refuses model addresses on this computer unless listed: the local embedding service.
+SSRF_WHITELIST_EXTRA = "127.0.0.1"
 ''')
     print("installed:", emb, wk)
 
@@ -185,6 +188,20 @@ def provision(a) -> None:
             sys.exit(f"knowledge base: {st} {r.get('message') or r}")
         state["kb"] = kb_id
         state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    # WeKnora sends PDF to its Python DocReader, which is not installed here: read PDFs (text, not
+    # scans) with the anydoc converter linked into WeKnora-lite.exe, like the office formats.
+    st, r = call("GET", f"/api/v1/knowledge-bases/{state['kb']}", token=token)
+    kb = r.get("data") or {}
+    chunking = kb.get("chunking_config") or {}
+    if PDF_RULE not in (chunking.get("parser_engine_rules") or []):
+        chunking["parser_engine_rules"] = [x for x in chunking.get("parser_engine_rules") or []
+                                           if "pdf" not in x.get("file_types", [])] + [PDF_RULE]
+        st, r = call("PUT", f"/api/v1/knowledge-bases/{state['kb']}", {
+            "name": kb["name"], "description": kb.get("description", ""),
+            "config": {"chunking_config": chunking, "image_processing_config": kb.get("image_processing_config") or {}},
+        }, token)
+        if st != 200:
+            sys.exit(f"knowledge base parser rules: {st} {r.get('message') or r}")
     if "endpoint" not in state:
         st, r = call("POST", "/api/v1/mcp-endpoints", {
             "name": "octoagent", "description": "OctoAgent", "knowledge_base_ids": [state["kb"]]}, token)
