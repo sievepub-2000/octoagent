@@ -34,6 +34,8 @@ enum Turn {
     Tools2 { name: String, args: String },
     /// Fail the stream request outright.
     Fail,
+    /// Stream these text deltas, then lose the connection.
+    Broken(Vec<String>),
 }
 
 struct ScriptedModel {
@@ -85,6 +87,12 @@ impl ChatModel for ScriptedModel {
                     completion_tokens: 5,
                 })));
                 v.push(Ok(ChatDelta::Done(StopReason::EndTurn)));
+                v
+            }
+            Some(Turn::Broken(parts)) => {
+                let mut v: Vec<Result<ChatDelta, LlmError>> =
+                    parts.into_iter().map(|t| Ok(ChatDelta::Text(t))).collect();
+                v.push(Err(LlmError::Network("connection reset".into())));
                 v
             }
             Some(Turn::Tool { name, args }) => vec![
@@ -336,6 +344,41 @@ fn tool_result_of(events_ignored: &Harness, idx: usize) -> String {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_is_asked_for_again() {
+    let model = ScriptedModel::new(vec![
+        Turn::Broken(vec!["Half an ".into()]),
+        Turn::Text(vec!["Whole answer".into()]),
+    ]);
+    let requests = Arc::clone(&model.requests);
+    let mut h = Harness::new(model, vec![], AgentConfig::default());
+    let result = h.run().await;
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.text, "Whole answer");
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    let evs = h.drain();
+    let restarted = evs
+        .iter()
+        .position(|e| *e == AgentEvent::AnswerRestarted)
+        .expect("restart event");
+    let whole = evs
+        .iter()
+        .position(|e| *e == AgentEvent::Text("Whole answer".into()))
+        .expect("text");
+    assert!(restarted < whole);
+}
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_twice_fails() {
+    let model = ScriptedModel::new(vec![
+        Turn::Broken(vec!["Half".into()]),
+        Turn::Broken(vec!["Again half".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![], AgentConfig::default());
+    let result = h.run().await;
+    assert!(!result.ok);
+}
 
 #[tokio::test]
 async fn plain_text_answer() {

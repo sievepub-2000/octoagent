@@ -231,7 +231,12 @@ struct Managed {
     child: Option<std::process::Child>,
     restarts: VecDeque<Instant>,
     state: State,
+    /// Health checks in a row an external service did not answer.
+    missed: u8,
 }
+
+/// Unanswered health checks after which the guard starts an external service itself.
+const EXTERNAL_MISSES: u8 = 2;
 
 /// The running services of one guard.
 pub(crate) struct Services {
@@ -261,6 +266,7 @@ impl Services {
                 child: None,
                 restarts: VecDeque::new(),
                 state: State::Running,
+                missed: 0,
             };
             if healthy(&m.spec) == Some(true) {
                 tracing::info!(service = %m.spec.name, "already running; left alone");
@@ -308,10 +314,37 @@ impl Services {
             .map_err(|e| format!("{}: {e}", spec.program.display()))
     }
 
-    /// Restart services that exited (call every few seconds).
+    /// Restart services that exited (call every few seconds). A service someone else started (one
+    /// that was already running, e.g. left by the guard before an upgrade) is taken over once it
+    /// stops answering.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Event> {
         let mut events = Vec::new();
         for i in 0..self.managed.len() {
+            if self.managed[i].state == State::External {
+                if healthy(&self.managed[i].spec) == Some(false) {
+                    self.managed[i].missed += 1;
+                } else {
+                    self.managed[i].missed = 0;
+                }
+                if self.managed[i].missed < EXTERNAL_MISSES {
+                    continue;
+                }
+                let spec = self.managed[i].spec.clone();
+                tracing::warn!(service = %spec.name, "the running service stopped answering; starting it");
+                self.managed[i].missed = 0;
+                match self.spawn(&spec) {
+                    Ok(child) => {
+                        self.managed[i].child = Some(child);
+                        self.managed[i].state = State::Running;
+                        events.push(Event::Restarted(spec.name));
+                    }
+                    Err(why) => {
+                        self.managed[i].state = State::Failed;
+                        events.push(Event::StartFailed { name: spec.name, why });
+                    }
+                }
+                continue;
+            }
             let exited = match self.managed[i].child.as_mut().map(std::process::Child::try_wait) {
                 Some(Ok(Some(status))) => Some(status.to_string()),
                 Some(Err(e)) => Some(e.to_string()),
@@ -500,10 +533,10 @@ mod tests {
     }
 
     #[test]
-    fn a_service_that_already_answers_is_left_alone() {
+    fn a_service_that_already_answers_is_left_alone_until_it_stops() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        std::thread::spawn(move || {
+        let server = std::thread::spawn(move || {
             use std::io::{Read as _, Write as _};
             if let Ok((mut s, _)) = listener.accept() {
                 let mut buf = [0u8; 1024];
@@ -519,9 +552,20 @@ mod tests {
                 "command = \"definitely-not-a-program.exe\"\nhealth = \"http://127.0.0.1:{port}/health\"\n"
             ),
         );
-        let (services, events, _) = Services::start(&root, &root.join("logs"));
+        let (mut services, events, _) = Services::start(&root, &root.join("logs"));
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(services.states(), vec![("up".to_owned(), State::External)]);
+        // The program behind the address goes away: after two unanswered checks the guard starts
+        // the service itself (here a program that does not exist, so that fails visibly).
+        server.join().expect("server");
+        let now = Instant::now();
+        assert!(services.tick(now).is_empty(), "one miss is not enough");
+        let events = services.tick(now);
+        assert!(
+            matches!(events.as_slice(), [Event::StartFailed { name, .. }] if name == "up"),
+            "{events:?}"
+        );
+        assert_eq!(services.states(), vec![("up".to_owned(), State::Failed)]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

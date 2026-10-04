@@ -77,6 +77,11 @@ pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
 /// JSON string when it could not be repaired (the host reports that to the model).
 pub(crate) fn args_value(raw: &str) -> serde_json::Value {
     match crate::engine::parse_args(raw) {
+        // The whole object written out as a string once more (`"{\"a\": 1}"`).
+        Ok(serde_json::Value::String(inner)) => match crate::engine::parse_args(&inner) {
+            Ok(v @ serde_json::Value::Object(_)) => v,
+            _ => serde_json::Value::String(raw.to_owned()),
+        },
         Ok(v) => v,
         Err(_) => serde_json::Value::String(raw.to_owned()),
     }
@@ -266,13 +271,23 @@ pub(crate) fn model_of(cfg: &oa_llm::ModelConfig) -> Model {
 /// What the stream adapter learnt about the last response (pa-agent's message has no slot for
 /// the time to first token).
 #[derive(Clone, Default)]
-pub(crate) struct StreamStats(Arc<Mutex<Option<u64>>>);
+pub(crate) struct StreamStats(Arc<Mutex<Option<u64>>>, Arc<std::sync::atomic::AtomicBool>);
 
 impl StreamStats {
     pub(crate) fn ttft_ms(&self) -> Option<u64> {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The answer being streamed started over (the connection dropped and the request was sent
+    /// again): what was shown of it should go. Reading clears it.
+    pub(crate) fn take_restart(&self) -> bool {
+        self.1.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
 }
+
+/// Times one answer is requested again after its stream broke off (a dropped connection or a
+/// stalled stream; not an error the provider answered with).
+const STREAM_RESTARTS: u32 = 1;
 
 /// The LLM-bound context as OctoAgent's request.
 pub(crate) fn request_of(
@@ -323,13 +338,18 @@ pub(crate) fn stream_fn<M: ChatModel + 'static>(
                 let request = request_of(&context, temperature, max_tokens);
                 let started = Instant::now();
                 *stats.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                let deltas = match model.stream(request, cancel.child_token()).await {
+                let deltas = match model.stream(request.clone(), cancel.child_token()).await {
                     Ok(s) => s,
                     Err(oa_llm::LlmError::Cancelled) => return Err(pa_agent::abort::aborted_error()),
                     Err(e) => return Err(anyhow::Error::new(ModelError(e.to_string()))),
                 };
                 let (handle, consumer) = pa_agent::stream::event_stream();
-                tokio::spawn(pump(deltas, handle, pa_model, started, stats));
+                let again = Again {
+                    model,
+                    request,
+                    cancel,
+                };
+                tokio::spawn(pump(deltas, handle, pa_model, started, stats, again));
                 Ok(Box::new(consumer) as Box<dyn ModelStream>)
             })
         },
@@ -341,14 +361,26 @@ pub(crate) fn stream_fn<M: ChatModel + 'static>(
 #[error("{0}")]
 pub(crate) struct ModelError(pub(crate) String);
 
-/// Turn OctoAgent's deltas into pa-agent's event protocol.
-async fn pump(
+/// What it takes to send the same request again.
+struct Again<M> {
+    model: Arc<M>,
+    request: ChatRequest,
+    cancel: CancellationToken,
+}
+
+/// Turn OctoAgent's deltas into pa-agent's event protocol. A stream that breaks off (network,
+/// stall) is requested again once, from the start: nothing of a broken answer has run yet (tool
+/// calls run when the answer is complete), and [`StreamStats::take_restart`] tells the host to
+/// drop what it showed.
+async fn pump<M: ChatModel + 'static>(
     mut deltas: oa_llm::DeltaStream,
     out: pa_agent::stream::AssistantMessageEventStreamHandle,
     model: Model,
     started: Instant,
     stats: StreamStats,
+    again: Again<M>,
 ) {
+    let mut restarts = 0u32;
     let mut partial = empty_assistant(&model);
     let mut text = String::new();
     let mut thinking = String::new();
@@ -439,6 +471,34 @@ async fn pump(
             Err(oa_llm::LlmError::Cancelled) => {
                 failure = Some((StopReason::Aborted, "Request was aborted".into()));
                 break;
+            }
+            Err(e @ (oa_llm::LlmError::Network(_) | oa_llm::LlmError::Timeout))
+                if restarts < STREAM_RESTARTS =>
+            {
+                restarts += 1;
+                tracing::warn!(error = %e, "the model's answer broke off; asking again");
+                match again
+                    .model
+                    .stream(again.request.clone(), again.cancel.child_token())
+                    .await
+                {
+                    Ok(fresh) => {
+                        deltas = fresh;
+                        text.clear();
+                        thinking.clear();
+                        calls.clear();
+                        partial = empty_assistant(&model);
+                        stats.1.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    Err(oa_llm::LlmError::Cancelled) => {
+                        failure = Some((StopReason::Aborted, "Request was aborted".into()));
+                        break;
+                    }
+                    Err(again_failed) => {
+                        failure = Some((StopReason::Error, again_failed.to_string()));
+                        break;
+                    }
+                }
             }
             Err(e) => {
                 failure = Some((StopReason::Error, e.to_string()));
@@ -609,6 +669,8 @@ pub(crate) async fn run_planned(
     params: serde_json::Value,
     delivery: Delivery,
 ) -> Result<String, Failure> {
+    // The same conversion the gate judged the call on (`Gate::admit`).
+    let params = crate::coerce::to_schema(&tool.schema(), params);
     // Logged before the call too: a call that never returns (a hung Office) is then still
     // attributable to its tool and arguments.
     let params_text = params.to_string();
@@ -749,5 +811,15 @@ mod tests {
         assert_eq!(v, serde_json::Value::String("{bad".into()));
         assert_eq!(args_text(&v), "{bad");
         assert_eq!(args_text(&args_value("{'a': 1}")), "{\"a\":1}");
+    }
+
+    #[test]
+    fn arguments_written_out_as_a_string_twice_are_read() {
+        assert_eq!(args_value(r#""{\"a\": 1}""#), serde_json::json!({ "a": 1 }));
+        // A plain string stays what it was: not an object, reported as invalid arguments.
+        assert_eq!(
+            args_value(r#""hello""#),
+            serde_json::Value::String(r#""hello""#.into())
+        );
     }
 }

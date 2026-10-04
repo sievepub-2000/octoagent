@@ -394,6 +394,21 @@ impl ChatModel {
         });
     }
 
+    /// The answer broke off and is written again: empty its bubble and its reasoning, so the new
+    /// one is not shown after the old half.
+    fn restart_answer(&mut self, task: TaskId) {
+        if let Some(s) = self.streaming.as_mut().filter(|s| s.task == task) {
+            s.markdown.clear();
+            s.dirty = true;
+        }
+        if let Some(th) = self.thinking.as_mut().filter(|th| th.task == task) {
+            th.reasoning.clear();
+            if let Some(id) = th.item.clone() {
+                self.update(&id, |it| it.text = "".into());
+            }
+        }
+    }
+
     fn append_text(&mut self, task: TaskId, delta: &str) {
         let same = self.streaming.as_ref().is_some_and(|s| s.task == task);
         if !same {
@@ -431,6 +446,10 @@ impl ChatModel {
             }
             Event::ReasoningDelta { task, text } => {
                 self.add_reasoning(*task, text, t);
+                true
+            }
+            Event::AnswerRestarted { task } => {
+                self.restart_answer(*task);
                 true
             }
             Event::ToolStarted {
@@ -725,6 +744,28 @@ mod tests {
             thinking_row(&c).map(|r| r.status.to_string()).as_deref(),
             Some("done")
         );
+    }
+
+    #[test]
+    fn an_answer_that_starts_over_replaces_what_was_shown() {
+        let mut c = ChatModel::new(md);
+        let task = TaskId::new();
+        c.push_user("u1", "hi", &[]);
+        for text in ["Half an ans", "wer"] {
+            if text == "wer" {
+                c.apply(&Event::AnswerRestarted { task }, &Id);
+            }
+            c.apply(
+                &Event::AssistantDelta {
+                    task,
+                    text: text.into(),
+                },
+                &Id,
+            );
+        }
+        c.flush();
+        assert_eq!(c.len(), 2, "still one bubble");
+        assert_eq!(c.items.row_data(1).unwrap().text, "wer");
     }
 
     #[test]

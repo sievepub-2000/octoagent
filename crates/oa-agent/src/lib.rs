@@ -8,6 +8,7 @@ use std::sync::Arc;
 use oa_core::{SessionId, StepId, TaskId};
 use serde::{Deserialize, Serialize};
 
+mod coerce;
 pub mod context;
 pub mod engine;
 pub mod guard;
@@ -206,6 +207,9 @@ pub trait Tool: Send + Sync {
 pub enum AgentEvent {
     Text(String),
     Reasoning(String),
+    /// The answer being streamed broke off and was requested again from the start: the text and
+    /// reasoning shown of it so far are to be dropped.
+    AnswerRestarted,
     ToolStarted {
         step: StepId,
         tool: String,

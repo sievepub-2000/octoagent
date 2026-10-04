@@ -494,6 +494,8 @@ impl Gate {
             .filter(|t| self.offered.contains(t.name()))
             .ok_or_else(|| format!("ERROR: unknown tool `{name}`"))?;
         lock_state(&self.state).guards.on_known_tool();
+        // Values sent as strings take the schema's types: risk, title and run all see the same.
+        let args = &crate::coerce::to_schema(&tool.schema(), args.clone());
         let missing = missing_required(&tool.schema(), args);
         if !missing.is_empty() {
             return Err(format!(
@@ -916,9 +918,15 @@ impl Conversation {
                         ..
                     } => match assistant_message_event.as_ref() {
                         pa_agent::stream::AssistantMessageEvent::TextDelta { delta, .. } => {
+                            if stats.take_restart() {
+                                let _ = events.send(AgentEvent::AnswerRestarted);
+                            }
                             let _ = events.send(AgentEvent::Text(delta.clone()));
                         }
                         pa_agent::stream::AssistantMessageEvent::ThinkingDelta { delta, .. } => {
+                            if stats.take_restart() {
+                                let _ = events.send(AgentEvent::AnswerRestarted);
+                            }
                             let _ = events.send(AgentEvent::Reasoning(delta.clone()));
                         }
                         _ => {}

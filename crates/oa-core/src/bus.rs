@@ -169,6 +169,10 @@ pub enum Event {
         task: TaskId,
         text: String,
     },
+    /// The model's answer broke off and is being written again: drop what was shown of it.
+    AnswerRestarted {
+        task: TaskId,
+    },
     ToolStarted {
         task: TaskId,
         step: StepId,

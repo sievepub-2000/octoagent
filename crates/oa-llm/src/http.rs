@@ -16,6 +16,9 @@ const BACKOFF: [Duration; 3] = [
     Duration::from_secs(5),
 ];
 
+/// Longest wait a `Retry-After` header is honoured for; longer ones wait this long.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+
 /// First-byte (response headers) deadline.
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -209,11 +212,14 @@ where
         }
         match try_open(&client, &cfg, &url, &headers, &body_text, &cancel, deadline).await {
             Ok(resp) => break resp,
-            Err(e) => {
+            Err((e, asked)) => {
                 if !e.is_retryable() || attempt >= cfg.retries {
                     return Err(e);
                 }
-                let delay = BACKOFF[(attempt as usize).min(BACKOFF.len() - 1)];
+                // A rate limit says how long to wait (`Retry-After`); the deadline still applies.
+                let delay = asked
+                    .unwrap_or(BACKOFF[(attempt as usize).min(BACKOFF.len() - 1)])
+                    .min(MAX_RETRY_AFTER);
                 tracing::warn!(attempt, error = %e, "llm request failed before data; retrying");
                 attempt += 1;
                 tokio::select! {
@@ -405,7 +411,7 @@ async fn try_open(
     body: &str,
     cancel: &CancellationToken,
     deadline: tokio::time::Instant,
-) -> Result<reqwest::Response, LlmError> {
+) -> Result<reqwest::Response, (LlmError, Option<Duration>)> {
     let mut rb = client
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -416,24 +422,44 @@ async fn try_open(
     }
     let first = FIRST_BYTE_TIMEOUT.min(remaining(deadline));
     if first.is_zero() {
-        return Err(LlmError::Timeout);
+        return Err((LlmError::Timeout, None));
     }
     let resp = tokio::select! {
         r = tokio::time::timeout(first, rb.send()) => {
             match r {
                 Ok(Ok(resp)) => resp,
-                Ok(Err(e)) => return Err(map_reqwest_error(&e)),
-                Err(_) => return Err(LlmError::Timeout),
+                Ok(Err(e)) => return Err((map_reqwest_error(&e), None)),
+                Err(_) => return Err((LlmError::Timeout, None)),
             }
         }
-        _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+        _ = cancel.cancelled() => return Err((LlmError::Cancelled, None)),
     };
     let status = resp.status().as_u16();
     if status >= 400 {
+        let asked = retry_after(resp.headers());
         let body_text = read_error_body(resp).await;
-        return Err(LlmError::from_status(status, &body_text, cfg.api_key.as_deref()));
+        return Err((
+            LlmError::from_status(status, &body_text, cfg.api_key.as_deref()),
+            asked,
+        ));
     }
     Ok(resp)
+}
+
+/// The wait a rate-limited answer asks for: `retry-after-ms` (OpenAI) or `Retry-After` in
+/// seconds. An HTTP-date form is ignored (the usual backoff applies).
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    if let Some(ms) = value("retry-after-ms")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        return Some(Duration::from_secs_f64(ms / 1000.0));
+    }
+    value("retry-after")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(Duration::from_secs_f64)
 }
 
 fn remaining(deadline: tokio::time::Instant) -> Duration {
@@ -491,6 +517,59 @@ mod tests {
             |_| Ok(Vec::new()),
         ));
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn retry_after_headers_are_read() {
+        let mut h = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_after(&h), None);
+        h.insert("retry-after", "2".parse().expect("value"));
+        assert_eq!(retry_after(&h), Some(Duration::from_secs(2)));
+        h.insert("retry-after-ms", "150".parse().expect("value"));
+        assert_eq!(retry_after(&h), Some(Duration::from_millis(150)));
+        let mut date = reqwest::header::HeaderMap::new();
+        date.insert(
+            "retry-after",
+            "Wed, 21 Oct 2026 07:28:00 GMT".parse().expect("value"),
+        );
+        assert_eq!(retry_after(&date), None);
+    }
+
+    /// A 429 that asks for 50 ms is retried after about 50 ms, not after the 0.5 s backoff.
+    #[test]
+    fn a_rate_limit_is_retried_after_the_wait_it_asks_for() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let answers = [
+                "HTTP/1.1 429 Too Many Requests\r\nretry-after-ms: 50\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy",
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {}\n\ndata: [DONE]\n\n",
+            ];
+            for answer in answers {
+                let (mut sock, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 8192];
+                let _ = sock.read(&mut buf);
+                let _ = sock.write_all(answer.as_bytes());
+            }
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let started = std::time::Instant::now();
+        let opened = rt.block_on(stream_deltas(
+            cfg_with(None),
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            Vec::new(),
+            serde_json::json!({}),
+            CancellationToken::new(),
+            |_| Ok(Vec::new()),
+        ));
+        let waited = started.elapsed();
+        assert!(opened.is_ok(), "{:?}", opened.err());
+        assert!(waited < Duration::from_millis(450), "waited {waited:?}");
+        server.join().expect("server");
     }
 
     #[test]

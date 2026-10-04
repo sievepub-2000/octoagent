@@ -47,9 +47,9 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def copy_tree(src: Path, dst: Path) -> None:
+def copy_tree(src: Path, dst: Path, keep=lambda f: True) -> None:
     for f in src.rglob("*"):
-        if f.is_file():
+        if f.is_file() and keep(f):
             t = dst / f.relative_to(src)
             t.parent.mkdir(parents=True, exist_ok=True)
             if not t.exists() or t.stat().st_size != f.stat().st_size:
@@ -60,7 +60,19 @@ def install(a) -> None:
     root = Path(a.octoagent) / "extensions" / "services"
     # -- the embedding model (llama.cpp server, OpenAI-compatible /v1/embeddings) --
     emb = root / "embedding"
-    copy_tree(Path(a.llama_dir), emb)
+    # Only the server and the libraries it loads; the release also carries some twenty tools
+    # (bench, quantize, cli …) the service never runs.
+    def server_part(f: Path) -> bool:
+        n = f.name.lower()
+        if n.endswith(".exe"):
+            return n == "llama-server.exe"
+        if n.endswith("-impl.dll"):
+            return n == "llama-server-impl.dll"
+        return n.endswith(".dll") or n.startswith("license")
+    copy_tree(Path(a.llama_dir), emb, server_part)
+    for f in list(emb.iterdir()):
+        if f.is_file() and not server_part(f) and f.name != "service.toml":
+            f.unlink()
     model = emb / "models" / Path(a.model).name
     if not model.exists():
         model.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +88,10 @@ health = "http://127.0.0.1:{EMBED_PORT}/health"
     # -- WeKnora Lite --
     wk = root / "weknora"
     wk.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(a.weknora_exe, wk / "WeKnora-lite.exe")
+    exe = wk / "WeKnora-lite.exe"
+    # Running services keep their program locked: copy only a changed one.
+    if not exe.exists() or exe.stat().st_size != Path(a.weknora_exe).stat().st_size:
+        shutil.copy2(a.weknora_exe, exe)
     src = Path(a.weknora_src)
     copy_tree(src / "migrations", wk / "migrations")
     if not (wk / "config" / "config.yaml").exists():
