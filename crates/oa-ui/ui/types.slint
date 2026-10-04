@@ -50,6 +50,8 @@ export struct AttachmentRow { id: string, name: string, kind: string /* "image" 
 export struct SkillItem { id: string, name: string, description: string, source: string, license: string, enabled: bool }
 export struct McpItem { id: string, name: string, command: string, origin: string /* the plugin, or the installed folder */, kind: string /* "settings" | "installed" | "plugin" */, enabled: bool, status: string }
 export struct PluginItem { id: string, name: string, description: string, detail: string, enabled: bool }
+// One entry of the Manage home (2026-10-04): `caption` is set on the first entry of a group.
+export struct ManageEntry { id: string, caption: string, icon: string, title: string, detail: string, attention: bool }
 export struct TemplateRow { id: string, name: string, family: string /* "word" | "excel" | "powerpoint" | "text" */, detail: string, active: bool }
 
 // ── title bar / dock strip / tiles ─────────────────────────────────────

@@ -1320,6 +1320,9 @@ pub struct ExtensionsSettings {
     /// `extensions.disabled_tools` - command-line tools of `extensions\tools` (folder names) that
     /// are off.
     pub disabled_tools: Vec<String>,
+    /// `extensions.disabled_apps` - Office programs beyond Word / Excel / PowerPoint (`onenote`,
+    /// `outlook`, `access`, `publisher`, `project`, `visio`) whose tools the agent is not offered.
+    pub disabled_apps: Vec<String>,
 }
 
 /// Root settings model; serialized as `settings.toml` (§6.11).

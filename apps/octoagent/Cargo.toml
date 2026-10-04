@@ -46,6 +46,7 @@ oa-desktop.workspace = true
 oa-m365.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 oa-platform-windows.workspace = true

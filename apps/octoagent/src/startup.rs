@@ -359,7 +359,8 @@ fn new_agent_host(
     };
     // OneNote, Outlook, Access, Publisher, Project, Visio: tools for the ones installed here.
     #[cfg(windows)]
-    let (mut app_tools, mut app_skills) = crate::installed::agent_tools(timeout_ms);
+    let (mut app_tools, mut app_skills) =
+        crate::installed::agent_tools(timeout_ms, &settings.extensions.disabled_apps);
     #[cfg(not(windows))]
     let (mut app_tools, mut app_skills): (Vec<Arc<dyn oa_agent::Tool>>, Vec<(String, String)>) =
         (Vec::new(), Vec::new());
@@ -704,6 +705,10 @@ pub struct Controller {
     tray: RefCell<Option<oa_ui::AppTray>>,
     /// Seconds the guard has not answered; the own icon returns after [`OWN_TRAY_AFTER_S`].
     guard_silent_s: std::cell::Cell<u32>,
+    /// Background services as last read from `extensions\services`, and whether each answered
+    /// when last checked (`None`: not checked yet).
+    services: RefCell<Vec<crate::bridge::manage::Service>>,
+    service_answers: RefCell<Option<Vec<Option<bool>>>>,
     /// Instructions of scheduled tasks waiting for the agent to be free.
     queued: RefCell<std::collections::VecDeque<String>>,
     /// The journal of the task being continued after a restart (`--resume`).
@@ -752,11 +757,13 @@ enum Bg {
     Hotkey(i32),
     /// Text read from a screen region; `None` when the user cancelled the selection.
     OcrText(Result<Option<String>, String>),
+    /// The background services were asked whether they answer (in their listed order).
+    ServicesChecked(Vec<Option<bool>>),
 }
 
-/// Id of the OCR-capture shortcut (`shortcuts.ocr_capture`).
 /// Seconds without an answer from the resident guard before the program shows its own tray icon.
 const OWN_TRAY_AFTER_S: u32 = 5;
+/// Id of the OCR-capture shortcut (`shortcuts.ocr_capture`).
 const HOTKEY_OCR: i32 = 1;
 
 impl Controller {
@@ -836,6 +843,8 @@ impl Controller {
             guard_args: RefCell::new(None),
             tray: RefCell::new(None),
             guard_silent_s: std::cell::Cell::new(0),
+            services: RefCell::new(Vec::new()),
+            service_answers: RefCell::new(None),
             queued: RefCell::new(std::collections::VecDeque::new()),
             resume_from: RefCell::new(None),
             last_reload: std::cell::Cell::new(None),
@@ -1767,6 +1776,10 @@ impl Controller {
         }
         if let Some(page) = id.strip_prefix("page:") {
             if let Some(app) = self.window.upgrade() {
+                if page == "manage" {
+                    // Manage opens on its home.
+                    app.global::<ManageVM>().set_tab("".into());
+                }
                 app.global::<Nav>().invoke_go(SharedString::from(page));
             }
             return;
@@ -2333,6 +2346,7 @@ impl Controller {
                             Some(Event::TaskFinished { task, ok })
                         }
                         oa_agent::AgentEvent::Reasoning(text) => Some(Event::ReasoningDelta { task, text }),
+                        oa_agent::AgentEvent::AnswerRestarted => Some(Event::AnswerRestarted { task }),
                         oa_agent::AgentEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
@@ -2671,14 +2685,39 @@ impl Controller {
         vm.on_delete_hook(move |id| this.ask_uninstall(ExtKind::Hook, &id));
         let this = Rc::clone(self);
         vm.on_open_folder(move |kind| {
+            let services = this.services_dir();
             let dir = match kind.as_str() {
                 "skills" => &this.paths.skills_dir,
                 "mcp" => &this.paths.mcp_dir,
                 "plugins" => &this.paths.plugins_dir,
                 "tools" => &this.paths.tools_dir,
+                "services" => {
+                    let _ = std::fs::create_dir_all(&services);
+                    &services
+                }
                 _ => &this.paths.hooks_dir,
             };
             open_path(dir);
+        });
+        let this = Rc::clone(self);
+        vm.on_toggle_app(move |id, on| this.set_app_off(&id, !on));
+        let this = Rc::clone(self);
+        vm.on_refresh_services(move || this.check_services());
+        let this = Rc::clone(self);
+        vm.on_open_service_log(move |id| {
+            let log = this
+                .services
+                .borrow()
+                .iter()
+                .find(|s| s.id == id.as_str())
+                .map(|s| crate::bridge::manage::service_log(&this.paths.logs_dir, s));
+            if let Some(log) = log {
+                if log.is_file() {
+                    open_path(&log);
+                } else {
+                    open_path(&this.paths.logs_dir);
+                }
+            }
         });
         self.refresh_extensions();
         let composer = app.global::<ComposerVM>();
@@ -2796,6 +2835,10 @@ impl Controller {
                     self.chat.borrow_mut().push_system(&e, "", "");
                     self.chat.borrow_mut().flush();
                 }
+                Bg::ServicesChecked(answers) => {
+                    *self.service_answers.borrow_mut() = Some(answers);
+                    self.show_services();
+                }
                 Bg::McpTested(id, result) => {
                     let status = match result {
                         Ok(n) => format!("{} {n}", self.i18n.tr("tools:")),
@@ -2896,6 +2939,7 @@ impl Controller {
             .collect();
         app.global::<ManageVM>()
             .set_attachments(ModelRc::from(Rc::new(VecModel::from(rows))));
+        self.refresh_manage_home();
     }
 
     fn refresh_templates(&self) {
@@ -2929,6 +2973,7 @@ impl Controller {
             .collect();
         app.global::<ManageVM>()
             .set_templates(ModelRc::from(Rc::new(VecModel::from(rows))));
+        self.refresh_manage_home();
     }
 
     /// This message's text for the agent (template instructions + attachment contents), its
@@ -3544,6 +3589,7 @@ impl Controller {
             .collect();
         vm.set_proposals(ModelRc::from(Rc::new(VecModel::from(proposals))));
         self.refresh_inbox();
+        self.refresh_manage_home();
     }
 
     /// forget / confirm / reject one note, or clear them all; then refresh the page and inbox.
@@ -4095,6 +4141,8 @@ impl Controller {
             })
             .collect();
         vm.set_hooks(ModelRc::from(Rc::new(VecModel::from(hook_rows))));
+        self.refresh_office_apps();
+        self.refresh_manage_home();
     }
 
     /// Restart the agent so it sees the current skills and servers (after the running task).
@@ -4161,6 +4209,146 @@ impl Controller {
         self.save_settings_now();
         self.refresh_extensions();
         self.reload_agent();
+    }
+
+    /// `extensions\services`: the resident guard's background services.
+    fn services_dir(&self) -> std::path::PathBuf {
+        self.paths.extensions_dir.join("services")
+    }
+
+    /// Switch the tools of one Office program (OneNote, Visio …) on or off for the agent.
+    fn set_app_off(self: &Rc<Self>, key: &str, off: bool) {
+        {
+            let mut st = self.state.borrow_mut();
+            let list = &mut st.settings.extensions.disabled_apps;
+            list.retain(|n| !n.eq_ignore_ascii_case(key));
+            if off {
+                list.push(key.to_owned());
+            }
+            st.dirty = true;
+        }
+        self.save_settings_now();
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    /// Read the services and ask each whether it answers, off the UI thread.
+    fn check_services(self: &Rc<Self>) {
+        let services = crate::bridge::manage::services_in(&self.services_dir());
+        let urls: Vec<Option<String>> = services
+            .iter()
+            .map(|s| s.health.clone().filter(|_| s.enabled))
+            .collect();
+        *self.services.borrow_mut() = services;
+        self.show_services();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let answers = urls
+                .iter()
+                .map(|u| {
+                    u.as_deref()
+                        .and_then(|u| oa_core::probe::answers(u, std::time::Duration::from_millis(1500)))
+                })
+                .collect();
+            let _ = tx.send(Bg::ServicesChecked(answers));
+        });
+    }
+
+    /// The services list and the Manage home, from what is known now.
+    fn show_services(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let tr = Tr(Arc::clone(&self.i18n));
+        let services = self.services.borrow();
+        let answers = self.service_answers.borrow().clone().unwrap_or_default();
+        let rows = crate::bridge::manage::service_rows(&services, &answers, &tr);
+        app.global::<ManageVM>()
+            .set_services(ModelRc::from(Rc::new(VecModel::from(rows))));
+        drop(services);
+        self.refresh_manage_home();
+    }
+
+    /// The Office programs with their own tools, for Manage.
+    fn refresh_office_apps(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        #[cfg(windows)]
+        let rows = crate::bridge::manage::app_rows(
+            &crate::installed::ext_apps(crate::installed::installed()),
+            &self.settings().extensions.disabled_apps,
+            &Tr(Arc::clone(&self.i18n)),
+        );
+        #[cfg(not(windows))]
+        let rows: Vec<oa_ui::PluginItem> = Vec::new();
+        app.global::<ManageVM>()
+            .set_office_apps(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    /// The Manage home: its entries with a line on what each holds (`bridge::manage`). Reads
+    /// the lists Manage already shows, so it is cheap to call after any of them changed.
+    fn refresh_manage_home(&self) {
+        use slint::Model as _;
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<ManageVM>();
+        let on =
+            |rows: ModelRc<oa_ui::PluginItem>| (rows.iter().filter(|r| r.enabled).count(), rows.row_count());
+        let skills = vm.get_skills();
+        let servers = vm.get_servers();
+        let memory = self
+            .agent
+            .borrow()
+            .as_ref()
+            .and_then(crate::agent_host::AgentHost::memory)
+            .map(|m| {
+                let kept = m
+                    .list(Some(oa_memory::MemoryStatus::Active), 1000, 0)
+                    .map(|(items, _)| items.len())
+                    .unwrap_or(0);
+                (kept, m.inbox().map(|v| v.len()).unwrap_or(0))
+            });
+        let services_declared = self.services.borrow().len().max(
+            std::fs::read_dir(self.services_dir())
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.path().join("service.toml").is_file())
+                        .count()
+                })
+                .unwrap_or(0),
+        );
+        let services = self.service_answers.borrow().as_ref().map(|answers| {
+            let all = self.services.borrow().iter().filter(|s| s.enabled).count();
+            (answers.iter().filter(|a| **a == Some(true)).count(), all)
+        });
+        // Only installed programs count: a missing one is neither on nor off.
+        #[cfg(windows)]
+        let apps = {
+            let installed = crate::installed::ext_apps(crate::installed::installed());
+            let disabled = self.settings().extensions.disabled_apps.clone();
+            let on = installed
+                .iter()
+                .filter(|a| !disabled.iter().any(|d| d.eq_ignore_ascii_case(a.key())))
+                .count();
+            (on, installed.len())
+        };
+        #[cfg(not(windows))]
+        let apps = (0, 0);
+        let counts = crate::bridge::manage::Counts {
+            attachments: vm.get_attachments().iter().filter(|a| !a.sent).count(),
+            kb_pages: self
+                .kb
+                .as_ref()
+                .map(|kb| kb.list_pages(None).map(|p| p.len()).unwrap_or(0)),
+            memory,
+            templates: vm.get_templates().row_count(),
+            skills: (skills.iter().filter(|s| s.enabled).count(), skills.row_count()),
+            plugins: on(vm.get_plugins()),
+            servers: (servers.iter().filter(|s| s.enabled).count(), servers.row_count()),
+            tools: on(vm.get_cli_tools()),
+            apps,
+            hooks: on(vm.get_hooks()),
+            services,
+            services_declared,
+        };
+        let entries = crate::bridge::manage::home_entries(&counts, &Tr(Arc::clone(&self.i18n)));
+        vm.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
     }
 
     /// Install an MCP server or a command-line tool: a folder (picked through its server.json /
@@ -5850,6 +6038,10 @@ impl Controller {
             "memory" => self.refresh_memory(),
             "about" => self.fill_about(&app),
             "inbox" => self.refresh_inbox(),
+            "manage" => {
+                self.refresh_office_apps();
+                self.check_services();
+            }
             _ => {}
         }
     }

@@ -65,8 +65,11 @@ pub fn use_wps(kind: oa_core::DocKind, prefer_wps: bool, found: &Installed) -> b
 pub type ToolSet = (Vec<Arc<dyn oa_agent::Tool>>, Vec<(String, String)>);
 
 /// The app tools and skill-index lines for the agent.
-pub fn agent_tools(timeout_ms: u32) -> ToolSet {
-    let apps = ext_apps(installed());
+pub fn agent_tools(timeout_ms: u32, disabled: &[String]) -> ToolSet {
+    let apps: Vec<ExtApp> = ext_apps(installed())
+        .into_iter()
+        .filter(|a| !disabled.iter().any(|d| d.eq_ignore_ascii_case(a.key())))
+        .collect();
     if apps.is_empty() {
         return (Vec::new(), Vec::new());
     }

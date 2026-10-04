@@ -7,7 +7,7 @@
 import {
     ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView, MdBlock,
-    SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
+    SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem, ManageEntry,
 } from "types.slint";
 
 // Page routing inside the main (glass) area.
@@ -16,14 +16,30 @@ export global Nav {
     in-out property <string> page: "chat";
     // Floating layer over the page: "" | "quick-settings" | "doc-info"
     in-out property <string> overlay: "";
+    // The page "back" returns to: set when a page is opened from another one (the knowledge base
+    // or long-term memory from Manage), otherwise back goes to the conversation.
+    in-out property <string> return-to: "";
     callback navigate(page: string);          // Rust may veto / preload; UI also sets `page` itself via Nav.go()
     public function go(p: string) {
         // Clicking the icon of the current page returns to chat (§6.9).
         self.page = (self.page == p) ? "chat" : p;
         self.overlay = "";
+        self.return-to = "";
         self.navigate(self.page);
     }
-    public function back() { self.page = "chat"; self.overlay = ""; self.navigate("chat"); }
+    // Open page `p` from page `from`: its back arrow returns there.
+    public function open-from(p: string, from: string) {
+        self.page = p;
+        self.overlay = "";
+        self.return-to = from;
+        self.navigate(p);
+    }
+    public function back() {
+        self.page = self.return-to != "" ? self.return-to : "chat";
+        self.return-to = "";
+        self.overlay = "";
+        self.navigate(self.page);
+    }
 }
 
 // Window chrome: title bar, rail footer, resizing, docking corner shape.
@@ -54,14 +70,15 @@ export global ShellVM {
     callback bar-action(action: string);
     // Release the docked window: no more following, no more takeover of its input (§7.4).
     callback detach();
+    // Quick ways to the things used while working (2026-10-04: skills and templates, which only
+    // opened Manage, live in Manage alone; quick settings got its own icon, the gear is Settings).
     in property <[RailItem]> rail: [
-        { id: "quick", icon: "gear", label: "Quick settings", badge: 0 },
+        { id: "quick", icon: "bolt", label: "Quick settings", badge: 0 },
         { id: "files", icon: "folder", label: "Files", badge: 0 },
-        { id: "mobile", icon: "phone", label: "Mobile", badge: 0 },
-        { id: "inbox", icon: "inbox", label: "Inbox", badge: 0 },
         { id: "history", icon: "clock", label: "History", badge: 0 },
+        { id: "inbox", icon: "inbox", label: "Inbox", badge: 0 },
         { id: "kb", icon: "book", label: "Knowledge base", badge: 0 },
-        { id: "skills", icon: "layers", label: "Skills & templates", badge: 0 },
+        { id: "mobile", icon: "phone", label: "Mobile", badge: 0 },
     ];
     in property <int> manage-badge: 0;
     // Draggable strip of the title bar, in window coordinates: Rust hands it to the platform layer,
@@ -310,8 +327,18 @@ export global InboxVM {
 }
 
 export global ManageVM {
-    // "attachments" | "templates"
-    in-out property <string> tab: "attachments";
+    // "" = the home (the tree of everything that can be managed), or one entry: "attachments" |
+    // "templates" | "skills" | "plugins" | "mcp" | "tools" | "apps" | "hooks" | "services".
+    // The knowledge base and long-term memory are pages of their own (opened from the home).
+    in-out property <string> tab: "";
+    in property <[ManageEntry]> entries;
+    // Office programs beyond Word / Excel / PowerPoint with their tools: on / off for the agent.
+    in property <[PluginItem]> office-apps;
+    callback toggle-app(id: string, on: bool);
+    // Background services of the resident guard (extensions\services): status, log, folder.
+    in property <[PluginItem]> services;
+    callback refresh-services();
+    callback open-service-log(id: string);
     in property <[AttachmentRow]> attachments;
     in property <[TemplateRow]> templates;
     // A template is being extracted (the model summarises the style); its source file name.
@@ -357,7 +384,8 @@ export global ManageVM {
     callback toggle-hook(id: string, on: bool);
     callback open-hook(id: string);
     callback delete-hook(id: string);
-    // Open the folder of one kind of extension: "skills" | "mcp" | "plugins" | "tools" | "hooks".
+    // Open the folder of one kind of extension: "skills" | "mcp" | "plugins" | "tools" | "hooks" |
+    // "services".
     callback open-folder(kind: string);
     in property <[ConnRow]> panels;
     in property <[TaskRow]> tasks;

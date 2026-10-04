@@ -4,7 +4,7 @@
 
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
-import { Nav, ShellVM, ManageVM } from "../vm.slint";
+import { Nav, ShellVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
 import { Badge, StatusDot } from "../components/basics.slint";
 
@@ -113,16 +113,10 @@ export component SideButton inherits Rectangle {
 
 component RailButton inherits SideButton {
     in property <string> id;
-    selected: root.id == "quick" ? Nav.overlay == "quick-settings"
-        : (root.id == "skills" ? Nav.page == "manage" && ManageVM.tab == "skills" : Nav.page == root.id);
+    selected: root.id == "quick" ? Nav.overlay == "quick-settings" : Nav.page == root.id;
     clicked => {
         if (root.id == "quick") {
             Nav.overlay = Nav.overlay == "quick-settings" ? "" : "quick-settings";
-        } else if (root.id == "skills") {
-            // Skills, templates and plugins are managed in Manage.
-            ManageVM.tab = "skills";
-            Nav.page = "manage";
-            Nav.navigate("manage");
         } else {
             Nav.go(root.id);
         }

@@ -2,7 +2,7 @@
 
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
-import { Nav, ShellVM } from "../vm.slint";
+import { Nav, ShellVM, ManageVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
 import { Badge } from "../components/basics.slint";
 
@@ -28,6 +28,10 @@ component BarButton inherits Rectangle {
         if (root.action != "") {
             ShellVM.bar-action(root.action);
         } else {
+            // Manage always opens on its home, the overview of everything it holds.
+            if (root.page == "manage") {
+                ManageVM.tab = "";
+            }
             Nav.go(root.page);
         }
     }

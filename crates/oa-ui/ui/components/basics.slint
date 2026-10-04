@@ -364,12 +364,14 @@ export component EmptyState inherits VerticalLayout {
 
 export component PageHeader inherits HorizontalLayout {
     in property <string> title;
+    // Where the back arrow leads, for its tooltip (default: the conversation).
+    in property <string> back-label: I18n.tr("Back to the conversation", I18n.rev);
     callback back();
     height: 32px;
     spacing: Theme.space-s;
     IconButton {
         icon: "chevron-left";
-        tooltip: I18n.tr("Back to the conversation", I18n.rev);
+        tooltip: root.back-label;
         clicked => { root.back(); }
     }
     Text {

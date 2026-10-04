@@ -2851,3 +2851,141 @@ msgstr "백그라운드 서비스 {}이(가) 응답합니다"
 
 msgid "background service {} does not answer at {}; see logs\\service-{}.log"
 msgstr "백그라운드 서비스 {}이(가) {}에서 응답하지 않습니다. logs\\service-{}.log를 확인하세요"
+
+msgid "Reading Visio pages"
+msgstr "Visio 페이지 읽기"
+
+msgid "Adding a Visio page"
+msgstr "Visio 페이지 추가"
+
+msgid "Drawing a Visio diagram"
+msgstr "Visio 다이어그램 그리기"
+
+msgid "Formatting a Visio shape"
+msgstr "Visio 도형 서식 지정"
+
+msgid "Deleting a Visio shape"
+msgstr "Visio 도형 삭제"
+
+msgid "Reading Publisher shapes"
+msgstr "Publisher 도형 읽기"
+
+msgid "Changing Publisher text"
+msgstr "Publisher 텍스트 변경"
+
+msgid "Formatting Publisher text"
+msgstr "Publisher 텍스트 서식 지정"
+
+msgid "Arranging a Publisher shape"
+msgstr "Publisher 도형 배치"
+
+msgid "Deleting a Publisher shape"
+msgstr "Publisher 도형 삭제"
+
+msgid "A service is a folder in extensions\\services with a service.toml; it starts with the guard."
+msgstr "서비스는 extensions\\services 안의 service.toml이 있는 폴더이며, 상주 프로그램과 함께 시작됩니다."
+
+msgid "Back to Manage"
+msgstr "관리로 돌아가기"
+
+msgid "Besides Word, Excel and PowerPoint, the agent can work in these Office programs when they are installed. Switch one off and the agent is no longer offered its tools; its tile stays."
+msgstr "Word, Excel, PowerPoint 외에도 설치되어 있으면 이 Office 프로그램들을 어시스턴트가 다룰 수 있습니다. 끄면 해당 도구가 더 이상 제공되지 않으며 타일은 그대로 남습니다."
+
+msgid "Check again"
+msgstr "다시 확인"
+
+msgid "Command-line tools"
+msgstr "명령줄 도구"
+
+msgid "MCP servers"
+msgstr "MCP 서버"
+
+msgid "No background services"
+msgstr "백그라운드 서비스 없음"
+
+msgid "No health address to check"
+msgstr "확인할 상태 주소가 없음"
+
+msgid "No other Office programs"
+msgstr "다른 Office 프로그램 없음"
+
+msgid "None yet"
+msgstr "아직 없음"
+
+msgid "Not answering; see its log"
+msgstr "응답 없음, 로그를 확인하세요"
+
+msgid "Not installed on this computer"
+msgstr "이 컴퓨터에 설치되지 않음"
+
+msgid "Nothing waiting"
+msgstr "대기 중인 항목 없음"
+
+msgid "Office programs"
+msgstr "Office 프로그램"
+
+msgid "OneNote, Outlook (classic), Access, Publisher, Project and Visio are used when they are installed."
+msgstr "OneNote, Outlook(클래식), Access, Publisher, Project, Visio가 설치되어 있으면 사용됩니다."
+
+msgid "Programs the resident guard starts with OctoAgent and keeps running, such as a local knowledge base or embedding model. Each lives in a folder of extensions\\services with a service.toml."
+msgstr "상주 프로그램이 OctoAgent와 함께 시작하고 계속 실행하는 프로그램입니다(로컬 지식 베이스, 임베딩 모델 등). 각각 extensions\\services 안의 service.toml이 있는 폴더입니다."
+
+msgid "Running"
+msgstr "실행 중"
+
+msgid "Switched off in its service.toml"
+msgstr "service.toml에서 꺼져 있음"
+
+msgid "{0} in all"
+msgstr "총 {0}개"
+
+msgid "{0} notes"
+msgstr "{0}개"
+
+msgid "{0} notes, {1} to confirm"
+msgstr "{0}개, 확인 대기 {1}개"
+
+msgid "{0} of {1} answering"
+msgstr "{1}개 중 {0}개 응답"
+
+msgid "{0} of {1} on"
+msgstr "{1}개 중 {0}개 사용 중"
+
+msgid "{0} pages"
+msgstr "{0}페이지"
+
+msgid "{0} tools"
+msgstr "도구 {0}개"
+
+msgid "{0} waiting for the next message"
+msgstr "다음 메시지와 함께 보낼 {0}개"
+
+msgid "This conversation"
+msgstr "이 대화"
+
+msgid "Knowledge"
+msgstr "지식"
+
+msgid "Abilities"
+msgstr "기능 확장"
+
+msgid "Safety and background"
+msgstr "안전 및 백그라운드"
+
+msgid "Notebooks: find, read, create and add to pages"
+msgstr "전자 필기장: 페이지 찾기, 읽기, 만들기, 추가"
+
+msgid "Mail, calendar and contacts (classic Outlook); sending always asks"
+msgstr "메일, 일정, 연락처(클래식 Outlook). 보내기 전에 항상 확인합니다"
+
+msgid "Databases: tables, queries, changes"
+msgstr "데이터베이스: 테이블, 쿼리, 변경"
+
+msgid "Publications: text, pictures, layout, PDF export"
+msgstr "출판물: 텍스트, 그림, 레이아웃, PDF 내보내기"
+
+msgid "Project plans: tasks and resources"
+msgstr "프로젝트 계획: 작업과 리소스"
+
+msgid "Drawings: whole diagrams in one step, shapes, connectors, export"
+msgstr "도면: 다이어그램 한 번에 그리기, 도형, 연결선, 내보내기"

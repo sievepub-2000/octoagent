@@ -72,9 +72,10 @@ pub fn main_menu(
         ..Default::default()
     });
     out.push(separator());
-    out.push(entry("page:settings", tr.tr("Settings"), "item"));
+    // The same top-level places as the bottom bar and rail, in the order they are used.
+    out.push(entry("page:manage", tr.tr("Manage"), "item"));
     out.push(entry("page:history", tr.tr("History"), "item"));
-    out.push(entry("page:skills", tr.tr("Skills"), "item"));
+    out.push(entry("page:settings", tr.tr("Settings"), "item"));
     out.push(entry("page:about", tr.tr("About OctoAgent"), "item"));
     out.push(separator());
     out.push(entry("app:quit", tr.tr("Quit"), "item"));

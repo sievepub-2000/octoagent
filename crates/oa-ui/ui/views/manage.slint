@@ -1,21 +1,24 @@
-// Manage (bottom bar): everything the agent works with besides the document (2026-09-26).
+// Manage (bottom bar): the management centre — everything the agent works with besides the
+// document, as a two-level tree (2026-10-04; until then seven flat tabs).
 //
-// * Attachments — files for this conversation (pictures to the model, documents as text).
-// * Templates — kept format + content guides, extracted from documents.
-// * Skills — SKILL.md folders (agentskills.io): the model sees their index and loads them.
-// * MCP — external tool servers (stdio), from Settings or from plugins.
-// * Plugins — bundles of skills, slash commands and MCP servers.
-// * Tools — command-line programs the agent may run (extensions\tools).
-// * Rules — hook rules checked before and after every tool call (extensions\hooks).
+// The home lists the entries in groups, by what the user is about (the entries and their counts
+// come from Rust, `bridge::manage::home_entries`):
+// * This conversation — Attachments: files for the next message.
+// * Knowledge — Knowledge base and Long-term memory (pages of their own, back leads here),
+//   Templates: kept format + content guides.
+// * Abilities — Skills (SKILL.md folders), Plugins (bundles), MCP servers, Command-line tools,
+//   Office programs (OneNote, Outlook, Access, Publisher, Project, Visio: their tools on / off).
+// * Safety and background — Rules (checked around every tool call), Background services (run by
+//   the resident guard: the local knowledge base, the embedding model).
 //
-// The tabs wrap onto more rows as the panel narrows; every list reflows to the width.
+// An entry opens its list under a header "Manage › entry" whose arrow returns to the home; every
+// list reflows to the panel's width.
 
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
-import { ManageVM } from "../vm.slint";
+import { Nav, ManageVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Button, EmptyState, Spinner, Toggle, TextField } from "../components/basics.slint";
-import { WrapTabs } from "../components/tabs.slint";
+import { Button, EmptyState, IconButton, Spinner, Toggle, TextField } from "../components/basics.slint";
 
 // One entry: icon, title + detail (wrapping to two lines when narrow), actions on the right.
 component Row inherits Rectangle {
@@ -59,7 +62,9 @@ component Row inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 60px;
             Text { text: root.title; color: Theme.text-primary; font-size: Theme.size-body; font-weight: 600; overflow: elide; }
-            if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; max-height: 30px; overflow: elide; }
+            // Two lines at most, cut at the end. Not `overflow: elide`: Slint's multi-line elide drops
+            // the first line of wrapped Chinese text (seen 2026-10-04 on "邮件、日历和联系人…").
+            if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; height: min(self.preferred-height, 30px); vertical-alignment: top; }
             if root.note != "": Text { text: root.note; color: Theme.text-secondary; font-size: 11px; overflow: elide; }
         }
         @children
@@ -83,6 +88,64 @@ component TabIntro inherits VerticalLayout {
     }
 }
 
+// One entry of the home: icon, title, a line on what it holds, and an arrow.
+component Entry inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> attention;
+    callback clicked();
+
+    min-height: 52px;
+    border-radius: Theme.radius-card;
+    background: ta.has-hover ? Theme.surface-card-hover : Theme.surface-card;
+    border-width: 1px;
+    border-color: root.attention ? Theme.accent.with-alpha(0.6) : Theme.border-subtle;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-action-default => { root.clicked(); }
+    animate background { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.surface-card-hover;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: root.icon;
+                    color: root.attention ? Theme.accent : Theme.text-secondary;
+                    size: 18px;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            min-width: 60px;
+            Text { text: root.title; color: Theme.text-primary; font-size: Theme.size-body; font-weight: 600; overflow: elide; }
+            if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { name: "chevron-right"; color: Theme.text-muted; size: 16px; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component List inherits Flickable {
     vertical-stretch: 1;
     viewport-height: col.preferred-height;
@@ -95,21 +158,96 @@ component List inherits Flickable {
 }
 
 export component ManageView inherits Rectangle {
+    // Title of the open entry, for the header.
+    property <string> entry-title: ManageVM.tab == "attachments" ? I18n.tr("Attachments", I18n.rev)
+        : ManageVM.tab == "templates" ? I18n.tr("Templates", I18n.rev)
+        : ManageVM.tab == "skills" ? I18n.tr("Skills", I18n.rev)
+        : ManageVM.tab == "plugins" ? I18n.tr("Plugins", I18n.rev)
+        : ManageVM.tab == "mcp" ? I18n.tr("MCP servers", I18n.rev)
+        : ManageVM.tab == "tools" ? I18n.tr("Command-line tools", I18n.rev)
+        : ManageVM.tab == "apps" ? I18n.tr("Office programs", I18n.rev)
+        : ManageVM.tab == "hooks" ? I18n.tr("Rules", I18n.rev)
+        : ManageVM.tab == "services" ? I18n.tr("Background services", I18n.rev)
+        : "";
+
     VerticalLayout {
         spacing: Theme.space-m;
 
-        WrapTabs {
-            items: [
-                { id: "attachments", title: I18n.tr("Attachments", I18n.rev), icon: "paperclip" },
-                { id: "templates", title: I18n.tr("Templates", I18n.rev), icon: "template" },
-                { id: "skills", title: I18n.tr("Skills", I18n.rev), icon: "layers" },
-                { id: "mcp", title: "MCP", icon: "link" },
-                { id: "plugins", title: I18n.tr("Plugins", I18n.rev), icon: "grid" },
-                { id: "tools", title: I18n.tr("Tools", I18n.rev), icon: "keyboard" },
-                { id: "hooks", title: I18n.tr("Rules", I18n.rev), icon: "shield" },
-            ];
-            selected: ManageVM.tab;
-            picked(id) => { ManageVM.tab = id; }
+        // ── header: "Manage" on the home, "Manage › entry" inside one ──────
+        HorizontalLayout {
+            height: 32px;
+            spacing: Theme.space-s;
+            IconButton {
+                icon: "chevron-left";
+                tooltip: ManageVM.tab == "" ? I18n.tr("Back to the conversation", I18n.rev) : I18n.tr("Back to Manage", I18n.rev);
+                clicked => {
+                    if (ManageVM.tab == "") {
+                        Nav.back();
+                    } else {
+                        ManageVM.tab = "";
+                    }
+                }
+            }
+            Text {
+                text: I18n.tr("Manage", I18n.rev);
+                font-size: Theme.size-title;
+                font-weight: ManageVM.tab == "" ? 700 : 400;
+                color: ManageVM.tab == "" ? Theme.text-primary : Theme.text-muted;
+                vertical-alignment: center;
+                TouchArea {
+                    mouse-cursor: ManageVM.tab == "" ? MouseCursor.default : MouseCursor.pointer;
+                    clicked => { ManageVM.tab = ""; }
+                }
+            }
+            if ManageVM.tab != "": Text {
+                text: "›";
+                font-size: Theme.size-title;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+            if ManageVM.tab != "": Text {
+                text: root.entry-title;
+                font-size: Theme.size-title;
+                font-weight: 700;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            if ManageVM.tab == "": Rectangle { horizontal-stretch: 1; }
+        }
+
+        // ── home: the groups and their entries ─────────────────────────
+        if ManageVM.tab == "": List {
+            for e in ManageVM.entries: VerticalLayout {
+                spacing: 6px;
+                // A little air above every group but the first.
+                if e.caption != "": VerticalLayout {
+                    padding-top: e.id == "attachments" ? 0px : 8px;
+                    Text {
+                        text: e.caption;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                }
+                Entry {
+                    icon: e.icon;
+                    title: e.title;
+                    detail: e.detail;
+                    attention: e.attention;
+                    clicked => {
+                        if (e.id == "kb" || e.id == "memory") {
+                            Nav.open-from(e.id, "manage");
+                        } else {
+                            ManageVM.tab = e.id;
+                            if (e.id == "services") {
+                                ManageVM.refresh-services();
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // ── attachments ────────────────────────────────────────────────
@@ -478,6 +616,75 @@ export component ManageView inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-hook(h.id); } }
+                    }
+                }
+            }
+        }
+        // ── Office programs ────────────────────────────────────────────
+        if ManageVM.tab == "apps": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            // No actions here: a plain intro (an empty action row would take up space).
+            Text {
+                text: I18n.tr("Besides Word, Excel and PowerPoint, the agent can work in these Office programs when they are installed. Switch one off and the agent is no longer offered its tools; its tile stays.", I18n.rev);
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if ManageVM.office-apps.length == 0: EmptyState {
+                icon: "file";
+                title: I18n.tr("No other Office programs", I18n.rev);
+                body: I18n.tr("OneNote, Outlook (classic), Access, Publisher, Project and Visio are used when they are installed.", I18n.rev);
+            }
+            List {
+                for a in ManageVM.office-apps: Row {
+                    icon: "file";
+                    title: a.name;
+                    detail: a.description;
+                    note: a.detail;
+                    dim: !a.enabled;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked: a.enabled; toggled(on) => { ManageVM.toggle-app(a.id, on); } }
+                    }
+                }
+            }
+        }
+
+        // ── background services ────────────────────────────────────────
+        if ManageVM.tab == "services": VerticalLayout {
+            spacing: Theme.space-s;
+            vertical-stretch: 1;
+            TabIntro {
+                text: I18n.tr("Programs the resident guard starts with OctoAgent and keeps running, such as a local knowledge base or embedding model. Each lives in a folder of extensions\\services with a service.toml.", I18n.rev);
+                Button {
+                    icon: "refresh";
+                    text: I18n.tr("Check again", I18n.rev);
+                    variant: "primary";
+                    clicked => { ManageVM.refresh-services(); }
+                }
+                Button {
+                    icon: "folder";
+                    text: I18n.tr("Open folder", I18n.rev);
+                    variant: "ghost";
+                    clicked => { ManageVM.open-folder("services"); }
+                }
+            }
+            if ManageVM.services.length == 0: EmptyState {
+                icon: "bot";
+                title: I18n.tr("No background services", I18n.rev);
+                body: I18n.tr("A service is a folder in extensions\\services with a service.toml; it starts with the guard.", I18n.rev);
+            }
+            List {
+                for v in ManageVM.services: Row {
+                    icon: "bot";
+                    title: v.name;
+                    detail: v.description;
+                    note: v.detail;
+                    dim: !v.enabled;
+                    VerticalLayout {
+                        alignment: center;
+                        Button { icon: "file"; variant: "ghost"; clicked => { ManageVM.open-service-log(v.id); } }
                     }
                 }
             }

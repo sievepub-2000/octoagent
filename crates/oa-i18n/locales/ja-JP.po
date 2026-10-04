@@ -2851,3 +2851,141 @@ msgstr "バックグラウンドサービス {} は応答しています"
 
 msgid "background service {} does not answer at {}; see logs\\service-{}.log"
 msgstr "バックグラウンドサービス {} が {} で応答しません。logs\\service-{}.log を確認してください"
+
+msgid "Reading Visio pages"
+msgstr "Visio のページを読み取り"
+
+msgid "Adding a Visio page"
+msgstr "Visio にページを追加"
+
+msgid "Drawing a Visio diagram"
+msgstr "Visio で図を作成"
+
+msgid "Formatting a Visio shape"
+msgstr "Visio の図形を書式設定"
+
+msgid "Deleting a Visio shape"
+msgstr "Visio の図形を削除"
+
+msgid "Reading Publisher shapes"
+msgstr "Publisher の図形を読み取り"
+
+msgid "Changing Publisher text"
+msgstr "Publisher の文字を変更"
+
+msgid "Formatting Publisher text"
+msgstr "Publisher の文字を書式設定"
+
+msgid "Arranging a Publisher shape"
+msgstr "Publisher の図形を配置"
+
+msgid "Deleting a Publisher shape"
+msgstr "Publisher の図形を削除"
+
+msgid "A service is a folder in extensions\\services with a service.toml; it starts with the guard."
+msgstr "サービスは extensions\\services 内の service.toml を含むフォルダーで、常駐プログラムと一緒に起動します。"
+
+msgid "Back to Manage"
+msgstr "管理に戻る"
+
+msgid "Besides Word, Excel and PowerPoint, the agent can work in these Office programs when they are installed. Switch one off and the agent is no longer offered its tools; its tile stays."
+msgstr "Word・Excel・PowerPoint のほかに、インストールされていればこれらの Office プログラムもアシスタントが操作できます。オフにするとそのツールはアシスタントに提供されなくなります（タイルは残ります）。"
+
+msgid "Check again"
+msgstr "再確認"
+
+msgid "Command-line tools"
+msgstr "コマンドラインツール"
+
+msgid "MCP servers"
+msgstr "MCP サーバー"
+
+msgid "No background services"
+msgstr "バックグラウンドサービスはありません"
+
+msgid "No health address to check"
+msgstr "確認用のヘルスアドレスがありません"
+
+msgid "No other Office programs"
+msgstr "ほかの Office プログラムはありません"
+
+msgid "None yet"
+msgstr "まだありません"
+
+msgid "Not answering; see its log"
+msgstr "応答なし（ログを確認してください）"
+
+msgid "Not installed on this computer"
+msgstr "このコンピューターにはインストールされていません"
+
+msgid "Nothing waiting"
+msgstr "送信待ちはありません"
+
+msgid "Office programs"
+msgstr "Office プログラム"
+
+msgid "OneNote, Outlook (classic), Access, Publisher, Project and Visio are used when they are installed."
+msgstr "OneNote、Outlook（クラシック）、Access、Publisher、Project、Visio がインストールされていれば使われます。"
+
+msgid "Programs the resident guard starts with OctoAgent and keeps running, such as a local knowledge base or embedding model. Each lives in a folder of extensions\\services with a service.toml."
+msgstr "常駐プログラムが OctoAgent と一緒に起動し、動かし続けるプログラムです（ローカルのナレッジベースや埋め込みモデルなど）。それぞれ extensions\\services 内の service.toml を含むフォルダーです。"
+
+msgid "Running"
+msgstr "実行中"
+
+msgid "Switched off in its service.toml"
+msgstr "service.toml でオフになっています"
+
+msgid "{0} in all"
+msgstr "全 {0} 件"
+
+msgid "{0} notes"
+msgstr "{0} 件"
+
+msgid "{0} notes, {1} to confirm"
+msgstr "{0} 件、確認待ち {1} 件"
+
+msgid "{0} of {1} answering"
+msgstr "{1} 件中 {0} 件が応答"
+
+msgid "{0} of {1} on"
+msgstr "{1} 件中 {0} 件オン"
+
+msgid "{0} pages"
+msgstr "{0} ページ"
+
+msgid "{0} tools"
+msgstr "ツール {0} 個"
+
+msgid "{0} waiting for the next message"
+msgstr "次のメッセージで送る {0} 件"
+
+msgid "This conversation"
+msgstr "この会話"
+
+msgid "Knowledge"
+msgstr "ナレッジ"
+
+msgid "Abilities"
+msgstr "機能の拡張"
+
+msgid "Safety and background"
+msgstr "安全とバックグラウンド"
+
+msgid "Notebooks: find, read, create and add to pages"
+msgstr "ノートブック：ページの検索・閲覧・作成・追記"
+
+msgid "Mail, calendar and contacts (classic Outlook); sending always asks"
+msgstr "メール・予定表・連絡先（クラシック Outlook）。送信は必ず確認します"
+
+msgid "Databases: tables, queries, changes"
+msgstr "データベース：テーブル・クエリ・変更"
+
+msgid "Publications: text, pictures, layout, PDF export"
+msgstr "パブリケーション：文字・画像・レイアウト・PDF 出力"
+
+msgid "Project plans: tasks and resources"
+msgstr "プロジェクト計画：タスクとリソース"
+
+msgid "Drawings: whole diagrams in one step, shapes, connectors, export"
+msgstr "図面：図全体を一度に作成、図形・コネクタ・出力"

@@ -54,7 +54,9 @@ export component ListRow inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 60px;
             Text { text: root.title; color: Theme.text-primary; font-size: Theme.size-body; font-weight: 600; overflow: elide; }
-            if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; max-height: 30px; vertical-alignment: top; overflow: elide; }
+            // Two lines at most, cut at the end. Not `overflow: elide`: Slint's multi-line elide drops
+            // the first line of wrapped Chinese text (2026-10-04).
+            if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; height: min(self.preferred-height, 30px); vertical-alignment: top; }
             if root.note != "": Text { text: root.note; color: Theme.text-secondary; font-size: 11px; overflow: elide; }
         }
         @children

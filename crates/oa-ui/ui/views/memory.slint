@@ -17,6 +17,7 @@ export component MemoryView inherits Rectangle {
     VerticalLayout {
         spacing: Theme.space-m;
         PageHeader {
+            back-label: Nav.return-to == "manage" ? I18n.tr("Back to Manage", I18n.rev) : I18n.tr("Back to the conversation", I18n.rev);
             title: I18n.tr("Long-term memory", I18n.rev);
             back => { Nav.back(); }
             if MemoryVM.active.length > 0 || MemoryVM.learned.length > 0: Button {
