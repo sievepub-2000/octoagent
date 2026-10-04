@@ -20,10 +20,14 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  # The hosted runner has 7 GB: building oa-ui's generated Slint code alongside other crates ran
-  # rustc out of memory ("rustc-LLVM ERROR: out of memory", 2026-10-03) and once starved the runner
-  # until it lost contact. Two jobs at a time.
-  CARGO_BUILD_JOBS: "2"
+  # The hosted runner has 7 GB, and rustc alone needs 8.5-9.7 GB at its peak for oa-ui's
+  # generated Slint code (~29 MB of Rust; measured 2026-10-04, neither debug info nor opt-level
+  # changes it): it only gets through with the page file. With two jobs it ran out of memory
+  # ("rustc-LLVM ERROR: out of memory", 2026-10-03 and 2026-10-04) and once starved the runner
+  # until it lost contact. One job at a time.
+  CARGO_BUILD_JOBS: "1"
+  # Backtraces need no more; smaller objects and PDBs ease the linker on the same runner.
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
 
 jobs:
   build-test:
