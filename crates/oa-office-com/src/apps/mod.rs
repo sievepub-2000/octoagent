@@ -107,6 +107,11 @@ impl ExtApp {
         ExtApp::ALL.into_iter().find(|a| a.key() == key)
     }
 
+    /// Names of this program's tools, in the order they are offered.
+    pub fn tool_names(self) -> Vec<&'static str> {
+        self.specs().iter().map(|s| s.name).collect()
+    }
+
     fn specs(self) -> &'static [Spec] {
         match self {
             ExtApp::OneNote => onenote::SPECS,
@@ -141,13 +146,13 @@ impl ExtApp {
                 "Access databases (.accdb/.mdb) - access.list_tables, access.describe_table, access.query (SELECT only), access.execute for changes, access.create_database"
             }
             ExtApp::Publisher => {
-                "Publisher publications - publisher.new / open / read, add_text, add_picture, add_page, export (PDF/XPS), save"
+                "Publisher publications - publisher.new / open / read / list_shapes, add_text, set_text, format_text (font, size, colour, alignment), add_picture, arrange_shape, delete_shape, add_page, export (PDF/XPS), save"
             }
             ExtApp::Project => {
                 "Project plans - project.new / open, list_tasks, add_task, update_task, list_resources, add_resource, save"
             }
             ExtApp::Visio => {
-                "Visio drawings - visio.new / open, list_shapes, add_shape, connect, set_text, export (PNG/SVG/PDF), save"
+                "Visio drawings - visio.draw_diagram draws a whole flowchart / org chart from nodes and edges in one call; visio.new / open, list_pages, add_page, list_shapes, add_shape, connect, set_text, format_shape (colours, size, position), delete_shape, export (PNG/SVG/PDF), save"
             }
         }
     }
@@ -237,6 +242,17 @@ pub(crate) fn text_of(d: &Dispatch, name: &str) -> Result<String, OfficeError> {
 /// A property that some versions lack: `None` instead of an error.
 pub(crate) fn optional(d: &Dispatch, name: &str) -> Option<Value> {
     d.val(name).ok()
+}
+
+/// `#RRGGBB` (the `#` optional) as its red, green and blue parts.
+pub(crate) fn parse_hex_color(s: &str) -> Result<(u8, u8, u8), OfficeError> {
+    let hex = s.trim().trim_start_matches('#');
+    let bad = || OfficeError::InvalidArgument(format!("colour '{s}' must look like #1F4E79"));
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
+    let part = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| bad());
+    Ok((part(0)?, part(2)?, part(4)?))
 }
 
 /// Cap text for the model, on a character boundary, saying so when it was cut.
@@ -691,6 +707,36 @@ mod tests {
     fn capping_keeps_whole_characters() {
         assert_eq!(cap("中文abc", 2), ("中文".to_owned(), true));
         assert_eq!(cap("ab", 5), ("ab".to_owned(), false));
+    }
+
+    #[test]
+    fn colours_are_read_or_refused() {
+        assert_eq!(parse_hex_color("#1F4E79").ok(), Some((0x1F, 0x4E, 0x79)));
+        assert_eq!(parse_hex_color("c00000").ok(), Some((0xC0, 0, 0)));
+        assert!(parse_hex_color("red").is_err());
+        assert!(parse_hex_color("#12345").is_err());
+        assert_eq!(
+            visio::rgb_formula("#FFFFFF").ok().as_deref(),
+            Some("RGB(255,255,255)")
+        );
+    }
+
+    /// Step cards show the title translated: every title has a translation in each built-in
+    /// language (the scanner in oa-i18n only finds literal `tr("…")` calls).
+    #[test]
+    fn every_step_title_is_translated() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../oa-i18n/locales");
+        for locale in ["zh-CN", "ja-JP", "ko-KR"] {
+            let po = std::fs::read_to_string(dir.join(format!("{locale}.po"))).expect("po");
+            let catalog = oa_i18n::Catalog::from_po(&oa_i18n::po::parse_po(&po).expect("parse"));
+            let missing: Vec<&str> = ExtApp::ALL
+                .iter()
+                .flat_map(|a| a.specs().iter())
+                .map(|s| s.title)
+                .filter(|t| catalog.get(None, t).is_none_or(str::is_empty))
+                .collect();
+            assert!(missing.is_empty(), "{locale}: {missing:?}");
+        }
     }
 
     #[test]

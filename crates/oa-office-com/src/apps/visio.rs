@@ -5,6 +5,11 @@
 //! shapes with a dynamic connector (`Shape.AutoConnect`, Visio 2010+), change text, export a page
 //! (PNG / SVG / JPG) or the document (PDF), save. Coordinates are in inches from the bottom-left
 //! corner of the page, as Visio measures them. Each change is one Visio undo step.
+//!
+//! 2026-10-04: pages (list / add), formatting a shape (fill, line, text, position, size), deleting
+//! one, and `visio.draw_diagram`, which draws a whole diagram from nodes and edges in one call —
+//! laid out in layers by its edges, as flowcharts and org charts are read — instead of the model
+//! placing every box by coordinates.
 
 use oa_office::OfficeError;
 use serde::Deserialize;
@@ -104,6 +109,108 @@ pub(crate) struct SaveArgs {
     path: Option<String>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddPageArgs {
+    /// Name of the new page (default: Visio's "Page-N").
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FormatArgs {
+    /// Shape id (from visio.list_shapes, visio.add_shape or visio.draw_diagram).
+    id: i64,
+    #[serde(default)]
+    page: Option<u32>,
+    /// Fill colour as #RRGGBB.
+    #[serde(default)]
+    fill: Option<String>,
+    /// Line colour as #RRGGBB.
+    #[serde(default)]
+    line: Option<String>,
+    /// Line weight in points.
+    #[serde(default)]
+    line_weight: Option<f64>,
+    /// Text colour as #RRGGBB.
+    #[serde(default)]
+    text_color: Option<String>,
+    /// Font size in points.
+    #[serde(default)]
+    font_size: Option<f64>,
+    #[serde(default)]
+    bold: Option<bool>,
+    /// Corner rounding in inches (0 = square).
+    #[serde(default)]
+    rounding: Option<f64>,
+    /// New centre and size in inches.
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteArgs {
+    id: i64,
+    #[serde(default)]
+    page: Option<u32>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Node {
+    /// The node's key, used by the edges (any text, unique in the diagram).
+    key: String,
+    /// Text shown in the shape (default: the key).
+    #[serde(default)]
+    text: Option<String>,
+    /// rectangle (default), rounded, ellipse or text.
+    #[serde(default)]
+    kind: Option<String>,
+    /// Fill colour as #RRGGBB.
+    #[serde(default)]
+    fill: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Edge {
+    /// Key of the node the arrow starts at.
+    from: String,
+    /// Key of the node the arrow ends at.
+    to: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiagramArgs {
+    nodes: Vec<Node>,
+    #[serde(default)]
+    edges: Vec<Edge>,
+    /// down (default: layers from top to bottom) or right (from left to right).
+    #[serde(default)]
+    direction: Option<String>,
+    /// Shape size in inches (default 1.6 × 0.7).
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+    #[serde(default)]
+    page: Option<u32>,
+    /// Fit the page to the drawing afterwards (default true).
+    #[serde(default)]
+    fit_page: Option<bool>,
+}
+
 pub(crate) static SPECS: &[Spec] = &[
     Spec {
         name: "visio.new",
@@ -157,6 +264,51 @@ pub(crate) static SPECS: &[Spec] = &[
         risk: edit,
         title: "Changing Visio text",
         run: set_text,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.list_pages",
+        description: "List the pages of the active Visio drawing: number, name, size in inches and shape count. Example: {}",
+        schema: schema_of::<NewArgs>,
+        risk: read,
+        title: "Reading Visio pages",
+        run: list_pages,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.add_page",
+        description: "Add a page to the active Visio drawing and show it; returns its number. Example: {\"name\":\"Network\"}",
+        schema: schema_of::<AddPageArgs>,
+        risk: edit,
+        title: "Adding a Visio page",
+        run: add_page,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.draw_diagram",
+        description: "Draw a whole diagram (flowchart, org chart, process, architecture) on a page of the active Visio drawing in one call: nodes become shapes laid out in layers along the edges, edges become glued arrows; loops back (\"rejected\" back to \"submit\") are fine and do not disturb the layout, and the page grows when the diagram needs it. Returns the shape id of every node key. Example: {\"nodes\":[{\"key\":\"a\",\"text\":\"Start\",\"kind\":\"ellipse\"},{\"key\":\"b\",\"text\":\"Review\"},{\"key\":\"c\",\"text\":\"Done\",\"kind\":\"ellipse\"}],\"edges\":[{\"from\":\"a\",\"to\":\"b\"},{\"from\":\"b\",\"to\":\"c\",\"label\":\"approved\"}]}",
+        schema: schema_of::<DiagramArgs>,
+        risk: edit,
+        title: "Drawing a Visio diagram",
+        run: draw_diagram,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.format_shape",
+        description: "Change how a shape of the active Visio drawing looks or where it sits: fill / line / text colour (#RRGGBB), line weight and font size (pt), bold, corner rounding, centre and size (inches). Only the given fields change. Example: {\"id\":2,\"fill\":\"#DCE9F7\",\"line\":\"#2F5597\",\"font_size\":12,\"bold\":true}",
+        schema: schema_of::<FormatArgs>,
+        risk: edit,
+        title: "Formatting a Visio shape",
+        run: format_shape,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.delete_shape",
+        description: "Delete a shape (or connector) from the active Visio drawing. Example: {\"id\":5}",
+        schema: schema_of::<DeleteArgs>,
+        risk: edit,
+        title: "Deleting a Visio shape",
+        run: delete_shape,
         untrusted: false,
     },
     Spec {
@@ -275,7 +427,7 @@ fn open(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     ])))
 }
 
-fn list_shapes(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn list_shapes(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: PageArgs = args(v)?;
     let page = page(app, a.page)?;
     let shapes = page.obj("Shapes")?;
@@ -326,7 +478,7 @@ fn list_shapes(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     ))
 }
 
-fn add_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn add_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: AddShapeArgs = args(v)?;
     let (w, h) = (a.width.unwrap_or(1.5), a.height.unwrap_or(0.75));
     if w <= 0.0 || h <= 0.0 {
@@ -417,7 +569,7 @@ fn set_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     Ok(Done::new(ok(&[("id", json!(a.id))])))
 }
 
-fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: ExportArgs = args(v)?;
     let path = check_path(&a.path, &["png", "svg", "jpg", "jpeg", "pdf"])?;
     if path.to_ascii_lowercase().ends_with(".pdf") {
@@ -438,7 +590,7 @@ fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     Ok(Done::new(ok(&[("path", json!(path))])))
 }
 
-fn save_doc(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn save_doc(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: SaveArgs = args(v)?;
     let doc = active_doc(app)?;
     match a.path.as_deref() {
@@ -470,4 +622,459 @@ pub(crate) fn create_blank(app: &Dispatch) -> Result<String, OfficeError> {
         .call("Add", &[Arg::Str("")])?
         .object("Documents.Add")?;
     Ok(doc.string("Name").unwrap_or_default())
+}
+
+/// `#RRGGBB` (or `RRGGBB`) as Visio's `RGB(r,g,b)` formula.
+pub(crate) fn rgb_formula(hex: &str) -> Result<String, OfficeError> {
+    let (r, g, b) = super::parse_hex_color(hex)?;
+    Ok(format!("RGB({r},{g},{b})"))
+}
+
+pub(crate) fn list_pages(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let _: NewArgs = args(v)?;
+    let pages = active_doc(app)?.obj("Pages")?;
+    let mut rows = Vec::new();
+    for i in 1..=pages.int("Count")? {
+        let p = pages
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+            .object("Page")?;
+        let sheet = p.obj("PageSheet")?;
+        rows.push(json!({
+            "page": i,
+            "name": p.string("Name").unwrap_or_default(),
+            "width": cell_inches(&sheet, "PageWidth"),
+            "height": cell_inches(&sheet, "PageHeight"),
+            "shapes": p.obj("Shapes").and_then(|s| s.int("Count")).unwrap_or(0),
+        }));
+    }
+    let n = rows.len();
+    Ok(Done::counted(json!({ "pages": rows }), n))
+}
+
+pub(crate) fn add_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: AddPageArgs = args(v)?;
+    let pages = active_doc(app)?.obj("Pages")?;
+    let page = undo_scope(app, "OctoAgent: add page", || {
+        let page = pages.call("Add", &[])?.object("Pages.Add")?;
+        if let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            page.put("Name", Arg::Str(name))?;
+        }
+        Ok(page)
+    })?;
+    // Show it, as a person adding a page would see it.
+    if let Ok(window) = app.obj("ActiveWindow") {
+        let _ = window.put("Page", Arg::Obj(&page));
+    }
+    Ok(Done::new(ok(&[
+        ("page", json!(page.int("Index").unwrap_or(0))),
+        ("name", json!(page.string("Name").unwrap_or_default())),
+    ])))
+}
+
+pub(crate) fn format_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: FormatArgs = args(v)?;
+    // Everything is checked before Visio is touched: a bad colour changes nothing.
+    let mut cells: Vec<(&str, String)> = Vec::new();
+    if let Some(c) = a.fill.as_deref() {
+        cells.push(("FillForegnd", rgb_formula(c)?));
+        cells.push(("FillPattern", "1".into()));
+    }
+    if let Some(c) = a.line.as_deref() {
+        cells.push(("LineColor", rgb_formula(c)?));
+    }
+    if let Some(w) = a.line_weight {
+        cells.push(("LineWeight", format!("{} pt", w.clamp(0.0, 72.0))));
+    }
+    if let Some(c) = a.text_color.as_deref() {
+        cells.push(("Char.Color", rgb_formula(c)?));
+    }
+    if let Some(size) = a.font_size {
+        cells.push(("Char.Size", format!("{} pt", size.clamp(1.0, 400.0))));
+    }
+    if let Some(bold) = a.bold {
+        cells.push(("Char.Style", if bold { "1" } else { "0" }.into()));
+    }
+    if let Some(r) = a.rounding {
+        cells.push(("Rounding", format!("{} in", r.max(0.0))));
+    }
+    for (cell, value) in [
+        ("PinX", a.x),
+        ("PinY", a.y),
+        ("Width", a.width),
+        ("Height", a.height),
+    ] {
+        if let Some(value) = value {
+            if (cell == "Width" || cell == "Height") && value <= 0.0 {
+                return Err(OfficeError::InvalidArgument(
+                    "width and height must be positive".into(),
+                ));
+            }
+            cells.push((cell, format!("{value} in")));
+        }
+    }
+    if cells.is_empty() {
+        return Err(OfficeError::InvalidArgument(
+            "give at least one field to change".into(),
+        ));
+    }
+    let page = page(app, a.page)?;
+    let shape = shape_by_id(&page, a.id)?;
+    undo_scope(app, "OctoAgent: format shape", || {
+        for (cell, formula) in &cells {
+            set_formula(&shape, cell, formula)?;
+        }
+        Ok(())
+    })?;
+    let changed: Vec<&str> = cells.iter().map(|(c, _)| *c).collect();
+    Ok(Done::new(ok(&[("id", json!(a.id)), ("changed", json!(changed))])))
+}
+
+pub(crate) fn delete_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: DeleteArgs = args(v)?;
+    let page = page(app, a.page)?;
+    let shape = shape_by_id(&page, a.id)?;
+    undo_scope(app, "OctoAgent: delete shape", || {
+        shape.call("Delete", &[]).map(|_| ())
+    })?;
+    Ok(Done::new(ok(&[("deleted", json!(a.id))])))
+}
+
+/// Edges that lead back to a node already on the path (a "return to submit" loop in a flowchart):
+/// found by a depth-first walk that starts at the nodes nothing points to, then at the rest in
+/// order. They are drawn like any edge but do not decide the layers.
+pub(crate) fn back_edges(n: usize, edges: &[(usize, usize)]) -> Vec<bool> {
+    let mut back = vec![false; edges.len()];
+    // 0 = not seen, 1 = on the current path, 2 = done.
+    let mut state = vec![0u8; n];
+    let has_incoming: Vec<bool> = (0..n)
+        .map(|v| edges.iter().any(|&(f, t)| t == v && f != v))
+        .collect();
+    let starts: Vec<usize> = (0..n).filter(|v| !has_incoming[*v]).chain(0..n).collect();
+    for start in starts {
+        if state[start] != 0 {
+            continue;
+        }
+        // Iterative DFS: (node, index of the next edge to look at).
+        let mut stack = vec![(start, 0usize)];
+        state[start] = 1;
+        while let Some(&mut (v, ref mut next)) = stack.last_mut() {
+            if let Some(k) = (*next..edges.len()).find(|&k| edges[k].0 == v) {
+                *next = k + 1;
+                let t = edges[k].1;
+                match state[t] {
+                    0 => {
+                        state[t] = 1;
+                        stack.push((t, 0));
+                    }
+                    1 => back[k] = true,
+                    _ => {}
+                }
+            } else {
+                state[v] = 2;
+                stack.pop();
+            }
+        }
+    }
+    back
+}
+
+/// Layer of every node: 0 for nodes nothing points to, otherwise one more than the deepest node
+/// pointing to it, leaving out [`back_edges`] (so a loop does not push nodes down the page).
+pub(crate) fn layers(keys: &[&str], edges: &[(&str, &str)]) -> Vec<usize> {
+    let index = |k: &str| keys.iter().position(|x| *x == k);
+    let n = keys.len();
+    let pairs: Vec<(usize, usize)> = edges
+        .iter()
+        .filter_map(|(f, t)| Some((index(f)?, index(t)?)))
+        .filter(|(f, t)| f != t)
+        .collect();
+    let back = back_edges(n, &pairs);
+    let forward: Vec<(usize, usize)> = pairs
+        .iter()
+        .zip(&back)
+        .filter(|(_, b)| !**b)
+        .map(|(e, _)| *e)
+        .collect();
+    let mut layer = vec![0usize; n];
+    // Longest path in what is now acyclic: n rounds always suffice.
+    for _ in 0..n {
+        let mut changed = false;
+        for &(f, t) in &forward {
+            if layer[t] < layer[f] + 1 {
+                layer[t] = layer[f] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    layer
+}
+
+/// Centre of each node, in inches from the bottom-left of the page, and the page size the drawing
+/// needs: at least `page`, larger when the layers or the widest layer do not fit with a margin.
+/// Layers run from the top (or from the left with `across`); the nodes of a layer sit side by
+/// side, centred.
+pub(crate) fn place(
+    layer: &[usize],
+    across: bool,
+    (w, h): (f64, f64),
+    (page_w, page_h): (f64, f64),
+) -> (Vec<(f64, f64)>, (f64, f64)) {
+    const MARGIN: f64 = 0.75;
+    let depth = layer.iter().copied().max().unwrap_or(0) + 1;
+    let mut per_layer = vec![0usize; depth];
+    let mut rank = vec![0usize; layer.len()];
+    for (i, l) in layer.iter().enumerate() {
+        rank[i] = per_layer[*l];
+        per_layer[*l] += 1;
+    }
+    let widest = per_layer.iter().copied().max().unwrap_or(1).max(1);
+    let (step_layer, step_rank) = if across {
+        (w + 0.8, h + 0.5)
+    } else {
+        (h + 0.6, w + 0.5)
+    };
+    let span = (widest - 1) as f64 * step_rank;
+    let length = (depth - 1) as f64 * step_layer;
+    // Extent of the drawing along x and y, shapes included, plus the margins.
+    let (need_w, need_h) = if across {
+        (length + w + 2.0 * MARGIN, span + h + 2.0 * MARGIN)
+    } else {
+        (span + w + 2.0 * MARGIN, length + h + 2.0 * MARGIN)
+    };
+    let (pw, ph) = (page_w.max(need_w), page_h.max(need_h));
+    let centres = layer
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let row = (per_layer[*l].max(1) - 1) as f64 * step_rank;
+            let offset = (span - row) / 2.0 + rank[i] as f64 * step_rank;
+            if across {
+                (
+                    MARGIN + w / 2.0 + *l as f64 * step_layer,
+                    (ph + span) / 2.0 - offset,
+                )
+            } else {
+                (
+                    (pw - span) / 2.0 + offset,
+                    ph - MARGIN - h / 2.0 - *l as f64 * step_layer,
+                )
+            }
+        })
+        .collect();
+    (centres, (pw, ph))
+}
+
+pub(crate) fn draw_diagram(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: DiagramArgs = args(v)?;
+    if a.nodes.is_empty() {
+        return Err(OfficeError::InvalidArgument("give at least one node".into()));
+    }
+    if a.nodes.len() > 200 {
+        return Err(OfficeError::InvalidArgument(
+            "at most 200 nodes in one call".into(),
+        ));
+    }
+    let keys: Vec<&str> = a.nodes.iter().map(|n| n.key.as_str()).collect();
+    for (i, k) in keys.iter().enumerate() {
+        if k.trim().is_empty() || keys[..i].contains(k) {
+            return Err(OfficeError::InvalidArgument(format!(
+                "node key '{k}' is empty or used twice"
+            )));
+        }
+    }
+    for e in &a.edges {
+        for end in [&e.from, &e.to] {
+            if !keys.contains(&end.as_str()) {
+                return Err(OfficeError::InvalidArgument(format!(
+                    "edge refers to unknown node '{end}'"
+                )));
+            }
+        }
+    }
+    let mut fills = Vec::new();
+    for n in &a.nodes {
+        let kind = n.kind.as_deref().unwrap_or("rectangle");
+        if !matches!(
+            kind,
+            "rectangle" | "rounded" | "ellipse" | "oval" | "circle" | "text"
+        ) {
+            return Err(OfficeError::InvalidArgument(format!(
+                "node '{}': kind '{kind}' must be rectangle, rounded, ellipse or text",
+                n.key
+            )));
+        }
+        fills.push(n.fill.as_deref().map(rgb_formula).transpose()?);
+    }
+    let across = match a.direction.as_deref().unwrap_or("down") {
+        "down" => false,
+        "right" => true,
+        other => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "direction '{other}' must be down or right"
+            )));
+        }
+    };
+    let size = (a.width.unwrap_or(1.6).max(0.2), a.height.unwrap_or(0.7).max(0.2));
+    let (w, h) = size;
+    let edges: Vec<(&str, &str)> = a.edges.iter().map(|e| (e.from.as_str(), e.to.as_str())).collect();
+    let layer = layers(&keys, &edges);
+    let depth = layer.iter().copied().max().unwrap_or(0) + 1;
+    let page = page(app, a.page)?;
+    let sheet = page.obj("PageSheet")?;
+    let page_size = (
+        cell_inches(&sheet, "PageWidth").as_f64().unwrap_or(8.5),
+        cell_inches(&sheet, "PageHeight").as_f64().unwrap_or(11.0),
+    );
+    let (centres, needed) = place(&layer, across, size, page_size);
+    let (ids, connectors) = undo_scope(app, "OctoAgent: draw diagram", || {
+        // A drawing larger than the page gets a larger page, not shapes off its edge.
+        if needed.0 > page_size.0 + 1e-6 {
+            set_formula(&sheet, "PageWidth", &format!("{:.3} in", needed.0))?;
+        }
+        if needed.1 > page_size.1 + 1e-6 {
+            set_formula(&sheet, "PageHeight", &format!("{:.3} in", needed.1))?;
+        }
+        let mut ids = Vec::with_capacity(a.nodes.len());
+        for (i, n) in a.nodes.iter().enumerate() {
+            let (x, y) = centres[i];
+            let kind = n.kind.as_deref().unwrap_or("rectangle");
+            let method = if matches!(kind, "ellipse" | "oval" | "circle") {
+                "DrawOval"
+            } else {
+                "DrawRectangle"
+            };
+            let shape = page
+                .call(
+                    method,
+                    &[
+                        Arg::F64(x - w / 2.0),
+                        Arg::F64(y - h / 2.0),
+                        Arg::F64(x + w / 2.0),
+                        Arg::F64(y + h / 2.0),
+                    ],
+                )?
+                .object(method)?;
+            match kind {
+                "text" => {
+                    set_formula(&shape, "LinePattern", "0")?;
+                    set_formula(&shape, "FillPattern", "0")?;
+                }
+                "rounded" => set_formula(&shape, "Rounding", "0.12 in")?,
+                _ => {}
+            }
+            if let Some(fill) = &fills[i] {
+                set_formula(&shape, "FillForegnd", fill)?;
+                set_formula(&shape, "FillPattern", "1")?;
+            }
+            shape.put("Text", Arg::Str(n.text.as_deref().unwrap_or(&n.key)))?;
+            ids.push((n.key.clone(), shape));
+        }
+        let mut connectors = 0usize;
+        let shapes = page.obj("Shapes")?;
+        for e in &a.edges {
+            if e.from == e.to {
+                continue;
+            }
+            let find = |key: &str| ids.iter().find(|(k, _)| k == key).map(|(_, s)| s);
+            let (Some(from), Some(to)) = (find(&e.from), find(&e.to)) else {
+                continue;
+            };
+            let before = shapes.int("Count")?;
+            from.call(
+                "AutoConnect",
+                &[Arg::Obj(to), Arg::I32(VIS_AUTO_CONNECT_DIR_NONE)],
+            )?;
+            let after = shapes.int("Count")?;
+            if after > before {
+                connectors += 1;
+                if let Some(label) = e.label.as_deref() {
+                    shapes
+                        .call("Item", &[Arg::I32(i32::try_from(after).unwrap_or(1))])?
+                        .object("Connector")?
+                        .put("Text", Arg::Str(label))?;
+                }
+            }
+        }
+        Ok((ids, connectors))
+    })?;
+    if a.fit_page.unwrap_or(true) {
+        // Visio 2010+; an older Visio keeps the page as it is.
+        let _ = page.call("ResizeToFitContents", &[]);
+    }
+    let map: serde_json::Map<String, Value> = ids
+        .iter()
+        .map(|(k, s)| (k.clone(), json!(s.int("ID").unwrap_or(0))))
+        .collect();
+    Ok(Done::counted(
+        json!({ "ok": true, "shapes": map, "connectors": connectors, "layers": depth }),
+        ids.len(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{layers, place};
+
+    #[test]
+    fn nodes_are_layered_along_their_edges() {
+        let keys = ["start", "a", "b", "join", "end"];
+        let edges = [
+            ("start", "a"),
+            ("start", "b"),
+            ("a", "join"),
+            ("b", "join"),
+            ("join", "end"),
+        ];
+        assert_eq!(layers(&keys, &edges), vec![0, 1, 1, 2, 3]);
+    }
+
+    /// The approval flow a real model asked for on 2026-10-04: the "rejected" edge back to
+    /// "submit" used to push every node down until a layer was wider than the page.
+    #[test]
+    fn a_loop_back_does_not_push_the_flow_down() {
+        let keys = ["submit", "manager", "finance", "cashier", "done"];
+        let edges = [
+            ("submit", "manager"),
+            ("manager", "finance"),
+            ("finance", "cashier"),
+            ("cashier", "done"),
+            ("manager", "submit"),
+        ];
+        assert_eq!(layers(&keys, &edges), vec![0, 1, 2, 3, 4]);
+        // A cycle without any start still gets one layer per step.
+        assert_eq!(
+            layers(&["x", "y", "z"], &[("x", "y"), ("y", "z"), ("z", "x")]),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn layers_run_down_the_page_and_rows_are_centred() {
+        let (at, page) = place(&[0, 1, 1], false, (1.6, 0.7), (8.5, 11.0));
+        assert_eq!(page, (8.5, 11.0));
+        // The single top node sits in the middle of the two below it.
+        assert!((at[0].0 - (at[1].0 + at[2].0) / 2.0).abs() < 1e-9);
+        assert!(at[0].1 > at[1].1 && (at[1].1 - at[2].1).abs() < 1e-9);
+        let (right, _) = place(&[0, 1], true, (1.6, 0.7), (11.0, 8.5));
+        assert!(right[1].0 > right[0].0 && (right[1].1 - right[0].1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_drawing_too_big_for_the_page_gets_a_bigger_page() {
+        // Seven nodes side by side and twenty layers do not fit a Letter page.
+        let wide: Vec<usize> = std::iter::repeat_n(1, 7).chain([0]).collect();
+        let tall: Vec<usize> = (0..20).collect();
+        for layer in [wide, tall] {
+            let (w, h) = (1.6, 0.7);
+            let (at, (pw, ph)) = place(&layer, false, (w, h), (8.5, 11.0));
+            assert!(pw >= 8.5 && ph >= 11.0);
+            for (x, y) in at {
+                assert!(x - w / 2.0 >= 0.0 && x + w / 2.0 <= pw, "x {x} on a {pw} page");
+                assert!(y - h / 2.0 >= 0.0 && y + h / 2.0 <= ph, "y {y} on a {ph} page");
+            }
+        }
+    }
 }

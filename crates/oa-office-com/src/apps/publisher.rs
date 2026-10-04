@@ -4,6 +4,11 @@
 //! Publisher 2021 / LTSC support ends the same month. The tool set is therefore deliberately
 //! small — create or open a publication, read its text, add text boxes, pictures and pages, export
 //! to PDF/XPS (the migration path Microsoft recommends) and save.
+//!
+//! 2026-10-04: enough to finish a publication without the mouse — list the shapes of a page,
+//! replace a text box's text, format it (font, size, bold, italic, colour, alignment), move or
+//! resize any shape, delete one. Shapes are named as `publisher.read` / `publisher.list_shapes`
+//! report them ("Text Box 2"). Each change is one Publisher undo step.
 
 use oa_office::OfficeError;
 use serde::Deserialize;
@@ -101,6 +106,72 @@ pub(crate) struct SaveArgs {
     path: Option<String>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ShapesArgs {
+    /// Page number, 1 = first (default 1).
+    #[serde(default)]
+    page: Option<u32>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetTextArgs {
+    #[serde(default)]
+    page: Option<u32>,
+    /// Shape name, as publisher.read or publisher.list_shapes report it.
+    shape: String,
+    text: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FormatTextArgs {
+    #[serde(default)]
+    page: Option<u32>,
+    shape: String,
+    #[serde(default)]
+    font: Option<String>,
+    /// Font size in points.
+    #[serde(default)]
+    size: Option<f64>,
+    #[serde(default)]
+    bold: Option<bool>,
+    #[serde(default)]
+    italic: Option<bool>,
+    /// Text colour as #RRGGBB.
+    #[serde(default)]
+    color: Option<String>,
+    /// left, center, right or justify.
+    #[serde(default)]
+    align: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArrangeArgs {
+    #[serde(default)]
+    page: Option<u32>,
+    shape: String,
+    /// New position and size in points from the top-left of the page.
+    #[serde(default)]
+    left: Option<f64>,
+    #[serde(default)]
+    top: Option<f64>,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteArgs {
+    #[serde(default)]
+    page: Option<u32>,
+    shape: String,
+}
+
 pub(crate) static SPECS: &[Spec] = &[
     Spec {
         name: "publisher.new",
@@ -154,6 +225,51 @@ pub(crate) static SPECS: &[Spec] = &[
         risk: edit,
         title: "Adding a Publisher page",
         run: add_page,
+        untrusted: false,
+    },
+    Spec {
+        name: "publisher.list_shapes",
+        description: "List every shape on a page of the active Publisher publication — text boxes, pictures, autoshapes: name, kind, position and size in points, and the start of its text. Example: {\"page\":1}",
+        schema: schema_of::<ShapesArgs>,
+        risk: read,
+        title: "Reading Publisher shapes",
+        run: list_shapes,
+        untrusted: false,
+    },
+    Spec {
+        name: "publisher.set_text",
+        description: "Replace the text of a text box of the active Publisher publication (named as publisher.read reports it); its formatting stays. Example: {\"page\":1,\"shape\":\"Text Box 2\",\"text\":\"Autumn Sale\"}",
+        schema: schema_of::<SetTextArgs>,
+        risk: edit,
+        title: "Changing Publisher text",
+        run: set_text,
+        untrusted: false,
+    },
+    Spec {
+        name: "publisher.format_text",
+        description: "Format all text of a text box of the active Publisher publication: font, size (pt), bold, italic, colour (#RRGGBB), alignment (left / center / right / justify). Only the given fields change. Example: {\"page\":1,\"shape\":\"Text Box 2\",\"font\":\"Microsoft YaHei\",\"size\":40,\"bold\":true,\"color\":\"#C00000\",\"align\":\"center\"}",
+        schema: schema_of::<FormatTextArgs>,
+        risk: edit,
+        title: "Formatting Publisher text",
+        run: format_text,
+        untrusted: false,
+    },
+    Spec {
+        name: "publisher.arrange_shape",
+        description: "Move or resize a shape (text box, picture …) of the active Publisher publication; position and size in points from the top-left of the page. Example: {\"page\":1,\"shape\":\"Picture 3\",\"left\":72,\"top\":200,\"width\":240}",
+        schema: schema_of::<ArrangeArgs>,
+        risk: edit,
+        title: "Arranging a Publisher shape",
+        run: arrange_shape,
+        untrusted: false,
+    },
+    Spec {
+        name: "publisher.delete_shape",
+        description: "Delete a shape from a page of the active Publisher publication. Example: {\"page\":1,\"shape\":\"Text Box 4\"}",
+        schema: schema_of::<DeleteArgs>,
+        risk: edit,
+        title: "Deleting a Publisher shape",
+        run: delete_shape,
         untrusted: false,
     },
     Spec {
@@ -401,4 +517,208 @@ pub(crate) fn create_blank(app: &Dispatch) -> Result<String, OfficeError> {
     let doc = app.call("NewDocument", &[])?.object("NewDocument")?;
     show(&doc);
     Ok(doc.string("Name").unwrap_or_default())
+}
+
+/// `PbParagraphAlignmentType`: left, center, right, justify.
+fn alignment(name: &str) -> Result<i32, OfficeError> {
+    Ok(match name.trim().to_ascii_lowercase().as_str() {
+        "left" => 1,
+        "center" | "centre" => 2,
+        "right" => 3,
+        "justify" | "justified" => 4,
+        other => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "align '{other}' must be left, center, right or justify"
+            )));
+        }
+    })
+}
+
+/// The shape named `name` on page `n` (1 = first).
+fn shape_named(doc: &Dispatch, n: Option<u32>, name: &str) -> Result<Dispatch, OfficeError> {
+    let page = page(doc, n)?;
+    page.obj("Shapes")?
+        .call("Item", &[Arg::Str(name)])
+        .and_then(|s| s.object("Shape"))
+        .map_err(|_| {
+            OfficeError::InvalidArgument(format!(
+                "no shape named '{name}' on page {}; publisher.list_shapes lists them",
+                n.unwrap_or(1)
+            ))
+        })
+}
+
+fn text_range(shape: &Dispatch, name: &str) -> Result<Dispatch, OfficeError> {
+    if shape.int("HasTextFrame").unwrap_or(0) != i64::from(MSO_TRUE) {
+        return Err(OfficeError::InvalidArgument(format!(
+            "shape '{name}' holds no text"
+        )));
+    }
+    shape.obj("TextFrame")?.obj("TextRange")
+}
+
+/// Runs `f` as one Publisher undo step (`BeginCustomUndoAction`, Publisher 2007+).
+fn undo_step<T>(
+    doc: &Dispatch,
+    label: &str,
+    f: impl FnOnce() -> Result<T, OfficeError>,
+) -> Result<T, OfficeError> {
+    let began = doc.call("BeginCustomUndoAction", &[Arg::Str(label)]).is_ok();
+    let result = f();
+    if began {
+        let _ = doc.call("EndCustomUndoAction", &[]);
+    }
+    result
+}
+
+pub(super) fn list_shapes(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: ShapesArgs = args(v)?;
+    let doc = active(app)?;
+    let shapes = page(&doc, a.page)?.obj("Shapes")?;
+    let mut rows = Vec::new();
+    for i in 1..=shapes.int("Count")? {
+        let Some(shape) = super::item(&shapes, Arg::I32(i32::try_from(i).unwrap_or(1)))? else {
+            continue;
+        };
+        let has_text = shape.int("HasTextFrame").unwrap_or(0) == i64::from(MSO_TRUE);
+        let text = if has_text {
+            shape
+                .obj("TextFrame")
+                .and_then(|t| t.obj("TextRange"))
+                .and_then(|r| r.string("Text"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let (text, _) = cap(text.trim(), 120);
+        // PbShapeType: 13 picture, 17 text frame, 1 autoshape, 6 group, 19 table.
+        let kind = match shape.int("Type").unwrap_or(0) {
+            13 => "picture",
+            17 => "text box",
+            1 => "autoshape",
+            6 => "group",
+            19 => "table",
+            _ if has_text => "text box",
+            _ => "other",
+        };
+        rows.push(json!({
+            "shape": shape.string("Name").unwrap_or_default(),
+            "kind": kind,
+            "left": shape.val("Left").unwrap_or(Value::Null),
+            "top": shape.val("Top").unwrap_or(Value::Null),
+            "width": shape.val("Width").unwrap_or(Value::Null),
+            "height": shape.val("Height").unwrap_or(Value::Null),
+            "text": text,
+        }));
+    }
+    let n = rows.len();
+    Ok(Done::counted(
+        json!({ "page": a.page.unwrap_or(1), "shapes": rows }),
+        n,
+    ))
+}
+
+pub(super) fn set_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: SetTextArgs = args(v)?;
+    let doc = active(app)?;
+    let shape = shape_named(&doc, a.page, &a.shape)?;
+    let range = text_range(&shape, &a.shape)?;
+    undo_step(&doc, "OctoAgent: change text", || {
+        range.put("Text", Arg::Str(&a.text))
+    })?;
+    Ok(Done::new(ok(&[("shape", json!(a.shape))])))
+}
+
+pub(super) fn format_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: FormatTextArgs = args(v)?;
+    // Checked before anything changes.
+    let color = a.color.as_deref().map(super::parse_hex_color).transpose()?;
+    let align = a.align.as_deref().map(alignment).transpose()?;
+    if a.font.is_none()
+        && a.size.is_none()
+        && a.bold.is_none()
+        && a.italic.is_none()
+        && color.is_none()
+        && align.is_none()
+    {
+        return Err(OfficeError::InvalidArgument(
+            "give at least one field to change".into(),
+        ));
+    }
+    let doc = active(app)?;
+    let shape = shape_named(&doc, a.page, &a.shape)?;
+    let range = text_range(&shape, &a.shape)?;
+    let tri = |on: bool| if on { MSO_TRUE } else { MSO_FALSE };
+    undo_step(&doc, "OctoAgent: format text", || {
+        let font = range.obj("Font")?;
+        if let Some(name) = a.font.as_deref() {
+            font.put("Name", Arg::Str(name))?;
+        }
+        if let Some(size) = a.size {
+            font.put("Size", Arg::F64(size.clamp(1.0, 999.0)))?;
+        }
+        if let Some(b) = a.bold {
+            font.put("Bold", Arg::I32(tri(b)))?;
+        }
+        if let Some(i) = a.italic {
+            font.put("Italic", Arg::I32(tri(i)))?;
+        }
+        if let Some((r, g, b)) = color {
+            // ColorFormat.RGB is a Windows COLORREF: red in the low byte.
+            let rgb = i32::from(r) | (i32::from(g) << 8) | (i32::from(b) << 16);
+            font.obj("Color")?.put("RGB", Arg::I32(rgb))?;
+        }
+        if let Some(al) = align {
+            range.obj("ParagraphFormat")?.put("Alignment", Arg::I32(al))?;
+        }
+        Ok(())
+    })?;
+    Ok(Done::new(ok(&[("shape", json!(a.shape))])))
+}
+
+pub(super) fn arrange_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: ArrangeArgs = args(v)?;
+    let moves = [
+        ("Left", a.left),
+        ("Top", a.top),
+        ("Width", a.width),
+        ("Height", a.height),
+    ];
+    if moves.iter().all(|(_, v)| v.is_none()) {
+        return Err(OfficeError::InvalidArgument(
+            "give left, top, width or height".into(),
+        ));
+    }
+    if [a.width, a.height].into_iter().flatten().any(|v| v <= 0.0) {
+        return Err(OfficeError::InvalidArgument(
+            "width and height must be positive".into(),
+        ));
+    }
+    let doc = active(app)?;
+    let shape = shape_named(&doc, a.page, &a.shape)?;
+    undo_step(&doc, "OctoAgent: arrange shape", || {
+        for (prop, value) in moves {
+            if let Some(value) = value {
+                shape.put(prop, Arg::F64(value))?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Done::new(ok(&[
+        ("shape", json!(a.shape)),
+        ("left", shape.val("Left").unwrap_or(Value::Null)),
+        ("top", shape.val("Top").unwrap_or(Value::Null)),
+        ("width", shape.val("Width").unwrap_or(Value::Null)),
+        ("height", shape.val("Height").unwrap_or(Value::Null)),
+    ])))
+}
+
+pub(super) fn delete_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: DeleteArgs = args(v)?;
+    let doc = active(app)?;
+    let shape = shape_named(&doc, a.page, &a.shape)?;
+    undo_step(&doc, "OctoAgent: delete shape", || {
+        shape.call("Delete", &[]).map(|_| ())
+    })?;
+    Ok(Done::new(ok(&[("deleted", json!(a.shape))])))
 }
