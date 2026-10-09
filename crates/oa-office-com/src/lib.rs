@@ -34,7 +34,7 @@ mod macro_ops;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod path;
 #[cfg(windows)]
-mod policy;
+pub mod policy;
 #[cfg(windows)]
 mod ppt;
 #[cfg(windows)]
@@ -56,6 +56,8 @@ mod watchdog;
 mod excel_edit;
 pub mod plugin;
 // Planning of PowerPoint batches: used by the Windows-only editor, tested on every platform.
+#[cfg(all(test, windows))]
+mod catalog_tests;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ppt_batch;
 #[cfg(windows)]

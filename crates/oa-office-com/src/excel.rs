@@ -103,6 +103,7 @@ impl Adapter for ExcelAdapter {
                 match_case,
                 max_hits,
             } => find(s, text, *match_case, *max_hits),
+            ReadQuery::Format { .. } => Err(oa_office::textspan::format_read_not_yet("Excel")),
             _ => Err(todo_op("read of this query")),
         }
     }

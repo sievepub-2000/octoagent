@@ -2989,3 +2989,159 @@ msgstr "プロジェクト計画：タスクとリソース"
 
 msgid "Drawings: whole diagrams in one step, shapes, connectors, export"
 msgstr "図面：図全体を一度に作成、図形・コネクタ・出力"
+
+msgid "formatting"
+msgstr "書式"
+
+msgid "Deleted"
+msgstr "削除しました"
+
+msgid "Formatted text"
+msgstr "文字の書式を設定しました"
+
+msgid "Formatted paragraphs"
+msgstr "段落の書式を設定しました"
+
+msgid "Applied a style"
+msgstr "スタイルを適用しました"
+
+msgid "Changed the list formatting"
+msgstr "箇条書きの書式を変更しました"
+
+msgid "Replaced text"
+msgstr "文字を置換しました"
+
+msgid "Inserted a table"
+msgstr "表を挿入しました"
+
+msgid "Inserted a picture"
+msgstr "画像を挿入しました"
+
+msgid "Inserted a break"
+msgstr "区切りを挿入しました"
+
+msgid "Set the header and footer"
+msgstr "ヘッダーとフッターを設定しました"
+
+msgid "Changed the page setup"
+msgstr "ページ設定を変更しました"
+
+msgid "Inserted a table of contents"
+msgstr "目次を挿入しました"
+
+msgid "Added a comment"
+msgstr "コメントを追加しました"
+
+msgid "Switched tracked changes"
+msgstr "変更履歴の記録を切り替えました"
+
+msgid "Wrote cells"
+msgstr "セルに書き込みました"
+
+msgid "Set a formula"
+msgstr "数式を設定しました"
+
+msgid "Formatted cells"
+msgstr "セルの書式を設定しました"
+
+msgid "Sorted"
+msgstr "並べ替えました"
+
+msgid "Switched the filter"
+msgstr "フィルターを切り替えました"
+
+msgid "Added a conditional format"
+msgstr "条件付き書式を追加しました"
+
+msgid "Created a table"
+msgstr "テーブルを作成しました"
+
+msgid "Created a chart"
+msgstr "グラフを作成しました"
+
+msgid "Formatted a chart"
+msgstr "グラフの書式を設定しました"
+
+msgid "Created a pivot table"
+msgstr "ピボットテーブルを作成しました"
+
+msgid "Added a sheet"
+msgstr "シートを追加しました"
+
+msgid "Renamed a sheet"
+msgstr "シート名を変更しました"
+
+msgid "Deleted a sheet"
+msgstr "シートを削除しました"
+
+msgid "Froze the panes"
+msgstr "ウィンドウ枠を固定しました"
+
+msgid "Added a slide"
+msgstr "スライドを追加しました"
+
+msgid "Added a text box"
+msgstr "テキスト ボックスを追加しました"
+
+msgid "Drew a shape"
+msgstr "図形を描きました"
+
+msgid "Wrote speaker notes"
+msgstr "発表者ノートを書きました"
+
+msgid "Deleted a slide"
+msgstr "スライドを削除しました"
+
+msgid "Moved a slide"
+msgstr "スライドを移動しました"
+
+msgid "Duplicated a slide"
+msgstr "スライドを複製しました"
+
+msgid "Applied a design"
+msgstr "デザインを適用しました"
+
+msgid "Added an animation"
+msgstr "アニメーションを追加しました"
+
+msgid "Cleared animations"
+msgstr "アニメーションを削除しました"
+
+msgid "Set a transition"
+msgstr "画面切り替えを設定しました"
+
+msgid "Ran a macro"
+msgstr "マクロを実行しました"
+
+msgid "Added a VBA module"
+msgstr "VBA モジュールを追加しました"
+
+msgid "Edited the document"
+msgstr "文書を編集しました"
+
+msgid "Wrote {} characters"
+msgstr "{} 文字を書き込みました"
+
+msgid "{} changes"
+msgstr "{} 件の変更"
+
+msgid "(cannot be fully undone)"
+msgstr "（完全には元に戻せません）"
+
+msgid "Looking up how to use {}"
+msgstr "{} の使い方を確認しています"
+
+msgid "Looking up what the program can do"
+msgstr "プログラムでできる操作を確認しています"
+
+msgid "Looked up"
+msgstr "確認しました"
+
+msgid "Reading {} from the object model"
+msgstr "オブジェクト モデルから {} を読み取っています"
+
+msgid "Object-model call: {}"
+msgstr "オブジェクト モデルの呼び出し: {}"
+
+msgid "Changed through the object model"
+msgstr "オブジェクト モデルで変更しました"

@@ -76,14 +76,15 @@ impl ToolRegistry {
     }
 
     /// Tool specs (name/description/schema) for the model, in the same order
-    /// as [`Self::available`].
+    /// as [`Self::available`]; each schema is the one for the attached app
+    /// ([`Tool::schema_for`]).
     pub fn specs(&self, app: Option<oa_core::AppKind>) -> Vec<oa_llm::ToolSpec> {
         self.available(app)
             .into_iter()
             .map(|t| oa_llm::ToolSpec {
                 name: t.name().to_string(),
                 description: t.description().to_string(),
-                parameters: t.schema(),
+                parameters: t.schema_for(app),
             })
             .collect()
     }

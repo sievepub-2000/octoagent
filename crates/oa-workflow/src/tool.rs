@@ -136,8 +136,9 @@ the file is and becomes its name. Example: {\"title\":\"五家客户的报价单
         args: serde_json::Value,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
-            let args: SubmitArgs = serde_json::from_value(args)
-                .map_err(|e| ToolError::InvalidArgs(format!("invalid arguments: {e}")))?;
+            // `ToolError::InvalidArgs` already reads "invalid arguments: …".
+            let args: SubmitArgs =
+                serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
             if args.jobs.is_empty() {
                 return Err(ToolError::InvalidArgs(
                     "jobs is empty: submit at least one job, one per file".into(),

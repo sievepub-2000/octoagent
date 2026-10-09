@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use oa_office::{EditOp, Target};
+use oa_office::{EditOp, Position, Target};
 
 /// The slide a target lives on, if it names one.
 pub(crate) fn target_slide(target: &Target) -> Option<u32> {
@@ -23,8 +23,11 @@ pub(crate) fn target_slide(target: &Target) -> Option<u32> {
 /// Slide numbers an operation names, as numbers of the deck before the batch.
 pub(crate) fn slide_refs(op: &EditOp) -> Vec<u32> {
     match op {
-        // "After slide 0" is the start of the deck, not a slide.
-        EditOp::AddSlide { after: Some(n), .. } if *n > 0 => vec![*n],
+        // "After slide 0" is the start of the deck, not a slide; "end" names no slide either.
+        EditOp::AddSlide {
+            after: Some(Position::Index(n)),
+            ..
+        } if *n > 0 => vec![*n],
         EditOp::AddTextBox { slide, .. }
         | EditOp::AddShape { slide, .. }
         | EditOp::SetNotes { slide, .. }
@@ -86,7 +89,9 @@ pub(crate) fn unsupported(op: &EditOp) -> Option<String> {
         | EditOp::AddSheet { .. }
         | EditOp::RenameSheet { .. }
         | EditOp::DeleteSheet { .. }
-        | EditOp::FreezePanes { .. } => format!("PowerPoint cannot do this operation: {op:?}"),
+        | EditOp::FreezePanes { .. } => {
+            format!("PowerPoint cannot do {}: it is an Excel operation", op.tag())
+        }
         _ => return None,
     })
 }
@@ -111,9 +116,37 @@ pub(crate) fn check_slides(ops: &[EditOp], count: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Where `move_slide` puts a slide, and the warning a deprecated destination earns: `"end"` is
+/// the back; a number past the end still means the back (the only way to say so before
+/// `"end"`), with a warning that names `"end"`.
+pub(crate) fn move_target(
+    order: &[i64],
+    doomed: &HashSet<i64>,
+    moving: i64,
+    to: Position,
+) -> (i32, Option<String>) {
+    match to {
+        Position::End => (move_position(order, doomed, moving, u32::MAX), None),
+        Position::Index(n) => {
+            // Positions the slide can take: the slides that remain, plus itself.
+            let slots = order
+                .iter()
+                .filter(|id| **id != moving && !doomed.contains(id))
+                .count()
+                + 1;
+            let warning = (usize::try_from(n).unwrap_or(usize::MAX) > slots).then(|| {
+                format!(
+                    "to {n} is past the end ({slots} positions); the slide was moved to the end — write \"to\":\"end\" for that"
+                )
+            });
+            (move_position(order, doomed, moving, n), warning)
+        }
+    }
+}
+
 /// The `Slide.MoveTo` position (1-based) that puts `moving` at position `to` among the slides
 /// that will remain: `order` is the deck now (slide ids), `doomed` the slides this batch deletes
-/// at its end. `to` is clamped to the deck, so "move it to the back" is any large number.
+/// at its end. A `to` past the end is the last position ([`move_target`] warns about it).
 pub(crate) fn move_position(order: &[i64], doomed: &HashSet<i64>, moving: i64, to: u32) -> i32 {
     let rest: Vec<i64> = order.iter().copied().filter(|id| *id != moving).collect();
     let kept = rest.iter().filter(|id| !doomed.contains(id)).count();
@@ -240,7 +273,7 @@ mod tests {
 
     fn add_slide(after: Option<u32>) -> EditOp {
         EditOp::AddSlide {
-            after,
+            after: after.map(Position::Index),
             layout: "text".into(),
             title: None,
             body: Vec::new(),
@@ -265,7 +298,21 @@ mod tests {
     fn slide_numbers_are_collected_from_every_operation_that_names_one() {
         assert_eq!(slide_refs(&add_slide(Some(0))), Vec::<u32>::new());
         assert_eq!(slide_refs(&add_slide(Some(3))), vec![3]);
-        assert_eq!(slide_refs(&EditOp::MoveSlide { from: 4, to: 1 }), vec![4]);
+        assert_eq!(
+            slide_refs(&EditOp::MoveSlide {
+                from: 4,
+                to: Position::Index(1)
+            }),
+            vec![4]
+        );
+        let at_end = EditOp::AddSlide {
+            after: Some(Position::End),
+            layout: "text".into(),
+            title: None,
+            body: Vec::new(),
+            notes: None,
+        };
+        assert!(slide_refs(&at_end).is_empty(), "\"end\" names no slide");
         assert_eq!(slide_refs(&write(2)), vec![2]);
         let selection = EditOp::Delete {
             target: Target::Selection,
@@ -317,7 +364,10 @@ mod tests {
         assert_eq!(revert_kind(&add_slide(None)), Revert::NewSlides);
         assert_eq!(revert_kind(&delete_slide(3)), Revert::Deferred);
         assert_eq!(
-            revert_kind(&EditOp::MoveSlide { from: 2, to: 5 }),
+            revert_kind(&EditOp::MoveSlide {
+                from: 2,
+                to: Position::Index(5)
+            }),
             Revert::SlidePosition(2)
         );
         assert!(matches!(revert_kind(&write(2)), Revert::ShapeText(_)));
@@ -328,6 +378,25 @@ mod tests {
         assert_eq!(revert_kind(&design), Revert::Kept);
         assert!(unsupported(&EditOp::TrackChanges { on: true }).is_some());
         assert!(unsupported(&design).is_none());
+        let sheet = unsupported(&EditOp::AddSheet { name: "x".into() }).unwrap();
+        assert_eq!(sheet, "PowerPoint cannot do add_sheet: it is an Excel operation");
+    }
+
+    #[test]
+    fn moving_to_the_end_is_explicit_and_past_the_end_warns() {
+        let order = [10, 20, 30, 40, 50];
+        let none = HashSet::new();
+        assert_eq!(move_target(&order, &none, 10, Position::End), (5, None));
+        assert_eq!(move_target(&order, &none, 10, Position::Index(5)), (5, None));
+        let (position, warning) = move_target(&order, &none, 10, Position::Index(99));
+        assert_eq!(position, 5, "still the back, as before");
+        let warning = warning.expect("a deprecated destination is reported");
+        assert!(warning.contains("\"to\":\"end\""), "{warning}");
+        let doomed: HashSet<i64> = [20].into_iter().collect();
+        assert!(
+            move_target(&order, &doomed, 10, Position::Index(5)).1.is_some(),
+            "a deleted slide frees no position"
+        );
     }
 
     #[test]

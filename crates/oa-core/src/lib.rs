@@ -164,6 +164,8 @@ impl AppIdentity {
 pub enum DocKind {
     Word,
     Excel,
+    /// Written `power_point`; `powerpoint` (how the tool descriptions spell it) is read too.
+    #[serde(alias = "powerpoint")]
     PowerPoint,
 }
 

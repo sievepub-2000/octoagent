@@ -227,6 +227,21 @@ impl Tool for FileWrite {
         crate::document::schema_of::<FileWriteArgs>()
     }
 
+    /// Everything `run` checks before it touches the disk: the arguments, the file name, the
+    /// format and the content's consistency (a .json that does not parse is refused here, before
+    /// any approval).
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        let args = crate::document::parse_args::<FileWriteArgs>(args.clone())?;
+        let name = safe_file_name(&args.name)?;
+        let ext = Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let format = Format::of(&ext).map_err(ToolError::InvalidArgs)?;
+        validate(format, &args.content)
+    }
+
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }

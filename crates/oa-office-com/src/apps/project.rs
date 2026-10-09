@@ -8,7 +8,9 @@ use oa_office::OfficeError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Done, Spec, args, check_date, check_path, edit, ok, ole_date, read, save, schema_of};
+use super::{
+    Done, Spec, args, check_date, check_of, check_path, count_in, edit, ok, ole_date, read, save, schema_of,
+};
 use crate::dispatch::{Arg, Dispatch};
 
 /// Most tasks one listing returns.
@@ -28,8 +30,9 @@ pub(crate) struct OpenArgs {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListArgs {
-    /// Most tasks (default 200, at most 1000).
+    /// Most tasks, 1-1000 (default 200).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     limit: Option<u32>,
 }
 
@@ -98,6 +101,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.new",
         description: "Create a new empty Microsoft Project plan and show it; the other project.* tools then work on it. Example: {}",
         schema: schema_of::<NewArgs>,
+        check: check_of::<NewArgs>,
         risk: edit,
         title: "Creating a Project plan",
         run: new,
@@ -107,6 +111,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.open",
         description: "Open a Microsoft Project file (.mpp) and make it the active plan. Example: {\"path\":\"C:\\\\Plans\\\\rollout.mpp\"}",
         schema: schema_of::<OpenArgs>,
+        check: check_of::<OpenArgs>,
         risk: read,
         title: "Opening a Project file",
         run: open,
@@ -116,6 +121,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.list_tasks",
         description: "List the tasks of the active Project plan: id, name, outline level, start, finish, duration (days), % complete, predecessors, resources, summary/milestone flags. Example: {\"limit\":100}",
         schema: schema_of::<ListArgs>,
+        check: check_of::<ListArgs>,
         risk: read,
         title: "Reading Project tasks",
         run: list_tasks,
@@ -125,6 +131,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.add_task",
         description: "Add a task at the end of the active Project plan. Durations use Project's notation (\"3d\", \"4h\", \"0d\" = milestone); predecessors are task ids (\"2\", \"2FS+1d\"). Example: {\"name\":\"Pilot\",\"duration\":\"5d\",\"predecessors\":\"3\",\"resources\":\"Ann\"}",
         schema: schema_of::<AddTaskArgs>,
+        check: check_of::<AddTaskArgs>,
         risk: edit,
         title: "Adding a Project task",
         run: add_task,
@@ -134,6 +141,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.update_task",
         description: "Change fields of one task of the active Project plan by id: name, duration, start, percent_complete, predecessors, resources, notes. Example: {\"id\":4,\"percent_complete\":50}",
         schema: schema_of::<UpdateTaskArgs>,
+        check: check_of::<UpdateTaskArgs>,
         risk: edit,
         title: "Updating a Project task",
         run: update_task,
@@ -143,6 +151,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.list_resources",
         description: "List the resources of the active Project plan: id, name, type, max units. Example: {}",
         schema: schema_of::<NewArgs>,
+        check: check_of::<NewArgs>,
         risk: read,
         title: "Reading Project resources",
         run: list_resources,
@@ -152,6 +161,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.add_resource",
         description: "Add a resource (person, material or cost) to the active Project plan. Example: {\"name\":\"Ann\",\"kind\":\"work\"}",
         schema: schema_of::<AddResourceArgs>,
+        check: check_of::<AddResourceArgs>,
         risk: edit,
         title: "Adding a Project resource",
         run: add_resource,
@@ -161,6 +171,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "project.save",
         description: "Save the active Project plan, in place or as a new .mpp file. Example: {\"path\":\"C:\\\\Plans\\\\rollout.mpp\"}",
         schema: schema_of::<SaveArgs>,
+        check: check_of::<SaveArgs>,
         risk: save,
         title: "Saving a Project plan",
         run: save_plan,
@@ -232,7 +243,7 @@ fn open(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
 
 fn list_tasks(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: ListArgs = args(v)?;
-    let limit = a.limit.unwrap_or(200).clamp(1, MAX_TASKS) as usize;
+    let limit = count_in("limit", a.limit, 200, 1, MAX_TASKS)? as usize;
     let p = active(app)?;
     let mpd = minutes_per_day(&p);
     let tasks = p.obj("Tasks")?;

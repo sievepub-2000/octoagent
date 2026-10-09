@@ -131,6 +131,9 @@ async fn malformed_arguments_are_invalid_args() {
     let args = serde_json::json!({ "title": "缺指令", "jobs": [{ "title": "甲", "kind": "markdown" }] });
     let e = t.run(&background_ctx(dir.path()), args).await;
     assert!(matches!(e, Err(oa_agent::ToolError::InvalidArgs(_))), "{e:?}");
+    // The message says "invalid arguments" once, not twice.
+    let shown = e.expect_err("refused").to_string();
+    assert_eq!(shown.matches("invalid arguments").count(), 1, "{shown}");
 }
 
 // ---------------------------------------------------------------------------

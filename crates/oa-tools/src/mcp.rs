@@ -699,7 +699,9 @@ pub struct ListArgs {
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 pub struct CallArgs {
+    /// Server name, as mcp.list shows it.
     pub server: String,
+    /// Tool name on that server, as mcp.list shows it.
     pub tool: String,
     /// The tool's arguments: a JSON object as its input schema describes (not a string).
     #[serde(default)]
@@ -721,6 +723,9 @@ impl Tool for McpList {
     }
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<ListArgs>()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<ListArgs>(args)
     }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
@@ -762,6 +767,15 @@ impl Tool for McpList {
     }
 }
 
+/// The approval scope of an `mcp.call`: its server, compared without case or surrounding spaces
+/// (`None` only for a call without a server, which its check refuses anyway).
+fn mcp_scope(args: &serde_json::Value) -> Option<String> {
+    args.get("server")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| format!("mcp:{}", s.trim().to_lowercase()))
+        .filter(|s| s.len() > "mcp:".len())
+}
+
 /// The `arguments` of `mcp.call` as the JSON object MCP requires. Models often send the object
 /// written out as a string (`"{\"query\": \"…\"}"`); the server would then see no arguments
 /// at all and answer "query is required" however often the call is repeated.
@@ -794,11 +808,20 @@ impl Tool for McpCall {
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<CallArgs>()
     }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        let a = oa_agent::args::parse::<CallArgs>(args.clone())?;
+        call_arguments(a.arguments).map(drop)
+    }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }
     fn risk(&self, _args: &serde_json::Value) -> Risk {
         Risk::External
+    }
+    /// "Allow for this conversation" covers the one server it was given for: each MCP server is
+    /// a separate program with its own reach, so approving one says nothing about another.
+    fn approval_scope(&self, args: &serde_json::Value) -> Option<String> {
+        mcp_scope(args)
     }
     fn title(&self, args: &serde_json::Value) -> String {
         oa_i18n::tf(
@@ -842,6 +865,27 @@ impl Tool for McpCall {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn allowing_one_server_for_the_conversation_does_not_allow_another() {
+        use oa_agent::Tool;
+        let call = super::McpCall(std::sync::Arc::new(super::McpHub::new(Vec::new())));
+        let on =
+            |server: &str| call.approval_scope(&serde_json::json!({ "server": server, "tool": "search" }));
+        assert_eq!(on("notion"), Some("mcp:notion".into()));
+        assert_eq!(on(" Notion "), on("notion"), "one server, however it is written");
+        assert_ne!(on("notion"), on("weknora"));
+        assert_eq!(on(""), None);
+        // The engine keys grants by (risk, scope): a grant for one scope is not one for another.
+        let grants = oa_agent::policy::SessionGrants::new();
+        grants.grant(oa_agent::Risk::External, &on("notion").unwrap_or_default());
+        assert!(!grants.is_granted(oa_agent::Risk::External, &on("weknora").unwrap_or_default()));
+        assert!(
+            call.check(&serde_json::json!({ "server": "a", "tool": "b", "arguments": "not json" }))
+                .is_err(),
+            "arguments that are not an object are refused before the approval"
+        );
+    }
+
     #[test]
     fn call_arguments_written_out_as_a_string_are_read_as_the_object() {
         use super::call_arguments;

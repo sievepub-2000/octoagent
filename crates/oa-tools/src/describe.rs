@@ -181,7 +181,7 @@ impl Tool for OfficeDescribe {
     fn description(&self) -> &'static str {
         "Look up, in the attached Office application's own type library, what an object offers \
          (methods and properties with parameters and types; optional parameters in brackets) or \
-         the numeric values of an enumeration. Use it before writing a macro or an object-model \
+         the numeric values of an enumeration. Use it before writing a macro or an office.invoke \
          call instead of guessing member names or constants. Read-only. Examples: \
          {\"enum\":\"MsoAnimEffect\",\"filter\":\"fade\"}, \
          {\"object\":\"Slides(1).TimeLine.MainSequence\"}, {\"object\":\"\",\"filter\":\"save\"}"
@@ -189,6 +189,10 @@ impl Tool for OfficeDescribe {
 
     fn schema(&self) -> serde_json::Value {
         schema_of::<DescribeArgs>()
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        question(&parse_args::<DescribeArgs>(args.clone())?).map(drop)
     }
 
     fn apps(&self) -> AppMask {

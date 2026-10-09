@@ -32,8 +32,8 @@ use std::sync::Arc;
 use oa_agent::{AppMask, AttachedDoc, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode};
 use oa_core::DocKind;
 use oa_office::{
-    DocInfo, DocSession, EditOp, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse, ReadQuery,
-    SaveTarget, Target,
+    DocInfo, DocSession, EditOp, EditReport, OfficeDriver, OfficeError, OfficeRequest, OfficeResponse,
+    ReadQuery, SaveTarget, Target,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,7 @@ fn unique(path: &std::path::Path) -> PathBuf {
 
 /// Arguments of `document.read`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReadArgs {
     /// What to read. Start with `summary` — it returns the structure and the text.
     pub query: ReadQuery,
@@ -79,17 +80,20 @@ pub struct ReadArgs {
 
 /// Arguments of `document.edit`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EditArgs {
-    /// Operations applied in order, as one undo step. Paragraph numbers (Word) and slide numbers
-    /// (PowerPoint) in every operation refer to the document as it was before this call (as your
-    /// last read showed it): deleting paragraph 4 or slide 4 does not renumber what later operations
-    /// name. A slide added by this call is not one of those numbers: give its content to
-    /// `add_slide` itself, or edit it in a later call. If any operation fails, the whole call is
-    /// undone and the document is unchanged; in PowerPoint a few changes cannot be taken back
-    /// (formatting, designs, cleared animations, macros) and the error then lists them.
+    /// Operations in order, one undo step; paragraph/slide numbers are those of your last read.
+    ///
+    /// Paragraph numbers (Word) and slide numbers (PowerPoint) in every operation refer to the
+    /// document as it was before this call (as your last read showed it): deleting paragraph 4 or
+    /// slide 4 does not renumber what later operations name. A slide number past the original end
+    /// is accepted only after an operation of this call added slides (add_slide,
+    /// duplicate_slide): it then names the slide at that position at that moment. If any operation
+    /// fails, the whole call is undone and the document is unchanged; in PowerPoint a few changes
+    /// cannot be taken back (formatting, designs, cleared animations, macros) and the error then
+    /// lists them.
     pub ops: Vec<EditOp>,
-    /// Shown in the application's undo list and on the step card, e.g. "插入目录".
-    /// Write it in the user's language.
+    /// Name of the step in the undo list, in the user's language, e.g. "插入目录".
     pub label: String,
 }
 
@@ -101,13 +105,22 @@ pub enum SaveWhere {
     /// opened: their file is the one they expect to change.
     InPlace,
     /// Save to a new file. A bare name (no folder) lands on the Desktop.
-    As { path: String },
+    As {
+        /// File name or full path; a missing extension gets the document's own.
+        path: String,
+    },
     /// Export a PDF beside the document; the document itself is not saved.
-    Pdf { path: String },
+    Pdf {
+        /// PDF file name or full path.
+        path: String,
+    },
 }
 
 /// Arguments of `document.save`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+///
+/// The JSON is flat (`{"where":"as","path":"…","keep_original":true}`). `#[serde(flatten)]`
+/// cannot refuse unknown fields, so deserialisation goes through [`SaveArgsRepr`], which can.
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct SaveArgs {
     #[serde(flatten)]
     pub target: SaveWhere,
@@ -117,8 +130,65 @@ pub struct SaveArgs {
     pub keep_original: bool,
 }
 
+/// `where` of [`SaveArgsRepr`].
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SaveKind {
+    InPlace,
+    As,
+    Pdf,
+}
+
+/// The flat wire form of [`SaveArgs`], with unknown fields refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveArgsRepr {
+    #[serde(rename = "where")]
+    kind: SaveKind,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    keep_original: bool,
+}
+
+impl<'de> Deserialize<'de> for SaveArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let repr = SaveArgsRepr::deserialize(d)?;
+        let path = |kind: &str| {
+            repr.path.clone().ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "missing field `path` (\"where\":\"{kind}\" needs the file name)"
+                ))
+            })
+        };
+        let target = match repr.kind {
+            // A path next to in_place was always ignored; it still is (the save reports a
+            // warning, see `in_place_path_warning`), so calls that worked keep working.
+            SaveKind::InPlace => SaveWhere::InPlace,
+            SaveKind::As => SaveWhere::As { path: path("as")? },
+            SaveKind::Pdf => SaveWhere::Pdf { path: path("pdf")? },
+        };
+        Ok(SaveArgs {
+            target,
+            keep_original: repr.keep_original,
+        })
+    }
+}
+
+/// The warning a save earns for a `path` next to `"where":"in_place"`, which is ignored.
+fn in_place_path_warning(args: &serde_json::Value) -> Option<String> {
+    let in_place = args.get("where").and_then(serde_json::Value::as_str) == Some("in_place");
+    let path = args.get("path").and_then(serde_json::Value::as_str)?;
+    in_place.then(|| {
+        format!(
+            "path “{path}” is ignored with \"where\":\"in_place\"; to save under that name use \"where\":\"as\""
+        )
+    })
+}
+
 /// Arguments of `document.create`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateArgs {
     /// `word`, `excel` or `powerpoint`.
     pub kind: DocKind,
@@ -141,6 +211,7 @@ const fn yes() -> bool {
 
 /// Arguments of `document.locate`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LocateArgs {
     /// What to select and scroll into view.
     pub target: Target,
@@ -465,8 +536,9 @@ pub struct DocumentCreate;
 /// `document.locate` — show the user where a change landed.
 pub struct DocumentLocate;
 
-/// Register the tool set: the five document tools plus `file.write` (§11.2). The registry is the
-/// only place the tool set is listed.
+/// Register the tool set: the document tools, the file tools (§11.2), `office.describe`, the
+/// on-demand reference `document.capabilities` and the gated object-model call `office.invoke`
+/// (D8). The registry is the only place the tool set is listed.
 pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(DocumentRead));
     reg.register(Arc::new(DocumentEdit));
@@ -480,6 +552,8 @@ pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(crate::file_ops::FileDelete));
     reg.register(Arc::new(crate::file_ops::FileList));
     reg.register(Arc::new(crate::describe::OfficeDescribe));
+    reg.register(Arc::new(crate::capabilities::DocumentCapabilities));
+    reg.register(Arc::new(crate::invoke::OfficeInvoke));
 }
 
 /// The document every document tool works on.
@@ -506,38 +580,10 @@ pub(crate) async fn submit(ctx: &ToolContext, req: OfficeRequest) -> Result<Offi
         .and_then(|r| r.map_err(map_office_error))
 }
 
-/// Map a driver error onto what the agent may do about it (§10.5).
-///
-/// Anything the model could fix — a bad argument, an unsupported member, a momentary busy
-/// Office — is `Retryable` so the loop can feed the text back and let the model adjust.
-/// Anything the *user* must fix (read-only file, closed window) is `Fatal`: retrying would
-/// only burn steps.
-fn map_office_error(e: OfficeError) -> ToolError {
-    match e {
-        OfficeError::NotResponding => ToolError::Fatal(
-            "The Office window is not responding (Windows reports it hung: it is busy with a long \
-             operation or stuck). Do not retry. Stop and tell the user the Office window is not \
-             responding and to wait until it responds again (or save their work and restart it)."
-                .into(),
-        ),
-        OfficeError::Busy(ms) => ToolError::Retryable(format!(
-            "Office is busy (a dialog is open or the user is editing a cell). Wait a moment and \
-             retry the same call. (busy for {ms} ms)"
-        )),
-        OfficeError::InvalidArgument(t)
-        | OfficeError::UnknownMember(t)
-        | OfficeError::Unsupported(t)
-        | OfficeError::Com(t) => ToolError::Retryable(t),
-        OfficeError::ReadOnly(_) | OfficeError::ProtectedView => ToolError::Fatal(
-            "The document is read-only (or in Protected View). Tell the user to enable editing, or \
-             save a copy with document.save {{where: as}}."
-                .into(),
-        ),
-        OfficeError::Blocked(t) => ToolError::Fatal(t),
-        OfficeError::Disconnected | OfficeError::UnknownSession | OfficeError::NotAttachable => {
-            ToolError::Fatal("The document window was closed or is no longer reachable.".into())
-        }
-    }
+/// Map a driver error onto what the agent may do about it (§10.5): the one mapping every tool
+/// shares, [`oa_agent::args::office_error`] (the program tools of `oa-office-com` use it too).
+pub(crate) fn map_office_error(e: OfficeError) -> ToolError {
+    oa_agent::args::office_error(e)
 }
 
 /// The document family's display name, for the title of a document the agent is creating.
@@ -562,8 +608,74 @@ fn query_label(query: &ReadQuery) -> String {
         },
         ReadQuery::Slide { index } => oa_i18n::tf("slide {}", &[&index.to_string()]),
         ReadQuery::Find { text, .. } => oa_i18n::tf("finding “{}”", &[text]),
+        ReadQuery::Format { .. } => oa_i18n::t("formatting"),
         _ => oa_i18n::t("contents"),
     }
+}
+
+/// What one edit operation did, in the user's language (literal msgids, so the translation
+/// check sees every one).
+fn op_done_label(tag: &str) -> String {
+    match tag {
+        "delete" => oa_i18n::t("Deleted"),
+        "format_text" => oa_i18n::t("Formatted text"),
+        "format_paragraph" => oa_i18n::t("Formatted paragraphs"),
+        "apply_style" => oa_i18n::t("Applied a style"),
+        "list_format" => oa_i18n::t("Changed the list formatting"),
+        "find_replace" => oa_i18n::t("Replaced text"),
+        "insert_table" => oa_i18n::t("Inserted a table"),
+        "insert_image" => oa_i18n::t("Inserted a picture"),
+        "insert_break" => oa_i18n::t("Inserted a break"),
+        "header_footer" => oa_i18n::t("Set the header and footer"),
+        "page_setup" => oa_i18n::t("Changed the page setup"),
+        "insert_toc" => oa_i18n::t("Inserted a table of contents"),
+        "comment" => oa_i18n::t("Added a comment"),
+        "track_changes" => oa_i18n::t("Switched tracked changes"),
+        "write_range" => oa_i18n::t("Wrote cells"),
+        "set_formula" => oa_i18n::t("Set a formula"),
+        "format_cells" => oa_i18n::t("Formatted cells"),
+        "sort" => oa_i18n::t("Sorted"),
+        "auto_filter" => oa_i18n::t("Switched the filter"),
+        "conditional_format" => oa_i18n::t("Added a conditional format"),
+        "create_table" => oa_i18n::t("Created a table"),
+        "create_chart" => oa_i18n::t("Created a chart"),
+        "format_chart" => oa_i18n::t("Formatted a chart"),
+        "create_pivot" => oa_i18n::t("Created a pivot table"),
+        "add_sheet" => oa_i18n::t("Added a sheet"),
+        "rename_sheet" => oa_i18n::t("Renamed a sheet"),
+        "delete_sheet" => oa_i18n::t("Deleted a sheet"),
+        "freeze_panes" => oa_i18n::t("Froze the panes"),
+        "add_slide" => oa_i18n::t("Added a slide"),
+        "add_text_box" => oa_i18n::t("Added a text box"),
+        "add_shape" => oa_i18n::t("Drew a shape"),
+        "set_notes" => oa_i18n::t("Wrote speaker notes"),
+        "delete_slide" => oa_i18n::t("Deleted a slide"),
+        "move_slide" => oa_i18n::t("Moved a slide"),
+        "duplicate_slide" => oa_i18n::t("Duplicated a slide"),
+        "apply_design" => oa_i18n::t("Applied a design"),
+        "add_animation" => oa_i18n::t("Added an animation"),
+        "clear_animations" => oa_i18n::t("Cleared animations"),
+        "set_transition" => oa_i18n::t("Set a transition"),
+        "run_macro" => oa_i18n::t("Ran a macro"),
+        "add_macro_module" => oa_i18n::t("Added a VBA module"),
+        _ => oa_i18n::t("Edited the document"),
+    }
+}
+
+/// The step card's summary of an applied edit, in the user's language. The model still gets the
+/// driver's English summary in the tool's content.
+fn edit_card_summary(tags: &[&str], report: &EditReport) -> String {
+    let mut summary = match tags {
+        ["write_text"] => oa_i18n::tf("Wrote {} characters", &[&report.chars_written.to_string()]),
+        [one] => op_done_label(one),
+        many => oa_i18n::tf("{} changes", &[&many.len().to_string()]),
+    };
+    // Excel says so when part of a batch cannot be undone; the card must say it too.
+    if report.summary.contains(oa_office::NOT_FULLY_UNDONE) {
+        summary.push(' ');
+        summary.push_str(&oa_i18n::t("(cannot be fully undone)"));
+    }
+    summary
 }
 
 /// Where a save went, for the step card and for the model's JSON. An in-place save has no path
@@ -612,6 +724,15 @@ impl Tool for DocumentRead {
         schema_of::<ReadArgs>()
     }
 
+    fn schema_for(&self, app: Option<oa_core::AppKind>) -> serde_json::Value {
+        static CACHE: std::sync::OnceLock<[serde_json::Value; 4]> = std::sync::OnceLock::new();
+        cached_schema(&CACHE, schema_of::<ReadArgs>, app)
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        parse_doc_args::<ReadArgs>(args.clone()).map(drop)
+    }
+
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }
@@ -640,7 +761,7 @@ impl Tool for DocumentRead {
         args: serde_json::Value,
     ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
-            let args = parse_args::<ReadArgs>(args)?;
+            let args = parse_doc_args::<ReadArgs>(args)?;
             let doc = current(ctx)?;
             let reply = submit(
                 ctx,
@@ -673,14 +794,24 @@ impl Tool for DocumentEdit {
     }
 
     fn description(&self) -> &'static str {
-        "Apply a batch of edits to the attached document as ONE undo step. `label` appears in the \
-         application's undo list; write it in the user's language. Example: \
-         {\"ops\":[{\"op\":\"write_text\",\"target\":{\"target\":\"document\"},\"at\":\"end\",\
-         \"text\":\"Chapter 1\",\"style\":null,\"format\":null}],\"label\":\"add an opening\"}"
+        "Apply a batch of edits to the attached document as ONE undo step; `label` (in the user's \
+         language) names it in the undo list. The schema lists what the docked program supports; \
+         call document.capabilities for an operation's fields, units, allowed values and examples. \
+         Example: {\"ops\":[{\"op\":\"write_text\",\"target\":{\"target\":\"document\"},\
+         \"at\":\"end\",\"text\":\"Chapter 1\"}],\"label\":\"add an opening\"}"
     }
 
     fn schema(&self) -> serde_json::Value {
         schema_of::<EditArgs>()
+    }
+
+    fn schema_for(&self, app: Option<oa_core::AppKind>) -> serde_json::Value {
+        static CACHE: std::sync::OnceLock<[serde_json::Value; 4]> = std::sync::OnceLock::new();
+        cached_schema(&CACHE, schema_of::<EditArgs>, app)
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        parse_edit_args(args.clone()).map(drop)
     }
 
     fn apps(&self) -> AppMask {
@@ -710,12 +841,11 @@ impl Tool for DocumentEdit {
         args: serde_json::Value,
     ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
-            let args = parse_args::<EditArgs>(args)?;
-            if args.ops.is_empty() {
-                return Err(ToolError::InvalidArgs(
-                    "ops must contain at least one operation".into(),
-                ));
-            }
+            // What can be checked without the document is checked before the driver sees it
+            // (the engine did so already, before the approval; a script's or a workflow's call is
+            // checked here too): the answer is an argument error the model fixes, nothing changed.
+            let args = parse_edit_args(args)?;
+            let tags: Vec<&'static str> = args.ops.iter().map(EditOp::tag).collect();
             let doc = current(ctx)?;
             let reply = submit(
                 ctx,
@@ -731,17 +861,23 @@ impl Tool for DocumentEdit {
             .await?;
             match reply {
                 OfficeResponse::Applied(report) if report.cancelled => Err(ToolError::Cancelled),
-                OfficeResponse::Applied(report) => Ok(ToolOutput {
-                    content: serde_json::json!({
+                OfficeResponse::Applied(report) => {
+                    let mut content = serde_json::json!({
                         "summary": report.summary,
                         "chars_written": report.chars_written,
                         "affected": report.affected,
+                        "changes": report.changes,
+                    });
+                    if !report.warnings.is_empty() {
+                        content["warnings"] = serde_json::json!(report.warnings);
+                    }
+                    Ok(ToolOutput {
+                        content: content.to_string(),
+                        summary: edit_card_summary(&tags, &report),
+                        undo: Some(report.undo),
+                        snapshot: report.snapshot,
                     })
-                    .to_string(),
-                    summary: report.summary,
-                    undo: Some(report.undo),
-                    snapshot: report.snapshot,
-                }),
+                }
                 _ => Err(ToolError::Fatal("unexpected driver reply".into())),
             }
         })
@@ -763,6 +899,10 @@ impl Tool for DocumentSave {
 
     fn schema(&self) -> serde_json::Value {
         schema_of::<SaveArgs>()
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<SaveArgs>(args)
     }
 
     fn apps(&self) -> AppMask {
@@ -792,6 +932,7 @@ impl Tool for DocumentSave {
         args: serde_json::Value,
     ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
+            let warning = in_place_path_warning(&args);
             let args = parse_args::<SaveArgs>(args)?;
             let doc = current(ctx)?;
             let mut target = save_target_for(ctx, &args, doc.kind)?;
@@ -827,13 +968,16 @@ impl Tool for DocumentSave {
                 },
             )
             .await?;
+            let mut content = serde_json::json!({
+                "saved": true,
+                "target": save_target_label(&target),
+                "backup": backup,
+            });
+            if let Some(w) = warning {
+                content["warnings"] = serde_json::json!([w]);
+            }
             Ok(ToolOutput {
-                content: serde_json::json!({
-                    "saved": true,
-                    "target": save_target_label(&target),
-                    "backup": backup,
-                })
-                .to_string(),
+                content: content.to_string(),
                 summary: oa_i18n::t("Saved"),
                 undo: None,
                 snapshot: None,
@@ -856,6 +1000,10 @@ impl Tool for DocumentCreate {
 
     fn schema(&self) -> serde_json::Value {
         schema_of::<CreateArgs>()
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<CreateArgs>(args)
     }
 
     fn apps(&self) -> AppMask {
@@ -1016,6 +1164,7 @@ impl Tool for DocumentCreate {
 
 /// Arguments of `document.rename`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RenameArgs {
     /// New file name, e.g. "年度报告.docx" (same folder), or a full path to move it as well. A
     /// different extension converts the format (docx → pdf is not a rename: use document.save pdf).
@@ -1032,12 +1181,17 @@ impl Tool for DocumentRename {
     }
 
     fn description(&self) -> &'static str {
-        "Rename the open document (or move it with a full path): it is saved under the new name and          the old file goes to the Recycle Bin. A new extension converts the format (e.g. .docx -> .doc          or .rtf, .xlsx -> .xls or .csv, .pptx -> .ppt). Example: {\"name\":\"annual-report.docx\"}"
+        "Rename the open document (or move it with a full path): it is saved under the new name and \
+         the old file goes to the Recycle Bin. A new extension converts the format (e.g. .docx -> .doc \
+         or .rtf, .xlsx -> .xls or .csv, .pptx -> .ppt). Example: {\"name\":\"annual-report.docx\"}"
     }
 
     fn schema(&self) -> serde_json::Value {
-        serde_json::to_value(schemars::schema_for!(RenameArgs))
-            .unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
+        schema_of::<RenameArgs>()
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<RenameArgs>(args)
     }
 
     fn apps(&self) -> AppMask {
@@ -1175,6 +1329,15 @@ impl Tool for DocumentLocate {
         schema_of::<LocateArgs>()
     }
 
+    fn schema_for(&self, app: Option<oa_core::AppKind>) -> serde_json::Value {
+        static CACHE: std::sync::OnceLock<[serde_json::Value; 4]> = std::sync::OnceLock::new();
+        cached_schema(&CACHE, schema_of::<LocateArgs>, app)
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        parse_doc_args::<LocateArgs>(args.clone()).map(drop)
+    }
+
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }
@@ -1200,7 +1363,7 @@ impl Tool for DocumentLocate {
                     "document.locate is only available in the foreground mode".into(),
                 ));
             }
-            let args = parse_args::<LocateArgs>(args)?;
+            let args = parse_doc_args::<LocateArgs>(args)?;
             let doc = current(ctx)?;
             submit(
                 ctx,
@@ -1220,50 +1383,204 @@ impl Tool for DocumentLocate {
     }
 }
 
-/// The schema of an arguments type, or a plain object when generation somehow fails.
-///
-/// A schema that failed to serialize must not take the process down: the loop only needs a
-/// shape to validate against.
-pub(crate) fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
-}
+// The argument toolkit lives in `oa_agent::args` (D10), shared with every other tool crate; these
+// names stay so the tools of this crate (and callers of `oa_tools::document::decode`) keep working.
+pub use oa_agent::args::decode;
+pub(crate) use oa_agent::args::{parse as parse_args, schema_of};
 
-/// Parse a model's arguments, reporting what was wrong in terms the model can act on.
-pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
-    decode(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))
-}
-
-/// Deserialize tool arguments, tolerating one habit of real models: sending a nested object or
-/// array as a JSON-encoded *string* (`"query": "{\"query\": \"summary\"}"`; measured with qwen38 on
-/// 2026-09-25). Strict parsing is tried first; only if it fails are such strings decoded and the
-/// parse retried. `risk`, `title` and `run` all go through here, so the risk of a call is judged on
-/// exactly what will run.
-pub fn decode<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, serde_json::Error> {
+/// [`parse_args`] for arguments that carry `Target`s or `ReadQuery`s (`document.read`, `.edit`,
+/// `.locate`): unknown fields are refused by serde, naming the fields that exist, and for the unit
+/// variants (`{"target":"document"}`, `{"query":"summary"}`), which serde lets through with any
+/// extra field, by [`oa_office::strict::unit_variant_fields`].
+pub(crate) fn parse_doc_args<T: serde::de::DeserializeOwned>(
+    args: serde_json::Value,
+) -> Result<T, ToolError> {
+    let invalid = |m: String| ToolError::InvalidArgs(m);
     match serde_json::from_value::<T>(args.clone()) {
-        Ok(v) => Ok(v),
-        Err(first) => serde_json::from_value::<T>(unstringify(args)).map_err(|_| first),
+        Ok(v) => {
+            oa_office::strict::unit_variant_fields(&args).map_err(invalid)?;
+            Ok(v)
+        }
+        Err(_) => {
+            // Both tries failed: the error names the place; otherwise the decoded form parsed.
+            let v = parse_args::<T>(args.clone())?;
+            oa_office::strict::unit_variant_fields(&oa_agent::args::unstringify(args)).map_err(invalid)?;
+            Ok(v)
+        }
     }
 }
 
-/// Replace string values that hold a JSON object or array with the decoded value, recursively.
-fn unstringify(v: serde_json::Value) -> serde_json::Value {
-    use serde_json::Value;
-    match v {
-        Value::String(s) => {
-            let t = s.trim();
-            if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']')) {
-                match serde_json::from_str::<Value>(t) {
-                    Ok(inner @ (Value::Object(_) | Value::Array(_))) => unstringify(inner),
-                    _ => Value::String(s),
-                }
-            } else {
-                Value::String(s)
-            }
-        }
-        Value::Array(a) => Value::Array(a.into_iter().map(unstringify).collect()),
-        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, unstringify(v))).collect()),
-        other => other,
+/// `document.edit`'s arguments, checked as far as they can be without the document: they parse
+/// (a refused operation is named by its number and tag), there is at least one operation, and
+/// every operation passes [`EditOp::validate`]. `check` and `run` both read through here.
+fn parse_edit_args(args: serde_json::Value) -> Result<EditArgs, ToolError> {
+    let parsed = parse_doc_args::<EditArgs>(args.clone()).map_err(|e| failing_op(&args).unwrap_or(e))?;
+    if parsed.ops.is_empty() {
+        return Err(ToolError::InvalidArgs(
+            "ops must contain at least one operation".into(),
+        ));
     }
+    for (i, op) in parsed.ops.iter().enumerate() {
+        op.validate()
+            .map_err(|m| ToolError::InvalidArgs(format!("operation {} ({}): {m}", i + 1, op.tag())))?;
+    }
+    Ok(parsed)
+}
+
+/// The first operation of `args.ops` that does not parse, as "operation 2 (format_text): unknown
+/// field `colour`, …": more use to the model than a position in the JSON.
+fn failing_op(args: &serde_json::Value) -> Option<ToolError> {
+    let ops = oa_agent::args::unstringify(args.get("ops")?.clone());
+    ops.as_array()?.iter().enumerate().find_map(|(i, raw)| {
+        let raw = oa_agent::args::unstringify(raw.clone());
+        let e = serde_json::from_value::<EditOp>(raw.clone()).err()?;
+        let tag = raw.get("op").and_then(serde_json::Value::as_str).unwrap_or("?");
+        Some(ToolError::InvalidArgs(format!(
+            "operation {} ({tag}): {e}",
+            i + 1
+        )))
+    })
+}
+
+/// The schema `document.edit`, `.read` or `.locate` shows the model while docked to `app`: only
+/// the operations, targets, read queries and formatting fields that program supports
+/// ([`oa_office::catalog`]), with terse descriptions ([`oa_agent::args::compact_schema`]); every
+/// operation of every program, each labelled with its programs and without field descriptions,
+/// when the panel is not docked to Word, Excel or PowerPoint (or works in the background). The
+/// rest stays reachable through `document.capabilities`, and arguments are still checked against
+/// the full schema.
+fn schema_for_app(full: &serde_json::Value, app: Option<oa_core::AppKind>) -> serde_json::Value {
+    use oa_office::catalog;
+    let kind = app.and_then(oa_core::AppKind::family);
+    let mut s = full.clone();
+    keep_variants(&mut s, "/$defs/EditOp/oneOf", "op", &catalog::ops_for(kind));
+    keep_variants(
+        &mut s,
+        "/$defs/Target/oneOf",
+        "target",
+        &catalog::targets_for(kind),
+    );
+    keep_variants(
+        &mut s,
+        "/$defs/ReadQuery/oneOf",
+        "query",
+        &catalog::queries_for(kind),
+    );
+    keep_properties(
+        &mut s,
+        "/$defs/TextFormat/properties",
+        &catalog::text_fields_for(kind),
+    );
+    keep_properties(
+        &mut s,
+        "/$defs/ParagraphFormat/properties",
+        &catalog::paragraph_fields_for(kind),
+    );
+    oa_agent::args::prune_defs(&mut s);
+    let mut s = oa_agent::args::compact_schema(&s);
+    // "Arguments of `document.edit`" says nothing the tool's description does not.
+    if let Some(root) = s.as_object_mut() {
+        root.remove("description");
+    }
+    if kind.is_none() {
+        // Every program's vocabulary at once, in the same budget: one line per operation, which
+        // says the programs that have it; the field names stand on their own, and
+        // document.capabilities has every field's description.
+        oa_agent::args::strip_field_descriptions(&mut s);
+        label_programs(&mut s, "/$defs/EditOp/oneOf", "op", catalog::OPS);
+        label_programs(&mut s, "/$defs/Target/oneOf", "target", catalog::TARGETS);
+        label_programs(&mut s, "/$defs/ReadQuery/oneOf", "query", catalog::QUERIES);
+    }
+    s
+}
+
+/// Prefix the description of every variant at `pointer` that not all programs have with the
+/// programs that do ("Excel: …"), from the catalog's support matrix.
+fn label_programs(
+    schema: &mut serde_json::Value,
+    pointer: &str,
+    tag: &str,
+    table: &[oa_office::catalog::Support],
+) {
+    let Some(variants) = schema
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for v in variants {
+        let Some(name) = v
+            .pointer(&format!("/properties/{tag}/const"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let Some(entry) = table.iter().find(|e| e.name == name) else {
+            continue;
+        };
+        if entry.programs.len() == 3 {
+            continue;
+        }
+        let programs = entry
+            .programs
+            .iter()
+            .map(|k| kind_name(*k))
+            .collect::<Vec<_>>()
+            .join("/");
+        let description = v
+            .get("description")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        v["description"] = serde_json::Value::String(format!("{programs}: {description}"));
+    }
+}
+
+/// Keep only the variants of the tagged enum at `pointer` whose `tag` is in `names`.
+fn keep_variants(schema: &mut serde_json::Value, pointer: &str, tag: &str, names: &[&str]) {
+    if let Some(variants) = schema
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        variants.retain(|v| {
+            v.pointer(&format!("/properties/{tag}/const"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|name| names.contains(&name))
+        });
+    }
+}
+
+/// Keep only the properties at `pointer` named in `names`.
+fn keep_properties(schema: &mut serde_json::Value, pointer: &str, names: &[String]) {
+    if let Some(props) = schema
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        props.retain(|name, _| names.contains(name));
+    }
+}
+
+/// [`schema_for_app`] computed once per document family (and once for "every program").
+fn cached_schema(
+    cache: &'static std::sync::OnceLock<[serde_json::Value; 4]>,
+    full: fn() -> serde_json::Value,
+    app: Option<oa_core::AppKind>,
+) -> serde_json::Value {
+    let all = cache.get_or_init(|| {
+        let full = full();
+        [
+            schema_for_app(&full, None),
+            schema_for_app(&full, Some(oa_core::AppKind::Word)),
+            schema_for_app(&full, Some(oa_core::AppKind::Excel)),
+            schema_for_app(&full, Some(oa_core::AppKind::PowerPoint)),
+        ]
+    });
+    let i = match app.and_then(oa_core::AppKind::family) {
+        None => 0,
+        Some(DocKind::Word) => 1,
+        Some(DocKind::Excel) => 2,
+        Some(DocKind::PowerPoint) => 3,
+    };
+    all[i].clone()
 }
 
 /// An operation the application cannot undo.

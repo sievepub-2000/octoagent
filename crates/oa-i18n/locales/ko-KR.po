@@ -2989,3 +2989,159 @@ msgstr "프로젝트 계획: 작업과 리소스"
 
 msgid "Drawings: whole diagrams in one step, shapes, connectors, export"
 msgstr "도면: 다이어그램 한 번에 그리기, 도형, 연결선, 내보내기"
+
+msgid "formatting"
+msgstr "서식"
+
+msgid "Deleted"
+msgstr "삭제함"
+
+msgid "Formatted text"
+msgstr "글자 서식을 설정함"
+
+msgid "Formatted paragraphs"
+msgstr "단락 서식을 설정함"
+
+msgid "Applied a style"
+msgstr "스타일을 적용함"
+
+msgid "Changed the list formatting"
+msgstr "목록 서식을 변경함"
+
+msgid "Replaced text"
+msgstr "텍스트를 바꿈"
+
+msgid "Inserted a table"
+msgstr "표를 삽입함"
+
+msgid "Inserted a picture"
+msgstr "그림을 삽입함"
+
+msgid "Inserted a break"
+msgstr "나누기를 삽입함"
+
+msgid "Set the header and footer"
+msgstr "머리글과 바닥글을 설정함"
+
+msgid "Changed the page setup"
+msgstr "페이지 설정을 변경함"
+
+msgid "Inserted a table of contents"
+msgstr "목차를 삽입함"
+
+msgid "Added a comment"
+msgstr "메모를 추가함"
+
+msgid "Switched tracked changes"
+msgstr "변경 내용 추적을 전환함"
+
+msgid "Wrote cells"
+msgstr "셀에 입력함"
+
+msgid "Set a formula"
+msgstr "수식을 설정함"
+
+msgid "Formatted cells"
+msgstr "셀 서식을 설정함"
+
+msgid "Sorted"
+msgstr "정렬함"
+
+msgid "Switched the filter"
+msgstr "필터를 전환함"
+
+msgid "Added a conditional format"
+msgstr "조건부 서식을 추가함"
+
+msgid "Created a table"
+msgstr "표를 만듦"
+
+msgid "Created a chart"
+msgstr "차트를 만듦"
+
+msgid "Formatted a chart"
+msgstr "차트 서식을 설정함"
+
+msgid "Created a pivot table"
+msgstr "피벗 테이블을 만듦"
+
+msgid "Added a sheet"
+msgstr "시트를 추가함"
+
+msgid "Renamed a sheet"
+msgstr "시트 이름을 바꿈"
+
+msgid "Deleted a sheet"
+msgstr "시트를 삭제함"
+
+msgid "Froze the panes"
+msgstr "틀을 고정함"
+
+msgid "Added a slide"
+msgstr "슬라이드를 추가함"
+
+msgid "Added a text box"
+msgstr "텍스트 상자를 추가함"
+
+msgid "Drew a shape"
+msgstr "도형을 그림"
+
+msgid "Wrote speaker notes"
+msgstr "슬라이드 노트를 작성함"
+
+msgid "Deleted a slide"
+msgstr "슬라이드를 삭제함"
+
+msgid "Moved a slide"
+msgstr "슬라이드를 이동함"
+
+msgid "Duplicated a slide"
+msgstr "슬라이드를 복제함"
+
+msgid "Applied a design"
+msgstr "디자인을 적용함"
+
+msgid "Added an animation"
+msgstr "애니메이션을 추가함"
+
+msgid "Cleared animations"
+msgstr "애니메이션을 지움"
+
+msgid "Set a transition"
+msgstr "화면 전환을 설정함"
+
+msgid "Ran a macro"
+msgstr "매크로를 실행함"
+
+msgid "Added a VBA module"
+msgstr "VBA 모듈을 추가함"
+
+msgid "Edited the document"
+msgstr "문서를 편집함"
+
+msgid "Wrote {} characters"
+msgstr "{}자를 입력함"
+
+msgid "{} changes"
+msgstr "변경 {}건"
+
+msgid "(cannot be fully undone)"
+msgstr "(완전히 되돌릴 수 없음)"
+
+msgid "Looking up how to use {}"
+msgstr "{} 사용법 확인 중"
+
+msgid "Looking up what the program can do"
+msgstr "프로그램이 지원하는 작업 확인 중"
+
+msgid "Looked up"
+msgstr "확인함"
+
+msgid "Reading {} from the object model"
+msgstr "개체 모델에서 {} 읽는 중"
+
+msgid "Object-model call: {}"
+msgstr "개체 모델 호출: {}"
+
+msgid "Changed through the object model"
+msgstr "개체 모델로 변경함"

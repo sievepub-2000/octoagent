@@ -11,11 +11,12 @@
 //! laid out in layers by its edges, as flowcharts and org charts are read — instead of the model
 //! placing every box by coordinates.
 
-use oa_office::OfficeError;
+use oa_office::format_caps::{self, VISIO};
+use oa_office::{Color, OfficeError, TextFormat};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Done, Spec, args, check_path, edit, ok, read, save, schema_of};
+use super::{Done, Spec, args, check_of, check_path, edit, number_in, ok, read, save, schema_of};
 use crate::dispatch::{Arg, Dispatch};
 
 /// `VisAutoConnectDir.visAutoConnectDirNone`: glue without moving the target.
@@ -124,25 +125,29 @@ pub(crate) struct FormatArgs {
     id: i64,
     #[serde(default)]
     page: Option<u32>,
-    /// Fill colour as #RRGGBB.
+    /// Fill colour: #RRGGBB, #RGB or a colour name.
     #[serde(default)]
-    fill: Option<String>,
-    /// Line colour as #RRGGBB.
+    fill: Option<Color>,
+    /// Line colour: #RRGGBB, #RGB or a colour name.
     #[serde(default)]
-    line: Option<String>,
-    /// Line weight in points.
+    line: Option<Color>,
+    /// Line weight in points, 0-72.
     #[serde(default)]
+    #[schemars(range(min = 0, max = 72))]
     line_weight: Option<f64>,
-    /// Text colour as #RRGGBB.
+    /// Text colour: #RRGGBB, #RGB or a colour name.
     #[serde(default)]
-    text_color: Option<String>,
-    /// Font size in points.
+    text_color: Option<Color>,
+    /// Font size in points, 1-400.
     #[serde(default)]
+    #[schemars(range(min = 1, max = 400))]
     font_size: Option<f64>,
+    /// Bold on or off.
     #[serde(default)]
     bold: Option<bool>,
-    /// Corner rounding in inches (0 = square).
+    /// Corner rounding in inches, 0 (square) to 10.
     #[serde(default)]
+    #[schemars(range(min = 0, max = 10))]
     rounding: Option<f64>,
     /// New centre and size in inches.
     #[serde(default)]
@@ -174,9 +179,9 @@ pub(crate) struct Node {
     /// rectangle (default), rounded, ellipse or text.
     #[serde(default)]
     kind: Option<String>,
-    /// Fill colour as #RRGGBB.
+    /// Fill colour: #RRGGBB, #RGB or a colour name.
     #[serde(default)]
-    fill: Option<String>,
+    fill: Option<Color>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -199,10 +204,13 @@ pub(crate) struct DiagramArgs {
     /// down (default: layers from top to bottom) or right (from left to right).
     #[serde(default)]
     direction: Option<String>,
-    /// Shape size in inches (default 1.6 × 0.7).
+    /// Shape width in inches, 0.2-20 (default 1.6).
     #[serde(default)]
+    #[schemars(range(min = 0.2, max = 20))]
     width: Option<f64>,
+    /// Shape height in inches, 0.2-20 (default 0.7).
     #[serde(default)]
+    #[schemars(range(min = 0.2, max = 20))]
     height: Option<f64>,
     #[serde(default)]
     page: Option<u32>,
@@ -216,6 +224,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.new",
         description: "Create a new blank Visio drawing and show it; the other visio.* tools then work on it. Example: {}",
         schema: schema_of::<NewArgs>,
+        check: check_of::<NewArgs>,
         risk: edit,
         title: "Creating a Visio drawing",
         run: new,
@@ -225,6 +234,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.open",
         description: "Open a Visio file (.vsdx / .vsd) and make it the active drawing. Example: {\"path\":\"C:\\\\Diagrams\\\\network.vsdx\"}",
         schema: schema_of::<OpenArgs>,
+        check: check_of::<OpenArgs>,
         risk: read,
         title: "Opening a Visio file",
         run: open,
@@ -234,6 +244,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.list_shapes",
         description: "List the shapes on a page of the active Visio drawing: id, name, text, centre (inches), size, and whether it is a connector (with what it connects). Example: {\"page\":1}",
         schema: schema_of::<PageArgs>,
+        check: check_of::<PageArgs>,
         risk: read,
         title: "Reading Visio shapes",
         run: list_shapes,
@@ -243,6 +254,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.add_shape",
         description: "Draw a rectangle, ellipse or text box on a page of the active Visio drawing; returns its id for visio.connect. Coordinates in inches from the bottom-left (a Letter page is 8.5 × 11). Example: {\"kind\":\"rectangle\",\"text\":\"Web server\",\"x\":2,\"y\":8}",
         schema: schema_of::<AddShapeArgs>,
+        check: check_of::<AddShapeArgs>,
         risk: edit,
         title: "Adding a Visio shape",
         run: add_shape,
@@ -252,6 +264,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.connect",
         description: "Connect two shapes of the active Visio drawing with a dynamic connector (glued, re-routes when shapes move), optionally labelled. Example: {\"from_id\":1,\"to_id\":2,\"label\":\"HTTPS\"}",
         schema: schema_of::<ConnectArgs>,
+        check: check_of::<ConnectArgs>,
         risk: edit,
         title: "Connecting Visio shapes",
         run: connect,
@@ -261,6 +274,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.set_text",
         description: "Replace the text of a shape of the active Visio drawing. Example: {\"id\":3,\"text\":\"Database (primary)\"}",
         schema: schema_of::<SetTextArgs>,
+        check: check_of::<SetTextArgs>,
         risk: edit,
         title: "Changing Visio text",
         run: set_text,
@@ -270,6 +284,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.list_pages",
         description: "List the pages of the active Visio drawing: number, name, size in inches and shape count. Example: {}",
         schema: schema_of::<NewArgs>,
+        check: check_of::<NewArgs>,
         risk: read,
         title: "Reading Visio pages",
         run: list_pages,
@@ -279,6 +294,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.add_page",
         description: "Add a page to the active Visio drawing and show it; returns its number. Example: {\"name\":\"Network\"}",
         schema: schema_of::<AddPageArgs>,
+        check: check_of::<AddPageArgs>,
         risk: edit,
         title: "Adding a Visio page",
         run: add_page,
@@ -288,6 +304,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.draw_diagram",
         description: "Draw a whole diagram (flowchart, org chart, process, architecture) on a page of the active Visio drawing in one call: nodes become shapes laid out in layers along the edges, edges become glued arrows; loops back (\"rejected\" back to \"submit\") are fine and do not disturb the layout, and the page grows when the diagram needs it. Returns the shape id of every node key. Example: {\"nodes\":[{\"key\":\"a\",\"text\":\"Start\",\"kind\":\"ellipse\"},{\"key\":\"b\",\"text\":\"Review\"},{\"key\":\"c\",\"text\":\"Done\",\"kind\":\"ellipse\"}],\"edges\":[{\"from\":\"a\",\"to\":\"b\"},{\"from\":\"b\",\"to\":\"c\",\"label\":\"approved\"}]}",
         schema: schema_of::<DiagramArgs>,
+        check: check_of::<DiagramArgs>,
         risk: edit,
         title: "Drawing a Visio diagram",
         run: draw_diagram,
@@ -297,6 +314,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.format_shape",
         description: "Change how a shape of the active Visio drawing looks or where it sits: fill / line / text colour (#RRGGBB), line weight and font size (pt), bold, corner rounding, centre and size (inches). Only the given fields change. Example: {\"id\":2,\"fill\":\"#DCE9F7\",\"line\":\"#2F5597\",\"font_size\":12,\"bold\":true}",
         schema: schema_of::<FormatArgs>,
+        check: check_of::<FormatArgs>,
         risk: edit,
         title: "Formatting a Visio shape",
         run: format_shape,
@@ -306,6 +324,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.delete_shape",
         description: "Delete a shape (or connector) from the active Visio drawing. Example: {\"id\":5}",
         schema: schema_of::<DeleteArgs>,
+        check: check_of::<DeleteArgs>,
         risk: edit,
         title: "Deleting a Visio shape",
         run: delete_shape,
@@ -315,6 +334,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.export",
         description: "Export the active Visio drawing: a page as .png / .svg / .jpg, or the whole drawing as .pdf (by the path's extension). Example: {\"path\":\"C:\\\\Users\\\\me\\\\Pictures\\\\network.png\"}",
         schema: schema_of::<ExportArgs>,
+        check: check_of::<ExportArgs>,
         risk: save,
         title: "Exporting from Visio",
         run: export,
@@ -324,6 +344,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "visio.save",
         description: "Save the active Visio drawing, in place or as a new .vsdx file. Example: {\"path\":\"C:\\\\Diagrams\\\\network.vsdx\"}",
         schema: schema_of::<SaveArgs>,
+        check: check_of::<SaveArgs>,
         risk: save,
         title: "Saving a Visio drawing",
         run: save_doc,
@@ -624,12 +645,6 @@ pub(crate) fn create_blank(app: &Dispatch) -> Result<String, OfficeError> {
     Ok(doc.string("Name").unwrap_or_default())
 }
 
-/// `#RRGGBB` (or `RRGGBB`) as Visio's `RGB(r,g,b)` formula.
-pub(crate) fn rgb_formula(hex: &str) -> Result<String, OfficeError> {
-    let (r, g, b) = super::parse_hex_color(hex)?;
-    Ok(format!("RGB({r},{g},{b})"))
-}
-
 pub(crate) fn list_pages(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let _: NewArgs = args(v)?;
     let pages = active_doc(app)?.obj("Pages")?;
@@ -673,29 +688,45 @@ pub(crate) fn add_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
 
 pub(crate) fn format_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: FormatArgs = args(v)?;
-    // Everything is checked before Visio is touched: a bad colour changes nothing.
+    // Everything is checked before Visio is touched: a bad value changes nothing, and a value out
+    // of range is refused with the range (it used to be clamped into it).
+    format_caps::check_text(
+        &TextFormat {
+            size: a.font_size.map(|s| s as f32),
+            bold: a.bold,
+            color: a.text_color,
+            ..TextFormat::default()
+        },
+        &VISIO,
+    )?;
     let mut cells: Vec<(&str, String)> = Vec::new();
-    if let Some(c) = a.fill.as_deref() {
-        cells.push(("FillForegnd", rgb_formula(c)?));
+    if let Some(c) = a.fill {
+        cells.push(("FillForegnd", c.visio_formula()));
         cells.push(("FillPattern", "1".into()));
     }
-    if let Some(c) = a.line.as_deref() {
-        cells.push(("LineColor", rgb_formula(c)?));
+    if let Some(c) = a.line {
+        cells.push(("LineColor", c.visio_formula()));
     }
     if let Some(w) = a.line_weight {
-        cells.push(("LineWeight", format!("{} pt", w.clamp(0.0, 72.0))));
+        cells.push((
+            "LineWeight",
+            format!("{} pt", number_in("line_weight", w, 0.0, 72.0, "pt")?),
+        ));
     }
-    if let Some(c) = a.text_color.as_deref() {
-        cells.push(("Char.Color", rgb_formula(c)?));
+    if let Some(c) = a.text_color {
+        cells.push(("Char.Color", c.visio_formula()));
     }
     if let Some(size) = a.font_size {
-        cells.push(("Char.Size", format!("{} pt", size.clamp(1.0, 400.0))));
+        cells.push(("Char.Size", format!("{size} pt")));
     }
     if let Some(bold) = a.bold {
         cells.push(("Char.Style", if bold { "1" } else { "0" }.into()));
     }
     if let Some(r) = a.rounding {
-        cells.push(("Rounding", format!("{} in", r.max(0.0))));
+        cells.push((
+            "Rounding",
+            format!("{} in", number_in("rounding", r, 0.0, 10.0, "in")?),
+        ));
     }
     for (cell, value) in [
         ("PinX", a.x),
@@ -906,7 +937,7 @@ pub(crate) fn draw_diagram(app: &Dispatch, v: &Value) -> Result<Done, OfficeErro
                 n.key
             )));
         }
-        fills.push(n.fill.as_deref().map(rgb_formula).transpose()?);
+        fills.push(n.fill.map(Color::visio_formula));
     }
     let across = match a.direction.as_deref().unwrap_or("down") {
         "down" => false,
@@ -917,7 +948,10 @@ pub(crate) fn draw_diagram(app: &Dispatch, v: &Value) -> Result<Done, OfficeErro
             )));
         }
     };
-    let size = (a.width.unwrap_or(1.6).max(0.2), a.height.unwrap_or(0.7).max(0.2));
+    let size = (
+        number_in("width", a.width.unwrap_or(1.6), 0.2, 20.0, "in")?,
+        number_in("height", a.height.unwrap_or(0.7), 0.2, 20.0, "in")?,
+    );
     let (w, h) = size;
     let edges: Vec<(&str, &str)> = a.edges.iter().map(|e| (e.from.as_str(), e.to.as_str())).collect();
     let layer = layers(&keys, &edges);

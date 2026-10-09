@@ -25,8 +25,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use oa_office::format_caps::{self, EXCEL};
 use oa_office::{
-    CellFormat, EditOp, EditReport, InsertAt, OfficeError, ShapeRef, Target, TextFormat, UndoToken,
+    Aggregate, Alignment, BorderWeight, CellFormat, ChartType, Color, EditOp, EditReport, InsertAt,
+    LegendPosition, OfficeError, ShapeRef, Target, TextFormat, UnderlineStyle, UndoToken, textspan,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -46,12 +48,18 @@ const XL_SRC_RANGE: i32 = 1;
 const XL_LEFT: i32 = -4131;
 const XL_CENTER: i32 = -4108;
 const XL_RIGHT: i32 = -4152;
+const XL_JUSTIFY: i32 = -4130;
+const XL_DISTRIBUTED: i32 = -4117;
 /// `XlLineStyle`.
 const XL_CONTINUOUS: i32 = 1;
 const XL_LINE_STYLE_NONE: i32 = -4142;
 /// `XlBorderWeight`.
 const XL_THIN: i32 = 2;
 const XL_MEDIUM: i32 = -4138;
+const XL_THICK: i32 = 4;
+/// The fill and text colour Excel's own "highlight cells" rules use (light red, dark red).
+const RULE_FILL: Color = Color::from_rgb(0xFF, 0xC7, 0xCE);
+const RULE_TEXT: Color = Color::from_rgb(0x9C, 0x00, 0x06);
 /// `XlPattern.xlSolid`.
 const XL_SOLID: i32 = 1;
 /// `XlUnderlineStyle`.
@@ -162,6 +170,16 @@ impl Snapshot {
 
 /// Apply a batch, capturing what it overwrites so that it can be undone.
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
+    // What can be refused without Excel is refused before the first change (Word and PowerPoint
+    // operations, unsupported format fields, text targets, a key column of 0 …).
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(why) = excel_lacks(op) {
+            return Err(
+                OfficeError::Unsupported(why).with_note(&format!("operation {}; nothing was changed", i + 1))
+            );
+        }
+    }
+    format_caps::preflight(ops, &EXCEL)?;
     // Screen updating is deliberately left on: the user is watching their workbook fill in, which
     // is the point of driving a live Excel instead of writing a file.
     let mut shots = Snapshot::with_limit(ctx.snapshot_cells);
@@ -178,10 +196,11 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
             Ok(outcome) => outcome,
             Err(e) => {
                 // Nothing else will roll this back, so roll it back here before reporting.
-                if let Err(second) = restore(s, &shots) {
+                let rolled_back = restore(s, &shots);
+                if let Err(second) = &rolled_back {
                     tracing::warn!(error = %second, "excel: rollback after a failed op did not finish");
                 }
-                return Err(e);
+                return Err(e.with_note(&failure_note(&shots, rolled_back.as_ref().err())));
             }
         };
         // Keep what the agent just filled in the middle of the window the user is watching.
@@ -218,7 +237,56 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
         cancelled,
         affected,
         snapshot: payload,
+        changes: Vec::new(),
+        warnings: Vec::new(),
     })
+}
+
+/// Why Excel's driver cannot do `op` (a Word or PowerPoint operation), or `None` when it can.
+/// `oa_office::catalog::OPS` must say the same (a test compares them).
+pub(crate) fn excel_lacks(op: &EditOp) -> Option<String> {
+    match op {
+        EditOp::WriteRange { .. }
+        | EditOp::SetFormula { .. }
+        | EditOp::FormatCells { .. }
+        | EditOp::Sort { .. }
+        | EditOp::AutoFilter { .. }
+        | EditOp::ConditionalFormat { .. }
+        | EditOp::CreateTable { .. }
+        | EditOp::CreateChart { .. }
+        | EditOp::FormatChart { .. }
+        | EditOp::CreatePivot { .. }
+        | EditOp::AddSheet { .. }
+        | EditOp::RenameSheet { .. }
+        | EditOp::DeleteSheet { .. }
+        | EditOp::FreezePanes { .. }
+        | EditOp::WriteText { .. }
+        | EditOp::Delete { .. }
+        | EditOp::FindReplace { .. }
+        | EditOp::FormatText { .. }
+        | EditOp::RunMacro { .. }
+        | EditOp::AddMacroModule { .. } => None,
+        EditOp::FormatParagraph { .. } => Some(
+            "Excel has no paragraph formatting; use format_cells (h_align, wrap) instead of format_paragraph"
+                .into(),
+        ),
+        other => Some(format!(
+            "Excel cannot do {}: it is not an Excel operation",
+            other.tag()
+        )),
+    }
+}
+
+/// What the error of a failed batch adds about the rollback: the whole edit undone, undone but
+/// for what no snapshot can put back, or a rollback that itself failed.
+fn failure_note(shots: &Snapshot, rollback: Option<&OfficeError>) -> String {
+    match rollback {
+        Some(e) => format!("rolling the edit back failed: {e}; check the workbook"),
+        None if shots.unrestorable.is_empty() => {
+            "the whole edit was undone; the workbook is unchanged".to_owned()
+        }
+        None => format!("the edit was undone except: {}", shots.unrestorable.join("; ")),
+    }
 }
 
 /// Undo a batch by restoring its snapshot; see the module comment for why this is not `Undo`.
@@ -408,7 +476,7 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
                 s,
                 sheet.as_deref(),
                 source,
-                chart_type,
+                *chart_type,
                 title.as_deref(),
                 anchor.as_deref(),
             )?;
@@ -432,12 +500,11 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
                 s,
                 sheet.as_deref(),
                 chart,
-                op,
-                chart_type.as_deref(),
+                *chart_type,
                 title.as_deref(),
                 x_title.as_deref(),
                 y_title.as_deref(),
-                legend.as_deref(),
+                *legend,
                 *data_labels,
                 *style,
             )?;
@@ -469,7 +536,7 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
                     rows,
                     columns,
                     values,
-                    aggregate,
+                    aggregate: *aggregate,
                 },
             )?;
             shots
@@ -551,7 +618,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
             code,
         )?)),
         other => Err(OfficeError::Unsupported(format!(
-            "Excel cannot do this operation: {other:?}"
+            "Excel cannot do {}: it is not an Excel operation",
+            other.tag()
         ))),
     }
 }
@@ -637,8 +705,10 @@ fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
         // chart sheet; the caller then gets Excel's error rather than a write to the wrong place.
         // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
         Target::Selection => s.window.obj("Selection"),
+        Target::Text { .. } => Err(textspan::not_yet("Excel")),
         other => Err(OfficeError::Unsupported(format!(
-            "Excel has no such location: {other:?}"
+            "Excel has no {} target; use range or selection",
+            other.kind()
         ))),
     }
 }
@@ -648,7 +718,7 @@ fn describe(target: &Target) -> String {
     match target {
         Target::Selection => "the selection".into(),
         Target::Range { sheet, address } => where_of(sheet.as_deref(), address),
-        other => format!("{other:?}"),
+        other => other.kind().to_owned(),
     }
 }
 
@@ -908,20 +978,14 @@ fn format_cells(
     if let Some(text) = &format.text {
         format_font(&range, text)?;
     }
-    if let Some(fill) = &format.fill {
-        if let Some(bgr) = bgr_of(fill) {
-            let interior = range.obj("Interior")?;
-            // A cell with no fill has `xlPatternNone`; setting the colour alone would leave it
-            // invisible, so the pattern is made solid first.
-            interior.put("Pattern", Arg::I32(XL_SOLID))?;
-            interior.put("Color", Arg::I32(bgr))?;
-        } else {
-            return Err(OfficeError::InvalidArgument(format!(
-                "“{fill}” is not a #RRGGBB colour"
-            )));
-        }
+    if let Some(fill) = format.fill {
+        let interior = range.obj("Interior")?;
+        // A cell with no fill has `xlPatternNone`; setting the colour alone would leave it
+        // invisible, so the pattern is made solid first.
+        interior.put("Pattern", Arg::I32(XL_SOLID))?;
+        interior.put("Color", Arg::I32(fill.bgr()))?;
     }
-    if let Some(border) = &format.border {
+    if let Some(border) = format.border {
         let borders = range.obj("Borders")?;
         match border_weight(border) {
             // Assigning to the `Borders` collection sets every edge of the range at once.
@@ -932,7 +996,7 @@ fn format_cells(
             None => borders.put("LineStyle", Arg::I32(XL_LINE_STYLE_NONE))?,
         }
     }
-    if let Some(align) = &format.h_align {
+    if let Some(align) = format.h_align {
         range.put("HorizontalAlignment", Arg::I32(h_align_code(align)))?;
     }
     if let Some(wrap) = format.wrap {
@@ -953,6 +1017,9 @@ fn format_cells(
 /// `Range.Font` — Excel's font object, not Word's: `Bold` is a Boolean and `Underline` is an
 /// `XlUnderlineStyle`.
 fn format_font(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError> {
+    // Highlight, emphasis and the other fields Excel's driver does not set were refused by the
+    // batch's preflight with a hint (a highlight is a cell fill here); this is the same check.
+    format_caps::check_text(format, &EXCEL)?;
     let font = range.obj("Font")?;
     if let Some(name) = &format.font {
         font.put("Name", Arg::Str(name))?;
@@ -967,50 +1034,42 @@ fn format_font(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError>
         font.put("Italic", Arg::Bool(italic))?;
     }
     if let Some(underline) = format.underline {
-        let style = if underline {
-            XL_UNDERLINE_SINGLE
-        } else {
-            XL_UNDERLINE_NONE
+        let style = match underline.style() {
+            UnderlineStyle::Single => XL_UNDERLINE_SINGLE,
+            UnderlineStyle::None => XL_UNDERLINE_NONE,
+            other => {
+                return Err(OfficeError::Unsupported(format!(
+                    "Excel cannot set underline \"{other}\" yet; use true or false"
+                )));
+            }
         };
         font.put("Underline", Arg::I32(style))?;
     }
-    if let Some(color) = &format.color
-        && let Some(bgr) = bgr_of(color)
-    {
-        font.put("Color", Arg::I32(bgr))?;
+    if let Some(color) = format.color {
+        // `Font.Color` is a COLORREF (`&HBBGGRR`), like every Excel colour property.
+        font.put("Color", Arg::I32(color.bgr()))?;
     }
-    // `TextFormat::highlight` is a Word concept; the Excel equivalent is a cell fill, which
-    // `CellFormat::fill` already carries, so it is ignored here rather than guessed at.
     Ok(())
 }
 
-/// `#RRGGBB` → Excel's BGR integer (`&HBBGGRR`), the byte order every `Color` property uses.
-fn bgr_of(color: &str) -> Option<i32> {
-    let hex = color.trim().trim_start_matches('#');
-    if hex.len() != 6 {
-        return None;
-    }
-    let r = i32::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = i32::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = i32::from_str_radix(&hex[4..6], 16).ok()?;
-    Some((b << 16) | (g << 8) | r)
-}
-
-/// `XlBorderWeight` for the border names a request uses; `None` means "no border".
-fn border_weight(border: &str) -> Option<i32> {
-    match border.trim().to_ascii_lowercase().as_str() {
-        "thin" => Some(XL_THIN),
-        "medium" => Some(XL_MEDIUM),
-        _ => None,
+/// `XlBorderWeight` of a border; `None` means "no border" (the lines are removed).
+fn border_weight(border: BorderWeight) -> Option<i32> {
+    match border {
+        BorderWeight::Thin => Some(XL_THIN),
+        BorderWeight::Medium => Some(XL_MEDIUM),
+        BorderWeight::Thick => Some(XL_THICK),
+        BorderWeight::None => None,
     }
 }
 
-/// `XlHAlign`; an unknown name falls back to left, which is what an unformatted cell already is.
-fn h_align_code(align: &str) -> i32 {
-    match align.trim().to_ascii_lowercase().as_str() {
-        "center" | "centre" => XL_CENTER,
-        "right" => XL_RIGHT,
-        _ => XL_LEFT,
+/// `XlHAlign` of an alignment.
+fn h_align_code(align: Alignment) -> i32 {
+    match align {
+        Alignment::Left => XL_LEFT,
+        Alignment::Center => XL_CENTER,
+        Alignment::Right => XL_RIGHT,
+        Alignment::Justify => XL_JUSTIFY,
+        Alignment::Distribute => XL_DISTRIBUTED,
     }
 }
 
@@ -1028,9 +1087,15 @@ fn sort(
     shots: &mut Snapshot,
 ) -> Result<(), OfficeError> {
     let range = range_at(s, sheet, address)?;
+    if key_column == 0 {
+        return Err(OfficeError::InvalidArgument(
+            "sort key_column 0: columns count from 1 (1 = the range's first column)".into(),
+        ));
+    }
     // A sort scrambles rows irreversibly, so the snapshot here is the only way back.
     capture(shots, &range, "sorting");
-    let index = i32::try_from(key_column.max(1)).unwrap_or(1);
+    let index = i32::try_from(key_column)
+        .map_err(|_| OfficeError::InvalidArgument(format!("{address} has no column {key_column}")))?;
     let key = range
         .get("Columns", &[Arg::I32(index)])
         .map_err(|_| OfficeError::InvalidArgument(format!("{address} has no column {key_column}")))?
@@ -1083,7 +1148,7 @@ fn conditional_format(
     shots: &mut Snapshot,
 ) -> Result<(), OfficeError> {
     let Some(condition) = parse_condition(rule) else {
-        return Err(OfficeError::Unsupported(format!(
+        return Err(OfficeError::InvalidArgument(format!(
             "this conditional format rule is not understood: “{rule}”. Write a comparison such as \
              “>100”, “<=0” or “=失败”, or a formula starting with “=” such as “=AND($B2>0,$C2<1)”"
         )));
@@ -1115,10 +1180,10 @@ fn conditional_format(
     // fill with dark red text, which is what a user asking to flag cells expects to see.
     let interior = added.obj("Interior")?;
     interior.put("Pattern", Arg::I32(XL_SOLID))?;
-    interior.put("Color", Arg::I32(bgr_of("#FFC7CE").unwrap_or(0)))?;
+    interior.put("Color", Arg::I32(RULE_FILL.bgr()))?;
     let _ = added
         .obj("Font")
-        .and_then(|f| f.put("Color", Arg::I32(bgr_of("#9C0006").unwrap_or(0))));
+        .and_then(|f| f.put("Color", Arg::I32(RULE_TEXT.bgr())));
     shots.unrestorable.push(format!(
         "the conditional format on {address} is not removed by an undo"
     ));
@@ -1212,11 +1277,11 @@ fn create_chart(
     s: &Session,
     sheet: Option<&str>,
     source: &str,
-    chart_type: &str,
+    chart_type: ChartType,
     title: Option<&str>,
     anchor: Option<&str>,
 ) -> Result<(), OfficeError> {
-    let code = chart_type_code(chart_type).ok_or_else(|| unknown_chart_type(chart_type))?;
+    let code = chart_type_code(chart_type);
     let worksheet = sheet_of(s, sheet)?;
     let data = range_at(s, sheet, source)?;
     // `Range.Left` / `Range.Top` are in points, measured from the top-left of the sheet — the same
@@ -1275,80 +1340,34 @@ fn create_chart(
     Ok(())
 }
 
-/// `XlChartType` for the chart names a request uses.
-fn chart_type_code(name: &str) -> Option<i32> {
-    let code = match name.trim().to_ascii_lowercase().as_str() {
-        "column" | "bar chart" | "柱形图" => 51, // xlColumnClustered
-        "column stacked" | "stacked column" | "stacked_column" => 52, // xlColumnStacked
-        "bar" | "条形图" => 57,                  // xlBarClustered
-        "stacked_bar" | "bar stacked" => 58,     // xlBarStacked
-        "line" | "折线图" => 4,                  // xlLine
-        "line markers" => 65,                    // xlLineMarkers
-        "pie" | "饼图" => 5,                     // xlPie
-        "doughnut" | "donut" => -4120,           // xlDoughnut
-        "scatter" | "xy" | "散点图" => -4169,    // xlXYScatter
-        "area" | "面积图" => 1,                  // xlArea
-        "radar" => -4151,                        // xlRadar
-        "bubble" => 15,                          // xlBubble
-        _ => return None,
-    };
-    Some(code)
-}
-
-/// `XlLegendPosition` for the legend placements a request uses; `"none"` is `None`.
-fn legend_position(name: &str) -> Option<i32> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "right" => Some(XL_LEGEND_RIGHT),
-        "bottom" => Some(XL_LEGEND_BOTTOM),
-        "top" => Some(XL_LEGEND_TOP),
-        "left" => Some(XL_LEGEND_LEFT),
-        "none" => None,
-        _ => None,
+/// `XlChartType` of a chart type. The names (and their old spellings, "柱形图", "line markers")
+/// are parsed by `oa_office::ChartType`, so an unknown name never reaches the driver.
+fn chart_type_code(chart_type: ChartType) -> i32 {
+    match chart_type {
+        ChartType::Column => 51,        // xlColumnClustered
+        ChartType::StackedColumn => 52, // xlColumnStacked
+        ChartType::Bar => 57,           // xlBarClustered
+        ChartType::StackedBar => 58,    // xlBarStacked
+        ChartType::Line => 4,           // xlLine
+        ChartType::LineMarkers => 65,   // xlLineMarkers
+        ChartType::Pie => 5,            // xlPie
+        ChartType::Doughnut => -4120,   // xlDoughnut
+        ChartType::Scatter => -4169,    // xlXYScatter
+        ChartType::Area => 1,           // xlArea
+        ChartType::Radar => -4151,      // xlRadar
+        ChartType::Bubble => 15,        // xlBubble
     }
 }
 
-/// The names `legend_position` accepts, for the error message an unknown name earns.
-const LEGEND_PLACEMENTS: &str = "right, bottom, top, left or none";
-
-/// The chart-type names a request may use, in one place so the two error messages cannot drift
-/// apart from the mapping.
-const CHART_TYPE_NAMES: &str =
-    "column, stacked_column, bar, stacked_bar, line, pie, doughnut, scatter, area, radar or bubble";
-
-/// The chart-type error message, quoting what the caller wrote.
-fn unknown_chart_type(name: &str) -> OfficeError {
-    OfficeError::InvalidArgument(format!("“{name}” is not a chart type; use {CHART_TYPE_NAMES}"))
-}
-
-/// The legend error message, quoting what the caller wrote.
-fn unknown_legend(name: &str) -> OfficeError {
-    OfficeError::InvalidArgument(format!(
-        "“{name}” is not a legend placement; use {LEGEND_PLACEMENTS}"
-    ))
-}
-
-/// Check the arguments of a `FormatChart` without touching Excel, so a typo costs nothing.
-///
-/// The same checks `format_chart` performs before its first object-model call; split out so they
-/// can be tested without a running Excel.
-fn validate_chart_format(op: &EditOp) -> Result<(), OfficeError> {
-    let EditOp::FormatChart {
-        chart_type, legend, ..
-    } = op
-    else {
-        return Err(OfficeError::InvalidArgument("not a chart format request".into()));
-    };
-    if let Some(name) = chart_type
-        && chart_type_code(name).is_none()
-    {
-        return Err(unknown_chart_type(name));
+/// `XlLegendPosition` of a legend placement; `none` is `None` (the legend is hidden).
+fn legend_position(legend: LegendPosition) -> Option<i32> {
+    match legend {
+        LegendPosition::Right => Some(XL_LEGEND_RIGHT),
+        LegendPosition::Bottom => Some(XL_LEGEND_BOTTOM),
+        LegendPosition::Top => Some(XL_LEGEND_TOP),
+        LegendPosition::Left => Some(XL_LEGEND_LEFT),
+        LegendPosition::None => None,
     }
-    if let Some(name) = legend
-        && legend_position(name).is_none()
-    {
-        return Err(unknown_legend(name));
-    }
-    Ok(())
 }
 
 /// The chart a `ShapeRef` denotes: `ChartObjects(i|name).Chart` on the given sheet.
@@ -1381,30 +1400,25 @@ fn chart_of(s: &Session, sheet: Option<&str>, chart: &ShapeRef) -> Result<Dispat
 
 /// Format an existing chart: type, titles, axis titles, legend, data labels, style.
 ///
-/// `op` is the same request the other arguments were destructured from: it is what
-/// `validate_chart_format` checks, so the arguments cannot be applied without being validated.
+/// Chart types and legend placements are typed (`oa_office::vocab`), so a typo was refused when
+/// the call was read and cannot leave the chart half-formatted.
 #[allow(clippy::too_many_arguments)] // one argument per EditOp::FormatChart field
 fn format_chart(
     s: &Session,
     sheet: Option<&str>,
     chart: &ShapeRef,
-    op: &EditOp,
-    chart_type: Option<&str>,
+    chart_type: Option<ChartType>,
     title: Option<&str>,
     x_title: Option<&str>,
     y_title: Option<&str>,
-    legend: Option<&str>,
+    legend: Option<LegendPosition>,
     data_labels: Option<bool>,
     style: Option<i32>,
 ) -> Result<(), OfficeError> {
-    // Validate every argument before touching the chart, so a typo in the legend name does not
-    // leave the chart half-formatted; `validate_chart_format` is the same check, testable.
-    validate_chart_format(op)?;
-
     let chart = chart_of(s, sheet, chart)?;
-    if let Some(code) = chart_type.and_then(chart_type_code) {
-        // A chart type that Excel rejects after validation still has to be reported, not skipped.
-        chart.put("ChartType", Arg::I32(code))?;
+    if let Some(chart_type) = chart_type {
+        // A chart type that Excel rejects still has to be reported, not skipped.
+        chart.put("ChartType", Arg::I32(chart_type_code(chart_type)))?;
     }
     if let Some(title) = title {
         // `ChartTitle` does not exist until `HasTitle` is true.
@@ -1453,17 +1467,12 @@ struct PivotSpec<'a> {
     rows: &'a [String],
     columns: &'a [String],
     values: &'a [String],
-    aggregate: &'a str,
+    aggregate: Aggregate,
 }
 
 /// `PivotCaches.Create(...).CreatePivotTable(...)`, then one field at a time.
 fn create_pivot(s: &Session, spec: &PivotSpec<'_>) -> Result<(), OfficeError> {
-    let function = aggregate_function(spec.aggregate).ok_or_else(|| {
-        OfficeError::InvalidArgument(format!(
-            "“{}” is not an aggregate; use sum, count, average, max or min",
-            spec.aggregate
-        ))
-    })?;
+    let function = aggregate_function(spec.aggregate);
     if spec.values.is_empty() {
         return Err(OfficeError::InvalidArgument(
             "a pivot table needs at least one value field".into(),
@@ -1532,17 +1541,15 @@ fn place_field(pivot: &Dispatch, name: &str, orientation: i32, position: usize) 
     Ok(())
 }
 
-/// `XlConsolidationFunction` for the aggregate names a request uses.
-fn aggregate_function(name: &str) -> Option<i32> {
-    let code = match name.trim().to_ascii_lowercase().as_str() {
-        "sum" | "求和" => -4157,             // xlSum
-        "count" | "计数" => -4112,           // xlCount
-        "average" | "avg" | "平均" => -4106, // xlAverage
-        "max" | "最大值" => -4136,           // xlMax
-        "min" | "最小值" => -4139,           // xlMin
-        _ => return None,
-    };
-    Some(code)
+/// `XlConsolidationFunction` of an aggregate.
+fn aggregate_function(aggregate: Aggregate) -> i32 {
+    match aggregate {
+        Aggregate::Sum => -4157,     // xlSum
+        Aggregate::Count => -4112,   // xlCount
+        Aggregate::Average => -4106, // xlAverage
+        Aggregate::Max => -4136,     // xlMax
+        Aggregate::Min => -4139,     // xlMin
+    }
 }
 
 /// `Worksheets.Add(Before, After)`, placed after the last sheet.
@@ -1804,7 +1811,8 @@ fn summarize(ops: &[EditOp], chars: u64, shots: &Snapshot) -> String {
     // The caller shows this on the step card, and a step whose undo is partial must say so there
     // rather than only in a log nobody reads.
     if !shots.unrestorable.is_empty() {
-        summary.push_str(" (cannot be fully undone)");
+        summary.push(' ');
+        summary.push_str(oa_office::NOT_FULLY_UNDONE);
     }
     summary
 }
@@ -1841,146 +1849,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chart_names_map_to_excel_constants() {
-        assert_eq!(chart_type_code("column"), Some(51), "xlColumnClustered");
-        assert_eq!(
-            chart_type_code("  Bar "),
-            Some(57),
-            "xlBarClustered, trimmed and case-folded"
-        );
-        assert_eq!(chart_type_code("line"), Some(4));
-        assert_eq!(chart_type_code("pie"), Some(5));
-        assert_eq!(chart_type_code("scatter"), Some(-4169), "xlXYScatter is negative");
-        assert_eq!(chart_type_code("area"), Some(1));
-        assert_eq!(
-            chart_type_code("饼图"),
-            Some(5),
-            "the Chinese name reaches the same chart"
-        );
-        assert_eq!(
-            chart_type_code("sunburst"),
-            None,
+    fn chart_types_map_to_excel_constants() {
+        let code = |name: &str| ChartType::parse(name).map(chart_type_code);
+        assert_eq!(code("column"), Ok(51), "xlColumnClustered");
+        assert_eq!(code("  Bar "), Ok(57), "xlBarClustered, trimmed and case-folded");
+        assert_eq!(code("line"), Ok(4));
+        assert_eq!(code("pie"), Ok(5));
+        assert_eq!(code("scatter"), Ok(-4169), "xlXYScatter is negative");
+        assert_eq!(code("area"), Ok(1));
+        assert_eq!(code("饼图"), Ok(5), "the Chinese name reaches the same chart");
+        assert_eq!(code("stacked_column"), Ok(52));
+        assert_eq!(code("stacked_bar"), Ok(58), "xlBarStacked");
+        assert_eq!(code("doughnut"), Ok(-4120));
+        assert_eq!(code("radar"), Ok(-4151));
+        assert_eq!(code("line markers"), Ok(65));
+        assert_eq!(code("bubble"), Ok(15));
+        assert!(
+            code("sunburst").is_err(),
             "an unknown name must not silently become a column chart"
         );
-    }
-
-    #[test]
-    fn format_chart_chart_types_cover_the_documented_names() {
-        assert_eq!(chart_type_code("stacked_column"), Some(52));
-        assert_eq!(chart_type_code("stacked_bar"), Some(58), "xlBarStacked");
-        assert_eq!(chart_type_code("doughnut"), Some(-4120));
-        assert_eq!(chart_type_code("radar"), Some(-4151));
-        assert_eq!(
-            chart_type_code(" STACKED_COLUMN "),
-            Some(52),
-            "trimmed and case-folded"
-        );
-        assert_eq!(
-            chart_type_code("combo"),
-            None,
-            "a combo chart is two chart types at once"
-        );
+        assert!(code("combo").is_err(), "a combo chart is two chart types at once");
     }
 
     #[test]
     fn legend_placements_map_to_constants_and_none_hides_the_legend() {
-        assert_eq!(legend_position("right"), Some(-4152));
-        assert_eq!(legend_position("Bottom"), Some(-4107));
-        assert_eq!(legend_position(" top "), Some(-4160));
-        assert_eq!(legend_position("left"), Some(-4131));
+        let position = |name: &str| LegendPosition::parse(name).map(legend_position);
+        assert_eq!(position("right"), Ok(Some(-4152)));
+        assert_eq!(position("Bottom"), Ok(Some(-4107)));
+        assert_eq!(position(" top "), Ok(Some(-4160)));
+        assert_eq!(position("left"), Ok(Some(-4131)));
         assert_eq!(
-            legend_position("none"),
-            None,
+            position("none"),
+            Ok(None),
             "“none” means HasLegend=False, not a position"
         );
-        assert_eq!(legend_position("middle"), None);
+        assert!(position("middle").is_err());
     }
 
     #[test]
-    fn an_unknown_legend_name_is_refused_with_the_list_of_placements() {
-        let op = EditOp::FormatChart {
-            sheet: None,
-            chart: ShapeRef::Index(1),
-            chart_type: None,
-            title: None,
-            x_title: None,
-            y_title: None,
-            legend: Some("middle".into()),
-            data_labels: None,
-            style: None,
-        };
-        let Err(e) = validate_chart_format(&op) else {
-            panic!("an unknown legend name must be refused");
-        };
-        assert!(matches!(e, OfficeError::InvalidArgument(_)), "got {e:?}");
-        let message = e.to_string();
-        assert!(
-            message.contains("middle"),
-            "the message must quote the name: {message}"
-        );
+    fn an_unknown_legend_or_chart_type_is_refused_when_the_call_is_read() {
+        let e = serde_json::from_value::<EditOp>(serde_json::json!({
+            "op": "format_chart", "chart": 1, "legend": "middle"
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("middle"), "the message must quote the name: {e}");
         for placement in ["right", "bottom", "top", "left", "none"] {
-            assert!(
-                message.contains(placement),
-                "the message must list {placement}: {message}"
-            );
+            assert!(e.contains(placement), "the message must list {placement}: {e}");
         }
-    }
-
-    #[test]
-    fn an_unknown_chart_type_in_format_chart_lists_the_choices() {
-        let op = EditOp::FormatChart {
-            sheet: Some("数据".into()),
-            chart: ShapeRef::Name("Chart 1".into()),
-            chart_type: Some("sunburst".into()),
-            title: None,
-            x_title: None,
-            y_title: None,
-            legend: None,
-            data_labels: None,
-            style: None,
-        };
-        let Err(e) = validate_chart_format(&op) else {
-            panic!("an unknown chart type must be refused");
-        };
-        assert!(matches!(e, OfficeError::InvalidArgument(_)), "got {e:?}");
-        let message = e.to_string();
-        assert!(
-            message.contains("sunburst"),
-            "the message must quote the name: {message}"
-        );
-        assert!(
-            message.contains("stacked_column"),
-            "the message must list the choices: {message}"
-        );
-    }
-
-    #[test]
-    fn a_valid_format_chart_passes_validation() {
-        let op = EditOp::FormatChart {
-            sheet: None,
-            chart: ShapeRef::Index(2),
-            chart_type: Some("stacked_column".into()),
-            title: Some("季度销售".into()),
-            x_title: Some("季度".into()),
-            y_title: Some("金额".into()),
-            legend: Some("bottom".into()),
-            data_labels: Some(true),
-            style: Some(34),
-        };
-        assert!(validate_chart_format(&op).is_ok());
-        // An op that changes nothing is still valid: every field is optional.
-        let bare = EditOp::FormatChart {
-            sheet: None,
-            chart: ShapeRef::Index(1),
-            chart_type: None,
-            title: None,
-            x_title: None,
-            y_title: None,
-            legend: None,
-            data_labels: None,
-            style: None,
-        };
-        assert!(validate_chart_format(&bare).is_ok());
+        let e = serde_json::from_value::<EditOp>(serde_json::json!({
+            "op": "format_chart", "sheet": "数据", "chart": "Chart 1", "chart_type": "sunburst"
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("sunburst") && e.contains("stacked_column"), "{e}");
     }
 
     #[test]
@@ -1988,11 +1910,11 @@ mod tests {
         let op = EditOp::FormatChart {
             sheet: Some("Sheet1".into()),
             chart: ShapeRef::Name("Chart 2".into()),
-            chart_type: Some("line".into()),
+            chart_type: Some(ChartType::Line),
             title: Some("Trend".into()),
             x_title: None,
             y_title: Some("Y".into()),
-            legend: Some("none".into()),
+            legend: Some(LegendPosition::None),
             data_labels: Some(false),
             style: Some(-1),
         };
@@ -2002,21 +1924,18 @@ mod tests {
             json.contains("\"chart\":\"Chart 2\""),
             "ShapeRef is untagged: {json}"
         );
+        assert!(json.contains("\"legend\":\"none\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).expect("parse"), op);
 
-        let by_index = serde_json::to_string(&EditOp::FormatChart {
-            sheet: None,
-            chart: ShapeRef::Index(3),
-            chart_type: None,
-            title: None,
-            x_title: None,
-            y_title: None,
-            legend: None,
-            data_labels: None,
-            style: None,
-        })
-        .expect("serialise");
-        assert!(by_index.contains("\"chart\":3"), "{by_index}");
+        let by_index: EditOp = serde_json::from_str("{\"op\":\"format_chart\",\"chart\":3}").expect("parse");
+        assert!(matches!(
+            by_index,
+            EditOp::FormatChart {
+                chart: ShapeRef::Index(3),
+                chart_type: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -2048,52 +1967,92 @@ mod tests {
             "formatted chart “Chart 1”"
         );
         assert_eq!(op_name(&op), "formatted a chart");
+        let pie = EditOp::CreateChart {
+            sheet: None,
+            source: "A1:B4".into(),
+            chart_type: ChartType::Pie,
+            title: None,
+            anchor: None,
+        };
+        assert_eq!(summarize(&[pie], 0, &Snapshot::new()), "added a pie chart");
     }
 
     #[test]
     fn aggregates_map_to_excel_constants() {
-        assert_eq!(aggregate_function("sum"), Some(-4157));
-        assert_eq!(aggregate_function("AVG"), Some(-4106));
-        assert_eq!(aggregate_function("count"), Some(-4112));
-        assert_eq!(
-            aggregate_function("median"),
-            None,
-            "Excel pivot tables have no median"
-        );
+        let function = |name: &str| Aggregate::parse(name).map(aggregate_function);
+        assert_eq!(function("sum"), Ok(-4157));
+        assert_eq!(function("AVG"), Ok(-4106));
+        assert_eq!(function("count"), Ok(-4112));
+        assert!(function("median").is_err(), "Excel pivot tables have no median");
     }
 
     #[test]
-    fn colors_are_converted_to_excel_byte_order() {
-        // #FF0000 is red; Excel's Color is &HBBGGRR, so red ends up in the low byte.
-        assert_eq!(bgr_of("#FF0000"), Some(0x0000_00FF));
-        assert_eq!(bgr_of("#0000FF"), Some(0x00FF_0000));
-        assert_eq!(bgr_of("00FF00"), Some(0x0000_FF00));
+    fn rule_colours_are_excel_byte_order() {
+        // Excel's Color is &HBBGGRR, so red ends up in the low byte.
         assert_eq!(
-            bgr_of("#FFC7CE"),
-            Some(0x00CE_C7FF),
+            RULE_FILL.bgr(),
+            0x00CE_C7FF,
             "the highlight fill used by conditional formats"
         );
-        assert_eq!(bgr_of("#12345"), None);
-        assert_eq!(bgr_of("red"), None);
+        assert_eq!(RULE_TEXT.bgr(), 0x0006_009C);
     }
 
     #[test]
-    fn border_and_alignment_names_map_to_constants() {
-        assert_eq!(border_weight("thin"), Some(2));
-        assert_eq!(border_weight(" Medium "), Some(-4138));
+    fn border_and_alignment_names_map_to_constants_or_are_refused() {
+        let weight = |name: &str| BorderWeight::parse(name).map(border_weight);
+        assert_eq!(weight("thin"), Ok(Some(2)));
+        assert_eq!(weight(" Medium "), Ok(Some(-4138)));
         assert_eq!(
-            border_weight("none"),
-            None,
-            "“none” means no border, not a weight"
+            weight("thick"),
+            Ok(Some(4)),
+            "xlThick, no longer “remove the borders”"
         );
-        assert_eq!(h_align_code("center"), -4108);
-        assert_eq!(h_align_code("centre"), -4108);
-        assert_eq!(h_align_code("right"), -4152);
+        assert_eq!(weight("none"), Ok(None), "“none” means no border, not a weight");
+        assert!(weight("thick-dashed").is_err(), "an unknown border is refused");
+        let align = |name: &str| Alignment::parse(name).map(h_align_code);
+        assert_eq!(align("center"), Ok(-4108));
+        assert_eq!(align("centre"), Ok(-4108));
+        assert_eq!(align("right"), Ok(-4152));
+        assert_eq!(align("justify"), Ok(-4130));
+        assert_eq!(align("distribute"), Ok(-4117));
+        assert!(align("anything else").is_err(), "no silent fallback to left");
+    }
+
+    #[test]
+    fn word_and_powerpoint_operations_are_refused_by_name() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<EditOp>(v).unwrap();
         assert_eq!(
-            h_align_code("anything else"),
-            -4131,
-            "left is the neutral fallback"
+            excel_lacks(&parse(serde_json::json!({ "op": "add_sheet", "name": "x" }))),
+            None
         );
+        let toc = excel_lacks(&parse(
+            serde_json::json!({ "op": "insert_toc", "target": { "target": "document" } }),
+        ));
+        assert_eq!(
+            toc.as_deref(),
+            Some("Excel cannot do insert_toc: it is not an Excel operation")
+        );
+        let paragraph = excel_lacks(&parse(serde_json::json!({
+            "op": "format_paragraph", "target": { "target": "range", "address": "A1" },
+            "format": { "alignment": "center" }
+        })));
+        assert!(paragraph.is_some_and(|m| m.contains("h_align")));
+    }
+
+    #[test]
+    fn a_failed_batch_says_what_its_rollback_did() {
+        let clean = Snapshot::new();
+        assert!(failure_note(&clean, None).contains("whole edit was undone"));
+        let mut partial = Snapshot::new();
+        partial
+            .unrestorable
+            .push("a new chart cannot be removed by an undo".into());
+        assert_eq!(
+            failure_note(&partial, None),
+            "the edit was undone except: a new chart cannot be removed by an undo"
+        );
+        let broken = OfficeError::Com("busy".into());
+        assert!(failure_note(&clean, Some(&broken)).contains("rolling the edit back failed"));
     }
 
     #[test]

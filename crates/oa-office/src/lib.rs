@@ -11,15 +11,37 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use oa_core::{AppKind, DocKind, WindowRef};
 use serde::{Deserialize, Serialize};
 
+pub mod catalog;
 pub mod edit;
+pub mod format_caps;
 pub mod kernel_plugin;
+pub mod ladder;
 pub mod pace;
 pub mod plugin;
 pub mod read;
+pub mod strict;
+pub mod textspan;
+pub mod values;
+pub mod vocab;
 
 pub use edit::{BreakKind, CellFormat, EditOp, InsertAt, ParagraphFormat, ShapeRef, Target, TextFormat};
+pub use format_caps::FormatCaps;
+pub use ladder::{SizeName, SizeSpec};
 pub use plugin::{OfficeAppPlugin, PluginStatus, not_yet, plugin_for, plugins};
 pub use read::{ReadQuery, ReadResult};
+pub use textspan::{CharSpan, FindSpan, TextSpan};
+pub use values::{
+    Alignment, BorderWeight, Caps, Color, Emphasis, Highlight, LineRule, Orientation, Position, Underline,
+    UnderlineStyle,
+};
+pub use vocab::{Aggregate, AnimEffect, AnimTrigger, ChartType, LegendPosition, TransitionEffect};
+
+/// Paths the [`lenient_enum!`] macro expands to, so crates using it need no direct dependency
+/// on these.
+#[doc(hidden)]
+pub use schemars as __schemars;
+#[doc(hidden)]
+pub use serde as __serde;
 
 /// Opaque handle of an attached document (index into the driver's session table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -139,10 +161,48 @@ pub struct EditReport {
     pub summary: String,
     pub chars_written: u64,
     pub cancelled: bool,
-    /// Object-model paths of affected ranges, used by "定位" on step cards.
+    /// Human-readable location of each change ("paragraph 3", "Sheet1!A1:C3", "slide 2"), for
+    /// the step card and its "定位" button; not object-model paths.
     pub affected: Vec<String>,
     /// Excel only: pre-change snapshot payload the caller must persist to make undo possible.
     pub snapshot: Option<Vec<u8>>,
+    /// What the batch created, changed, deleted, moved or saved, each with a reference the write
+    /// operations accept (D7). Empty until a driver fills it.
+    #[serde(default)]
+    pub changes: Vec<Change>,
+    /// Things the model should know although the batch succeeded (a deprecated way of writing an
+    /// argument, a value that was taken as the nearest valid one).
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// What a driver appends to [`EditReport::summary`] when part of the batch cannot be undone
+/// (Excel: a deleted sheet). The step card looks for exactly these words and says so in the
+/// user's language, so both sides use this constant.
+pub const NOT_FULLY_UNDONE: &str = "(cannot be fully undone)";
+
+/// What happened to an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeAction {
+    Created,
+    Modified,
+    Deleted,
+    Moved,
+    Saved,
+}
+
+/// One change of a batch, reported back so a later call can address the object directly.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub action: ChangeAction,
+    /// A reference in the form the write operations accept, e.g. `{"slide":3,"shape":"Rectangle 5"}`,
+    /// `{"sheet":"Sheet1","chart":"Chart 2"}`, `{"paragraphs":[4,6]}`.
+    #[serde(rename = "ref")]
+    pub reference: serde_json::Value,
+    /// A short English note ("2 slides", "levels 1-3").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Generic object-model call (§8.4 `office.invoke`).
@@ -394,6 +454,26 @@ mod tests {
         };
         assert!(matches!(req, OfficeRequest::Close { save: true, .. }));
         assert!(matches!(OfficeResponse::Closed, OfficeResponse::Closed));
+    }
+
+    #[test]
+    fn an_edit_report_without_changes_still_reads_and_changes_name_their_ref() {
+        let old = serde_json::json!({
+            "undo": "None", "summary": "wrote 3 characters", "chars_written": 3,
+            "cancelled": false, "affected": ["paragraph 2"], "snapshot": null
+        });
+        let report: EditReport = serde_json::from_value(old).expect("old reports still parse");
+        assert!(report.changes.is_empty() && report.warnings.is_empty());
+        let change = Change {
+            action: ChangeAction::Created,
+            reference: serde_json::json!({ "slide": 3, "shape": "Rectangle 5" }),
+            detail: None,
+        };
+        let v = serde_json::to_value(&change).expect("serialize");
+        assert_eq!(
+            v,
+            serde_json::json!({ "action": "created", "ref": { "slide": 3, "shape": "Rectangle 5" } })
+        );
     }
 
     #[test]

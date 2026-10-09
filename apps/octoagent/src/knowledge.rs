@@ -100,8 +100,9 @@ pub fn sync_in_background(kb: Arc<KnowledgeBase>, search: Arc<HybridSearch>) {
 pub struct SearchArgs {
     /// Words to look for (any language).
     pub query: String,
-    /// How many results (default 8).
+    /// How many results, 1-20 (default 8).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 20))]
     pub top_k: Option<usize>,
 }
 
@@ -117,6 +118,14 @@ fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
 
 fn parse<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T, ToolError> {
     serde_json::from_value(v).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+}
+
+/// `kb.search`'s `top_k`: refused outside 1-20, never clamped into it.
+fn top_k_of(top_k: Option<usize>) -> Result<usize, ToolError> {
+    match top_k.unwrap_or(8) {
+        n @ 1..=20 => Ok(n),
+        n => Err(ToolError::InvalidArgs(format!("top_k {n} is out of range: 1-20"))),
+    }
 }
 
 /// `kb.search`: hybrid when `hybrid` is set, else full text.
@@ -167,7 +176,7 @@ impl Tool for KbSearch {
     ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = parse::<SearchArgs>(args)?;
-            let top_k = args.top_k.unwrap_or(8).clamp(1, 20);
+            let top_k = top_k_of(args.top_k)?;
             let hits = match &self.hybrid {
                 Some(hybrid) => hybrid.search(&args.query, top_k, None).await,
                 None => self.kb.search(&args.query, top_k),
@@ -297,6 +306,14 @@ impl Tool for KbRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_top_k_outside_its_range_is_refused() {
+        assert_eq!(top_k_of(None).ok(), Some(8));
+        assert_eq!(top_k_of(Some(20)).ok(), Some(20));
+        assert!(top_k_of(Some(100)).is_err_and(|e| e.to_string().contains("1-20")));
+        assert!(top_k_of(Some(0)).is_err());
+    }
 
     #[test]
     fn the_default_vault_is_created_searched_and_read() {

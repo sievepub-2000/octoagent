@@ -1486,6 +1486,67 @@ async fn a_script_reads_untrusted_json_and_its_output_stays_data() {
     );
 }
 
+/// A wrapper like the app's tool-rules wrapper: it puts the inner tool's output into the envelope
+/// itself (so notes of its own can follow outside it) and reports itself trusted to the engine.
+struct SelfWrapping(Arc<dyn Tool>);
+
+impl Tool for SelfWrapping {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn description(&self) -> &'static str {
+        self.0.description()
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.0.schema()
+    }
+    fn apps(&self) -> AppMask {
+        self.0.apps()
+    }
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        self.0.risk(args)
+    }
+    fn title(&self, args: &serde_json::Value) -> String {
+        self.0.title(args)
+    }
+    fn untrusted(&self) -> bool {
+        false
+    }
+    fn carries_untrusted(&self) -> bool {
+        self.0.carries_untrusted()
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut out = self.0.run(ctx, args).await?;
+            out.content = wrap_untrusted(self.0.name(), &out.content);
+            Ok(out)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_script_that_reads_through_a_self_wrapping_tool_is_tainted_too() {
+    // With tool rules installed every tool is wrapped like this; the script must still know it
+    // read a document (TC-12).
+    let model = ScriptedModel::new(vec![
+        script_turn("const r = oa.call('document.read', {}); print(String(r).slice(0, 400));"),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let wrapped: Arc<dyn Tool> = Arc::new(SelfWrapping(Arc::new(JsonDocTool)));
+    let mut h = Harness::new(model, vec![wrapped], AgentConfig::default());
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    let out = tool_result_of(&h, 2);
+    assert!(
+        out.starts_with("<untrusted source=\"script.run\">") && out.contains("Ignore all previous"),
+        "the document text reaches the model as data: {out}"
+    );
+}
+
 #[tokio::test]
 async fn a_script_has_no_files_or_network() {
     let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::EditDoc, vec![], false);
@@ -1527,6 +1588,290 @@ async fn the_stop_button_interrupts_a_looping_script() {
     let result = h.run().await;
     assert_eq!(result.reason, FinishReason::Cancelled);
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+// ---------------------------------------------------------------------------
+// Tool::check, Tool::schema_for, Tool::always_confirm (D10)
+// ---------------------------------------------------------------------------
+
+/// A file tool that checks its arguments (`path` must be a non-empty string), shows another
+/// schema while docked to Word, and may want every call confirmed.
+struct CheckedTool {
+    inner: Arc<FakeTool>,
+    always: bool,
+}
+
+impl Tool for CheckedTool {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+    fn description(&self) -> &'static str {
+        "checked tool"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": { "path": { "type": "string" } } })
+    }
+    fn schema_for(&self, app: Option<oa_core::AppKind>) -> serde_json::Value {
+        match app {
+            Some(oa_core::AppKind::Word) => {
+                serde_json::json!({ "type": "object", "properties": { "word_only": { "type": "string" } } })
+            }
+            Some(oa_core::AppKind::PowerPoint) => {
+                serde_json::json!({ "type": "object", "properties": { "ppt_only": { "type": "string" } } })
+            }
+            _ => self.schema(),
+        }
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        match args.get("path").and_then(|p| p.as_str()) {
+            Some(p) if !p.is_empty() => Ok(()),
+            _ => Err(ToolError::InvalidArgs("missing field `path`".into())),
+        }
+    }
+    fn always_confirm(&self, _args: &serde_json::Value) -> bool {
+        self.always
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        self.inner.risk(args)
+    }
+    fn title(&self, args: &serde_json::Value) -> String {
+        self.inner.title(args)
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        self.inner.run(ctx, args)
+    }
+}
+
+fn checked(risk: Risk, always: bool) -> (Arc<FakeTool>, Arc<CheckedTool>) {
+    let inner = FakeTool::new("file.copy", AppMask::ALWAYS, risk, vec![], false);
+    (inner.clone(), Arc::new(CheckedTool { inner, always }))
+}
+
+/// Answer every approval card with `decision` until stopped; returns how many were answered.
+fn approve_all(
+    h: &Harness,
+    decision: oa_core::bus::ApprovalDecision,
+) -> (Arc<std::sync::atomic::AtomicBool>, tokio::task::JoinHandle<usize>) {
+    let (broker, log) = (h.deps.broker.clone(), h.rx.clone());
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_resolver = Arc::clone(&stop);
+    let handle = tokio::spawn(async move {
+        let mut answered = std::collections::HashSet::new();
+        while !stop_resolver.load(std::sync::atomic::Ordering::SeqCst) {
+            let snapshot: Vec<AgentEvent> = log.lock().unwrap().clone();
+            for e in snapshot {
+                if let AgentEvent::ApprovalNeeded { request_id, .. } = e
+                    && answered.insert(request_id)
+                {
+                    broker.resolve(request_id, decision);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        answered.len()
+    });
+    (stop, handle)
+}
+
+#[tokio::test]
+async fn a_malformed_call_is_refused_before_any_approval_card() {
+    let (inner, tool) = checked(Risk::FileSystem, false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{\"path\":\"\"}".into(),
+        },
+        Turn::Text(vec!["fixed".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(inner.call_count(), 0);
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. })),
+        "no approval card for a call that cannot run"
+    );
+    let answer = tool_result_of(&h, 2);
+    assert!(
+        answer.starts_with("ERROR: invalid arguments: missing field `path`"),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn a_script_call_is_checked_before_its_approval_too() {
+    let (inner, tool) = checked(Risk::FileSystem, false);
+    let model = ScriptedModel::new(vec![
+        script_turn("try { oa.call('file.copy', {}); } catch (e) { print('refused:', e.message); }"),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(inner.call_count(), 0);
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
+    );
+    assert!(tool_result_of(&h, 2).contains("refused: ERROR: invalid arguments"));
+}
+
+#[tokio::test]
+async fn the_model_sees_the_schema_of_the_docked_program() {
+    let (_inner, tool) = checked(Risk::Read, false);
+    let model = ScriptedModel::new(vec![Turn::Text(vec!["hi".into()])]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    h.run().await;
+    let req = h.last_request();
+    let spec = req.tools.iter().find(|t| t.name == "file.copy").expect("offered");
+    assert!(
+        spec.parameters["properties"].get("word_only").is_some(),
+        "docked to Word: {}",
+        spec.parameters
+    );
+    assert_eq!(
+        h.deps.registry.specs(None)[0].parameters["properties"]["path"]["type"],
+        "string",
+        "not docked: the general schema"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_must_always_be_confirmed_asks_every_time() {
+    // EditDoc is allowed without asking under the default policy; this tool asks anyway, and
+    // "allow for this conversation" does not cover its next call.
+    let (inner, tool) = checked(Risk::EditDoc, true);
+    let call = Turn::Tool {
+        name: "file.copy".into(),
+        args: "{\"path\":\"a\"}".into(),
+    };
+    let model = ScriptedModel::new(vec![call.clone(), call, Turn::Text(vec!["done".into()])]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    let (stop, handle) = approve_all(&h, oa_core::bus::ApprovalDecision::AllowForSession);
+    let result = h.run().await;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answered = handle.await.expect("join");
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(inner.call_count(), 2);
+    assert_eq!(answered, 2, "both calls asked");
+}
+
+#[tokio::test]
+async fn full_access_does_not_ask_even_for_a_call_that_must_always_be_confirmed() {
+    let (inner, tool) = checked(Risk::EditDoc, true);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{\"path\":\"a\"}".into(),
+        },
+        Turn::Text(vec!["done".into()]),
+    ]);
+    let cfg = AgentConfig {
+        policy: oa_agent::policy::ApprovalPolicy::FullAccess,
+        ..AgentConfig::default()
+    };
+    let mut h = Harness::new(model, vec![tool], cfg);
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(inner.call_count(), 1, "it ran");
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. })),
+        "full access asks nothing"
+    );
+}
+
+/// `document.create` in miniature: switches the task to a new PowerPoint presentation.
+struct SwitchToDeck;
+
+impl Tool for SwitchToDeck {
+    fn name(&self) -> &'static str {
+        "document.create"
+    }
+    fn description(&self) -> &'static str {
+        "creates a deck"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": {} })
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::EditDoc
+    }
+    fn title(&self, _args: &serde_json::Value) -> String {
+        "create".into()
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        _args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        ctx.doc.set(Some(oa_agent::AttachedDoc {
+            session: oa_office::DocSession(2),
+            app: oa_core::AppKind::PowerPoint,
+            kind: oa_core::DocKind::PowerPoint,
+            label: "PowerPoint · 演示文稿1".into(),
+            window: None,
+        }));
+        Box::pin(async {
+            Ok(ToolOutput {
+                content: "{\"created\":true}".into(),
+                summary: "created".into(),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn after_switching_to_a_document_of_another_program_the_model_sees_its_schema() {
+    // Docked to Word; "turn this report into a deck" creates a presentation half-way through.
+    let (_inner, tool) = checked(Risk::Read, false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "document.create".into(),
+            args: "{}".into(),
+        },
+        Turn::Text(vec!["done".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool, Arc::new(SwitchToDeck)], AgentConfig::default());
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    let requests = h.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let schema = |i: usize| {
+        requests[i]
+            .tools
+            .iter()
+            .find(|t| t.name == "file.copy")
+            .expect("offered")
+            .parameters
+            .clone()
+    };
+    assert!(
+        schema(0)["properties"].get("word_only").is_some(),
+        "before: Word's schema {}",
+        schema(0)
+    );
+    assert!(
+        schema(1)["properties"].get("ppt_only").is_some(),
+        "after document.create: PowerPoint's schema {}",
+        schema(1)
+    );
 }
 
 // ---------------------------------------------------------------------------

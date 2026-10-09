@@ -12,8 +12,10 @@
 //! [`crate::typing`], and the closure passed to it is the one object-model call that appends to a
 //! range. That keeps "how fast" and "where" separate.
 
+use oa_office::format_caps::{self, WORD};
 use oa_office::{
-    BreakKind, EditOp, EditReport, InsertAt, OfficeError, ParagraphFormat, Target, TextFormat, UndoToken,
+    Alignment, BreakKind, EditOp, EditReport, Highlight, InsertAt, OfficeError, Orientation, ParagraphFormat,
+    Target, TextFormat, UnderlineStyle, UndoToken, textspan,
 };
 
 use crate::dispatch::{Arg, Dispatch};
@@ -36,6 +38,10 @@ const WD_ALIGN_LEFT: i32 = 0;
 const WD_ALIGN_CENTER: i32 = 1;
 const WD_ALIGN_RIGHT: i32 = 2;
 const WD_ALIGN_JUSTIFY: i32 = 3;
+const WD_ALIGN_DISTRIBUTE: i32 = 4;
+/// `WdUnderline`.
+const WD_UNDERLINE_NONE: i32 = 0;
+const WD_UNDERLINE_SINGLE: i32 = 1;
 /// `WdHeaderFooterIndex.wdHeaderFooterPrimary`.
 const WD_HEADER_FOOTER_PRIMARY: i32 = 1;
 /// `WdFieldType.wdFieldPage`.
@@ -45,6 +51,25 @@ const POINTS_PER_CM: f32 = 28.346_46;
 
 /// Apply a batch of operations inside one undo record.
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
+    // Everything that can be refused without Word is refused before the first change: a format
+    // field Word's driver does not set yet, a text target, a level out of range, an Excel or
+    // PowerPoint operation, an unknown paper.
+    for (i, op) in ops.iter().enumerate() {
+        let at = |e: OfficeError| e.with_note(&format!("operation {}; nothing was changed", i + 1));
+        if !word_supports(op) {
+            return Err(at(OfficeError::Unsupported(format!(
+                "Word cannot do {}: it is not a Word operation",
+                op.tag()
+            ))));
+        }
+        if let EditOp::PageSetup {
+            paper: Some(paper), ..
+        } = op
+        {
+            paper_code(paper).map_err(at)?;
+        }
+    }
+    format_caps::preflight(ops, &WORD)?;
     // Paragraph numbers name the document the model last read. Resolved one operation at a time,
     // "delete 4, delete 8" deleted 4 and then the old 9 (2026-09-26: 43 steps of deleting the wrong
     // paragraphs and writing them back). Word ranges move with the edits around them, so resolving
@@ -101,7 +126,35 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
         cancelled,
         affected,
         snapshot: None,
+        changes: Vec::new(),
+        warnings: Vec::new(),
     })
+}
+
+/// The operations Word's driver carries out; the others belong to Excel or PowerPoint and are
+/// refused before the batch changes anything. `oa_office::catalog::OPS` must say the same (a
+/// test compares them).
+pub(crate) fn word_supports(op: &EditOp) -> bool {
+    matches!(
+        op,
+        EditOp::WriteText { .. }
+            | EditOp::Delete { .. }
+            | EditOp::FormatText { .. }
+            | EditOp::FormatParagraph { .. }
+            | EditOp::ApplyStyle { .. }
+            | EditOp::ListFormat { .. }
+            | EditOp::FindReplace { .. }
+            | EditOp::InsertTable { .. }
+            | EditOp::InsertImage { .. }
+            | EditOp::InsertBreak { .. }
+            | EditOp::HeaderFooter { .. }
+            | EditOp::PageSetup { .. }
+            | EditOp::InsertToc { .. }
+            | EditOp::Comment { .. }
+            | EditOp::TrackChanges { .. }
+            | EditOp::RunMacro { .. }
+            | EditOp::AddMacroModule { .. }
+    )
 }
 
 /// Undo a batch: Word's `Document.Undo` takes the number of *records* to roll back.
@@ -279,7 +332,7 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             paper,
             margins_cm,
         } => {
-            page_setup(s, orientation.as_deref(), paper.as_deref(), margins_cm.as_ref())?;
+            page_setup(s, *orientation, paper.as_deref(), margins_cm.as_ref())?;
             Ok(Outcome::at("page setup"))
         }
         EditOp::Comment { target, text } => {
@@ -300,7 +353,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             code,
         )?)),
         other => Err(OfficeError::Unsupported(format!(
-            "Word cannot do this operation: {other:?}"
+            "Word cannot do {}: it is not a Word operation",
+            other.tag()
         ))),
     }
 }
@@ -386,8 +440,7 @@ fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
         Target::Paragraphs { from, to } => {
             let paragraphs = s.document.obj("Paragraphs")?;
             let count = paragraphs.int("Count")?;
-            let first = i64::from(*from).max(1).min(count.max(1));
-            let last = i64::from(*to).max(first).min(count.max(1));
+            let (first, last) = paragraph_bounds(*from, *to, count)?;
             let start = paragraphs
                 .call("Item", &[Arg::I32(i32::try_from(first).unwrap_or(1))])?
                 .object("Item")?
@@ -409,10 +462,46 @@ fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
                 .object("Range")
         }
         Target::Find { text, occurrence } => find_range(s, text, *occurrence),
+        Target::Text { .. } => Err(textspan::not_yet("Word")),
         other => Err(OfficeError::Unsupported(format!(
-            "Word has no such location: {other:?}"
+            "Word has no {} target; use document, paragraphs, find or selection",
+            other.kind()
         ))),
     }
+}
+
+/// The paragraphs `from`-`to` of a document with `count` paragraphs, or the refusal (TC-07): a
+/// number past the end is never moved onto the last paragraph, where the change would land
+/// somewhere the model did not mean. Batches resolve their paragraph targets before the first
+/// change ([`Pins::resolve`]), so a refused batch leaves the document untouched.
+fn paragraph_bounds(from: u32, to: u32, count: i64) -> Result<(i64, i64), OfficeError> {
+    let (first, last) = (i64::from(from), i64::from(to));
+    let span = if from == to {
+        format!("paragraph {from}")
+    } else {
+        format!("paragraphs {from}-{to}")
+    };
+    if first < 1 || last < 1 {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{span}: paragraphs are numbered from 1"
+        )));
+    }
+    if last < first {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{span}: `to` must not be before `from`"
+        )));
+    }
+    if last > count {
+        let has = if count == 1 {
+            "1 paragraph".to_owned()
+        } else {
+            format!("{count} paragraphs")
+        };
+        return Err(OfficeError::InvalidArgument(format!(
+            "{span}: the document has {has} (read it again for the current numbers)"
+        )));
+    }
+    Ok((first, last))
 }
 
 /// A range collapsed to where an insertion should happen.
@@ -459,7 +548,8 @@ fn describe(target: &Target) -> String {
         Target::Paragraphs { from, to } if from == to => format!("paragraph {from}"),
         Target::Paragraphs { from, to } => format!("paragraphs {from}–{to}"),
         Target::Find { text, .. } => format!("“{text}”"),
-        other => format!("{other:?}"),
+        Target::Text { within, .. } => format!("text in {}", describe(within)),
+        other => other.kind().to_owned(),
     }
 }
 
@@ -793,7 +883,10 @@ fn builtin_style_id(style: &str) -> Option<i32> {
     Some(id)
 }
 
+/// Character formatting. The fields Word's driver sets are listed in `format_caps::WORD`; the
+/// batch's preflight has refused every other field already, so none is dropped here.
 fn format_text(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError> {
+    format_caps::check_text(format, &WORD)?;
     let font = range.obj("Font")?;
     if let Some(name) = &format.font {
         font.put("Name", Arg::Str(name))?;
@@ -808,65 +901,66 @@ fn format_text(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError>
         font.put("Italic", Arg::I32(i32::from(italic)))?;
     }
     if let Some(underline) = format.underline {
-        font.put("Underline", Arg::I32(i32::from(underline)))?;
+        let code = match underline.style() {
+            UnderlineStyle::None => WD_UNDERLINE_NONE,
+            UnderlineStyle::Single => WD_UNDERLINE_SINGLE,
+            other => {
+                return Err(OfficeError::Unsupported(format!(
+                    "Word cannot set underline \"{other}\" yet; use true or false"
+                )));
+            }
+        };
+        font.put("Underline", Arg::I32(code))?;
     }
-    if let Some(color) = &format.color {
-        if let Some(bgr) = bgr_of(color) {
-            // Word's Color property is BGR, not RGB — the byte order is reversed on purpose.
-            font.obj("Color").map_or_else(
-                |_| font.put("Color", Arg::I32(bgr)),
-                |_| font.put("Color", Arg::I32(bgr)),
-            )?;
-        }
+    if let Some(color) = format.color {
+        // Word's Color property is a COLORREF (BGR), not RGB — the byte order is reversed.
+        font.put("Color", Arg::I32(color.bgr()))?;
     }
-    if let Some(highlight) = &format.highlight {
-        if let Some(index) = highlight_index(highlight) {
-            range.put("HighlightColorIndex", Arg::I32(index))?;
-        }
+    if let Some(highlight) = format.highlight {
+        range.put("HighlightColorIndex", Arg::I32(highlight_index(highlight)))?;
     }
     Ok(())
 }
 
-/// `#RRGGBB` → Word's BGR integer.
-fn bgr_of(color: &str) -> Option<i32> {
-    let hex = color.trim().trim_start_matches('#');
-    if hex.len() != 6 {
-        return None;
+/// `WdColorIndex` of a highlighter colour.
+fn highlight_index(highlight: Highlight) -> i32 {
+    match highlight {
+        Highlight::None => 0,
+        Highlight::Black => 1,
+        Highlight::Blue => 2,
+        Highlight::Turquoise => 3,
+        Highlight::BrightGreen => 4,
+        Highlight::Pink => 5,
+        Highlight::Red => 6,
+        Highlight::Yellow => 7,
+        Highlight::White => 8,
+        Highlight::DarkBlue => 9,
+        Highlight::Teal => 10,
+        Highlight::DarkGreen => 11,
+        Highlight::Violet => 12,
+        Highlight::DarkRed => 13,
+        Highlight::DarkYellow => 14,
+        Highlight::Gray50 => 15,
+        Highlight::Gray25 => 16,
     }
-    let r = i32::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = i32::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = i32::from_str_radix(&hex[4..6], 16).ok()?;
-    Some((b << 16) | (g << 8) | r)
 }
 
-/// `WdColorIndex` values for the highlight names an agent uses.
-fn highlight_index(name: &str) -> Option<i32> {
-    let id = match name.trim().to_ascii_lowercase().as_str() {
-        "none" => 0,
-        "black" => 1,
-        "blue" => 2,
-        "turquoise" | "cyan" => 3,
-        "bright green" | "green" => 4,
-        "pink" | "magenta" => 5,
-        "red" => 6,
-        "yellow" => 7,
-        "white" => 8,
-        "gray" | "grey" => 15,
-        _ => return None,
-    };
-    Some(id)
+/// `WdParagraphAlignment` of an alignment.
+fn alignment_code(alignment: Alignment) -> i32 {
+    match alignment {
+        Alignment::Left => WD_ALIGN_LEFT,
+        Alignment::Center => WD_ALIGN_CENTER,
+        Alignment::Right => WD_ALIGN_RIGHT,
+        Alignment::Justify => WD_ALIGN_JUSTIFY,
+        Alignment::Distribute => WD_ALIGN_DISTRIBUTE,
+    }
 }
 
 fn format_paragraph(range: &Dispatch, format: &ParagraphFormat) -> Result<(), OfficeError> {
+    format_caps::check_paragraph(format, &WORD)?;
     let paragraphs = range.obj("ParagraphFormat")?;
-    if let Some(alignment) = &format.alignment {
-        let code = match alignment.trim().to_ascii_lowercase().as_str() {
-            "center" | "centre" => WD_ALIGN_CENTER,
-            "right" => WD_ALIGN_RIGHT,
-            "justify" | "both" => WD_ALIGN_JUSTIFY,
-            _ => WD_ALIGN_LEFT,
-        };
-        paragraphs.put("Alignment", Arg::I32(code))?;
+    if let Some(alignment) = format.alignment {
+        paragraphs.put("Alignment", Arg::I32(alignment_code(alignment)))?;
     }
     if let Some(line) = format.line_spacing {
         // `LineSpacingRule = wdLineSpaceMultiple (5)` makes LineSpacing a multiplier × 12 pt.
@@ -1102,7 +1196,12 @@ fn insert_image(
 /// styles turns into entries here. The field is updated immediately, otherwise it shows as empty
 /// until the user presses F9.
 fn insert_toc(s: &Session, target: &Target, levels: u8) -> Result<(), OfficeError> {
-    let levels = i32::from(levels.clamp(1, 9));
+    if !(1..=9).contains(&levels) {
+        return Err(OfficeError::InvalidArgument(format!(
+            "insert_toc levels {levels} is out of range: 1-9"
+        )));
+    }
+    let levels = i32::from(levels);
     let tocs = s.document.obj("TablesOfContents")?;
     // Asking for a table of contents twice must not produce two: refresh the one that exists.
     if tocs.int("Count")? > 0 {
@@ -1192,33 +1291,44 @@ fn header_footer(
     Ok(())
 }
 
+/// The paper names Word's page setup takes.
+const WORD_PAPERS: &str = "a3, a4, a5, b5, letter or legal";
+
+/// `WdPaperSize` of a paper name.
+fn paper_code(paper: &str) -> Result<i32, OfficeError> {
+    Ok(match paper.trim().to_ascii_lowercase().as_str() {
+        "letter" => 2,
+        "legal" => 4,
+        "a3" => 6,
+        "a4" => 7,
+        "a5" => 9,
+        "b5" => 11,
+        _ => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "“{paper}” is not a paper size Word's page setup takes; use {WORD_PAPERS}"
+            )));
+        }
+    })
+}
+
 fn page_setup(
     s: &Session,
-    orientation: Option<&str>,
+    orientation: Option<Orientation>,
     paper: Option<&str>,
     margins_cm: Option<&[f32; 4]>,
 ) -> Result<(), OfficeError> {
+    // Checked before the first change: an unknown paper must not leave the orientation changed.
+    let paper = paper.map(paper_code).transpose()?;
     let setup = s.document.obj("PageSetup")?;
     if let Some(orientation) = orientation {
-        let code = if orientation.trim().eq_ignore_ascii_case("landscape") {
-            WD_ORIENT_LANDSCAPE
-        } else {
-            WD_ORIENT_PORTRAIT
+        let code = match orientation {
+            Orientation::Landscape => WD_ORIENT_LANDSCAPE,
+            Orientation::Portrait => WD_ORIENT_PORTRAIT,
         };
         setup.put("Orientation", Arg::I32(code))?;
     }
-    if let Some(paper) = paper {
-        // `WdPaperSize`: A4 = 7, Letter = 2, A3 = 6, Legal = 4.
-        let code = match paper.trim().to_ascii_lowercase().as_str() {
-            "a3" => Some(6),
-            "a4" => Some(7),
-            "letter" => Some(2),
-            "legal" => Some(4),
-            _ => None,
-        };
-        if let Some(code) = code {
-            setup.put("PaperSize", Arg::I32(code))?;
-        }
+    if let Some(code) = paper {
+        setup.put("PaperSize", Arg::I32(code))?;
     }
     if let Some([top, right, bottom, left]) = margins_cm {
         setup.put("TopMargin", Arg::F64(f64::from(top * POINTS_PER_CM)))?;
@@ -1337,20 +1447,71 @@ mod tests {
     }
 
     #[test]
-    fn colors_are_converted_to_word_byte_order() {
-        // #FF0000 is red: Word stores BGR, so red ends up in the low byte.
-        assert_eq!(bgr_of("#FF0000"), Some(0x0000_00FF));
-        assert_eq!(bgr_of("#0000FF"), Some(0x00FF_0000));
-        assert_eq!(bgr_of("00FF00"), Some(0x0000_FF00));
-        assert_eq!(bgr_of("#12345"), None);
-        assert_eq!(bgr_of("nonsense"), None);
+    fn highlight_names_map_to_word_indices() {
+        let index = |name: &str| Highlight::parse(name).map(highlight_index);
+        assert_eq!(index("yellow"), Ok(7));
+        assert_eq!(index("None"), Ok(0));
+        assert_eq!(index("green"), Ok(4), "green was always the bright green pen");
+        assert_eq!(index("gray"), Ok(15));
+        assert_eq!(index("dark_blue"), Ok(9));
+        assert!(
+            index("chartreuse").is_err(),
+            "an unknown pen is refused, not ignored"
+        );
     }
 
     #[test]
-    fn highlight_names_map_to_word_indices() {
-        assert_eq!(highlight_index("yellow"), Some(7));
-        assert_eq!(highlight_index("None"), Some(0));
-        assert_eq!(highlight_index("chartreuse"), None);
+    fn excel_and_powerpoint_operations_are_not_word_operations() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<EditOp>(v).unwrap();
+        assert!(word_supports(&parse(
+            serde_json::json!({ "op": "insert_toc", "target": { "target": "document" } })
+        )));
+        assert!(!word_supports(&parse(
+            serde_json::json!({ "op": "add_sheet", "name": "x" })
+        )));
+        assert!(!word_supports(&parse(
+            serde_json::json!({ "op": "delete_slide", "index": 1 })
+        )));
+    }
+
+    #[test]
+    fn alignments_and_papers_map_to_word_constants_or_are_refused() {
+        assert_eq!(alignment_code(Alignment::Left), 0);
+        assert_eq!(alignment_code(Alignment::Justify), 3);
+        assert_eq!(alignment_code(Alignment::Distribute), 4);
+        assert_eq!(paper_code("A4").ok(), Some(7));
+        assert_eq!(paper_code("letter").ok(), Some(2));
+        let e = paper_code("foolscap").unwrap_err().to_string();
+        assert!(e.contains("foolscap") && e.contains("a4"), "{e}");
+    }
+
+    #[test]
+    fn paragraph_numbers_past_the_end_are_refused_not_moved_onto_the_last_one() {
+        assert_eq!(paragraph_bounds(1, 10, 10).ok(), Some((1, 10)));
+        assert_eq!(paragraph_bounds(4, 4, 10).ok(), Some((4, 4)));
+        for (from, to) in [(50, 60), (10, 11), (11, 11)] {
+            let e = paragraph_bounds(from, to, 10).unwrap_err();
+            assert!(matches!(e, OfficeError::InvalidArgument(_)), "{e:?}");
+            assert!(e.to_string().contains("the document has 10 paragraphs"), "{e}");
+        }
+        assert!(
+            paragraph_bounds(2, 2, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("has 1 paragraph ")
+        );
+        assert!(
+            paragraph_bounds(0, 3, 10)
+                .unwrap_err()
+                .to_string()
+                .contains("numbered from 1")
+        );
+        assert!(
+            paragraph_bounds(5, 3, 10)
+                .unwrap_err()
+                .to_string()
+                .contains("must not be before")
+        );
     }
 
     #[test]
@@ -1364,6 +1525,11 @@ mod tests {
                 occurrence: 1
             }),
             "“abc”"
+        );
+        assert_eq!(
+            describe(&Target::Slide { index: 2 }),
+            "slide",
+            "no Rust debug output on the step card"
         );
     }
 

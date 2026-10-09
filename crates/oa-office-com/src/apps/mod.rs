@@ -133,28 +133,32 @@ impl ExtApp {
         }
     }
 
-    /// What the skill index tells the model about this program's tools.
-    pub fn skill_line(self) -> &'static str {
+    /// The program's one-line lead in the skill index.
+    fn lead(self) -> &'static str {
         match self {
             ExtApp::OneNote => {
-                "OneNote notebooks - onenote.list to find sections and pages, onenote.read_page, onenote.search, onenote.create_page / onenote.append to write"
+                "OneNote notebooks: onenote.list finds sections and pages, then read, search or write them"
             }
             ExtApp::Outlook => {
-                "Outlook mail, calendar and contacts - outlook.list_mail / read_mail / search_mail, outlook.draft_mail (sending is a separate outlook.send_mail the user approves), outlook.list_events / create_event, outlook.find_contacts"
+                "Outlook mail, calendar and contacts: drafts are written with outlook.draft_mail; sending is a separate outlook.send_mail the user approves"
             }
             ExtApp::Access => {
-                "Access databases (.accdb/.mdb) - access.list_tables, access.describe_table, access.query (SELECT only), access.execute for changes, access.create_database"
+                "Access databases (.accdb/.mdb): access.query runs SELECT only, access.execute makes changes"
             }
             ExtApp::Publisher => {
-                "Publisher publications - publisher.new / open / read / list_shapes, add_text, set_text, format_text (font, size, colour, alignment), add_picture, arrange_shape, delete_shape, add_page, export (PDF/XPS), save"
+                "Publisher publications: positions and sizes in points from the page's top-left; format_text sets font, size, colour and alignment"
             }
-            ExtApp::Project => {
-                "Project plans - project.new / open, list_tasks, add_task, update_task, list_resources, add_resource, save"
-            }
+            ExtApp::Project => "Project plans: tasks and resources of the active plan",
             ExtApp::Visio => {
-                "Visio drawings - visio.draw_diagram draws a whole flowchart / org chart from nodes and edges in one call; visio.new / open, list_pages, add_page, list_shapes, add_shape, connect, set_text, format_shape (colours, size, position), delete_shape, export (PNG/SVG/PDF), save"
+                "Visio drawings: visio.draw_diagram draws a whole flowchart or org chart from nodes and edges in one call"
             }
         }
+    }
+
+    /// What the skill index tells the model about this program's tools: a lead, then every tool
+    /// name, generated from the tool table so no tool can be left out of the index.
+    pub fn skill_line(self) -> String {
+        format!("{} - tools: {}", self.lead(), self.tool_names().join(", "))
     }
 }
 
@@ -185,6 +189,8 @@ pub(crate) struct Spec {
     pub(crate) name: &'static str,
     pub(crate) description: &'static str,
     pub(crate) schema: fn() -> Value,
+    /// The argument check before the approval (`check_of::<Args>`: the arguments parse).
+    pub(crate) check: fn(&Value) -> Result<(), OfficeError>,
     pub(crate) risk: fn(&Value) -> Risk,
     /// English msgid of the step-card title (translated when shown).
     pub(crate) title: &'static str,
@@ -193,9 +199,14 @@ pub(crate) struct Spec {
     pub(crate) untrusted: bool,
 }
 
-/// JSON schema of an args type.
+/// JSON schema of an args type (normalized: an object schema, without `$schema` or `title`).
 pub(crate) fn schema_of<T: schemars::JsonSchema>() -> Value {
-    serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default()
+    oa_agent::args::schema_of::<T>()
+}
+
+/// A [`Spec::check`]: the arguments parse as `T`, as the tool's run will parse them.
+pub(crate) fn check_of<T: DeserializeOwned>(v: &Value) -> Result<(), OfficeError> {
+    args::<T>(v).map(drop)
 }
 
 /// Risk that does not depend on the arguments.
@@ -212,10 +223,14 @@ pub(crate) fn destructive(_: &Value) -> Risk {
     Risk::Destructive
 }
 
-/// Parse tool arguments, naming the problem for the model.
+/// Parse tool arguments, naming the problem and where it is for the model (the shared toolkit:
+/// strict first, then with objects sent as JSON strings decoded).
 pub(crate) fn args<T: DeserializeOwned>(v: &Value) -> Result<T, OfficeError> {
-    serde_json::from_value(v.clone()).map_err(|e| {
-        OfficeError::InvalidArgument(format!("{e}. Check field names and values against the schema."))
+    oa_agent::args::parse::<T>(v.clone()).map_err(|e| match e {
+        ToolError::InvalidArgs(m) => {
+            OfficeError::InvalidArgument(format!("{m}. Check field names and values against the schema."))
+        }
+        other => OfficeError::InvalidArgument(other.to_string()),
     })
 }
 
@@ -244,15 +259,34 @@ pub(crate) fn optional(d: &Dispatch, name: &str) -> Option<Value> {
     d.val(name).ok()
 }
 
-/// `#RRGGBB` (the `#` optional) as its red, green and blue parts.
-pub(crate) fn parse_hex_color(s: &str) -> Result<(u8, u8, u8), OfficeError> {
-    let hex = s.trim().trim_start_matches('#');
-    let bad = || OfficeError::InvalidArgument(format!("colour '{s}' must look like #1F4E79"));
-    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(bad());
+/// A count the model gave (or its default), checked against its range: refused with the range,
+/// never clamped into it.
+pub(crate) fn count_in(
+    name: &str,
+    value: Option<u32>,
+    default: u32,
+    min: u32,
+    max: u32,
+) -> Result<u32, OfficeError> {
+    let v = value.unwrap_or(default);
+    if (min..=max).contains(&v) {
+        Ok(v)
+    } else {
+        Err(OfficeError::InvalidArgument(format!(
+            "{name} {v} is out of range: {min}-{max}"
+        )))
     }
-    let part = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| bad());
-    Ok((part(0)?, part(2)?, part(4)?))
+}
+
+/// A measurement the model gave, checked against its range (`unit` names it in the message).
+pub(crate) fn number_in(name: &str, value: f64, min: f64, max: f64, unit: &str) -> Result<f64, OfficeError> {
+    if value.is_finite() && (min..=max).contains(&value) {
+        Ok(value)
+    } else {
+        Err(OfficeError::InvalidArgument(format!(
+            "{name} {value} {unit} is out of range: {min}-{max} {unit}"
+        )))
+    }
 }
 
 /// Cap text for the model, on a character boundary, saying so when it was cut.
@@ -480,15 +514,21 @@ fn application(st: &mut StaState, app: ExtApp) -> Result<Dispatch, OfficeError> 
     Ok(d)
 }
 
-/// Office error → tool error: argument problems go back to the model to fix.
+/// Office error → tool error: the one mapping the document tools use too
+/// ([`oa_agent::args::office_error`]), except for a lost connection.
+///
+/// For the document tools `Disconnected` means the user closed the document window, which only
+/// the user can undo. Here it means the host's COM thread went away or the program dropped the
+/// connection again right after [`AppHost::call`] reconnected: the next call starts a fresh
+/// thread and connects anew, so the model may simply retry.
 fn tool_error(e: OfficeError) -> ToolError {
     match e {
-        OfficeError::InvalidArgument(m) => ToolError::InvalidArgs(m),
-        OfficeError::Busy(_) | OfficeError::NotResponding | OfficeError::Disconnected => {
-            ToolError::Retryable(e.to_string())
-        }
-        OfficeError::Com(m) | OfficeError::UnknownMember(m) => ToolError::Retryable(m),
-        other => ToolError::Fatal(other.to_string()),
+        OfficeError::Disconnected => ToolError::Retryable(
+            "the connection to the program was lost; it is made again on the next call, so retry \
+             the same call once"
+                .into(),
+        ),
+        other => oa_agent::args::office_error(other),
     }
 }
 
@@ -510,6 +550,10 @@ impl Tool for AppTool {
 
     fn schema(&self) -> Value {
         (self.spec.schema)()
+    }
+
+    fn check(&self, args: &Value) -> Result<(), ToolError> {
+        (self.spec.check)(args).map_err(tool_error)
     }
 
     fn apps(&self) -> AppMask {
@@ -710,15 +754,47 @@ mod tests {
     }
 
     #[test]
-    fn colours_are_read_or_refused() {
-        assert_eq!(parse_hex_color("#1F4E79").ok(), Some((0x1F, 0x4E, 0x79)));
-        assert_eq!(parse_hex_color("c00000").ok(), Some((0xC0, 0, 0)));
-        assert!(parse_hex_color("red").is_err());
-        assert!(parse_hex_color("#12345").is_err());
+    fn colours_in_app_arguments_are_read_or_refused_when_parsed() {
+        #[derive(serde::Deserialize)]
+        struct Args {
+            color: oa_office::Color,
+        }
+        let ok: Args = args(&json!({ "color": "#1F4E79" })).expect("hex");
+        assert_eq!(ok.color.rgb(), (0x1F, 0x4E, 0x79));
+        let named: Args = args(&json!({ "color": "red" })).expect("a name is a colour now");
+        assert_eq!(named.color.visio_formula(), "RGB(255,0,0)");
         assert_eq!(
-            visio::rgb_formula("#FFFFFF").ok().as_deref(),
-            Some("RGB(255,255,255)")
+            named.color.bgr(),
+            0x0000_00FF,
+            "Publisher's COLORREF: red in the low byte"
         );
+        let e = args::<Args>(&json!({ "color": "#12345" }))
+            .err()
+            .expect("refused");
+        assert!(e.to_string().contains("#RRGGBB"), "{e}");
+    }
+
+    #[test]
+    fn counts_and_measures_are_refused_outside_their_range_not_clamped() {
+        assert_eq!(count_in("limit", None, 20, 1, 200).ok(), Some(20));
+        assert_eq!(count_in("limit", Some(200), 20, 1, 200).ok(), Some(200));
+        let e = count_in("limit", Some(500), 20, 1, 200).unwrap_err().to_string();
+        assert!(e.contains("limit 500 is out of range: 1-200"), "{e}");
+        assert!(count_in("limit", Some(0), 20, 1, 200).is_err());
+        assert!(number_in("line_weight", 100.0, 0.0, 72.0, "pt").is_err());
+        assert_eq!(number_in("line_weight", 2.5, 0.0, 72.0, "pt").ok(), Some(2.5));
+        assert!(number_in("rounding", -1.0, 0.0, 10.0, "in").is_err());
+    }
+
+    #[test]
+    fn every_tool_is_in_its_program_s_skill_line() {
+        for app in ExtApp::ALL {
+            let line = app.skill_line();
+            for name in app.tool_names() {
+                assert!(line.contains(name), "{name} missing from: {line}");
+            }
+        }
+        assert!(ExtApp::OneNote.skill_line().contains("onenote.export"));
     }
 
     /// Step cards show the title translated: every title has a translation in each built-in
@@ -737,6 +813,78 @@ mod tests {
                 .collect();
             assert!(missing.is_empty(), "{locale}: {missing:?}");
         }
+    }
+
+    /// The tool contract (docs/design/13-工具接口契约.md) over every program tool; today's known
+    /// violations are in `contract_allowlist.txt`, which may only shrink.
+    #[test]
+    #[allow(clippy::print_stdout)] // the violations found, for `--nocapture`
+    fn every_app_tool_keeps_the_contract_or_is_a_known_exception() {
+        let host = AppHost::new(1000);
+        let mut found = Vec::new();
+        for tool in tools(&host, &ExtApp::ALL) {
+            found.extend(oa_agent::contract::check_tool(tool.as_ref()));
+        }
+        found.sort();
+        for v in &found {
+            println!("{}  # {}", v.entry(), v.detail);
+        }
+        if let Err(problems) = oa_agent::contract::ratchet(&found, include_str!("contract_allowlist.txt")) {
+            panic!("the tool contract changed:\n{problems}");
+        }
+    }
+
+    #[test]
+    fn malformed_arguments_are_refused_before_the_program_is_asked() {
+        let host = AppHost::new(1000);
+        let all = tools(&host, &ExtApp::ALL);
+        let find = |name: &str| {
+            all.iter()
+                .find(|t| t.name() == name)
+                .unwrap_or_else(|| panic!("{name} missing"))
+        };
+        let e = find("outlook.send_mail")
+            .check(&json!({}))
+            .expect_err("no entry id")
+            .to_string();
+        assert!(e.contains("missing field"), "{e}");
+        let e = find("publisher.format_text")
+            .check(&json!({ "shape": "Text Box 1", "colour": "red" }))
+            .expect_err("typo")
+            .to_string();
+        assert!(e.contains("colour"), "{e}");
+    }
+
+    #[test]
+    fn program_errors_mean_what_they_mean_for_the_document_tools() {
+        assert!(matches!(
+            tool_error(OfficeError::NotResponding),
+            ToolError::Fatal(_)
+        ));
+        // A lost connection is the host's own failure here (its COM thread or a dropped
+        // connection), not a closed document window: the next call reconnects.
+        match tool_error(OfficeError::Disconnected) {
+            ToolError::Retryable(m) => {
+                assert!(m.contains("retry") && !m.contains("window"), "{m}");
+            }
+            other => panic!("a lost connection must be retryable, got {other:?}"),
+        }
+        assert!(matches!(
+            tool_error(OfficeError::UnknownSession),
+            ToolError::Fatal(_)
+        ));
+        assert!(matches!(
+            tool_error(OfficeError::InvalidArgument("x".into())),
+            ToolError::InvalidArgs(_)
+        ));
+        assert!(matches!(
+            tool_error(OfficeError::Busy(5)),
+            ToolError::Retryable(_)
+        ));
+        assert!(matches!(
+            tool_error(OfficeError::Unsupported("x".into())),
+            ToolError::Retryable(_)
+        ));
     }
 
     #[test]

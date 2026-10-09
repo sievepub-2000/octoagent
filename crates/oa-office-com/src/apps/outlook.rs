@@ -12,7 +12,9 @@ use oa_office::OfficeError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Done, Spec, args, cap, check_date, destructive, edit, ok, ole_date, read, schema_of};
+use super::{
+    Done, Spec, args, cap, check_date, check_of, count_in, destructive, edit, ok, ole_date, read, schema_of,
+};
 use crate::dispatch::{Arg, Dispatch};
 
 /// `OlDefaultFolders`
@@ -38,8 +40,9 @@ pub(crate) struct ListMailArgs {
     /// inbox (default), sent, drafts, deleted, junk or outbox.
     #[serde(default)]
     folder: Option<String>,
-    /// Most messages, newest first (default 20, at most 200).
+    /// Most messages, newest first, 1-200 (default 20).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
     limit: Option<u32>,
     /// Only unread messages.
     #[serde(default)]
@@ -61,8 +64,9 @@ pub(crate) struct SearchMailArgs {
     /// inbox (default), sent, drafts, deleted, junk or outbox.
     #[serde(default)]
     folder: Option<String>,
-    /// Most messages (default 20, at most 200).
+    /// Most messages, 1-200 (default 20).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
     limit: Option<u32>,
 }
 
@@ -96,8 +100,9 @@ pub(crate) struct EventsArgs {
     /// Last day included, e.g. 2026-10-07 (default 7 days after from).
     #[serde(default)]
     to: Option<String>,
-    /// Most events (default 50, at most 200).
+    /// Most events, 1-200 (default 50).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
     limit: Option<u32>,
 }
 
@@ -130,8 +135,9 @@ pub(crate) struct CreateEventArgs {
 pub(crate) struct ContactsArgs {
     /// Part of a name, company or e-mail address.
     query: String,
-    /// Most contacts (default 20, at most 200).
+    /// Most contacts, 1-200 (default 20).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
     limit: Option<u32>,
 }
 
@@ -140,6 +146,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.list_mail",
         description: "List messages in an Outlook folder, newest first: subject, sender, time, unread, attachments and entry_id. Example: {\"folder\":\"inbox\",\"limit\":10,\"unread_only\":true}",
         schema: schema_of::<ListMailArgs>,
+        check: check_of::<ListMailArgs>,
         risk: read,
         title: "Listing Outlook mail",
         run: list_mail,
@@ -149,6 +156,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.read_mail",
         description: "Read one Outlook message: sender, recipients, time, attachment names and the plain-text body. Example: {\"entry_id\":\"00000000…\"}",
         schema: schema_of::<EntryArgs>,
+        check: check_of::<EntryArgs>,
         risk: read,
         title: "Reading an Outlook mail",
         run: read_mail,
@@ -158,6 +166,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.search_mail",
         description: "Find Outlook messages whose subject or body contains some words, newest first. Example: {\"query\":\"invoice\",\"folder\":\"inbox\"}",
         schema: schema_of::<SearchMailArgs>,
+        check: check_of::<SearchMailArgs>,
         risk: read,
         title: "Searching Outlook mail",
         run: search_mail,
@@ -167,6 +176,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.draft_mail",
         description: "Write an Outlook message or a reply and save it in Drafts, open for the user to check. Nothing is sent: call outlook.send_mail with the returned entry_id only when the user wants it sent. Example: {\"to\":\"ann@example.com\",\"subject\":\"Report\",\"body\":\"Hi Ann, …\"}",
         schema: schema_of::<DraftArgs>,
+        check: check_of::<DraftArgs>,
         risk: edit,
         title: "Writing an Outlook draft",
         run: draft_mail,
@@ -176,6 +186,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.send_mail",
         description: "Send a draft written with outlook.draft_mail. Sending cannot be undone and the user is always asked first. Example: {\"entry_id\":\"00000000…\"}",
         schema: schema_of::<EntryArgs>,
+        check: check_of::<EntryArgs>,
         risk: destructive,
         title: "Sending an Outlook mail",
         run: send_mail,
@@ -185,6 +196,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.list_events",
         description: "List Outlook calendar events (recurring ones expanded) between two days: subject, start, end, location, organizer. Example: {\"from\":\"2026-10-01\",\"to\":\"2026-10-07\"}",
         schema: schema_of::<EventsArgs>,
+        check: check_of::<EventsArgs>,
         risk: read,
         title: "Reading the Outlook calendar",
         run: list_events,
@@ -194,6 +206,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.create_event",
         description: "Add an event to the user's own Outlook calendar (no invitations are sent). Example: {\"subject\":\"Dentist\",\"start\":\"2026-10-03 15:00\",\"duration_minutes\":45,\"location\":\"Main St 1\"}",
         schema: schema_of::<CreateEventArgs>,
+        check: check_of::<CreateEventArgs>,
         risk: edit,
         title: "Adding an Outlook event",
         run: create_event,
@@ -203,6 +216,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "outlook.find_contacts",
         description: "Find Outlook contacts by part of the name, company or e-mail address. Example: {\"query\":\"zhang\"}",
         schema: schema_of::<ContactsArgs>,
+        check: check_of::<ContactsArgs>,
         risk: read,
         title: "Finding Outlook contacts",
         run: find_contacts,
@@ -285,7 +299,7 @@ fn list_mail(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
             .call("Restrict", &[Arg::Str("[UnRead] = True")])?
             .object("Restrict")?;
     }
-    let rows = collect_mail(&items, a.limit.unwrap_or(20).clamp(1, MAX_ITEMS), |_| true)?;
+    let rows = collect_mail(&items, count_in("limit", a.limit, 20, 1, MAX_ITEMS)?, |_| true)?;
     let n = rows.len();
     Ok(Done::counted(json!({"messages": rows}), n))
 }
@@ -335,7 +349,7 @@ fn search_mail(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
         .obj("Items")?
         .call("Restrict", &[Arg::Str(&dasl_contains(a.query.trim()))])?
         .object("Restrict")?;
-    let rows = collect_mail(&items, a.limit.unwrap_or(20).clamp(1, MAX_ITEMS), |_| true)?;
+    let rows = collect_mail(&items, count_in("limit", a.limit, 20, 1, MAX_ITEMS)?, |_| true)?;
     let n = rows.len();
     Ok(Done::counted(json!({"messages": rows}), n))
 }
@@ -454,7 +468,7 @@ fn list_events(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
             d
         }
     };
-    let limit = a.limit.unwrap_or(50).clamp(1, MAX_ITEMS) as usize;
+    let limit = count_in("limit", a.limit, 50, 1, MAX_ITEMS)? as usize;
     let items = default_folder(app, OL_FOLDER_CALENDAR)?.obj("Items")?;
     // Order matters: IncludeRecurrences needs Sort by Start first, then Restrict (Outlook docs).
     items.call("Sort", &[Arg::Str("[Start]")])?;
@@ -536,7 +550,7 @@ fn find_contacts(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     if q.is_empty() {
         return Err(OfficeError::InvalidArgument("query is empty".into()));
     }
-    let limit = a.limit.unwrap_or(20).clamp(1, MAX_ITEMS) as usize;
+    let limit = count_in("limit", a.limit, 20, 1, MAX_ITEMS)? as usize;
     let items = default_folder(app, OL_FOLDER_CONTACTS)?.obj("Items")?;
     let mut found = Vec::new();
     let mut next = items.call("GetFirst", &[])?;

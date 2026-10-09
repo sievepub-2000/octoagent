@@ -76,7 +76,7 @@ pub fn agent_tools(timeout_ms: u32, disabled: &[String]) -> ToolSet {
     let tools = oa_office_com::apps::tools(&app_host(timeout_ms), &apps);
     let skills = apps
         .iter()
-        .map(|a| (a.key().to_owned(), a.skill_line().to_owned()))
+        .map(|a| (a.key().to_owned(), a.skill_line()))
         .collect();
     (tools, skills)
 }

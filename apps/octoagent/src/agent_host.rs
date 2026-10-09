@@ -181,6 +181,15 @@ impl Tool for HookedTool {
     fn schema(&self) -> serde_json::Value {
         self.inner.schema()
     }
+    fn schema_for(&self, app: Option<oa_core::AppKind>) -> serde_json::Value {
+        self.inner.schema_for(app)
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        self.inner.check(args)
+    }
+    fn always_confirm(&self, args: &serde_json::Value) -> bool {
+        self.inner.always_confirm(args)
+    }
     fn apps(&self) -> oa_agent::AppMask {
         self.inner.apps()
     }
@@ -194,6 +203,10 @@ impl Tool for HookedTool {
     // the envelope; the engine then has nothing left to wrap.
     fn untrusted(&self) -> bool {
         false
+    }
+    // …but the output still carries what the inner tool read: a script that called it is tainted.
+    fn carries_untrusted(&self) -> bool {
+        self.inner.carries_untrusted()
     }
     fn approval_scope(&self, args: &serde_json::Value) -> Option<String> {
         self.inner.approval_scope(args)
@@ -219,13 +232,8 @@ impl Tool for HookedTool {
             }
             let risk = risk_name(self.inner.risk(&args)).to_owned();
             let mut out = self.inner.run(ctx, args.clone()).await;
-            if let (Ok(output), true) = (&mut out, self.inner.untrusted()) {
-                let cap = oa_agent::engine::AgentConfig::default().tool_output_max;
-                let clamped = oa_agent::context::clamp_output(
-                    &output.content,
-                    cap.saturating_sub(oa_agent::context::UNTRUSTED_HEADROOM),
-                );
-                output.content = oa_agent::context::wrap_untrusted(self.inner.name(), &clamped);
+            if self.inner.untrusted() {
+                out = wrap_untrusted_result(self.inner.name(), out);
             }
             let notes = oa_hooks::after_tool(
                 &self.rules,
@@ -242,6 +250,29 @@ impl Tool for HookedTool {
             }
             out
         })
+    }
+}
+
+/// An untrusted tool's result with its text inside the untrusted envelope — the output and,
+/// because a failing tool's message can carry the same outside text (`cli.run` returns stdout in
+/// its error), the error message too. [`HookedTool`] reports itself trusted so the engine does not
+/// wrap twice, which is why it has to do this for both.
+fn wrap_untrusted_result(name: &str, out: Result<ToolOutput, ToolError>) -> Result<ToolOutput, ToolError> {
+    let cap = oa_agent::engine::AgentConfig::default().tool_output_max;
+    let wrap = |text: &str| {
+        let clamped =
+            oa_agent::context::clamp_output(text, cap.saturating_sub(oa_agent::context::UNTRUSTED_HEADROOM));
+        oa_agent::context::wrap_untrusted(name, &clamped)
+    };
+    match out {
+        Ok(mut output) => {
+            output.content = wrap(&output.content);
+            Ok(output)
+        }
+        Err(ToolError::InvalidArgs(m)) => Err(ToolError::InvalidArgs(wrap(&m))),
+        Err(ToolError::Retryable(m)) => Err(ToolError::Retryable(wrap(&m))),
+        Err(ToolError::Fatal(m)) => Err(ToolError::Fatal(wrap(&m))),
+        Err(other) => Err(other),
     }
 }
 
@@ -1652,6 +1683,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_untrusted_tool_s_error_text_stays_inside_the_envelope() {
+        match wrap_untrusted_result("cli.run", Err(ToolError::Retryable("<injected>".into()))) {
+            Err(ToolError::Retryable(m)) => {
+                assert!(m.starts_with("<untrusted source=\"cli.run\">"), "{m}");
+                assert!(m.contains("<injected>"), "{m}");
+            }
+            other => panic!("expected a wrapped retryable error, got {other:?}"),
+        }
+        assert!(matches!(
+            wrap_untrusted_result("cli.run", Err(ToolError::Cancelled)),
+            Err(ToolError::Cancelled)
+        ));
+    }
+
+    #[test]
     fn the_default_profile_talks_to_omlx_with_thinking_off() {
         let llm = LlmSettings::default();
         let p = chat_profile(&llm).expect("a default profile");
@@ -1818,6 +1864,108 @@ mod tests {
         assert!(checked.iter().all(|t| t.risk(&args) == Risk::Destructive));
         let plain = guarded(tools, None);
         assert!(plain.iter().all(|t| t.risk(&args) != Risk::Destructive));
+    }
+
+    /// A tool that uses every hook the engine reads besides `risk` and `run`.
+    struct Picky;
+
+    impl Tool for Picky {
+        fn name(&self) -> &'static str {
+            "office.invoke"
+        }
+        fn description(&self) -> &'static str {
+            "test"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object", "properties": { "full": { "type": "string" } } })
+        }
+        fn schema_for(&self, app: Option<oa_core::AppKind>) -> serde_json::Value {
+            match app {
+                Some(oa_core::AppKind::Word) => {
+                    serde_json::json!({ "type": "object", "properties": { "word": { "type": "string" } } })
+                }
+                _ => self.schema(),
+            }
+        }
+        fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+            match args.get("full") {
+                Some(_) => Ok(()),
+                None => Err(ToolError::InvalidArgs("missing field `full`".into())),
+            }
+        }
+        fn always_confirm(&self, _: &serde_json::Value) -> bool {
+            true
+        }
+        fn untrusted(&self) -> bool {
+            true
+        }
+        fn approval_scope(&self, _: &serde_json::Value) -> Option<String> {
+            Some("one target".into())
+        }
+        fn apps(&self) -> oa_agent::AppMask {
+            oa_agent::AppMask::ALWAYS
+        }
+        fn risk(&self, _: &serde_json::Value) -> Risk {
+            Risk::EditDoc
+        }
+        fn title(&self, _: &serde_json::Value) -> String {
+            "invoke".into()
+        }
+        fn run<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            _: serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>
+        {
+            Box::pin(async {
+                Ok(ToolOutput {
+                    content: "{}".into(),
+                    summary: String::new(),
+                    undo: None,
+                    snapshot: None,
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn the_rules_wrapper_forwards_every_check_the_engine_relies_on() {
+        // With tool rules installed every tool is wrapped; a hook it fails to forward falls back
+        // to the trait's default, silently: no per-program schema, no argument check before the
+        // approval, no "ask every time" for office.invoke, no tainting of script.run.
+        let kernel = Kernel::new();
+        let ctx = kernel.context();
+        let rules = r#"
+            schema_version = 1
+            [[rules]]
+            name = "files"
+            event = "before_tool"
+            tools = ["file.*"]
+            action = "ask"
+            message = "files need a look"
+        "#;
+        ctx.plugin(oa_hooks::RulesPlugin::from_toml("t", rules).unwrap())
+            .unwrap();
+        let registry = guarded(vec![Arc::new(Picky) as Arc<dyn Tool>], Some(&ctx));
+        let tool = registry.get("office.invoke").expect("registered");
+        for app in [None, Some(oa_core::AppKind::Word), Some(oa_core::AppKind::Excel)] {
+            assert_eq!(tool.schema_for(app), Picky.schema_for(app), "{app:?}");
+        }
+        assert!(tool.check(&serde_json::json!({})).is_err());
+        assert!(tool.check(&serde_json::json!({ "full": "x" })).is_ok());
+        assert!(tool.always_confirm(&serde_json::json!({})));
+        assert_eq!(
+            tool.approval_scope(&serde_json::json!({})).as_deref(),
+            Some("one target")
+        );
+        assert_eq!(
+            tool.risk(&serde_json::json!({})),
+            Risk::EditDoc,
+            "no rule matched"
+        );
+        // It envelopes the output itself, but what it read is still untrusted.
+        assert!(!tool.untrusted());
+        assert!(tool.carries_untrusted());
     }
 
     #[test]

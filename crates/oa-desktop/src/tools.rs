@@ -74,6 +74,18 @@ fn parse<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, T
     serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs(e.to_string()))
 }
 
+/// `desktop.type`'s mode: replace (the default) or append. Anything else is refused — it used to
+/// replace the field's text, the opposite of what "append" misspelt meant.
+fn type_mode(mode: Option<&str>) -> Result<TypeMode, ToolError> {
+    match mode.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("replace") => Ok(TypeMode::Replace),
+        Some("append") => Ok(TypeMode::Append),
+        Some(other) => Err(ToolError::InvalidArgs(format!(
+            "mode “{other}” must be replace or append"
+        ))),
+    }
+}
+
 fn out(content: String, summary: impl Into<String>) -> ToolOutput {
     ToolOutput {
         content,
@@ -255,10 +267,7 @@ impl Tool for DesktopTool {
                 }
                 Kind::Type => {
                     let a: TypeArgs = parse(args)?;
-                    let mode = match a.mode.as_deref() {
-                        Some("append") => TypeMode::Append,
-                        _ => TypeMode::Replace,
-                    };
+                    let mode = type_mode(a.mode.as_deref())?;
                     let done = blocking(move || d.type_text(&a.element, &a.text, mode, a.foreground)).await?;
                     Ok(out(done, oa_i18n::t("Typed")))
                 }
@@ -384,6 +393,15 @@ pub static VISION: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_typing_mode_is_refused_not_turned_into_replace() {
+        assert_eq!(type_mode(None).ok(), Some(TypeMode::Replace));
+        assert_eq!(type_mode(Some("Append")).ok(), Some(TypeMode::Append));
+        assert_eq!(type_mode(Some("replace")).ok(), Some(TypeMode::Replace));
+        let e = type_mode(Some("apend")).unwrap_err().to_string();
+        assert!(e.contains("replace or append"), "{e}");
+    }
 
     #[test]
     fn taking_the_foreground_is_always_confirmed() {

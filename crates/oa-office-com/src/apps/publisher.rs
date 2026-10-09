@@ -10,11 +10,12 @@
 //! resize any shape, delete one. Shapes are named as `publisher.read` / `publisher.list_shapes`
 //! report them ("Text Box 2"). Each change is one Publisher undo step.
 
-use oa_office::OfficeError;
+use oa_office::format_caps::{self, PUBLISHER};
+use oa_office::{Alignment, Color, OfficeError, ParagraphFormat, Position, TextFormat};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Done, Spec, args, cap, check_path, edit, ok, read, save, schema_of};
+use super::{Done, Spec, args, cap, check_of, check_path, count_in, edit, ok, read, save, schema_of};
 use crate::dispatch::{Arg, Dispatch};
 
 /// `PbTextOrientation.pbTextOrientationHorizontal`
@@ -40,8 +41,9 @@ pub(crate) struct OpenArgs {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadArgs {
-    /// Most characters of text (default 20000).
+    /// Most characters of text, 200-100000 (default 20000).
     #[serde(default)]
+    #[schemars(range(min = 200, max = 100_000))]
     max_chars: Option<u32>,
 }
 
@@ -61,8 +63,9 @@ pub(crate) struct TextArgs {
     width: Option<f64>,
     #[serde(default)]
     height: Option<f64>,
-    /// Font size in points.
+    /// Font size in points, 0.5-999.9.
     #[serde(default)]
+    #[schemars(range(min = 0.5, max = 999.9))]
     font_size: Option<f64>,
 }
 
@@ -86,9 +89,9 @@ pub(crate) struct PictureArgs {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PageArgs {
-    /// Insert after this page number (default: at the end).
+    /// Insert after this page number (1-based) or "end" (the default).
     #[serde(default)]
-    after: Option<u32>,
+    after: Option<Position>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -130,21 +133,25 @@ pub(crate) struct FormatTextArgs {
     #[serde(default)]
     page: Option<u32>,
     shape: String,
+    /// Font name.
     #[serde(default)]
     font: Option<String>,
-    /// Font size in points.
+    /// Font size in points, 0.5-999.9.
     #[serde(default)]
+    #[schemars(range(min = 0.5, max = 999.9))]
     size: Option<f64>,
+    /// Bold on or off.
     #[serde(default)]
     bold: Option<bool>,
+    /// Italic on or off.
     #[serde(default)]
     italic: Option<bool>,
-    /// Text colour as #RRGGBB.
+    /// Text colour: #RRGGBB, #RGB or a colour name.
     #[serde(default)]
-    color: Option<String>,
+    color: Option<Color>,
     /// left, center, right or justify.
     #[serde(default)]
-    align: Option<String>,
+    align: Option<Alignment>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -177,6 +184,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.new",
         description: "Create a new blank Publisher publication and show it; the other publisher.* tools then work on it. Example: {}",
         schema: schema_of::<NewArgs>,
+        check: check_of::<NewArgs>,
         risk: edit,
         title: "Creating a Publisher publication",
         run: new,
@@ -186,6 +194,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.open",
         description: "Open a Publisher (.pub) file and make it the active publication. Example: {\"path\":\"C:\\\\Users\\\\me\\\\Documents\\\\flyer.pub\"}",
         schema: schema_of::<OpenArgs>,
+        check: check_of::<OpenArgs>,
         risk: read,
         title: "Opening a Publisher file",
         run: open,
@@ -195,6 +204,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.read",
         description: "Read the active Publisher publication: page count and, per page, the text of each text box with its shape name and position. Example: {}",
         schema: schema_of::<ReadArgs>,
+        check: check_of::<ReadArgs>,
         risk: read,
         title: "Reading a Publisher publication",
         run: read_doc,
@@ -204,6 +214,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.add_text",
         description: "Add a text box to a page of the active Publisher publication (position and size in points from the top-left). Example: {\"page\":1,\"text\":\"Summer Sale\",\"left\":72,\"top\":72,\"width\":400,\"height\":60,\"font_size\":36}",
         schema: schema_of::<TextArgs>,
+        check: check_of::<TextArgs>,
         risk: edit,
         title: "Adding text in Publisher",
         run: add_text,
@@ -213,6 +224,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.add_picture",
         description: "Place a picture file on a page of the active Publisher publication (embedded, not linked). Example: {\"page\":1,\"path\":\"C:\\\\pics\\\\logo.png\",\"left\":72,\"top\":150,\"width\":200}",
         schema: schema_of::<PictureArgs>,
+        check: check_of::<PictureArgs>,
         risk: edit,
         title: "Adding a picture in Publisher",
         run: add_picture,
@@ -222,6 +234,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.add_page",
         description: "Add an empty page to the active Publisher publication. Example: {\"after\":1}",
         schema: schema_of::<PageArgs>,
+        check: check_of::<PageArgs>,
         risk: edit,
         title: "Adding a Publisher page",
         run: add_page,
@@ -231,6 +244,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.list_shapes",
         description: "List every shape on a page of the active Publisher publication — text boxes, pictures, autoshapes: name, kind, position and size in points, and the start of its text. Example: {\"page\":1}",
         schema: schema_of::<ShapesArgs>,
+        check: check_of::<ShapesArgs>,
         risk: read,
         title: "Reading Publisher shapes",
         run: list_shapes,
@@ -240,6 +254,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.set_text",
         description: "Replace the text of a text box of the active Publisher publication (named as publisher.read reports it); its formatting stays. Example: {\"page\":1,\"shape\":\"Text Box 2\",\"text\":\"Autumn Sale\"}",
         schema: schema_of::<SetTextArgs>,
+        check: check_of::<SetTextArgs>,
         risk: edit,
         title: "Changing Publisher text",
         run: set_text,
@@ -249,6 +264,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.format_text",
         description: "Format all text of a text box of the active Publisher publication: font, size (pt), bold, italic, colour (#RRGGBB), alignment (left / center / right / justify). Only the given fields change. Example: {\"page\":1,\"shape\":\"Text Box 2\",\"font\":\"Microsoft YaHei\",\"size\":40,\"bold\":true,\"color\":\"#C00000\",\"align\":\"center\"}",
         schema: schema_of::<FormatTextArgs>,
+        check: check_of::<FormatTextArgs>,
         risk: edit,
         title: "Formatting Publisher text",
         run: format_text,
@@ -258,6 +274,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.arrange_shape",
         description: "Move or resize a shape (text box, picture …) of the active Publisher publication; position and size in points from the top-left of the page. Example: {\"page\":1,\"shape\":\"Picture 3\",\"left\":72,\"top\":200,\"width\":240}",
         schema: schema_of::<ArrangeArgs>,
+        check: check_of::<ArrangeArgs>,
         risk: edit,
         title: "Arranging a Publisher shape",
         run: arrange_shape,
@@ -267,6 +284,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.delete_shape",
         description: "Delete a shape from a page of the active Publisher publication. Example: {\"page\":1,\"shape\":\"Text Box 4\"}",
         schema: schema_of::<DeleteArgs>,
+        check: check_of::<DeleteArgs>,
         risk: edit,
         title: "Deleting a Publisher shape",
         run: delete_shape,
@@ -276,6 +294,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.export",
         description: "Export the active Publisher publication to PDF or XPS (by the path's extension) — also the way to keep publications usable after Publisher's retirement. Example: {\"path\":\"C:\\\\Users\\\\me\\\\Documents\\\\flyer.pdf\"}",
         schema: schema_of::<ExportArgs>,
+        check: check_of::<ExportArgs>,
         risk: save,
         title: "Exporting from Publisher",
         run: export,
@@ -285,6 +304,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "publisher.save",
         description: "Save the active Publisher publication, in place or as a new .pub file. Example: {\"path\":\"C:\\\\Users\\\\me\\\\Documents\\\\flyer.pub\"}",
         schema: schema_of::<SaveArgs>,
+        check: check_of::<SaveArgs>,
         risk: save,
         title: "Saving a Publisher publication",
         run: save_doc,
@@ -346,7 +366,7 @@ fn open(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
 
 pub(super) fn read_doc(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: ReadArgs = args(v)?;
-    let budget = a.max_chars.unwrap_or(20_000).clamp(200, 100_000) as usize;
+    let budget = count_in("max_chars", a.max_chars, 20_000, 200, 100_000)? as usize;
     let doc = active(app)?;
     let pages = doc.obj("Pages")?;
     let mut out = Vec::new();
@@ -398,6 +418,10 @@ pub(super) fn read_doc(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
 
 pub(super) fn add_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: TextArgs = args(v)?;
+    if let Some(size) = a.font_size {
+        // Refused before the box is drawn, not clamped after it exists.
+        format_caps::check_size(size as f32, &PUBLISHER)?;
+    }
     let doc = active(app)?;
     let page = page(&doc, a.page)?;
     // AddTextbox(Orientation, Left, Top, Width, Height)
@@ -465,13 +489,33 @@ pub(super) fn add_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let doc = active(app)?;
     let pages = doc.obj("Pages")?;
     let count = pages.int("Count")?;
-    let after = i64::from(a.after.unwrap_or(u32::try_from(count).unwrap_or(1))).clamp(1, count.max(1));
+    let (after, warning) = page_after(a.after, count)?;
     // Add(Count, After)
     pages.call("Add", &[Arg::I32(1), Arg::I32(i32::try_from(after).unwrap_or(1))])?;
-    Ok(Done::new(ok(&[
-        ("pages", json!(count + 1)),
-        ("new_page", json!(after + 1)),
-    ])))
+    let mut fields = vec![("pages", json!(count + 1)), ("new_page", json!(after + 1))];
+    if let Some(w) = warning {
+        fields.push(("warnings", json!([w])));
+    }
+    Ok(Done::new(ok(&fields)))
+}
+
+/// The page a new page goes after: `"end"` (or nothing) is the last page; a number past the end
+/// still means the end, as it did before `"end"` existed, with a warning; 0 is refused.
+fn page_after(after: Option<Position>, count: i64) -> Result<(i64, Option<String>), OfficeError> {
+    let last = count.max(1);
+    match after {
+        None | Some(Position::End) => Ok((last, None)),
+        Some(Position::Index(0)) => Err(OfficeError::InvalidArgument(format!(
+            "after 0: pages count from 1; give 1-{last} or \"end\""
+        ))),
+        Some(Position::Index(n)) if i64::from(n) > last => Ok((
+            last,
+            Some(format!(
+                "after {n} is past the last page ({last}); the page was added at the end - write \"after\":\"end\" for that"
+            )),
+        )),
+        Some(Position::Index(n)) => Ok((i64::from(n), None)),
+    }
 }
 
 pub(super) fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
@@ -519,19 +563,14 @@ pub(crate) fn create_blank(app: &Dispatch) -> Result<String, OfficeError> {
     Ok(doc.string("Name").unwrap_or_default())
 }
 
-/// `PbParagraphAlignmentType`: left, center, right, justify.
-fn alignment(name: &str) -> Result<i32, OfficeError> {
-    Ok(match name.trim().to_ascii_lowercase().as_str() {
-        "left" => 1,
-        "center" | "centre" => 2,
-        "right" => 3,
-        "justify" | "justified" => 4,
-        other => {
-            return Err(OfficeError::InvalidArgument(format!(
-                "align '{other}' must be left, center, right or justify"
-            )));
-        }
-    })
+/// `PbParagraphAlignmentType` of an alignment (distribute was refused by the format check).
+fn alignment(align: Alignment) -> i32 {
+    match align {
+        Alignment::Left => 1,
+        Alignment::Center => 2,
+        Alignment::Right => 3,
+        Alignment::Justify | Alignment::Distribute => 4,
+    }
 }
 
 /// The shape named `name` on page `n` (1 = first).
@@ -631,9 +670,23 @@ pub(super) fn set_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
 
 pub(super) fn format_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: FormatTextArgs = args(v)?;
-    // Checked before anything changes.
-    let color = a.color.as_deref().map(super::parse_hex_color).transpose()?;
-    let align = a.align.as_deref().map(alignment).transpose()?;
+    // Checked before anything changes, against the table every program's formatting uses: a
+    // size outside 0.5-999.9 pt is refused (it used to be clamped), distribute is refused.
+    let text = TextFormat {
+        font: a.font.clone(),
+        size: a.size.map(|s| s as f32),
+        bold: a.bold,
+        italic: a.italic,
+        color: a.color,
+        ..TextFormat::default()
+    };
+    let paragraph = ParagraphFormat {
+        alignment: a.align,
+        ..ParagraphFormat::default()
+    };
+    format_caps::check(Some(&text), Some(&paragraph), &PUBLISHER)?;
+    let color = a.color;
+    let align = a.align.map(alignment);
     if a.font.is_none()
         && a.size.is_none()
         && a.bold.is_none()
@@ -655,7 +708,7 @@ pub(super) fn format_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError
             font.put("Name", Arg::Str(name))?;
         }
         if let Some(size) = a.size {
-            font.put("Size", Arg::F64(size.clamp(1.0, 999.0)))?;
+            font.put("Size", Arg::F64(size))?;
         }
         if let Some(b) = a.bold {
             font.put("Bold", Arg::I32(tri(b)))?;
@@ -663,10 +716,9 @@ pub(super) fn format_text(app: &Dispatch, v: &Value) -> Result<Done, OfficeError
         if let Some(i) = a.italic {
             font.put("Italic", Arg::I32(tri(i)))?;
         }
-        if let Some((r, g, b)) = color {
+        if let Some(color) = color {
             // ColorFormat.RGB is a Windows COLORREF: red in the low byte.
-            let rgb = i32::from(r) | (i32::from(g) << 8) | (i32::from(b) << 16);
-            font.obj("Color")?.put("RGB", Arg::I32(rgb))?;
+            font.obj("Color")?.put("RGB", Arg::I32(color.bgr()))?;
         }
         if let Some(al) = align {
             range.obj("ParagraphFormat")?.put("Alignment", Arg::I32(al))?;
@@ -721,4 +773,35 @@ pub(super) fn delete_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeErro
         shape.call("Delete", &[]).map(|_| ())
     })?;
     Ok(Done::new(ok(&[("deleted", json!(a.shape))])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_go_after_a_page_or_at_the_end_and_zero_is_refused() {
+        assert_eq!(page_after(None, 4).ok(), Some((4, None)));
+        assert_eq!(page_after(Some(Position::End), 4).ok(), Some((4, None)));
+        assert_eq!(page_after(Some(Position::Index(2)), 4).ok(), Some((2, None)));
+        let (after, warning) = page_after(Some(Position::Index(9)), 4).expect("deprecated, still works");
+        assert_eq!(after, 4);
+        assert!(warning.is_some_and(|w| w.contains("\"after\":\"end\"")));
+        assert!(page_after(Some(Position::Index(0)), 4).is_err());
+    }
+
+    #[test]
+    fn format_text_arguments_take_typed_colours_and_alignments() {
+        let a: FormatTextArgs = args(&json!({
+            "shape": "Text Box 2", "color": "深红", "align": "centre", "size": 40
+        }))
+        .expect("parse");
+        assert_eq!(a.color.map(Color::hex).as_deref(), Some("#C00000"));
+        assert_eq!(a.align.map(alignment), Some(2));
+        assert!(args::<FormatTextArgs>(&json!({ "shape": "x", "align": "middle" })).is_err());
+        assert!(
+            format_caps::check_size(1200.0, &PUBLISHER).is_err(),
+            "1200 pt is refused, not clamped"
+        );
+    }
 }

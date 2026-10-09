@@ -56,7 +56,7 @@ pub enum Risk { Read, EditDoc, SaveFile, FileSystem, Network, External, Destruct
 | `ui.ask_user` | 向用户提澄清问题（显示为带选项的卡片） | Read |
 | `plan.propose` | 提交计划（规划模式） | Read |
 | `office.describe` | 查询对象模型：某对象的成员、参数、枚举、说明（类型库反射） | Read |
-| `office.invoke` | 通用对象模型调用（路径 + 成员 + 参数），经拒绝清单与参数校验 | 视成员判定（读取为 Read，修改为 EditDoc，保存类为 SaveFile） |
+| `office.invoke` | 通用对象模型调用（路径 + 成员 + 参数），经拒绝清单与参数校验 | EditDoc，每次确认（get 也一样：驱动无法区分属性与方法，见 13 章 TC-10） |
 | `office.undo_step` | 撤销指定步骤 | EditDoc |
 | `skill.load` | 按需加载技能说明 | Read |
 | `file.list` / `file.read_text` | 列目录、读取文本类文件（限允许目录） | Read |

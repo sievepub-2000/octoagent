@@ -132,6 +132,7 @@ impl Adapter for WordAdapter {
                 match_case,
                 max_hits,
             } => find(s, text, *match_case, *max_hits),
+            ReadQuery::Format { .. } => Err(oa_office::textspan::format_read_not_yet("Word")),
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -483,11 +484,6 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
     let cap = find_cap(max_hits);
     let paragraphs = s.document.obj("Paragraphs")?;
     let count = paragraphs.int("Count")?;
-    let needle = if match_case {
-        text.to_owned()
-    } else {
-        text.to_lowercase()
-    };
     let mut hits: Vec<serde_json::Value> = Vec::new();
     let mut truncated = false;
     for i in 1..=count {
@@ -506,14 +502,11 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
             .and_then(|r| r.string("Text"))
             .unwrap_or_default();
         let text_of = tidy(&raw);
-        let haystack = if match_case {
-            text_of.clone()
-        } else {
-            text_of.to_lowercase()
-        };
-        for chars_before in char_matches(&haystack, &needle) {
+        // The same numbering a text target's `find.occurrence` counts in (oa_office::textspan).
+        for (chars_before, _) in oa_office::textspan::find_all(&text_of, text, match_case, false) {
             hits.push(serde_json::json!({
                 "paragraph": i,
+                "occurrence": hits.len() + 1,
                 "excerpt": excerpt(&text_of, chars_before, FIND_EXCERPT_RADIUS),
             }));
             if hits.len() >= cap {
@@ -526,22 +519,6 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
         data: serde_json::json!({ "text": text, "hits": hits }),
         truncated,
     })
-}
-
-/// Every start of `needle` inside `haystack`, as a count of *characters* before the match (so the
-/// excerpt is cut on a character boundary and CJK text is never split).
-fn char_matches(haystack: &str, needle: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    if needle.is_empty() {
-        return out;
-    }
-    let mut from = 0usize;
-    while let Some(byte) = haystack[from..].find(needle) {
-        let at = from + byte;
-        out.push(haystack[..at].chars().count());
-        from = at + needle.len().max(1);
-    }
-    out
 }
 
 /// A window of `radius` characters on each side of position `at_char` (character index, not byte).
@@ -645,24 +622,22 @@ mod tests {
     }
 
     #[test]
-    fn case_insensitive_matching_finds_cjk_and_latin() {
-        assert_eq!(
-            char_matches("Hello World hello", "hello"),
-            vec![12],
-            "the folded haystack holds the lowercase needle once"
-        );
-        assert_eq!(
-            char_matches("Hello World Hello", "hello"),
-            Vec::<usize>::new(),
-            "a case-mixed haystack holds no lowercase needle"
-        );
-        assert_eq!(char_matches("修订记录修订", "修订").len(), 2);
+    fn find_counts_matches_the_way_text_targets_number_occurrences() {
+        let starts = |hay: &str, needle: &str, case: bool| -> Vec<usize> {
+            oa_office::textspan::find_all(hay, needle, case, false)
+                .into_iter()
+                .map(|(start, _)| start)
+                .collect()
+        };
+        assert_eq!(starts("Hello World hello", "hello", false), vec![0, 12]);
+        assert_eq!(starts("Hello World hello", "hello", true), vec![12]);
+        assert_eq!(starts("修订记录修订", "修订", false).len(), 2);
         assert!(
-            char_matches("nothing", "").is_empty(),
+            starts("nothing", "", false).is_empty(),
             "an empty needle matches nothing"
         );
         assert_eq!(
-            char_matches("一二三", "二三"),
+            starts("一二三", "二三", false),
             vec![1],
             "positions count characters, not bytes"
         );

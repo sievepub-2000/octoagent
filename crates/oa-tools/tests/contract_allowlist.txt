@@ -1,0 +1,6 @@
+# Known violations of the tool contract (docs/design/13-工具接口契约.md), one per line:
+# RULE tool key. The list may only shrink; the test fails on a new violation and on a fixed one.
+
+# The card title of document.edit is the call's own `label`, which the model writes in the user's
+# language; the description's example is English because descriptions are ASCII (TC-15).
+TC-13 document.edit title1-untranslated

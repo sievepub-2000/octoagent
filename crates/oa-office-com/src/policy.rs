@@ -1,5 +1,10 @@
-//! Deny-list for the generic object-model call (§14.5). Anything that can run code, change
-//! security settings, open arbitrary files or talk to other processes is refused outright.
+//! Deny-list for the generic object-model call (§14.5). The members known to run code, change
+//! security settings, read or write files at a path of the caller's choosing, open dialogs or
+//! talk to other processes are refused outright.
+//!
+//! A deny-list of names is only as complete as the names on it: the object models are large and
+//! grow with every Office version. It is one layer; `office.invoke` also asks the user before
+//! every call it makes (`Tool::always_confirm`).
 
 use oa_office::{OfficeError, OmCall, OmCallKind};
 
@@ -92,7 +97,60 @@ const DENIED: &[&str] = &[
     "sendfax",
     "presentit",
     "savepreviewpicture",
+    // Members that read or write a file at a path the caller chooses. `document.save`,
+    // `document.create` and the file tools check such paths against the allowed folders (and the
+    // output folder in background mode); office.invoke has no path policy of its own, so these
+    // are refused instead.
+    "export",
+    "exportasfixedformat2",
+    "exportasfixedformat3",
+    "exportfragment",
+    "importfragment",
+    "saveasxmldata",
+    "savecopyas2",
+    "saveasquickstyleset",
+    "savecharttemplate",
+    "applycharttemplate",
+    "insertfromfile",
+    "insertdatabase",
+    "createvideo",
+    "publishslides",
+    "addpicture",
+    "addpicture2",
+    "addmediaobject",
+    "addmediaobject2",
+    "addmediaobjectfromembedtag",
+    "add3dmodel",
+    "addolecontrol",
+    "pictures",
+    "userpicture",
+    "usertextured",
+    "applytemplate",
+    "applytheme",
+    "applydocumenttheme",
+    "attachedtemplate",
+    "copystylesfromtemplate",
+    "organizercopy",
+    "organizerdelete",
+    "organizerrename",
+    "transformdocument",
+    "openasdocument",
+    "createnewdocument",
+    "follow",
+    "load",
+    "linkformat",
+    "xmlmaps",
+    // The program's collections of open files: `Documents.Add(template)`,
+    // `Workbooks.Add(path)` and the like open files, and the agent works on its own document only.
+    "documents",
+    "workbooks",
+    "presentations",
 ];
+
+/// Members that only touch a file when given a path: Word's `Document.Merge(FileName)` and
+/// PowerPoint's `Presentation.Merge(Path)` merge another file in, while Excel's `Range.Merge` and
+/// Word's `Cells.Merge` merge cells. Refused when any argument is a string.
+const FILE_WITH_A_NAME: &[&str] = &["merge"];
 
 /// Properties that may be read but never written.
 const READ_ONLY: &[&str] = &[
@@ -103,8 +161,9 @@ const READ_ONLY: &[&str] = &[
     "interactive",
 ];
 
-/// Validate a generic call before it reaches Office.
-pub(crate) fn check(call: &OmCall) -> Result<(), OfficeError> {
+/// Validate a generic call before it reaches Office. The driver runs it on every `Invoke`, and
+/// `office.invoke` runs it before the approval card, so a refused call never asks the user.
+pub fn check(call: &OmCall) -> Result<(), OfficeError> {
     let segments = crate::path::parse(&call.path).map_err(OfficeError::InvalidArgument)?;
     for name in segments
         .iter()
@@ -115,6 +174,19 @@ pub(crate) fn check(call: &OmCall) -> Result<(), OfficeError> {
         if DENIED.contains(&lower.as_str()) {
             return Err(OfficeError::Blocked(format!(
                 "`{name}` is not allowed through office.invoke"
+            )));
+        }
+    }
+    for (name, args) in segments
+        .iter()
+        .map(|s| (s.name.as_str(), s.args.as_slice()))
+        .chain(std::iter::once((call.member.as_str(), call.args.as_slice())))
+    {
+        if FILE_WITH_A_NAME.contains(&name.to_ascii_lowercase().as_str())
+            && args.iter().any(serde_json::Value::is_string)
+        {
+            return Err(OfficeError::Blocked(format!(
+                "`{name}` with a file name is not allowed through office.invoke"
             )));
         }
     }
@@ -231,6 +303,145 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn members_that_read_or_write_a_file_at_a_chosen_path_are_blocked() {
+        // office.invoke has no path policy of its own (document.save and the file tools check
+        // paths against the allowed folders), so anything that takes a file name is refused.
+        for (path, member, kind, args) in [
+            (
+                "Slides(1)",
+                "Export",
+                OmCallKind::Call,
+                vec![json!("C:\\Windows\\Temp\\x.png"), json!("PNG")],
+            ),
+            ("", "Export", OmCallKind::Call, vec![json!("C:\\x"), json!("png")]),
+            (
+                "ChartObjects(1).Chart",
+                "Export",
+                OmCallKind::Call,
+                vec![json!("C:\\x.png")],
+            ),
+            (
+                "",
+                "ExportAsFixedFormat2",
+                OmCallKind::Call,
+                vec![json!("C:\\x.pdf"), json!(17)],
+            ),
+            (
+                "",
+                "ExportAsFixedFormat3",
+                OmCallKind::Call,
+                vec![json!("C:\\x.pdf"), json!(17)],
+            ),
+            ("", "SaveAsXMLData", OmCallKind::Call, vec![json!("C:\\x.xml")]),
+            ("", "SaveCopyAs2", OmCallKind::Call, vec![json!("C:\\x.pptx")]),
+            (
+                "Content",
+                "ExportFragment",
+                OmCallKind::Call,
+                vec![json!("C:\\x.docx")],
+            ),
+            (
+                "Content",
+                "ImportFragment",
+                OmCallKind::Call,
+                vec![json!("C:\\x.docx")],
+            ),
+            (
+                "Slides",
+                "InsertFromFile",
+                OmCallKind::Call,
+                vec![json!("C:\\x.pptx"), json!(0)],
+            ),
+            ("", "CreateVideo", OmCallKind::Call, vec![json!("C:\\x.mp4")]),
+            (
+                "",
+                "PublishSlides",
+                OmCallKind::Call,
+                vec![json!("\\\\server\\lib")],
+            ),
+            (
+                "Slides(1).Shapes",
+                "AddPicture",
+                OmCallKind::Call,
+                vec![json!("C:\\x.png")],
+            ),
+            (
+                "InlineShapes",
+                "AddPicture",
+                OmCallKind::Call,
+                vec![json!("C:\\x.png")],
+            ),
+            (
+                "Slides(1).Shapes",
+                "AddMediaObject2",
+                OmCallKind::Call,
+                vec![json!("C:\\x.mp4")],
+            ),
+            (
+                "ActiveSheet.Pictures",
+                "Insert",
+                OmCallKind::Call,
+                vec![json!("C:\\x.png")],
+            ),
+            (
+                "Slides(1).Shapes(1).Fill",
+                "UserPicture",
+                OmCallKind::Call,
+                vec![json!("C:\\x.png")],
+            ),
+            ("", "ApplyTemplate", OmCallKind::Call, vec![json!("C:\\x.potx")]),
+            ("", "ApplyTheme", OmCallKind::Call, vec![json!("C:\\x.thmx")]),
+            (
+                "",
+                "CopyStylesFromTemplate",
+                OmCallKind::Call,
+                vec![json!("C:\\x.dotx")],
+            ),
+            ("", "AttachedTemplate", OmCallKind::Put, vec![json!("C:\\x.dotm")]),
+            ("Hyperlinks(1)", "Follow", OmCallKind::Call, vec![]),
+            (
+                "Theme.ThemeColorScheme",
+                "Load",
+                OmCallKind::Call,
+                vec![json!("C:\\x.xml")],
+            ),
+            (
+                "Application.Documents",
+                "Add",
+                OmCallKind::Call,
+                vec![json!("C:\\x.dotm")],
+            ),
+            (
+                "Application.Workbooks",
+                "Add",
+                OmCallKind::Call,
+                vec![json!("C:\\x.xltm")],
+            ),
+            ("Application.Presentations", "Count", OmCallKind::Get, vec![]),
+            ("", "Merge", OmCallKind::Call, vec![json!("C:\\other.docx")]),
+            ("Merge(\"C:\\other.pptx\")", "Count", OmCallKind::Get, vec![]),
+        ] {
+            let e = check(&call(path, member, kind, args));
+            assert!(
+                matches!(e, Err(OfficeError::Blocked(_))),
+                "{path}.{member}: {e:?}"
+            );
+        }
+        // Merging cells takes no file name and stays available.
+        assert!(check(&call("Range(\"A1:B1\")", "Merge", OmCallKind::Call, vec![])).is_ok());
+        assert!(
+            check(&call(
+                "Range(\"A1:B2\")",
+                "Merge",
+                OmCallKind::Call,
+                vec![json!(true)]
+            ))
+            .is_ok()
+        );
+        assert!(check(&call("Tables(1).Cell(1,1)", "Merge", OmCallKind::Call, vec![])).is_ok());
     }
 
     #[test]

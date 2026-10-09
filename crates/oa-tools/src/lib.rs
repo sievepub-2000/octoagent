@@ -5,14 +5,17 @@
 //! JSON Schema is generated with `schemars`, so the contract the model sees and the contract the
 //! driver executes are the same declaration.
 //!
-//! [`register_all`] is the one call the app makes to offer the tool set (five document tools
-//! plus `file.write`); [`verify`] is what the scheduler runs over each finished artefact (§11.3).
+//! [`register_all`] is the one call the app makes to offer the tool set (the document and file
+//! tools, `office.describe`, `document.capabilities` and `office.invoke`); [`verify`] is what the
+//! scheduler runs over each finished artefact (§11.3).
 
+pub mod capabilities;
 pub mod cli;
 pub mod describe;
 pub mod document;
 pub mod file;
 pub mod file_ops;
+pub mod invoke;
 pub mod mcp;
 pub mod plugin;
 pub mod prime;

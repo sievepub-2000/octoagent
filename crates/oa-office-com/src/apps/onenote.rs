@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use windows_core::BSTR;
 
-use super::{Done, Spec, args, cap, check_path, edit, ok, read, save, schema_of};
+use super::{Done, Spec, args, cap, check_of, check_path, edit, ok, read, save, schema_of};
 use crate::dispatch::{Arg, Dispatch};
 
 /// XML namespace of the 2013 schema (OneNote 2013 and later).
@@ -108,6 +108,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "onenote.list",
         description: "List OneNote notebooks, sections and pages with their ids (scope notebooks / sections / pages; start_id narrows to one notebook or section). Example: {\"scope\":\"pages\",\"start_id\":\"{section id}\"}",
         schema: schema_of::<ListArgs>,
+        check: check_of::<ListArgs>,
         risk: read,
         title: "Listing OneNote notebooks",
         run: list,
@@ -117,6 +118,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "onenote.read_page",
         description: "Read the title and text of one OneNote page (paragraphs in order, tables flattened). Example: {\"page_id\":\"{page id}\"}",
         schema: schema_of::<PageArgs>,
+        check: check_of::<PageArgs>,
         risk: read,
         title: "Reading a OneNote page",
         run: read_page,
@@ -126,6 +128,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "onenote.search",
         description: "Find OneNote pages containing some words, using OneNote's own search index. Example: {\"query\":\"budget 2026\"}",
         schema: schema_of::<SearchArgs>,
+        check: check_of::<SearchArgs>,
         risk: read,
         title: "Searching OneNote",
         run: search,
@@ -135,6 +138,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "onenote.create_page",
         description: "Create a OneNote page with a title and optional text (one paragraph per line) in a section (default: Quick Notes) and show it. Example: {\"title\":\"Meeting 10-01\",\"text\":\"Agenda\\nDecisions\"}",
         schema: schema_of::<CreateArgs>,
+        check: check_of::<CreateArgs>,
         risk: edit,
         title: "Creating a OneNote page",
         run: create_page,
@@ -144,6 +148,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "onenote.append",
         description: "Add text at the end of a OneNote page, one paragraph per line. Example: {\"page_id\":\"{page id}\",\"text\":\"Follow-up: send the report\"}",
         schema: schema_of::<AppendArgs>,
+        check: check_of::<AppendArgs>,
         risk: edit,
         title: "Writing to a OneNote page",
         run: append,
@@ -153,6 +158,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "onenote.open",
         description: "Show a notebook, section or page in the OneNote window. Example: {\"id\":\"{page id}\"}",
         schema: schema_of::<OpenArgs>,
+        check: check_of::<OpenArgs>,
         risk: read,
         title: "Showing a OneNote page",
         run: open,
@@ -162,6 +168,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "onenote.export",
         description: "Export a OneNote page or section to a file: .pdf, .docx, .xps or .mht (by the path's extension). Example: {\"id\":\"{page id}\",\"path\":\"C:\\\\Users\\\\me\\\\Documents\\\\notes.pdf\"}",
         schema: schema_of::<ExportArgs>,
+        check: check_of::<ExportArgs>,
         risk: save,
         title: "Exporting from OneNote",
         run: export,

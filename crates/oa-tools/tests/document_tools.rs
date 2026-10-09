@@ -304,6 +304,8 @@ fn applied(cancelled: bool) -> Result<OfficeResponse, OfficeError> {
         cancelled,
         affected: vec!["Paragraphs(3)".into()],
         snapshot: None,
+        changes: Vec::new(),
+        warnings: Vec::new(),
     }))
 }
 
@@ -546,13 +548,250 @@ async fn a_cancelled_apply_reports_cancelled() {
 
 #[tokio::test]
 async fn a_successful_edit_hands_back_an_undo_handle() {
+    // Titles and summaries are translated; these assertions read them in Chinese.
+    oa_i18n::use_builtin_globally("zh-CN");
     let h = Harness::with_doc(vec![applied(false)]);
     let out = ok(DocumentEdit.run(&h.ctx, write_text_op("hi")).await);
     assert!(out.undo.is_some(), "every write needs an undo handle (§10.8)");
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("content is json");
     assert_eq!(v["chars_written"], serde_json::json!(12));
     assert_eq!(v["affected"], serde_json::json!(["Paragraphs(3)"]));
-    assert_eq!(out.summary, "wrote 12 chars");
+    assert_eq!(
+        v["summary"],
+        serde_json::json!("wrote 12 chars"),
+        "the model reads English"
+    );
+    assert_eq!(
+        v["changes"],
+        serde_json::json!([]),
+        "the change list is always there"
+    );
+    assert!(v.get("warnings").is_none(), "no warnings, no key");
+    assert_eq!(
+        out.summary, "已写入 12 个字符",
+        "the step card speaks the user's language"
+    );
+}
+
+#[tokio::test]
+async fn an_edit_the_vocabulary_refuses_never_reaches_the_driver() {
+    let h = Harness::with_doc(vec![]);
+    for bad in [
+        serde_json::json!({ "label": "x", "ops": [{ "op": "format_text", "target": { "target": "document" }, "format": { "colour": "red" } }] }),
+        serde_json::json!({ "label": "x", "ops": [{ "op": "delete", "target": { "target": "document", "from": 1 } }] }),
+        serde_json::json!({ "label": "x", "ops": [{ "op": "insert_toc", "target": { "target": "document" }, "levels": 12 }] }),
+        serde_json::json!({ "label": "x", "ops": [{ "op": "format_text", "target": { "target": "document" }, "format": { "size": 12, "size_steps": 1 } }] }),
+        serde_json::json!({ "label": "x", "ops": [], "extra": true }),
+    ] {
+        let e = DocumentEdit.run(&h.ctx, bad.clone()).await.expect_err("refused");
+        assert!(matches!(e, ToolError::InvalidArgs(_)), "{bad}: {e:?}");
+    }
+    assert!(h.seen().is_empty(), "nothing reached the driver");
+}
+
+#[test]
+fn every_document_call_written_before_still_parses() {
+    // The tool descriptions' examples, the harness's mock model and what models send.
+    let edits = [
+        r#"{"ops":[{"op":"write_text","target":{"target":"document"},"at":"end","text":"Chapter 1","style":null,"format":null}],"label":"add an opening"}"#,
+        r##"{"label":"写入季度总结","ops":[{"op":"write_text","target":{"target":"document"},"at":"end","text":"# 第三季度工作总结\n本季度完成了三项工作。"}]}"##,
+        r#"{"label":"写入销售表","ops":[{"op":"write_range","sheet":null,"top_left":"A1","values":[["月份","销售额"],["7月",120]]},{"op":"set_formula","sheet":null,"address":"B5","formula":"=SUM(B2:B4)","fill_to":null}]}"#,
+        r#"{"label":"添加幻灯片","ops":[{"op":"add_slide","after":null,"layout":"text","title":"第三季度回顾","body":["安装布局","新引擎"],"notes":null}]}"#,
+        r#"{"label":"插入目录","ops":[{"op":"insert_toc","target":{"target":"document"},"levels":3}]}"#,
+    ];
+    for raw in edits {
+        let v: serde_json::Value = serde_json::from_str(raw).expect("json");
+        let args: EditArgs = serde_json::from_value(v.clone()).unwrap_or_else(|e| panic!("{raw}: {e}"));
+        for op in &args.ops {
+            assert_eq!(op.validate(), Ok(()), "{raw}");
+        }
+        assert_eq!(oa_office::strict::unit_variant_fields(&v), Ok(()), "{raw}");
+    }
+    let reads = [
+        r#"{"query":{"query":"summary"}}"#,
+        r#"{"query":{"query":"paragraphs","from":1,"to":200,"max_chars":20000}}"#,
+        r#"{"query":{"query":"find","text":"预算","match_case":false,"max_hits":5}}"#,
+    ];
+    for raw in reads {
+        let _: ReadArgs = serde_json::from_str(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+    }
+    let saves = [
+        r#"{"where":"in_place","keep_original":false}"#,
+        r#"{"where":"in_place"}"#,
+        r#"{"where":"as","path":"OA-mock-Word.docx"}"#,
+        r#"{"where":"pdf","path":"报告.pdf","keep_original":false}"#,
+        r#"{"where":"in_place","path":"ignored.docx"}"#,
+    ];
+    for raw in saves {
+        let _: SaveArgs = serde_json::from_str(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+    }
+    let _: CreateArgs =
+        serde_json::from_str(r#"{"kind":"word","title":"a history note","save_now":true}"#).expect("create");
+    let _: LocateArgs =
+        serde_json::from_str(r#"{"target":{"target":"paragraphs","from":3,"to":3}}"#).expect("locate");
+}
+
+#[test]
+fn document_arguments_refuse_unknown_fields_by_name() {
+    let e = serde_json::from_str::<SaveArgs>(r#"{"where":"as","path":"a.docx","overwrite":true}"#)
+        .expect_err("unknown field");
+    assert!(e.to_string().contains("unknown field `overwrite`"), "{e}");
+    let e = serde_json::from_str::<SaveArgs>(r#"{"where":"as"}"#).expect_err("no path");
+    assert!(e.to_string().contains("path"), "{e}");
+    let e = serde_json::from_str::<CreateArgs>(r#"{"kind":"word","name":"x"}"#).expect_err("unknown field");
+    assert!(e.to_string().contains("unknown field `name`"), "{e}");
+    let e = serde_json::from_str::<ReadArgs>(r#"{"query":{"query":"slide","index":1},"verbose":true}"#)
+        .expect_err("unknown field");
+    assert!(e.to_string().contains("unknown field `verbose`"), "{e}");
+}
+
+// ---------------------------------------------------------------------------
+// Checks before the approval (Tool::check) and per-program schemas (Tool::schema_for)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_refused_operation_is_named_by_its_number_and_tag_before_any_approval() {
+    let bad = serde_json::json!({ "label": "x", "ops": [
+        { "op": "write_text", "target": { "target": "document" }, "at": "end", "text": "a" },
+        { "op": "format_text", "target": { "target": "document" }, "format": { "colour": "red" } }
+    ] });
+    let e = DocumentEdit.check(&bad).expect_err("refused").to_string();
+    assert!(e.contains("operation 2 (format_text)"), "{e}");
+    assert!(e.contains("unknown field `colour`") && e.contains("color"), "{e}");
+    let e = DocumentEdit
+        .check(&serde_json::json!({ "label": "x", "ops": [{ "op": "insert_toc", "target": { "target": "document" }, "levels": 12 }] }))
+        .expect_err("levels")
+        .to_string();
+    assert!(e.contains("operation 1 (insert_toc)") && e.contains("1-9"), "{e}");
+    assert!(DocumentEdit.check(&write_text_op("fine")).is_ok());
+    assert!(
+        DocumentRead
+            .check(&serde_json::json!({ "query": { "query": "summary", "max_chars": 5 } }))
+            .is_err(),
+        "a unit query with a field"
+    );
+    assert!(DocumentSave.check(&serde_json::json!({ "where": "as" })).is_err());
+    assert!(
+        DocumentLocate
+            .check(&serde_json::json!({ "target": { "target": "slide" } }))
+            .is_err()
+    );
+    assert!(
+        DocumentCreate
+            .check(&serde_json::json!({ "kind": "powerpoint", "title": "x" }))
+            .is_ok(),
+        "powerpoint, as the description spells it"
+    );
+}
+
+/// The `op` (or `target`, `query`) constants of a tagged enum in a tool schema.
+fn tags(schema: &serde_json::Value, def: &str, tag: &str) -> Vec<String> {
+    schema["$defs"][def]["oneOf"]
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .filter_map(|x| x["properties"][tag]["const"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn each_program_is_shown_only_its_own_operations() {
+    let word = DocumentEdit.schema_for(Some(AppKind::Word));
+    let ops = tags(&word, "EditOp", "op");
+    assert!(ops.contains(&"insert_toc".to_owned()), "{ops:?}");
+    assert!(!ops.contains(&"create_pivot".to_owned()) && !ops.contains(&"add_slide".to_owned()));
+    let excel = tags(&DocumentEdit.schema_for(Some(AppKind::Excel)), "EditOp", "op");
+    assert!(excel.contains(&"create_chart".to_owned()) && !excel.contains(&"insert_toc".to_owned()));
+    let ppt = tags(
+        &DocumentEdit.schema_for(Some(AppKind::PowerPoint)),
+        "EditOp",
+        "op",
+    );
+    assert!(ppt.contains(&"add_animation".to_owned()) && !ppt.contains(&"write_range".to_owned()));
+    // WPS uses the same drivers; anything else (Visio, no document) sees every program's.
+    assert_eq!(DocumentEdit.schema_for(Some(AppKind::WpsWriter)), word);
+    let all = DocumentEdit.schema_for(Some(AppKind::Visio));
+    assert_eq!(all, DocumentEdit.schema_for(None));
+    assert_eq!(tags(&all, "EditOp", "op").len(), oa_office::catalog::OPS.len());
+    // Targets and read queries follow the same matrix.
+    let word_targets = tags(&word, "Target", "target");
+    assert!(word_targets.contains(&"paragraphs".to_owned()) && !word_targets.contains(&"shape".to_owned()));
+    let excel_reads = tags(
+        &DocumentRead.schema_for(Some(AppKind::Excel)),
+        "ReadQuery",
+        "query",
+    );
+    assert!(excel_reads.contains(&"range".to_owned()) && !excel_reads.contains(&"paragraphs".to_owned()));
+    let ppt_locate = tags(
+        &DocumentLocate.schema_for(Some(AppKind::PowerPoint)),
+        "Target",
+        "target",
+    );
+    assert!(ppt_locate.contains(&"slide".to_owned()) && !ppt_locate.contains(&"range".to_owned()));
+    // Formatting fields: only what the program sets today (Excel has no highlight).
+    let excel_schema = DocumentEdit.schema_for(Some(AppKind::Excel));
+    assert!(
+        excel_schema["$defs"]["TextFormat"]["properties"]
+            .get("highlight")
+            .is_none()
+    );
+    assert!(
+        word["$defs"]["TextFormat"]["properties"]
+            .get("highlight")
+            .is_some()
+    );
+    // With every program at once, each operation says which programs have it.
+    let pivot = all["$defs"]["EditOp"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["properties"]["op"]["const"] == "create_pivot")
+        .unwrap()
+        .clone();
+    assert!(
+        pivot["description"].as_str().unwrap().starts_with("Excel: "),
+        "{pivot}"
+    );
+    // The terse schema still says where to find the rest.
+    assert!(DocumentEdit.description().contains("document.capabilities"));
+}
+
+#[test]
+fn every_catalog_example_passes_the_check_and_is_in_its_programs_schema() {
+    use oa_office::catalog;
+    for (name, text) in catalog::OP_EXAMPLES {
+        let op: serde_json::Value = serde_json::from_str(text).unwrap();
+        let args = serde_json::json!({ "ops": [op], "label": "x" });
+        DocumentEdit
+            .check(&args)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let entry = catalog::OPS.iter().find(|e| e.name == *name).unwrap();
+        for kind in entry.programs {
+            let app = match kind {
+                DocKind::Word => AppKind::Word,
+                DocKind::Excel => AppKind::Excel,
+                DocKind::PowerPoint => AppKind::PowerPoint,
+            };
+            assert!(
+                tags(&DocumentEdit.schema_for(Some(app)), "EditOp", "op").contains(&(*name).to_owned()),
+                "{name} missing for {app:?}"
+            );
+        }
+    }
+    for (name, text) in catalog::QUERY_EXAMPLES {
+        let query: serde_json::Value = serde_json::from_str(text).unwrap();
+        DocumentRead
+            .check(&serde_json::json!({ "query": query }))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    for (name, text) in catalog::TARGET_EXAMPLES {
+        let target: serde_json::Value = serde_json::from_str(text).unwrap();
+        DocumentLocate
+            .check(&serde_json::json!({ "target": target }))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -853,9 +1092,17 @@ async fn busy_is_retryable_and_says_so() {
 }
 
 #[tokio::test]
+async fn an_argument_the_driver_refuses_is_an_argument_error() {
+    // The same mapping as the program tools (oa_agent::args::office_error): the model fixes it.
+    match read_error(OfficeError::InvalidArgument("bad range".into())).await {
+        ToolError::InvalidArgs(m) => assert!(m.contains("bad range"), "{m}"),
+        other => panic!("expected invalid arguments, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn driver_complaints_the_model_can_answer_are_retryable() {
     for (e, needle) in [
-        (OfficeError::InvalidArgument("bad range".into()), "bad range"),
         (OfficeError::UnknownMember("Charts.Add2".into()), "Charts.Add2"),
         (
             OfficeError::Unsupported("this editor has no object model".into()),
@@ -979,6 +1226,7 @@ fn register_all_offers_the_document_tools_plus_file_write() {
     assert_eq!(
         names,
         vec![
+            "document.capabilities",
             "document.create",
             "document.edit",
             "document.locate",
@@ -1179,4 +1427,274 @@ async fn foreground_create_still_docks_and_shows_the_window() {
     let v: serde_json::Value = serde_json::from_str(&o.content).expect("content is json");
     assert_eq!(v["docked"], serde_json::json!(true));
     assert_eq!(v["mode"], serde_json::json!("foreground"));
+}
+
+// ---------------------------------------------------------------------------
+// What the model is shown keeps every field it may write
+// ---------------------------------------------------------------------------
+
+/// The sorted property names of a schema object.
+fn property_names(schema: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = schema["properties"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn every_field_of_an_operation_the_model_is_shown_is_in_its_schema() {
+    // 2026-10-09: the compact schema took fields called `format` and `title` for schema keywords
+    // and dropped them, so `format_text` was shown without `format` (while it is required).
+    let tools: [&dyn Tool; 3] = [&DocumentEdit, &DocumentRead, &DocumentLocate];
+    for tool in tools {
+        let full = tool.schema();
+        for app in [
+            None,
+            Some(AppKind::Word),
+            Some(AppKind::Excel),
+            Some(AppKind::PowerPoint),
+        ] {
+            let shown = tool.schema_for(app);
+            assert_eq!(
+                property_names(&shown),
+                property_names(&full),
+                "{} {app:?}: the root's fields",
+                tool.name()
+            );
+            for (def, tag) in [("EditOp", "op"), ("Target", "target"), ("ReadQuery", "query")] {
+                let Some(variants) = shown["$defs"][def]["oneOf"].as_array() else {
+                    continue;
+                };
+                for variant in variants {
+                    let name = variant["properties"][tag]["const"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{}: a {def} without its tag: {variant}", tool.name()));
+                    let original = full["$defs"][def]["oneOf"]
+                        .as_array()
+                        .and_then(|all| all.iter().find(|o| o["properties"][tag]["const"] == name))
+                        .unwrap_or_else(|| panic!("{name} is not in the full schema"));
+                    assert_eq!(
+                        property_names(variant),
+                        property_names(original),
+                        "{} {app:?}: the fields of {def} {name}",
+                        tool.name()
+                    );
+                    for required in variant["required"].as_array().into_iter().flatten() {
+                        let field = required.as_str().unwrap();
+                        assert!(
+                            variant["properties"].get(field).is_some(),
+                            "{} {app:?}: {name} requires `{field}` but does not show it",
+                            tool.name()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // The case that was found: Word's format_text shows its `format`.
+    let word = DocumentEdit.schema_for(Some(AppKind::Word));
+    let format_text = word["$defs"]["EditOp"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["properties"]["op"]["const"] == "format_text")
+        .unwrap();
+    assert!(format_text["properties"]["format"].is_object(), "{format_text}");
+}
+
+#[tokio::test]
+async fn a_size_step_far_outside_the_ladder_is_refused_not_a_panic() {
+    let h = Harness::with_doc(vec![]);
+    let args = serde_json::json!({ "label": "x", "ops": [{
+        "op": "format_text", "target": { "target": "document" }, "format": { "size_steps": i32::MIN }
+    }] });
+    let e = DocumentEdit.check(&args).expect_err("refused");
+    assert!(e.to_string().contains("-15 to 15"), "{e}");
+    let e = DocumentEdit.run(&h.ctx, args).await.expect_err("refused");
+    assert!(matches!(e, ToolError::InvalidArgs(_)), "{e:?}");
+    assert!(h.seen().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Result envelopes: the step card and the model's JSON
+// ---------------------------------------------------------------------------
+
+fn applied_report(summary: &str, warnings: Vec<String>) -> Result<OfficeResponse, OfficeError> {
+    Ok(OfficeResponse::Applied(EditReport {
+        undo: UndoToken::UndoGroup {
+            session: DocSession(7),
+            label: "整理工作表".into(),
+            count: 1,
+        },
+        summary: summary.into(),
+        chars_written: 0,
+        cancelled: false,
+        affected: vec![],
+        snapshot: None,
+        changes: Vec::new(),
+        warnings,
+    }))
+}
+
+#[tokio::test]
+async fn a_batch_that_cannot_be_fully_undone_says_so_on_the_step_card() {
+    oa_i18n::use_builtin_globally("zh-CN");
+    let summary = format!("2 changes to the workbook {}", oa_office::NOT_FULLY_UNDONE);
+    let workbook = || Some(attached_doc(AppKind::Excel, "销售.xlsx"));
+    let h = Harness::build(
+        workbook(),
+        vec![applied_report(&summary, vec![])],
+        FakeHost::new(),
+    );
+    let args = serde_json::json!({ "label": "整理工作表", "ops": [
+        { "op": "delete_sheet", "name": "旧表" },
+        { "op": "add_sheet", "name": "汇总" }
+    ] });
+    let out = ok(DocumentEdit.run(&h.ctx, args).await);
+    assert_eq!(out.summary, "2 处修改 （无法完全撤销）");
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(
+        v["summary"],
+        serde_json::json!(summary),
+        "the model reads English"
+    );
+    // Without the words, no warning on the card.
+    let h = Harness::build(
+        workbook(),
+        vec![applied_report("2 changes to the workbook", vec![])],
+        FakeHost::new(),
+    );
+    let args = serde_json::json!({ "label": "x", "ops": [
+        { "op": "add_sheet", "name": "一" },
+        { "op": "add_sheet", "name": "二" }
+    ] });
+    assert_eq!(ok(DocumentEdit.run(&h.ctx, args).await).summary, "2 处修改");
+}
+
+#[tokio::test]
+async fn an_edit_s_warnings_reach_the_model() {
+    let warning = "\"size\": 10.3 was taken as 10.5 (Word sizes go in half points)".to_owned();
+    let h = Harness::with_doc(vec![applied_report("formatted text", vec![warning.clone()])]);
+    let args = serde_json::json!({ "label": "x", "ops": [
+        { "op": "format_text", "target": { "target": "document" }, "format": { "bold": true } }
+    ] });
+    let out = ok(DocumentEdit.run(&h.ctx, args).await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(v["warnings"], serde_json::json!([warning]));
+    assert_eq!(v["changes"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn a_path_next_to_in_place_is_ignored_and_the_model_is_told() {
+    let h = Harness::with_doc(vec![info_reply(Some(r"C:\docs\报告.docx")), saved()]);
+    let out = ok(DocumentSave
+        .run(
+            &h.ctx,
+            serde_json::json!({ "where": "in_place", "path": "另一个名字.docx" }),
+        )
+        .await);
+    assert_eq!(h.seen(), vec!["info", "save"], "saved in place, not as");
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(v["target"], serde_json::json!("in_place"));
+    let warnings = v["warnings"].as_array().expect("a warning");
+    let w = warnings[0].as_str().unwrap();
+    assert!(
+        w.contains("另一个名字.docx") && w.contains("ignored") && w.contains("\"where\":\"as\""),
+        "{w}"
+    );
+    // A plain in-place save has none.
+    let h = Harness::with_doc(vec![info_reply(Some(r"C:\docs\报告.docx")), saved()]);
+    let out = ok(DocumentSave
+        .run(&h.ctx, serde_json::json!({ "where": "in_place" }))
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
+// ---------------------------------------------------------------------------
+// office.invoke and document.capabilities through the driver contract
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn office_invoke_hands_the_call_to_the_driver_and_says_what_changed() {
+    use oa_tools::invoke::OfficeInvoke;
+    let h = Harness::with_doc(vec![
+        Ok(OfficeResponse::Invoked(serde_json::json!("第一段"))),
+        Ok(OfficeResponse::Invoked(serde_json::Value::Null)),
+    ]);
+    let get = ok(OfficeInvoke
+        .run(
+            &h.ctx,
+            serde_json::json!({ "path": "Paragraphs(1).Range", "member": "Text", "kind": "get" }),
+        )
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&get.content).expect("json");
+    assert_eq!(
+        v,
+        serde_json::json!({ "ok": true, "value": "第一段", "changed": false })
+    );
+    let put = ok(OfficeInvoke
+        .run(
+            &h.ctx,
+            serde_json::json!({
+                "path": "Paragraphs(1).Range.ParagraphFormat", "member": "KeepWithNext",
+                "kind": "put", "args": [true]
+            }),
+        )
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&put.content).expect("json");
+    assert_eq!(v["changed"], serde_json::json!(true));
+    assert!(put.undo.is_none(), "an object-model call has no undo handle");
+    assert_eq!(h.seen(), vec!["invoke", "invoke"]);
+}
+
+#[tokio::test]
+async fn office_invoke_refuses_a_reply_of_another_kind_and_needs_a_document() {
+    use oa_tools::invoke::OfficeInvoke;
+    let h = Harness::with_doc(vec![saved()]);
+    let args = serde_json::json!({ "path": "", "member": "Name", "kind": "get" });
+    let e = OfficeInvoke
+        .run(&h.ctx, args.clone())
+        .await
+        .expect_err("wrong reply");
+    assert!(
+        matches!(&e, ToolError::Fatal(m) if m.contains("unexpected reply")),
+        "{e:?}"
+    );
+    let h = Harness::empty(vec![]);
+    let e = OfficeInvoke.run(&h.ctx, args).await.expect_err("no document");
+    assert!(matches!(e, ToolError::Retryable(_)), "{e:?}");
+    assert!(h.seen().is_empty());
+}
+
+#[tokio::test]
+async fn capabilities_without_a_program_answer_for_the_docked_document() {
+    use oa_tools::capabilities::DocumentCapabilities;
+    let h = Harness::build(
+        Some(attached_doc(AppKind::Excel, "销售.xlsx")),
+        vec![],
+        FakeHost::new(),
+    );
+    let out = ok(DocumentCapabilities.run(&h.ctx, serde_json::json!({})).await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(v["data"]["program"], serde_json::json!("excel"), "{v}");
+    let ops: Vec<&str> = v["data"]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["op"].as_str())
+        .collect();
+    assert!(
+        ops.contains(&"create_pivot") && !ops.contains(&"insert_toc"),
+        "{ops:?}"
+    );
+    // A program named in the call wins over the docked one.
+    let out = ok(DocumentCapabilities
+        .run(&h.ctx, serde_json::json!({ "app": "word" }))
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(v["data"]["program"], serde_json::json!("word"));
+    assert!(h.seen().is_empty(), "the reference needs no driver");
 }

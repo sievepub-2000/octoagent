@@ -1,0 +1,53 @@
+# Known violations of the tool contract (docs/design/13-工具接口契约.md) by the program tools,
+# one per line: RULE tool key. The list may only shrink; the test fails on a new violation and on
+# a fixed one.
+
+# TC-14: fields documented together on their first field ("Position and size in points …"),
+# or not at all. P8/P11 (units, one table-driven framework) document each field on its own.
+TC-14 outlook.create_event properties.body
+TC-14 outlook.create_event properties.location
+TC-14 outlook.create_event properties.subject
+TC-14 outlook.draft_mail properties.cc
+TC-14 project.add_resource properties.name
+TC-14 project.add_task properties.name
+TC-14 project.update_task properties.duration
+TC-14 project.update_task properties.name
+TC-14 project.update_task properties.notes
+TC-14 project.update_task properties.predecessors
+TC-14 project.update_task properties.resources
+TC-14 project.update_task properties.start
+TC-14 publisher.add_picture properties.top
+TC-14 publisher.add_picture properties.width
+TC-14 publisher.add_text properties.height
+TC-14 publisher.add_text properties.text
+TC-14 publisher.add_text properties.top
+TC-14 publisher.add_text properties.width
+TC-14 publisher.arrange_shape properties.height
+TC-14 publisher.arrange_shape properties.page
+TC-14 publisher.arrange_shape properties.shape
+TC-14 publisher.arrange_shape properties.top
+TC-14 publisher.arrange_shape properties.width
+TC-14 publisher.delete_shape properties.page
+TC-14 publisher.delete_shape properties.shape
+TC-14 publisher.format_text properties.page
+TC-14 publisher.format_text properties.shape
+TC-14 publisher.set_text properties.page
+TC-14 publisher.set_text properties.text
+TC-14 visio.add_shape properties.height
+TC-14 visio.add_shape properties.text
+TC-14 visio.add_shape properties.y
+TC-14 visio.connect properties.page
+TC-14 visio.delete_shape properties.id
+TC-14 visio.delete_shape properties.page
+TC-14 visio.draw_diagram $defs.Edge.properties.label
+TC-14 visio.draw_diagram properties.edges
+TC-14 visio.draw_diagram properties.nodes
+TC-14 visio.draw_diagram properties.page
+TC-14 visio.export properties.page
+TC-14 visio.format_shape properties.height
+TC-14 visio.format_shape properties.page
+TC-14 visio.format_shape properties.width
+TC-14 visio.format_shape properties.y
+TC-14 visio.set_text properties.id
+TC-14 visio.set_text properties.page
+TC-14 visio.set_text properties.text

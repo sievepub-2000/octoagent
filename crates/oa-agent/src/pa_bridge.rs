@@ -559,16 +559,26 @@ pub(crate) struct ToolAdapter {
     pub(crate) tool: Arc<dyn Tool>,
     pub(crate) name: String,
     pub(crate) description: String,
+    /// The schema for the program the task started docked to.
     pub(crate) parameters: serde_json::Value,
+    /// The document family `parameters` was made for (`None`: every program's schema).
+    family: Option<oa_core::DocKind>,
+    /// The schemas of the other families (Word, Excel, PowerPoint), made when `document.create`
+    /// first switches the task to a document of that family.
+    switched: [std::sync::OnceLock<serde_json::Value>; 3],
     pub(crate) run: Arc<ToolRun>,
 }
 
 impl ToolAdapter {
-    pub(crate) fn new(tool: Arc<dyn Tool>, run: Arc<ToolRun>) -> Self {
+    /// The tool as the model sees it while the panel is docked to `app`: its schema is the one
+    /// for that program ([`Tool::schema_for`]).
+    pub(crate) fn new(tool: Arc<dyn Tool>, run: Arc<ToolRun>, app: Option<oa_core::AppKind>) -> Self {
         Self {
             name: tool.name().to_owned(),
             description: tool.description().to_owned(),
-            parameters: tool.schema(),
+            parameters: tool.schema_for(app),
+            family: app.and_then(oa_core::AppKind::family),
+            switched: Default::default(),
             tool,
             run,
         }
@@ -584,7 +594,22 @@ impl AgentTool for ToolAdapter {
         &self.description
     }
 
+    /// Read again for every model request: once `document.create` has switched the task to a
+    /// document of another program, the model is shown that program's schema, not the one of
+    /// the program the task started in. (A task that started with every program's schema keeps
+    /// it: it already lists everything.)
     fn parameters(&self) -> &serde_json::Value {
+        if let Some(started) = self.family
+            && let Some(doc) = self.run.ctx.doc.get()
+            && doc.kind != started
+        {
+            let slot = match doc.kind {
+                oa_core::DocKind::Word => 0,
+                oa_core::DocKind::Excel => 1,
+                oa_core::DocKind::PowerPoint => 2,
+            };
+            return self.switched[slot].get_or_init(|| self.tool.schema_for(Some(doc.app)));
+        }
         &self.parameters
     }
 

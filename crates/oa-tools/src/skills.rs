@@ -571,6 +571,9 @@ impl Tool for SkillLoad {
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<LoadArgs>()
     }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<LoadArgs>(args)
+    }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }
@@ -618,6 +621,9 @@ impl Tool for SkillRead {
     }
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<ReadArgs>()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<ReadArgs>(args)
     }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS

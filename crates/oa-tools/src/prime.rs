@@ -290,6 +290,9 @@ impl Tool for PrimeDelegate {
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<DelegateArgs>()
     }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<DelegateArgs>(args)
+    }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }

@@ -3,10 +3,12 @@
 //! Real models regularly send a value in the right shape but the wrong JSON type: an object or a
 //! list written out as a string (`"arguments": "{\"query\": …}"`, qwen38 on 2026-09-25 and again on
 //! 2026-10-03 against WeKnora), a number or a flag in quotes (`"count": "5"`, `"bold": "true"`).
-//! `oa_tools::document::decode` already repairs nested strings for the tools that parse through
-//! it; this does it once for every tool, before the approval check and the run, so the risk is
+//! `oa_agent::args::decode` already repairs nested strings for the tools that parse through it;
+//! this does it once for every tool, before the approval check and the run, so the risk is
 //! judged on exactly what runs. Only a string is ever converted, and only when the schema rules a
-//! string out and the text parses as one of the types it allows.
+//! string out and the text parses as one of the types it allows — or, for a closed set of names
+//! (`enum`, or `oneOf` of constants), when the string is another spelling of exactly one of them
+//! (`"End"`, `"after-previous"`; callpaths "enum-tolerant coercion").
 
 use serde_json::{Map, Number, Value};
 
@@ -90,11 +92,58 @@ fn from_string(s: &str, types: &[&str]) -> Option<Value> {
     None
 }
 
+/// Trimmed, lower-case, spaces and hyphens as underscores: how two spellings of one name compare.
+fn normal(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.trim().chars() {
+        let c = if c == ' ' || c == '-' { '_' } else { c };
+        if !(c == '_' && out.ends_with('_')) {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+/// The allowed value a string names in another spelling (`"End"` for `end`, `"after previous"`
+/// for `after_previous`), when the schema is a closed set (`enum`, or `oneOf` of string
+/// constants) and exactly one value matches. A value already in the set, or one that matches
+/// none or several, is left for the tool to report.
+fn enum_spelling(schema: &Value, s: &str) -> Option<Value> {
+    let values: Vec<&str> = match (schema.get("enum"), schema.get("oneOf")) {
+        (Some(Value::Array(values)), _) => values.iter().filter_map(Value::as_str).collect(),
+        (None, Some(Value::Array(alts))) => {
+            let consts: Vec<&str> = alts
+                .iter()
+                .filter_map(|a| a.get("const").and_then(Value::as_str))
+                .collect();
+            if consts.len() != alts.len() {
+                return None;
+            }
+            consts
+        }
+        _ => return None,
+    };
+    if values.contains(&s) {
+        return None;
+    }
+    let key = normal(s);
+    let mut hits = values.iter().filter(|v| normal(v) == key);
+    match (hits.next(), hits.next()) {
+        (Some(one), None) => Some(Value::String((*one).to_owned())),
+        _ => None,
+    }
+}
+
 fn coerce(root: &Value, schema: &Value, v: Value, depth: usize) -> Value {
     if depth > 32 {
         return v;
     }
     let schema = resolve(root, schema);
+    if let Value::String(s) = &v
+        && let Some(fixed) = enum_spelling(schema, s)
+    {
+        return fixed;
+    }
     // `Option<T>` and enums of shapes: the first alternative that changes the value wins.
     for key in ["anyOf", "oneOf"] {
         if let Some(alts) = schema.get(key).and_then(Value::as_array) {
@@ -208,6 +257,39 @@ mod tests {
         assert_eq!(to_schema(&schema(), args.clone()), args);
         // A schema without types (any value) changes nothing.
         assert_eq!(to_schema(&json!({}), json!({ "a": "1" })), json!({ "a": "1" }));
+    }
+
+    #[test]
+    fn a_closed_set_takes_its_own_spelling_of_a_value() {
+        let s = json!({
+            "type": "object",
+            "properties": {
+                "at": { "$ref": "#/$defs/InsertAt" },
+                "kind": { "type": "string", "enum": ["get", "put", "call"] },
+                "trigger": { "type": "string", "enum": ["on_click", "after_previous"] },
+                "odd": { "type": "string", "enum": ["a_b", "a-b"] },
+                "text": { "type": "string" }
+            },
+            "$defs": {
+                "InsertAt": { "oneOf": [
+                    { "const": "replace", "type": "string", "description": "Replace." },
+                    { "const": "end", "type": "string", "description": "End." }
+                ] }
+            }
+        });
+        assert_eq!(
+            to_schema(
+                &s,
+                json!({ "at": " End ", "kind": "GET", "trigger": "After-Previous", "odd": "A B", "text": "End" })
+            ),
+            json!({ "at": "end", "kind": "get", "trigger": "after_previous", "odd": "A B", "text": "End" }),
+            "one match is taken; several matches, or a free string, stay as written"
+        );
+        assert_eq!(
+            to_schema(&s, json!({ "kind": "fetch" })),
+            json!({ "kind": "fetch" }),
+            "an unknown value is left for the tool to refuse"
+        );
     }
 
     #[test]

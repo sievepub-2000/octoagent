@@ -107,8 +107,9 @@ struct ListItemsArgs {
     site_id: String,
     /// List id from sharepoint.list_lists.
     list_id: String,
-    /// Most items (default 50, at most 500).
+    /// Most items, 1-500 (default 50).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 500))]
     limit: Option<u32>,
 }
 
@@ -305,6 +306,16 @@ struct GraphTool {
 fn parse<T: DeserializeOwned>(v: Value) -> Result<T, ToolError> {
     serde_json::from_value(v)
         .map_err(|e| ToolError::InvalidArgs(format!("{e}. Check field names and values against the schema.")))
+}
+
+/// `sharepoint.list_items`' limit: refused outside 1-500, never clamped into it.
+fn list_limit(limit: Option<u32>) -> Result<u32, ToolError> {
+    match limit.unwrap_or(50) {
+        n @ 1..=500 => Ok(n),
+        n => Err(ToolError::InvalidArgs(format!(
+            "limit {n} is out of range: 1-500"
+        ))),
+    }
 }
 
 fn tool_error(e: M365Error) -> ToolError {
@@ -574,7 +585,7 @@ impl GraphTool {
             }
             Kind::ListItems => {
                 let a: ListItemsArgs = parse(args)?;
-                let limit = a.limit.unwrap_or(50).clamp(1, 500) as usize;
+                let limit = list_limit(a.limit)? as usize;
                 let items = m
                     .get_all(
                         &format!(
@@ -767,6 +778,15 @@ impl Tool for GraphTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_limit_outside_its_range_is_refused() {
+        assert_eq!(list_limit(None).ok(), Some(50));
+        assert_eq!(list_limit(Some(500)).ok(), Some(500));
+        let e = list_limit(Some(1000)).unwrap_err().to_string();
+        assert!(e.contains("1-500"), "{e}");
+        assert!(list_limit(Some(0)).is_err());
+    }
 
     #[test]
     fn tool_names_are_unique_and_namespaced() {

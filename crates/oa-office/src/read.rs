@@ -1,40 +1,119 @@
 //! Read queries (§8.6). Results are JSON so they can be handed to the model verbatim
 //! (wrapped as untrusted content by the agent).
+//!
+//! As in [`crate::edit`], the first paragraph of each doc comment is the terse line of the
+//! per-request tool schema; the rest is shown by `document.capabilities` only.
 
 use serde::{Deserialize, Serialize};
 
+use crate::edit::Target;
+
+const fn twenty_thousand() -> u32 {
+    20_000
+}
+const fn two_thousand() -> u32 {
+    2_000
+}
+const fn twenty() -> u32 {
+    20
+}
+
 /// What to read from an attached document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "query", rename_all = "snake_case")]
+#[serde(tag = "query", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReadQuery {
-    /// Structure summary shown on attach (all apps).
+    /// Structure and text: start here.
+    ///
+    /// All programs; shown on attach: Word outline and opening text, Excel sheets and the first
+    /// sheet's cells, PowerPoint slide titles.
     Summary,
-    /// Current selection / cursor context.
+    /// The current selection or cursor and its surroundings.
     Selection,
-    /// Word: paragraphs `[from, to]` (1-based, inclusive), capped at `max_chars`.
-    Paragraphs { from: u32, to: u32, max_chars: u32 },
-    /// Word: one heading section by its outline index (1-based, as listed in the summary).
-    Section { index: u32, max_chars: u32 },
-    /// Word: table `index` (1-based) as a 2-D array of cell texts.
-    Table { index: u32 },
-    /// Word: comments and tracked revisions.
+    /// Paragraphs `from`-`to` (1-based, inclusive), each with its number.
+    ///
+    /// Word. A `to` past the end reads to the end. Example: {"query":"paragraphs","from":1,"to":50}
+    Paragraphs {
+        /// First paragraph, 1-based.
+        #[schemars(range(min = 1))]
+        from: u32,
+        /// Last paragraph, 1-based, inclusive.
+        #[schemars(range(min = 1))]
+        to: u32,
+        /// Most characters returned (default 20000; 0 = no limit).
+        ///
+        /// `truncated` in the result says when the text was cut.
+        #[serde(default = "twenty_thousand")]
+        max_chars: u32,
+    },
+    /// One heading section by its 1-based outline index (as the summary lists it).
+    ///
+    /// Word. Up to the next heading of the same or a higher level.
+    Section {
+        /// Section number, 1-based.
+        #[schemars(range(min = 1))]
+        index: u32,
+        /// Stop after this many characters (default 20000; 0 = no limit).
+        #[serde(default = "twenty_thousand")]
+        max_chars: u32,
+    },
+    /// Table `index` (1-based) as a 2-D array of cell texts.
+    ///
+    /// Word.
+    Table {
+        /// Table number, 1-based, in document order.
+        #[schemars(range(min = 1))]
+        index: u32,
+    },
+    /// Comments and tracked revisions.
+    ///
+    /// Word.
     Review,
-    /// Excel: range values (`Value2`) or formulas, e.g. sheet "Sheet1", address "A1:D20"; capped at `max_cells`.
+    /// Cell values or formulas of a range.
+    ///
+    /// Excel (values are `Value2`). Example: {"query":"range","sheet":"Sheet1","address":"A1:D20"}
     Range {
+        /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
+        /// A1 address, e.g. "A1:D20".
         address: String,
+        /// Formulas instead of values. Default false.
+        #[serde(default)]
         formulas: bool,
+        /// Most cells returned (default 2000, at most 10000; 0 = the default).
+        #[serde(default = "two_thousand")]
         max_cells: u32,
     },
-    /// Excel: list sheets with used ranges, tables, charts, pivots.
+    /// The sheets with their used ranges.
+    ///
+    /// Excel.
     Sheets,
-    /// PowerPoint: all shapes and notes of slide `index` (1-based).
-    Slide { index: u32 },
-    /// Find text; returns up to `max_hits` locations with a short excerpt each.
+    /// The texts, animations and notes of slide `index` (1-based).
+    ///
+    /// PowerPoint.
+    Slide {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        index: u32,
+    },
+    /// Find text: up to `max_hits` places with a short excerpt each.
+    ///
+    /// Hits are numbered in the order a text target's `find.occurrence` counts them.
     Find {
+        /// Text to find (not empty), matched literally.
         text: String,
+        /// Upper and lower case must match. Default false.
+        #[serde(default)]
         match_case: bool,
+        /// Most hits returned (default 20, at most 200; 0 = the default).
+        #[serde(default = "twenty")]
         max_hits: u32,
+    },
+    /// The formatting of a target's text (runs with font, size, colour …; paragraphs).
+    ///
+    /// Programs answer as their stage adds it.
+    Format {
+        /// What to read.
+        target: Target,
     },
 }
 
@@ -44,4 +123,66 @@ pub struct ReadResult {
     pub data: serde_json::Value,
     /// True when output was cut to respect the caps; the model may page with a narrower query.
     pub truncated: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_default_when_left_out_and_old_explicit_values_still_parse() {
+        let q: ReadQuery =
+            serde_json::from_value(serde_json::json!({ "query": "paragraphs", "from": 1, "to": 5 })).unwrap();
+        assert_eq!(
+            q,
+            ReadQuery::Paragraphs {
+                from: 1,
+                to: 5,
+                max_chars: 20_000
+            }
+        );
+        let q: ReadQuery = serde_json::from_value(serde_json::json!({
+            "query": "range", "sheet": null, "address": "A1:B2", "formulas": false, "max_cells": 100
+        }))
+        .unwrap();
+        assert!(matches!(q, ReadQuery::Range { max_cells: 100, .. }));
+        let q: ReadQuery =
+            serde_json::from_value(serde_json::json!({ "query": "find", "text": "预算" })).unwrap();
+        assert_eq!(
+            q,
+            ReadQuery::Find {
+                text: "预算".into(),
+                match_case: false,
+                max_hits: 20
+            }
+        );
+        let q: ReadQuery = serde_json::from_value(serde_json::json!({
+            "query": "format", "target": { "target": "paragraphs", "from": 2, "to": 2 }
+        }))
+        .unwrap();
+        assert!(matches!(q, ReadQuery::Format { .. }));
+    }
+
+    #[test]
+    fn every_query_and_field_is_documented_in_the_schema() {
+        let schema = serde_json::to_value(schemars::schema_for!(ReadQuery)).unwrap();
+        for v in schema["oneOf"].as_array().unwrap() {
+            let tag = v["properties"]["query"]["const"].as_str().unwrap();
+            assert!(v["description"].as_str().is_some_and(|d| !d.is_empty()), "{tag}");
+            for (name, prop) in v["properties"].as_object().unwrap() {
+                if name != "query" {
+                    assert!(prop.get("description").is_some(), "{tag}.{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_fields_of_a_query_are_refused() {
+        let e = serde_json::from_value::<ReadQuery>(serde_json::json!({
+            "query": "paragraphs", "from": 1, "to": 5, "limit": 3
+        }))
+        .unwrap_err();
+        assert!(e.to_string().contains("unknown field `limit`"), "{e}");
+    }
 }

@@ -10,7 +10,7 @@ use oa_office::OfficeError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Done, Spec, args, cap, check_path, destructive, ok, read, save, schema_of};
+use super::{Done, Spec, args, cap, check_of, check_path, count_in, destructive, ok, read, save, schema_of};
 use crate::dispatch::{Arg, Dispatch};
 
 /// DAO `dbOpenForwardOnly` (RecordsetTypeEnum).
@@ -51,8 +51,9 @@ pub(crate) struct QueryArgs {
     path: String,
     /// One Access SQL SELECT statement (TRANSFORM crosstabs too).
     sql: String,
-    /// Most rows to return (default 100, at most 1000).
+    /// Most rows to return, 1-1000 (default 100).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     limit: Option<u32>,
 }
 
@@ -70,6 +71,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "access.list_tables",
         description: "List the tables (with row counts; linked tables flagged) and saved queries of an Access database. Example: {\"path\":\"C:\\\\Data\\\\sales.accdb\"}",
         schema: schema_of::<PathArgs>,
+        check: check_of::<PathArgs>,
         risk: read,
         title: "Listing Access tables",
         run: list_tables,
@@ -79,6 +81,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "access.describe_table",
         description: "Columns of one Access table: name, type, size, required. Example: {\"path\":\"C:\\\\Data\\\\sales.accdb\",\"table\":\"Orders\"}",
         schema: schema_of::<TableArgs>,
+        check: check_of::<TableArgs>,
         risk: read,
         title: "Reading an Access table's columns",
         run: describe_table,
@@ -88,6 +91,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "access.query",
         description: "Run one read-only Access SQL SELECT and get columns and rows (at most 1000). Changes are refused here; use access.execute. Example: {\"path\":\"C:\\\\Data\\\\sales.accdb\",\"sql\":\"SELECT TOP 10 * FROM Orders ORDER BY OrderDate DESC\"}",
         schema: schema_of::<QueryArgs>,
+        check: check_of::<QueryArgs>,
         risk: read,
         title: "Querying an Access database",
         run: query,
@@ -97,6 +101,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "access.execute",
         description: "Run one Access SQL action statement (INSERT, UPDATE, DELETE, SELECT INTO, CREATE/ALTER/DROP TABLE) and get the number of affected records. It cannot be undone and the user is asked first. Example: {\"path\":\"C:\\\\Data\\\\sales.accdb\",\"sql\":\"UPDATE Orders SET Status='Shipped' WHERE ID=42\"}",
         schema: schema_of::<ExecuteArgs>,
+        check: check_of::<ExecuteArgs>,
         risk: destructive,
         title: "Changing an Access database",
         run: execute,
@@ -106,6 +111,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "access.create_database",
         description: "Create a new empty Access database file (.accdb, or .mdb for the old format); fails if the file exists. Create tables afterwards with access.execute (CREATE TABLE …). Example: {\"path\":\"C:\\\\Users\\\\me\\\\Documents\\\\inventory.accdb\"}",
         schema: schema_of::<PathArgs>,
+        check: check_of::<PathArgs>,
         risk: save,
         title: "Creating an Access database",
         run: create_database,
@@ -330,7 +336,7 @@ pub(super) fn query(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     if let Some(why) = not_read_only(&a.sql) {
         return Err(OfficeError::InvalidArgument(why));
     }
-    let limit = a.limit.unwrap_or(100).clamp(1, 1000) as usize;
+    let limit = count_in("limit", a.limit, 100, 1, 1000)? as usize;
     with_db(app, &a.path, true, |db| {
         let rs = db
             .call(

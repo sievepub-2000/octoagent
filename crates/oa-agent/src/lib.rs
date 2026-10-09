@@ -8,8 +8,10 @@ use std::sync::Arc;
 use oa_core::{SessionId, StepId, TaskId};
 use serde::{Deserialize, Serialize};
 
+pub mod args;
 mod coerce;
 pub mod context;
+pub mod contract;
 pub mod engine;
 pub mod guard;
 mod oplog;
@@ -195,10 +197,38 @@ pub trait Tool: Send + Sync {
     fn untrusted(&self) -> bool {
         false
     }
+    /// Whether the output carries such text, whoever puts it in the envelope. A wrapper that
+    /// envelopes its inner tool's output itself (the user's tool rules) reports `untrusted()`
+    /// false, so the engine does not wrap twice, and forwards this instead: `script.run` reads it
+    /// to know that a script has read untrusted content and that its own output goes into the
+    /// envelope from then on (TC-12).
+    fn carries_untrusted(&self) -> bool {
+        self.untrusted()
+    }
     /// A narrower scope for "allow for this conversation" than the conversation itself, when an
     /// approval should cover one target only (a window, a host). `None`: the whole conversation.
     fn approval_scope(&self, _args: &serde_json::Value) -> Option<String> {
         None
+    }
+    /// Check the arguments before anything else happens to the call (§10.5, D10): the engine
+    /// calls this after repairing the arguments and before judging the risk, so a malformed call
+    /// is answered with the error and never raises an approval card. Most tools parse their
+    /// arguments type here ([`args::check_as`]); the default accepts everything.
+    fn check(&self, _args: &serde_json::Value) -> Result<(), ToolError> {
+        Ok(())
+    }
+    /// The schema the model is shown while the panel is docked to `app` (`None`: not docked to a
+    /// document program, or in the background). A tool whose vocabulary differs per program (the
+    /// document tools) shows only what that program supports; the default is [`Tool::schema`].
+    /// Arguments are still checked against the full [`Tool::schema`].
+    fn schema_for(&self, _app: Option<oa_core::AppKind>) -> serde_json::Value {
+        self.schema()
+    }
+    /// Ask the user before every such call, whatever the approval policy (except full access)
+    /// and whatever was allowed for the conversation before: for calls that cannot be judged as
+    /// a class, such as a raw object-model call (`office.invoke`).
+    fn always_confirm(&self, _args: &serde_json::Value) -> bool {
+        false
     }
 }
 

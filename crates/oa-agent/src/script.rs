@@ -41,8 +41,9 @@ data is large: read a document, loop over its paragraphs or rows, call document.
 oa.call returns the tool's result (parsed JSON when it is JSON) and throws on an error; oa.tools() lists the \
 tool names. Every call is approved and recorded like a direct one. Variables persist across script.run \
 calls in this task. Only what you print(...) (or the value of the last expression) comes back, so print a \
-short summary, not the data. Example: {\"code\":\"const doc = oa.call('document.read', {query: \
-'paragraphs'}); let n = 0; for (const p of doc.paragraphs) if (p.text.includes('今年')) n++; print(n);\"}";
+short summary, not the data. Example: {\"code\":\"const r = oa.call('document.read', {query: {query: \
+'paragraphs', from: 1, to: 300, max_chars: 30000}}); let n = 0; for (const p of r.data.paragraphs) if \
+(p.text.includes('今年')) n++; print(n);\"}";
 
 /// Clock that counts only the script's own computing time.
 #[derive(Default)]
@@ -361,7 +362,9 @@ impl AgentTool for ScriptTool {
                     Some(call) = calls.recv() => {
                         let outcome = match self.gate.admit(&call.name, &call.args).await {
                             Ok((tool, plan)) => {
-                                if tool.untrusted() {
+                                // `carries_untrusted`, not `untrusted`: a wrapper that envelopes
+                                // the output itself reports itself trusted (TC-12).
+                                if tool.carries_untrusted() {
                                     self.tainted.store(true, Ordering::SeqCst);
                                 }
                                 match run_planned(&self.run, &tool, plan, call.args, Delivery::Script).await {
@@ -391,5 +394,75 @@ impl AgentTool for ScriptTool {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DESCRIPTION;
+
+    /// A JavaScript object literal of the simple kind the example uses (bare keys, single-quoted
+    /// strings) as JSON.
+    fn js_object_to_json(js: &str) -> String {
+        let mut out = String::new();
+        let mut chars = js.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\'' => {
+                    out.push('"');
+                    for c in chars.by_ref() {
+                        if c == '\'' {
+                            break;
+                        }
+                        out.push(c);
+                    }
+                    out.push('"');
+                }
+                c if c.is_ascii_alphabetic() || c == '_' => {
+                    let mut word = String::from(c);
+                    while let Some(n) = chars
+                        .peek()
+                        .copied()
+                        .filter(|n| n.is_ascii_alphanumeric() || *n == '_')
+                    {
+                        word.push(n);
+                        chars.next();
+                    }
+                    let is_key = chars.clone().find(|n| !n.is_whitespace()) == Some(':');
+                    if is_key {
+                        out.push_str(&format!("\"{word}\""));
+                    } else {
+                        out.push_str(&word);
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_description_example_calls_document_read_with_valid_arguments() {
+        let example = DESCRIPTION.split("Example: ").nth(1).expect("an example");
+        let args: serde_json::Value = serde_json::from_str(example).expect("the example is JSON");
+        let code = args["code"].as_str().expect("code");
+        let start = code
+            .find("oa.call('document.read', ")
+            .expect("a document.read call")
+            + "oa.call('document.read', ".len();
+        let end = code[start..].find("});").expect("the call ends") + start + 1;
+        let json = js_object_to_json(&code[start..end]);
+        let call: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{json}: {e}"));
+        assert_eq!(call.as_object().map(|o| o.len()), Some(1), "only `query`: {call}");
+        let query: oa_office::ReadQuery =
+            serde_json::from_value(call["query"].clone()).unwrap_or_else(|e| panic!("{call}: {e}"));
+        assert!(
+            matches!(query, oa_office::ReadQuery::Paragraphs { .. }),
+            "{query:?}"
+        );
+        assert!(
+            code.contains("r.data.paragraphs"),
+            "document.read answers {{truncated, data}}: {code}"
+        );
     }
 }

@@ -307,6 +307,9 @@ impl Tool for CliRun {
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<RunArgs>()
     }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<RunArgs>(args)
+    }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }

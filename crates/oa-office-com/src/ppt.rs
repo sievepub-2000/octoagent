@@ -115,6 +115,7 @@ impl Adapter for PptAdapter {
                 match_case,
                 max_hits,
             } => find(s, text, *match_case, *max_hits),
+            ReadQuery::Format { .. } => Err(oa_office::textspan::format_read_not_yet("PowerPoint")),
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -456,8 +457,16 @@ fn find(s: &Session, text: &str, match_case: bool, max_hits: u32) -> Result<Read
 /// One slide by its 1-based index.
 fn slide(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
     let slides = s.document.obj("Slides")?;
+    let count = slides.int("Count").unwrap_or(0);
+    // Refused, not clamped: slide 0 used to read slide 1, and a number past the end got
+    // PowerPoint's bare "invalid request".
+    if index < 1 || i64::from(index) > count {
+        return Err(OfficeError::InvalidArgument(format!(
+            "there is no slide {index}; this presentation has {count} slides (1-{count})"
+        )));
+    }
     let slide = slides
-        .call("Item", &[Arg::I32(i32::try_from(index.max(1)).unwrap_or(1))])?
+        .call("Item", &[Arg::I32(i32::try_from(index).unwrap_or(1))])?
         .object("Item")?;
     let texts = slide_texts(&slide);
     let animations = slide_animations(&slide);

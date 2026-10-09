@@ -17,7 +17,7 @@ use crate::context::{History, PromptInputs, system_prompt};
 use crate::guard::{GuardConfig, Guards, turn_signature};
 use crate::policy::{ApprovalPolicy, Decision, decide};
 use crate::registry::ToolRegistry;
-use crate::{AgentEvent, FinishReason, ToolContext};
+use crate::{AgentEvent, FinishReason, ToolContext, ToolError};
 
 /// Summarising the older part of a long conversation (`prompts\agent\compact.md`).
 pub static COMPACT: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
@@ -442,8 +442,8 @@ struct Compaction {
 }
 
 /// The checks every tool call passes before it runs, whether the model asked for it directly or a
-/// script did (`script.run`): the task's guards and step limit, argument repair, required fields
-/// and the approval of §10.5.
+/// script did (`script.run`): the task's guards and step limit, argument repair, required fields,
+/// the tool's own argument check ([`crate::Tool::check`]) and the approval of §10.5.
 pub(crate) struct Gate {
     state: Arc<std::sync::Mutex<TaskState>>,
     registry: Arc<ToolRegistry>,
@@ -503,6 +503,15 @@ impl Gate {
                 missing.join(", ")
             ));
         }
+        // The tool's own argument check (D10), before the risk is judged: a call that cannot run
+        // is answered with what is wrong and never raises an approval card.
+        if let Err(e) = tool.check(args) {
+            return Err(match e {
+                ToolError::Fatal(m) => format!("FATAL: {m}"),
+                ToolError::InvalidArgs(m) => format!("ERROR: invalid arguments: {m}"),
+                other => format!("ERROR: {other}"),
+            });
+        }
         // Approval (§10.5).
         let step = oa_core::StepId::new();
         let risk = tool.risk(args);
@@ -511,7 +520,10 @@ impl Gate {
             Some(narrow) => format!("{}#{}:{narrow}", self.scope_base, tool.name()),
             None => self.scope_base.clone(),
         };
-        if decide(self.policy, risk, self.grants.is_granted(risk, &scope)) == Decision::Ask {
+        // A call the tool wants confirmed every time asks under every policy but full access,
+        // and an earlier "allow for this conversation" does not cover it.
+        let every_time = tool.always_confirm(args) && self.policy != ApprovalPolicy::FullAccess;
+        if every_time || decide(self.policy, risk, self.grants.is_granted(risk, &scope)) == Decision::Ask {
             let (request_id, rx) = self.broker.request();
             let _ = self.events.send(AgentEvent::ApprovalNeeded {
                 request_id,
@@ -522,7 +534,10 @@ impl Gate {
             });
             match rx.await {
                 Ok(oa_core::bus::ApprovalDecision::AllowOnce) => {}
-                Ok(oa_core::bus::ApprovalDecision::AllowForSession) => self.grants.grant(risk, &scope),
+                Ok(oa_core::bus::ApprovalDecision::AllowForSession) if !every_time => {
+                    self.grants.grant(risk, &scope);
+                }
+                Ok(oa_core::bus::ApprovalDecision::AllowForSession) => {}
                 // A dropped request (`cancel_all`) counts as a denial, as the broker documents.
                 Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
                     crate::oplog::record(name, &title, risk, &args.to_string(), "denied", "", "");
@@ -671,10 +686,16 @@ impl Conversation {
             .available(input.app)
             .into_iter()
             .map(|t| {
-                Arc::new(crate::pa_bridge::ToolAdapter::new(t, Arc::clone(&run)))
+                Arc::new(crate::pa_bridge::ToolAdapter::new(t, Arc::clone(&run), input.app))
                     as Arc<dyn pa_agent::types::AgentTool>
             })
             .collect();
+        // What the tool list costs every request (the prompt budget of small local models).
+        let tool_bytes: usize = tools
+            .iter()
+            .map(|t| t.name().len() + t.description().len() + t.parameters().to_string().len())
+            .sum();
+        tracing::info!(tools = tools.len(), tool_bytes, system_bytes = system.len(), app = ?input.app, "task tool list");
         let state = Arc::new(std::sync::Mutex::new(TaskState {
             guards: Guards::new(GuardConfig {
                 max_steps: cfg.max_steps,

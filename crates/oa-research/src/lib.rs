@@ -72,6 +72,9 @@ pub enum ResearchError {
     Parse { service: &'static str, detail: String },
 }
 
+/// Most works one search returns.
+pub const MAX_RESULTS: usize = 25;
+
 /// Settings for the research client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResearchConfig {
@@ -157,7 +160,9 @@ impl Research {
         limit: usize,
         catalogue: Catalogue,
     ) -> Result<Vec<Work>, ResearchError> {
-        let limit = limit.clamp(1, 25);
+        // `research.search` refuses a limit outside 1-MAX_RESULTS before it gets here; this keeps
+        // other callers inside what the catalogues answer in one page.
+        let limit = limit.clamp(1, MAX_RESULTS);
         // Catalogue relevance alone ranks recent works that borrow a famous title, or unrelated
         // papers, first (local's live test, 2026-09-27): take more candidates and rank them here.
         let fetch = (limit * 3).clamp(10, 25);

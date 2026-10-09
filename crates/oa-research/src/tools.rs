@@ -16,8 +16,9 @@ const MAX_ABSTRACT: usize = 600;
 pub(crate) struct SearchArgs {
     /// Topic, title words or author names (any language; English finds more).
     pub(crate) query: String,
-    /// How many works (default 8, at most 25).
+    /// How many works, 1-25 (default 8).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 25))]
     pub(crate) limit: Option<usize>,
     /// Which catalogue to use (default: all).
     #[serde(default)]
@@ -46,6 +47,17 @@ fn tool_error(e: ResearchError) -> ToolError {
 
 fn arg<'a>(args: &'a serde_json::Value, key: &str) -> &'a str {
     args.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+/// The number of works asked for: refused outside 1-25, never clamped into it.
+fn search_limit(limit: Option<usize>) -> Result<usize, ToolError> {
+    match limit.unwrap_or(8) {
+        n @ 1..=crate::MAX_RESULTS => Ok(n),
+        n => Err(ToolError::InvalidArgs(format!(
+            "limit {n} is out of range: 1-{}",
+            crate::MAX_RESULTS
+        ))),
+    }
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -99,9 +111,10 @@ impl Tool for ResearchSearch {
             if query.is_empty() {
                 return Err(ToolError::InvalidArgs("`query` is empty".into()));
             }
+            let limit = search_limit(args.limit)?;
             let mut works = self
                 .0
-                .search(query, args.limit.unwrap_or(8), args.catalogue.unwrap_or_default())
+                .search(query, limit, args.catalogue.unwrap_or_default())
                 .await
                 .map_err(tool_error)?;
             for w in &mut works {
@@ -173,5 +186,19 @@ impl Tool for ResearchVerify {
                 snapshot: None,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_limit_outside_its_range_is_refused() {
+        assert_eq!(search_limit(None).ok(), Some(8));
+        assert_eq!(search_limit(Some(25)).ok(), Some(25));
+        let e = search_limit(Some(100)).unwrap_err().to_string();
+        assert!(e.contains("limit 100 is out of range: 1-25"), "{e}");
+        assert!(search_limit(Some(0)).is_err());
     }
 }

@@ -13,6 +13,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 
+use oa_agent::args::schema_of;
 use oa_agent::{AppMask, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode};
 use serde::{Deserialize, Serialize};
 
@@ -123,10 +124,6 @@ pub fn expand_env(s: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
 }
 
 fn out(content: serde_json::Value, summary: String) -> ToolOutput {
@@ -245,6 +242,9 @@ impl Tool for FileCopy {
     fn schema(&self) -> serde_json::Value {
         schema_of::<CopyMoveArgs>()
     }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<CopyMoveArgs>(args)
+    }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }
@@ -283,6 +283,9 @@ impl Tool for FileMove {
     }
     fn schema(&self) -> serde_json::Value {
         schema_of::<CopyMoveArgs>()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<CopyMoveArgs>(args)
     }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
@@ -333,6 +336,9 @@ impl Tool for FileDelete {
     }
     fn schema(&self) -> serde_json::Value {
         schema_of::<DeleteArgs>()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<DeleteArgs>(args)
     }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
@@ -392,6 +398,9 @@ impl Tool for FileList {
     }
     fn schema(&self) -> serde_json::Value {
         schema_of::<ListArgs>()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<ListArgs>(args)
     }
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
