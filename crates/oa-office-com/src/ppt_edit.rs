@@ -893,6 +893,7 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             header,
             footer,
             page_numbers,
+            ..
         } => {
             header_footer(s, header.as_deref(), footer.as_deref(), *page_numbers)?;
             Ok(Outcome::at("footer / slide numbers"))

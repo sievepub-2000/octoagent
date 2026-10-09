@@ -11,18 +11,41 @@
 //!    this session*, written next to it as `<name> (备份 <timestamp>).<ext>`, and it is made
 //!    before the first save, never after.
 //!
+//!    *One exception (S1):* a document the agent opened from a **PDF** is saved in place by
+//!    exporting a PDF over the original again — Word converted the PDF into an editable document
+//!    on opening, so the new PDF is laid out by Word, not a copy of the original's layout. Because
+//!    that loses something the user never asked to lose, the original PDF is backed up beside
+//!    itself before the first in-place save of the session, without being asked, and the save
+//!    reports both the backup and the warning ([`oa_office::FROM_PDF_WARNING`]).
+//!
+//! A document opened from a file keeps that file's format when it is saved in place: .rtf stays
+//! RTF, .odt OpenDocument (`wdFormatOpenDocumentText`), .doc Word 97, .txt plain text (UTF-8).
+//!
+//! Before Word saves or exports a PDF it updates the document's numbering, reference and
+//! table-of-contents fields ([`crate::word_layout::update_fields`]), so page numbers and caption
+//! numbers are not stale in the file — except with tracked changes on (the update would become
+//! revisions) or in a very long document (it could hold Word longer than the hang detector
+//! waits); the save then says so. A PDF gets bookmarks from the headings.
+//!
 //! Office's own `SaveAs` would happily overwrite another file; every path built here is made
 //! unique first, so "new file" never silently destroys an existing one.
 
 use std::path::{Path, PathBuf};
 
-use oa_office::{OfficeError, SaveTarget};
+use oa_office::{OfficeError, SaveReport, SaveTarget};
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::session::Session;
 
 /// `WdSaveFormat.wdFormatPDF` / `XlFixedFormatType.xlTypePDF` / `PpSaveAsFileType.ppSaveAsPDF`.
 const WD_FORMAT_PDF: i32 = 17;
+/// `WdSaveFormat.wdFormatText` and `wdFormatOpenDocumentText`.
+const WD_FORMAT_TEXT: i32 = 2;
+const WD_FORMAT_ODT: i32 = 23;
+/// `msoEncodingUTF8`: plain text is written as UTF-8, whatever the system code page.
+const MSO_ENCODING_UTF8: i32 = 65001;
+/// `wdExportCreateHeadingBookmarks`: a PDF outline from the headings.
+const WD_EXPORT_HEADING_BOOKMARKS: i32 = 1;
 const PP_SAVE_AS_PDF: i32 = 32;
 
 /// Characters Windows forbids in a file name, plus the ones that confuse Office.
@@ -188,40 +211,201 @@ fn word_known_format(path: &str) -> Option<i32> {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     Some(match ext.as_str() {
-        "docx" => 16,           // wdFormatDocumentDefault
-        "doc" => 0,             // wdFormatDocument97
-        "dot" => 1,             // wdFormatTemplate97
-        "txt" => 2,             // wdFormatText
-        "rtf" => 6,             // wdFormatRTF
-        "htm" | "html" => 8,    // wdFormatHTML
-        "docm" => 13,           // wdFormatXMLDocumentMacroEnabled
-        "dotx" => 14,           // wdFormatXMLTemplate
-        "pdf" => WD_FORMAT_PDF, // wdFormatPDF
+        "docx" => 16,            // wdFormatDocumentDefault
+        "doc" => 0,              // wdFormatDocument97
+        "dot" => 1,              // wdFormatTemplate97
+        "txt" => WD_FORMAT_TEXT, // wdFormatText
+        "rtf" => 6,              // wdFormatRTF
+        "htm" | "html" => 8,     // wdFormatHTML
+        "docm" => 13,            // wdFormatXMLDocumentMacroEnabled
+        "dotx" => 14,            // wdFormatXMLTemplate
+        "dotm" => 15,            // wdFormatXMLTemplateMacroEnabled
+        "odt" => WD_FORMAT_ODT,  // wdFormatOpenDocumentText
+        "pdf" => WD_FORMAT_PDF,  // wdFormatPDF
         _ => return None,
     })
 }
 
+/// The extensions `document.open` hands to Word.
+pub const WORD_OPENS: &[&str] = &[
+    "docx", "docm", "doc", "dotx", "rtf", "odt", "txt", "htm", "html", "pdf",
+];
+
+/// `SaveAs2(FileName, FileFormat[, …, Encoding])`: plain text gets UTF-8, everything else its
+/// format alone. Word's alerts are off for the call: a format with fewer features than Word's own
+/// (RTF, ODT, .doc) may otherwise stop to ask whether to keep it.
+fn save_as2(s: &Session, path: &str, format: i32) -> Result<(), OfficeError> {
+    let mut args = vec![Arg::Str(path), Arg::I32(format)];
+    if format == WD_FORMAT_TEXT {
+        // LockComments … SaveAsAOCELetter (10 arguments), then Encoding.
+        args.extend(std::iter::repeat_with(|| Arg::Missing).take(9));
+        args.push(Arg::I32(MSO_ENCODING_UTF8));
+    }
+    with_alerts_off(s, || {
+        s.document
+            .call("SaveAs2", &args)
+            .or_else(|_| s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(format)]))
+            .map(drop)
+    })
+}
+
+/// Run `f` with Word's alerts off (`wdAlertsNone`), putting the user's setting back after.
+fn with_alerts_off<T>(s: &Session, f: impl FnOnce() -> Result<T, OfficeError>) -> Result<T, OfficeError> {
+    let previous = s.application.val("DisplayAlerts").ok().and_then(|v| v.as_i64());
+    let _ = s.application.put("DisplayAlerts", Arg::I32(0));
+    let out = f();
+    if let Some(level) = previous {
+        let _ = s
+            .application
+            .put("DisplayAlerts", Arg::I32(i32::try_from(level).unwrap_or(-1)));
+    }
+    out
+}
+
+/// `Document.ExportAsFixedFormat` as PDF with a heading outline: OutputFileName, ExportFormat,
+/// OpenAfterExport, OptimizeFor (print), Range (all), From, To, Item (content), IncludeDocProps,
+/// KeepIRM, CreateBookmarks, DocStructureTags.
+fn export_pdf(s: &Session, path: &str) -> Result<(), OfficeError> {
+    s.document
+        .call(
+            "ExportAsFixedFormat",
+            &[
+                Arg::Str(path),
+                Arg::I32(WD_FORMAT_PDF),
+                Arg::Bool(false),
+                Arg::I32(0),
+                Arg::I32(0),
+                Arg::Missing,
+                Arg::Missing,
+                Arg::I32(0),
+                Arg::Bool(true),
+                Arg::Bool(true),
+                Arg::I32(WD_EXPORT_HEADING_BOOKMARKS),
+                Arg::Bool(true),
+            ],
+        )
+        .map(drop)
+}
+
+/// Word keeps the PDF it converted open (and locked) as the document's file: before the first
+/// in-place save the converted document is saved once as a working .docx in the temp folder,
+/// which lets go of the PDF. The user's file stays the PDF; the working copy is only Word's.
+fn release_pdf(s: &Session, original: &Path) -> Result<(), OfficeError> {
+    let full = s.document.string("FullName").unwrap_or_default();
+    if !Path::new(&full)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    {
+        return Ok(());
+    }
+    let folder = std::env::temp_dir().join("OctoAgent").join("pdf-edits");
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| OfficeError::Com(format!("cannot create {}: {e}", folder.display())))?;
+    let stem = original
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".into());
+    let work = unique(&folder.join(format!("{stem}.docx")));
+    save_as2(s, &work.display().to_string(), 16)
+}
+
+/// Export a PDF over `original`, the PDF the document was converted from. Word refuses to write
+/// to the file it opened ("read-only", measured 2026-10-09), so the PDF is exported next to it
+/// first and then moved over it.
+fn export_pdf_over(s: &Session, original: &Path) -> Result<(), OfficeError> {
+    let stem = original
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".into());
+    let fresh = unique(&original.with_file_name(format!("{stem} (OctoAgent).pdf")));
+    export_pdf(s, &fresh.display().to_string())?;
+    let moved = std::fs::rename(&fresh, original).or_else(|_| {
+        std::fs::copy(&fresh, original).map(drop)?;
+        std::fs::remove_file(&fresh)
+    });
+    moved.map_err(|e| {
+        OfficeError::Com(format!(
+            "the new PDF is at {}, but it could not replace {}: {e}",
+            fresh.display(),
+            original.display()
+        ))
+    })
+}
+
+/// Refresh the fields before a save or export (see the module docs); the warnings say when it
+/// did not happen.
+fn refresh_fields(s: &Session) -> Vec<String> {
+    let length = s.document.obj("Content").and_then(|c| c.int("End")).unwrap_or(0);
+    if length > crate::word_layout::LONG_DOCUMENT {
+        return vec![
+            "the fields and tables of contents were not refreshed before saving (a very long document); run update_fields first if numbers changed".into(),
+        ];
+    }
+    // The updates are one undo record of their own, which the batch's undo accounts for
+    // (`word_edit::undo`): loose, they would sit on Word's undo stack above the agent's batch and
+    // the next undo would take back a field update instead of the batch.
+    let record = crate::word_edit::UndoRecord::start(&s.application, "OctoAgent: update fields");
+    let recorded = record.is_active();
+    let refreshed = crate::word_layout::update_fields(&s.document);
+    record.end();
+    match refreshed {
+        Ok((warnings, updated)) => {
+            if recorded && updated > 0 {
+                crate::word_edit::note_field_refresh(s.id);
+            }
+            warnings
+        }
+        Err(e) => vec![format!("the fields could not be refreshed before saving: {e}")],
+    }
+}
+
 /// Save a Word document.
-pub(crate) fn word(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
+pub(crate) fn word(s: &Session, target: &SaveTarget) -> Result<SaveReport, OfficeError> {
+    let mut report = SaveReport {
+        warnings: refresh_fields(s),
+        backup: None,
+    };
     match target {
-        SaveTarget::Save => word_save_in_place(s),
+        SaveTarget::Save => match s.opened.as_deref().filter(|o| o.from_pdf) {
+            Some(opened) => {
+                // The exception to rule 3 (module docs): back the PDF up once, then export over it.
+                if opened.backup.borrow().is_none() {
+                    let stamp = backup_stamp();
+                    let copy = make_backup(&opened.path, &stamp)?;
+                    *opened.backup.borrow_mut() = Some(copy);
+                }
+                report.backup = opened.backup.borrow().as_ref().map(|p| p.display().to_string());
+                release_pdf(s, &opened.path)?;
+                export_pdf_over(s, &opened.path)?;
+                // Word still holds the converted document; it is in its file now.
+                let _ = s.document.put("Saved", Arg::Bool(true));
+                report.warnings.push(oa_office::FROM_PDF_WARNING.to_owned());
+            }
+            None => word_save_in_place(s)?,
+        },
         SaveTarget::SaveAs { path } => {
             // The format is always passed: without it the legacy `SaveAs` fallback writes the old
             // binary .doc format and refuses a .docx name (0x800A1896, measured 2026-09-25 on a
             // hidden background document).
-            let format = word_format_for(path);
-            s.document
-                .call("SaveAs2", &[Arg::Str(path), Arg::I32(format)])
-                .or_else(|_| s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(format)]))?;
-            Ok(())
+            if word_known_format(path) == Some(WD_FORMAT_PDF) {
+                export_pdf(s, path)?;
+            } else {
+                save_as2(s, path, word_format_for(path))?;
+            }
         }
-        SaveTarget::ExportPdf { path } => {
-            // `ExportAsFixedFormat(OutputFileName, ExportFormat)` — the documented PDF export.
-            s.document
-                .call("ExportAsFixedFormat", &[Arg::Str(path), Arg::I32(WD_FORMAT_PDF)])
-                .map(|_| ())
-        }
+        SaveTarget::ExportPdf { path } => export_pdf(s, path)?,
     }
+    Ok(report)
+}
+
+/// `YYYYMMDD-HHMMSS` in local time, for a backup's name (the format `document.save` uses).
+fn backup_stamp() -> String {
+    // SAFETY: GetLocalTime only returns a SYSTEMTIME by value.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
 }
 
 /// `XlFileFormat` for an extension (learn.microsoft.com/office/vba/api/excel.xlfileformat).
@@ -315,12 +499,8 @@ fn word_save_in_place(s: &Session) -> Result<(), OfficeError> {
     let full = s.document.string("FullName").unwrap_or_default();
     let has_folder = !s.document.string("Path").unwrap_or_default().is_empty();
     match word_known_format(&full).filter(|_| has_folder) {
-        Some(format) => {
-            s.document
-                .call("SaveAs2", &[Arg::Str(&full), Arg::I32(format)])
-                .or_else(|_| s.document.call("SaveAs", &[Arg::Str(&full), Arg::I32(format)]))?;
-            Ok(())
-        }
+        Some(WD_FORMAT_PDF) => export_pdf(s, &full),
+        Some(format) => save_as2(s, &full, format),
         None => save_in_place(&s.document, s.kind, "Save"),
     }
 }
@@ -373,11 +553,24 @@ mod tests {
     fn only_exactly_known_word_formats_are_resaved_with_saveas2() {
         assert_eq!(word_known_format(r"C:\x\报告.docx"), Some(16));
         assert_eq!(word_known_format("a.docm"), Some(13), "macros are kept");
+        assert_eq!(word_known_format("a.rtf"), Some(6), "wdFormatRTF");
         assert_eq!(
-            word_known_format("a.odt"),
+            word_known_format("a.ODT"),
+            Some(23),
+            "wdFormatOpenDocumentText (read from Word 2021's type library)"
+        );
+        assert_eq!(word_known_format("a.txt"), Some(WD_FORMAT_TEXT));
+        assert_eq!(
+            word_known_format("a.wpd"),
             None,
             "an unknown format keeps Document.Save"
         );
+        for ext in WORD_OPENS {
+            assert!(
+                word_known_format(&format!("x.{ext}")).is_some(),
+                "{ext} opens in Word and saves back in its own format"
+            );
+        }
         assert_eq!(
             word_known_format("文档1"),
             None,

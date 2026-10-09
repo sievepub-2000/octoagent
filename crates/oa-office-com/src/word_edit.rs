@@ -6,68 +6,52 @@
 //!
 //! Only documented members are used (Microsoft's Word VBA reference): `Range.InsertAfter`,
 //! `Range.Style`, `TablesOfContents.Add`, `Tables.Add`, `Find.Execute`, `Range.InsertBreak`,
-//! `Sections.Headers`, `PageSetup`, `Paragraphs.Range.ListFormat` and so on.
+//! `Sections.Headers`, `PageSetup`, `Paragraphs.Range.ListFormat` and so on. Character and
+//! paragraph formatting live in [`crate::word_format`], the long-document vocabulary (styles,
+//! numbering, sections, captions, references, notes, fields) in [`crate::word_layout`], the
+//! Markdown `write_text` reads in [`crate::word_markdown`].
 //!
 //! Text can be written either instantly or at a human rhythm; the pacing lives in
 //! [`crate::typing`], and the closure passed to it is the one object-model call that appends to a
 //! range. That keeps "how fast" and "where" separate.
 
 use oa_office::format_caps::{self, WORD};
+use oa_office::textspan::{self, CharSpan, FindSpan, TextSpan};
+use oa_office::vocab::TabLeader;
 use oa_office::{
-    Alignment, BreakKind, EditOp, EditReport, Highlight, InsertAt, OfficeError, Orientation, ParagraphFormat,
-    Target, TextFormat, UnderlineStyle, UndoToken, textspan,
+    BreakKind, Change, ChangeAction, EditOp, EditReport, InsertAt, OfficeError, Target, TextFormat, UndoToken,
 };
+use serde_json::json;
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::session::{ApplyCtx, Session};
+use crate::word_layout::{self, item};
+use crate::word_markdown::{self, LineKind, TableSpan};
+use crate::{word_format, word_markdown::Parsed};
 
-/// `wdStory` / `wdCollapseEnd` / `wdCollapseStart` (`WdUnits`, `WdCollapseDirection`).
+/// `wdCollapseEnd` / `wdCollapseStart` (`WdCollapseDirection`).
 const WD_COLLAPSE_START: i32 = 1;
 const WD_COLLAPSE_END: i32 = 0;
+/// `wdCharacter` (`WdUnits`).
+const WD_CHARACTER: i32 = 1;
 /// `wdStyleNormal` (`WdBuiltinStyle`): the Normal style whatever the UI language calls it.
 const WD_STYLE_NORMAL: i32 = -1;
-/// `WdBreakType`.
-const WD_PAGE_BREAK: i32 = 7;
-const WD_SECTION_BREAK_NEXT_PAGE: i32 = 2;
-const WD_COLUMN_BREAK: i32 = 8;
-/// `WdOrientation`.
-const WD_ORIENT_PORTRAIT: i32 = 0;
-const WD_ORIENT_LANDSCAPE: i32 = 1;
-/// `WdParagraphAlignment`.
-const WD_ALIGN_LEFT: i32 = 0;
-const WD_ALIGN_CENTER: i32 = 1;
-const WD_ALIGN_RIGHT: i32 = 2;
-const WD_ALIGN_JUSTIFY: i32 = 3;
-const WD_ALIGN_DISTRIBUTE: i32 = 4;
-/// `WdUnderline`.
-const WD_UNDERLINE_NONE: i32 = 0;
-const WD_UNDERLINE_SINGLE: i32 = 1;
-/// `WdHeaderFooterIndex.wdHeaderFooterPrimary`.
-const WD_HEADER_FOOTER_PRIMARY: i32 = 1;
-/// `WdFieldType.wdFieldPage`.
-const WD_FIELD_PAGE: i32 = 33;
-/// Centimetres to points: Word measures in points everywhere.
-const POINTS_PER_CM: f32 = 28.346_46;
+/// `wdStyleQuote`.
+const WD_STYLE_QUOTE: i32 = -181;
+/// `wdSeparateByTabs` (`WdTableFieldSeparator`).
+const WD_SEPARATE_BY_TABS: i32 = 1;
+/// `Range.Information(wdActiveEndSectionNumber)`.
+const WD_ACTIVE_END_SECTION_NUMBER: i32 = 2;
+/// Word's `Find.Text` takes at most this many characters.
+const FIND_MAX_CHARS: usize = 255;
 
 /// Apply a batch of operations inside one undo record.
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
-    // Everything that can be refused without Word is refused before the first change: a format
-    // field Word's driver does not set yet, a text target, a level out of range, an Excel or
-    // PowerPoint operation, an unknown paper.
+    // Everything that can be refused without changing the document is refused before the first
+    // change: an Excel or PowerPoint operation, an unknown paper, a picture that is not one, a
+    // table style the document lacks, a format Word cannot take.
     for (i, op) in ops.iter().enumerate() {
-        let at = |e: OfficeError| e.with_note(&format!("operation {}; nothing was changed", i + 1));
-        if !word_supports(op) {
-            return Err(at(OfficeError::Unsupported(format!(
-                "Word cannot do {}: it is not a Word operation",
-                op.tag()
-            ))));
-        }
-        if let EditOp::PageSetup {
-            paper: Some(paper), ..
-        } = op
-        {
-            paper_code(paper).map_err(at)?;
-        }
+        preflight(s, op).map_err(|e| e.with_note(&format!("operation {}; nothing was changed", i + 1)))?;
     }
     format_caps::preflight(ops, &WORD)?;
     // Paragraph numbers name the document the model last read. Resolved one operation at a time,
@@ -75,32 +59,43 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
     // paragraphs and writing them back). Word ranges move with the edits around them, so resolving
     // every target up front keeps each one on the text it named.
     let _pins = Pins::resolve(s, ops)?;
+    // The field updates of earlier saves are below this batch on Word's undo stack.
+    take_field_refreshes(s.id);
     let record = UndoRecord::start(&s.application, ctx.label);
+    let before = record.is_active().then(|| fingerprint(&s.document));
     let mut chars = 0u64;
     let mut affected = Vec::new();
     let mut cancelled = false;
+    let mut out = Collected::default();
 
     for (i, op) in ops.iter().enumerate() {
         if ctx.control.is_cancelled() {
             cancelled = true;
             break;
         }
-        let outcome = match one(s, op, ctx) {
+        let outcome = match one(s, op, ctx, &mut out) {
             Ok(outcome) => outcome,
             // A half-applied batch invites the model to retry the whole of it, writing the first
             // half twice. Undo what this batch did so the document is as the model last saw it.
-            Err(e) if i > 0 && record.is_active() && e.is_rejection() => {
+            // The first operation can have changed things before it refused (a relative size is
+            // checked on the text already written): only then is there something of ours to undo,
+            // and an undo of nothing would take back the user's own last step.
+            Err(e)
+                if record.is_active()
+                    && e.is_rejection()
+                    && (i > 0 || before.is_some_and(|b| b != fingerprint(&s.document))) =>
+            {
                 record.end();
                 s.document.call("Undo", &[Arg::I32(1)])?;
                 return Err(e.with_note("the whole edit was undone; the document is unchanged"));
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.with_note(&format!("operation {} ({})", i + 1, op.tag()))),
         };
         // Keep what the agent just edited in the middle of the window the user is watching.
-        if outcome.affected.is_some() {
-            if let Some(range) = op_target(op).and_then(|t| range_of(s, t).ok()) {
-                crate::view::center_word(s, &range);
-            }
+        if outcome.affected.is_some()
+            && let Some(range) = op.target().and_then(|t| range_of(s, t).ok())
+        {
+            crate::view::center_word(s, &range);
         }
         chars += outcome.chars;
         cancelled |= outcome.cancelled;
@@ -126,9 +121,106 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
         cancelled,
         affected,
         snapshot: None,
-        changes: Vec::new(),
-        warnings: Vec::new(),
+        changes: out.changes,
+        warnings: out.warnings,
     })
+}
+
+/// What a batch changed, as counts: the length of the text and how many of each thing that an
+/// operation adds or removes the document holds.
+fn fingerprint(doc: &Dispatch) -> [i64; 16] {
+    let count = |parent: &Dispatch, name: &str| parent.obj(name).and_then(|c| c.int("Count")).unwrap_or(-1);
+    [
+        doc.obj("Content").and_then(|c| c.int("End")).unwrap_or(-1),
+        count(doc, "Paragraphs"),
+        count(doc, "Tables"),
+        count(doc, "Sections"),
+        count(doc, "Fields"),
+        count(doc, "Bookmarks"),
+        count(doc, "Comments"),
+        count(doc, "Revisions"),
+        count(doc, "InlineShapes"),
+        count(doc, "Shapes"),
+        count(doc, "Footnotes"),
+        count(doc, "Endnotes"),
+        count(doc, "Styles"),
+        count(doc, "ListTemplates"),
+        count(doc, "TablesOfContents"),
+        count(doc, "Hyperlinks"),
+    ]
+}
+
+/// What a batch made and what it should tell besides.
+#[derive(Default)]
+struct Collected {
+    changes: Vec<Change>,
+    warnings: Vec<String>,
+}
+
+/// The checks of one operation that need the document but change nothing.
+fn preflight(s: &Session, op: &EditOp) -> Result<(), OfficeError> {
+    if !word_supports(op) {
+        return Err(OfficeError::Unsupported(format!(
+            "Word cannot do {}: it is not a Word operation",
+            op.tag()
+        )));
+    }
+    for format in op.text_formats() {
+        word_format::check_word_text(format)?;
+    }
+    match op {
+        EditOp::PageSetup {
+            paper: Some(paper), ..
+        }
+        | EditOp::SectionSetup {
+            paper: Some(paper), ..
+        } => word_layout::paper_of(paper).map(drop),
+        EditOp::InsertImage { path, .. } => check_picture(path),
+        EditOp::InsertTable {
+            style: Some(style), ..
+        } if !is_table_grid(style) => match word_layout::find_style(&s.document, style) {
+            Some(_) => Ok(()),
+            None => Err(OfficeError::InvalidArgument(format!(
+                "there is no table style “{style}” in this document; leave style out for a plain bordered table"
+            ))),
+        },
+        EditOp::HeadingNumbering { .. } => op
+            .numbering_levels()
+            .unwrap_or(Ok(Vec::new()))
+            .map(drop)
+            .map_err(OfficeError::InvalidArgument),
+        _ => Ok(()),
+    }
+}
+
+/// A picture file Word may insert: a local file (a network path would hand the user's Windows
+/// sign-in to that server) whose first bytes are those of a picture.
+fn check_picture(path: &str) -> Result<(), OfficeError> {
+    let trimmed = path.trim();
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{path} is on a network share; copy the picture to this computer first"
+        )));
+    }
+    let p = std::path::Path::new(trimmed);
+    if !p.is_absolute() {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{path}: give the picture's full path"
+        )));
+    }
+    if !p.is_file() {
+        return Err(OfficeError::InvalidArgument(format!("there is no file {path}")));
+    }
+    let mut head = [0u8; 512];
+    let n = std::fs::File::open(p)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .map_err(|e| OfficeError::InvalidArgument(format!("{path}: {e}")))?;
+    if !crate::ppt_batch::looks_like_image(&head[..n]) {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{path} is not a picture (PNG, JPEG, GIF, BMP, TIFF, EMF, WMF or SVG)"
+        )));
+    }
+    Ok(())
 }
 
 /// The operations Word's driver carries out; the others belong to Excel or PowerPoint and are
@@ -152,19 +244,47 @@ pub(crate) fn word_supports(op: &EditOp) -> bool {
             | EditOp::InsertToc { .. }
             | EditOp::Comment { .. }
             | EditOp::TrackChanges { .. }
+            | EditOp::DefineStyle { .. }
+            | EditOp::HeadingNumbering { .. }
+            | EditOp::SectionSetup { .. }
+            | EditOp::InsertCaption { .. }
+            | EditOp::InsertCrossReference { .. }
+            | EditOp::Bookmark { .. }
+            | EditOp::Hyperlink { .. }
+            | EditOp::InsertNote { .. }
+            | EditOp::UpdateFields {}
             | EditOp::RunMacro { .. }
             | EditOp::AddMacroModule { .. }
     )
 }
 
-/// Undo a batch: Word's `Document.Undo` takes the number of *records* to roll back.
+/// Undo a batch: Word's `Document.Undo` takes the number of *records* to roll back. The field
+/// updates a save made after the batch ([`note_field_refresh`]) sit above it on Word's undo stack
+/// and go first.
 pub(crate) fn undo(s: &Session, token: &UndoToken) -> Result<(), OfficeError> {
     let count = match token {
         UndoToken::UndoGroup { count, .. } => i32::try_from(*count).unwrap_or(1),
         _ => 1,
     };
-    s.document.call("Undo", &[Arg::I32(count)])?;
+    let refreshes = i32::try_from(take_field_refreshes(s.id)).unwrap_or(0);
+    s.document
+        .call("Undo", &[Arg::I32(count.saturating_add(refreshes))])?;
     Ok(())
+}
+
+thread_local! {
+    /// Per document: the undo records of field updates made by saves since the last batch.
+    static FIELD_REFRESHES: std::cell::RefCell<std::collections::HashMap<oa_office::DocSession, u32>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// A save refreshed the fields inside an undo record of its own: one more step above the batch.
+pub(crate) fn note_field_refresh(id: oa_office::DocSession) {
+    FIELD_REFRESHES.with(|m| *m.borrow_mut().entry(id).or_insert(0) += 1);
+}
+
+fn take_field_refreshes(id: oa_office::DocSession) -> u32 {
+    FIELD_REFRESHES.with(|m| m.borrow_mut().remove(&id).unwrap_or(0))
 }
 
 /// An open `UndoRecord`, closed on `end` (and on drop, so an error cannot leave it open).
@@ -240,7 +360,8 @@ impl Outcome {
     }
 }
 
-fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeError> {
+fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, out: &mut Collected) -> Result<Outcome, OfficeError> {
+    let doc = &s.document;
     match op {
         EditOp::WriteText {
             target,
@@ -248,32 +369,46 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             text,
             style,
             format,
-        } => write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx),
+        } => write_text(s, target, *at, text, style.as_deref(), format.as_ref(), ctx, out),
         EditOp::Delete { target } => {
-            let range = range_of(s, target)?;
-            // Word refuses `Range.Delete` over a table of contents (0x800A1710 "cannot edit Range",
-            // measured 2026-09-25): the TOC is a field and goes through its own `Delete` first.
-            delete_tocs_within(s, &range)?;
-            range.call("Delete", &[])?;
+            // Backwards, so deleting one match does not move the next.
+            for range in ranges_of(s, target)?.iter().rev() {
+                // Word refuses `Range.Delete` over a table of contents (0x800A1710 "cannot edit
+                // Range", measured 2026-09-25): the TOC is a field and goes through its own
+                // `Delete` first.
+                delete_tocs_within(s, range)?;
+                range.call("Delete", &[])?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::FormatText { target, format } => {
-            let range = range_of(s, target)?;
-            format_text(&range, format)?;
+            let ranges = ranges_of(s, target)?;
+            // Every new size is worked out (and checked) before the first one is set.
+            let plans = ranges
+                .iter()
+                .map(|r| word_format::plan_size(r, format))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (range, plan) in ranges.iter().zip(&plans) {
+                word_format::format_range(range, format, plan)?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::FormatParagraph { target, format } => {
-            let range = range_of(s, target)?;
-            format_paragraph(&range, format)?;
+            for range in ranges_of(s, target)? {
+                word_format::apply_paragraph(&range.obj("ParagraphFormat")?, format)?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::ApplyStyle { target, style } => {
-            let range = range_of(s, target)?;
-            set_style(&range, style)?;
+            for range in ranges_of(s, target)? {
+                set_style(&range, style)?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::ListFormat { target, numbered } => {
-            list_format(&range_of(s, target)?, *numbered)?;
+            for range in ranges_of(s, target)? {
+                list_format(&range, *numbered)?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::FindReplace {
@@ -293,7 +428,8 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             header,
             style,
         } => {
-            insert_table(s, target, *at, rows, *header, style.as_deref())?;
+            out.changes
+                .push(insert_table(s, target, *at, rows, *header, style.as_deref())?);
             Ok(Outcome::at(describe(target)))
         }
         EditOp::InsertImage {
@@ -302,29 +438,53 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             path,
             width_pt,
         } => {
-            insert_image(s, target, *at, path, *width_pt)?;
+            out.changes.push(insert_image(s, target, *at, path, *width_pt)?);
             Ok(Outcome::at(describe(target)))
         }
-        EditOp::InsertBreak { target, kind } => {
-            let range = collapsed(s, target, InsertAt::End)?;
-            let code = match kind {
-                BreakKind::Page => WD_PAGE_BREAK,
-                BreakKind::Section => WD_SECTION_BREAK_NEXT_PAGE,
-                BreakKind::Column => WD_COLUMN_BREAK,
+        EditOp::InsertBreak { target, kind, at } => {
+            if let Some(change) = insert_break(s, target, *kind, at.unwrap_or(InsertAt::After))? {
+                out.changes.push(change);
+            }
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::InsertToc {
+            target,
+            levels,
+            title,
+            leader,
+            figures,
+        } => {
+            let toc = TocSettings {
+                levels: *levels,
+                title: title.as_deref(),
+                leader: *leader,
+                figures: figures.as_deref(),
             };
-            range.call("InsertBreak", &[Arg::I32(code)])?;
-            Ok(Outcome::at(describe(target)))
-        }
-        EditOp::InsertToc { target, levels } => {
-            insert_toc(s, target, *levels)?;
-            Ok(Outcome::at("table of contents"))
+            out.changes.push(insert_toc(s, target, &toc)?);
+            Ok(Outcome::at(if figures.is_some() {
+                "table of figures"
+            } else {
+                "table of contents"
+            }))
         }
         EditOp::HeaderFooter {
             header,
             footer,
             page_numbers,
+            section,
+            which,
+            link_to_previous,
         } => {
-            header_footer(s, header.as_deref(), footer.as_deref(), *page_numbers)?;
+            let set = word_layout::HeaderFooterSettings {
+                header: header.as_deref(),
+                footer: footer.as_deref(),
+                page_numbers: *page_numbers,
+                section: *section,
+                which: *which,
+                link_to_previous: *link_to_previous,
+            };
+            out.changes
+                .push(word_layout::header_footer(s, &set, &mut out.warnings)?);
             Ok(Outcome::at("header / footer"))
         }
         EditOp::PageSetup {
@@ -332,19 +492,167 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             paper,
             margins_cm,
         } => {
-            page_setup(s, *orientation, paper.as_deref(), margins_cm.as_ref())?;
+            let set = word_layout::SectionSettings {
+                section: None,
+                start: None,
+                orientation: *orientation,
+                paper: paper.as_deref(),
+                size_cm: None,
+                margins_cm: *margins_cm,
+                gutter_cm: None,
+                mirror_margins: None,
+                columns: None,
+                vertical_align: None,
+                different_first_page: None,
+                odd_even_pages: None,
+                page_number_style: None,
+                page_number_start: None,
+            };
+            word_layout::section_setup(s, &set)?;
             Ok(Outcome::at("page setup"))
         }
         EditOp::Comment { target, text } => {
             let range = range_of(s, target)?;
-            s.document
-                .obj("Comments")?
+            doc.obj("Comments")?
                 .call("Add", &[Arg::Obj(&range), Arg::Str(text)])?;
             Ok(Outcome::at(describe(target)))
         }
         EditOp::TrackChanges { on } => {
-            s.document.put("TrackRevisions", Arg::Bool(*on))?;
+            doc.put("TrackRevisions", Arg::Bool(*on))?;
             Ok(Outcome::none())
+        }
+        EditOp::DefineStyle {
+            name,
+            kind,
+            based_on,
+            next,
+            font,
+            paragraph,
+        } => {
+            out.changes.push(word_layout::define_style(
+                s,
+                name,
+                *kind,
+                based_on.as_deref(),
+                next.as_deref(),
+                font.as_ref(),
+                paragraph.as_ref(),
+            )?);
+            Ok(Outcome::at(format!("style “{name}”")))
+        }
+        EditOp::HeadingNumbering { .. } => {
+            let levels = op
+                .numbering_levels()
+                .unwrap_or(Ok(Vec::new()))
+                .map_err(OfficeError::InvalidArgument)?;
+            out.changes.push(word_layout::heading_numbering(s, &levels)?);
+            Ok(Outcome::at("heading numbering"))
+        }
+        EditOp::SectionSetup {
+            section,
+            start,
+            orientation,
+            paper,
+            size_cm,
+            margins_cm,
+            gutter_cm,
+            mirror_margins,
+            columns,
+            vertical_align,
+            different_first_page,
+            odd_even_pages,
+            page_number_style,
+            page_number_start,
+        } => {
+            let set = word_layout::SectionSettings {
+                section: *section,
+                start: *start,
+                orientation: *orientation,
+                paper: paper.as_deref(),
+                size_cm: *size_cm,
+                margins_cm: *margins_cm,
+                gutter_cm: *gutter_cm,
+                mirror_margins: *mirror_margins,
+                columns: *columns,
+                vertical_align: *vertical_align,
+                different_first_page: *different_first_page,
+                odd_even_pages: *odd_even_pages,
+                page_number_style: *page_number_style,
+                page_number_start: *page_number_start,
+            };
+            out.changes.push(word_layout::section_setup(s, &set)?);
+            Ok(Outcome::at(match section {
+                Some(n) => format!("section {n}"),
+                None => "every section".into(),
+            }))
+        }
+        EditOp::InsertCaption {
+            target,
+            label,
+            text,
+            position,
+            chapter,
+            bookmark,
+        } => {
+            let range = range_of(s, target)?;
+            let set = word_layout::CaptionSettings {
+                label,
+                text: text.as_deref(),
+                position: *position,
+                chapter: *chapter,
+                bookmark: bookmark.as_deref(),
+            };
+            out.changes.push(word_layout::insert_caption(s, &range, &set)?);
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::InsertCrossReference {
+            target,
+            at,
+            bookmark,
+            show,
+        } => {
+            let range = range_of(s, target)?;
+            word_layout::without_mark(&range)?;
+            word_layout::place(&range, at.unwrap_or(InsertAt::End))?;
+            out.changes
+                .push(word_layout::insert_cross_reference(s, &range, bookmark, *show)?);
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::Bookmark { target, name } => {
+            let range = range_of(s, target)?;
+            word_layout::without_mark(&range)?;
+            out.changes.push(word_layout::add_bookmark(s, &range, name)?);
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::Hyperlink {
+            target,
+            url,
+            bookmark,
+        } => {
+            let range = range_of(s, target)?;
+            word_layout::without_mark(&range)?;
+            out.changes.push(word_layout::add_hyperlink(
+                s,
+                &range,
+                url.as_deref(),
+                bookmark.as_deref(),
+            )?);
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::InsertNote {
+            target,
+            text,
+            endnote,
+        } => {
+            let range = range_of(s, target)?;
+            word_layout::without_mark(&range)?;
+            out.changes
+                .push(word_layout::insert_note(s, &range, text, *endnote)?);
+            Ok(Outcome::at(describe(target)))
+        }
+        EditOp::UpdateFields {} => {
+            out.warnings.extend(word_layout::update_fields(doc)?.0);
+            Ok(Outcome::at("fields"))
         }
         EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
         EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(
@@ -376,26 +684,47 @@ struct Pin {
     /// The paragraphs had text when pinned: an empty range later means an earlier operation of
     /// the batch deleted them.
     had_text: bool,
+    /// For a text target that names a paragraph (or a cell): the label of `range`, which is then
+    /// the container narrowed to that cell and paragraph, not the target's own place.
+    narrowed: Option<String>,
 }
 
 /// Holds the batch's pinned ranges; dropping it unpins them.
 struct Pins;
 
 impl Pins {
+    /// Pin every paragraphs target of the batch, and the paragraphs a text target narrows.
     fn resolve(s: &Session, ops: &[EditOp]) -> Result<Pins, OfficeError> {
         let mut pins = Vec::new();
-        let targets = ops.iter().filter_map(|op| match op {
-            EditOp::Delete { target } => Some(target),
-            other => op_target(other),
-        });
-        for target in targets {
-            if matches!(target, Target::Paragraphs { .. }) {
+        for target in ops.iter().filter_map(EditOp::target) {
+            let paragraphs = match target {
+                Target::Paragraphs { .. } => Some(target),
+                Target::Text { within, .. } if matches!(**within, Target::Paragraphs { .. }) => {
+                    Some(within.as_ref())
+                }
+                _ => None,
+            };
+            if let Some(target) = paragraphs {
                 let range = range_of(s, target)?;
                 let had_text = range.int("End")? > range.int("Start")?;
                 pins.push(Pin {
                     target: std::ptr::from_ref(target),
                     range,
                     had_text,
+                    narrowed: None,
+                });
+            }
+            // "Paragraph 5 of the document" names the document the model last read, too.
+            if let Some((within, span)) = target.text_span()
+                && span.paragraph.is_some()
+            {
+                let (range, label) = narrow_to_paragraph(s, within, &span)?;
+                let had_text = range.int("End")? > range.int("Start")?;
+                pins.push(Pin {
+                    target: std::ptr::from_ref(target),
+                    range,
+                    had_text,
+                    narrowed: Some(label),
                 });
             }
         }
@@ -412,9 +741,20 @@ impl Drop for Pins {
 
 /// The pinned range of `target`, as a fresh copy (callers collapse and move what they get).
 fn pinned(target: &Target) -> Option<Result<Dispatch, OfficeError>> {
+    pinned_where(target, false).map(|r| r.map(|(range, _)| range))
+}
+
+/// The pinned cell and paragraph of a text target, and the label that names them.
+fn pinned_narrowed(target: &Target) -> Option<Result<(Dispatch, String), OfficeError>> {
+    pinned_where(target, true)
+}
+
+fn pinned_where(target: &Target, narrowed: bool) -> Option<Result<(Dispatch, String), OfficeError>> {
     PINNED.with(|p| {
         let pins = p.borrow();
-        let pin = pins.iter().find(|pin| std::ptr::eq(pin.target, target))?;
+        let pin = pins
+            .iter()
+            .find(|pin| std::ptr::eq(pin.target, target) && pin.narrowed.is_some() == narrowed)?;
         Some((|| {
             let range = pin.range.obj("Duplicate")?;
             if pin.had_text && range.int("End")? <= range.int("Start")? {
@@ -423,12 +763,12 @@ fn pinned(target: &Target) -> Option<Result<Dispatch, OfficeError>> {
                     describe(target)
                 )));
             }
-            Ok(range)
+            Ok((range, pin.narrowed.clone().unwrap_or_default()))
         })())
     })
 }
 
-/// The `Range` a target denotes.
+/// The `Range` a target denotes (exactly one place).
 fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
     if let Some(range) = pinned(target) {
         return range;
@@ -441,33 +781,255 @@ fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
             let paragraphs = s.document.obj("Paragraphs")?;
             let count = paragraphs.int("Count")?;
             let (first, last) = paragraph_bounds(*from, *to, count)?;
-            let start = paragraphs
-                .call("Item", &[Arg::I32(i32::try_from(first).unwrap_or(1))])?
-                .object("Item")?
-                .obj("Range")?
-                .int("Start")?;
-            let end = paragraphs
-                .call("Item", &[Arg::I32(i32::try_from(last).unwrap_or(1))])?
-                .object("Item")?
-                .obj("Range")?
-                .int("End")?;
-            s.document
-                .call(
-                    "Range",
-                    &[
-                        Arg::I32(i32::try_from(start).unwrap_or(0)),
-                        Arg::I32(i32::try_from(end).unwrap_or(0)),
-                    ],
-                )?
-                .object("Range")
+            let start = item(&paragraphs, first)?.obj("Range")?.int("Start")?;
+            let end = item(&paragraphs, last)?.obj("Range")?.int("End")?;
+            word_format::doc_range(&s.document, start, end)
         }
-        Target::Find { text, occurrence } => find_range(s, text, *occurrence),
-        Target::Text { .. } => Err(textspan::not_yet("Word")),
+        Target::Find { text, occurrence } => {
+            let find = FindSpan {
+                text: text.clone(),
+                occurrence: *occurrence,
+                all: false,
+                match_case: false,
+                whole_word: false,
+            };
+            let content = s.document.obj("Content")?;
+            let mut hits = find_in(&content, &find, "the document")?;
+            hits.pop()
+                .ok_or_else(|| OfficeError::Com("the match was lost".into()))
+        }
+        Target::Text { .. } => {
+            let mut ranges = ranges_of(s, target)?;
+            if ranges.len() > 1 {
+                return Err(OfficeError::InvalidArgument(format!(
+                    "the text target selects {} places (find.all); this operation needs one — give find.occurrence instead",
+                    ranges.len()
+                )));
+            }
+            ranges
+                .pop()
+                .ok_or_else(|| OfficeError::Com("the text target selected nothing".into()))
+        }
         other => Err(OfficeError::Unsupported(format!(
-            "Word has no {} target; use document, paragraphs, find or selection",
+            "Word has no {} target; use document, paragraphs, find, text or selection",
             other.kind()
         ))),
     }
+}
+
+/// The ranges a target denotes, for a read (`ReadQuery::Format`): one, or every match of a text
+/// target's `find.all`.
+pub(crate) fn target_ranges(s: &Session, target: &Target) -> Result<Vec<Dispatch>, OfficeError> {
+    target.validate().map_err(OfficeError::InvalidArgument)?;
+    ranges_of(s, target)
+}
+
+/// The ranges a target denotes: one, or every match of a text target's `find.all`.
+fn ranges_of(s: &Session, target: &Target) -> Result<Vec<Dispatch>, OfficeError> {
+    match target.text_span() {
+        Some((within, span)) => text_ranges(s, target, within, &span),
+        None => Ok(vec![range_of(s, target)?]),
+    }
+}
+
+/// The container of a text target narrowed to its cell and paragraph, with the label that names
+/// them. A batch resolves these two steps before its first change ([`Pins::resolve`]): their
+/// numbers name the document as the model last read it.
+fn narrow_to_paragraph(
+    s: &Session,
+    within: &Target,
+    span: &TextSpan,
+) -> Result<(Dispatch, String), OfficeError> {
+    let mut range = range_of(s, within)?;
+    let mut label = describe(within);
+    if let Some([row, column]) = span.cell {
+        let tables = range.obj("Tables")?;
+        if tables.int("Count")? == 0 {
+            return Err(OfficeError::InvalidArgument(format!(
+                "cell [{row}, {column}]: {label} holds no table"
+            )));
+        }
+        let table = item(&tables, 1)?;
+        let rows = table.obj("Rows")?.int("Count")?;
+        let columns = table.obj("Columns")?.int("Count")?;
+        if i64::from(row) > rows || i64::from(column) > columns {
+            return Err(OfficeError::InvalidArgument(format!(
+                "cell [{row}, {column}]: the table in {label} has {rows} rows and {columns} columns"
+            )));
+        }
+        range = table
+            .call(
+                "Cell",
+                &[
+                    Arg::I32(i32::try_from(row).unwrap_or(1)),
+                    Arg::I32(i32::try_from(column).unwrap_or(1)),
+                ],
+            )?
+            .object("Cell")?
+            .obj("Range")?;
+        word_layout::without_mark(&range)?;
+        label = format!("cell [{row}, {column}]");
+    }
+    if let Some(n) = span.paragraph {
+        (range, label) = narrow_step(&range, &label, "Paragraphs", "paragraph", n)?;
+    }
+    Ok((range, label))
+}
+
+/// Part `n` of a collection of `range` (paragraphs, sentences, words), refused past the end.
+fn narrow_step(
+    range: &Dispatch,
+    label: &str,
+    collection: &str,
+    what: &str,
+    n: u32,
+) -> Result<(Dispatch, String), OfficeError> {
+    let parts = range.obj(collection)?;
+    let count = parts.int("Count")?;
+    if i64::from(n) > count {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{what} {n}: {label} has {count} {what}{}",
+            if count == 1 { "" } else { "s" }
+        )));
+    }
+    let part = item(&parts, i64::from(n))?.obj("Range")?;
+    word_layout::without_mark(&part)?;
+    Ok((part, format!("{what} {n} of {label}")))
+}
+
+/// A text target narrowed step by step: container, cell, paragraph, sentence, word, find, chars.
+/// Every number is checked against the real count first; the refusal names it.
+fn text_ranges(
+    s: &Session,
+    target: &Target,
+    within: &Target,
+    span: &TextSpan,
+) -> Result<Vec<Dispatch>, OfficeError> {
+    let (mut range, mut label) = match pinned_narrowed(target) {
+        Some(pin) => pin?,
+        None => narrow_to_paragraph(s, within, span)?,
+    };
+    for (n, collection, what) in [
+        (span.sentence, "Sentences", "sentence"),
+        (span.word, "Words", "word"),
+    ] {
+        let Some(n) = n else { continue };
+        (range, label) = narrow_step(&range, &label, collection, what, n)?;
+    }
+    let mut ranges = vec![range];
+    if let Some(find) = &span.find {
+        ranges = find_in(&ranges[0], find, &label)?;
+    }
+    if let Some(chars) = span.chars {
+        ranges = vec![chars_in(&ranges[0], chars)?];
+    }
+    Ok(ranges)
+}
+
+/// The matches of `find` inside `container`, picked as `find` says (one occurrence, or all).
+///
+/// `Find` runs on a duplicate with every option set explicitly — Word keeps `Find` settings
+/// between calls (wildcards switched on by the user would turn "[1]" into a pattern) — and each
+/// match is checked to end inside the container.
+fn find_in(container: &Dispatch, find: &FindSpan, label: &str) -> Result<Vec<Dispatch>, OfficeError> {
+    if find.text.chars().count() > FIND_MAX_CHARS {
+        return Err(OfficeError::InvalidArgument(format!(
+            "the text to find is longer than {FIND_MAX_CHARS} characters (Word's limit); search for a shorter part of it that occurs once"
+        )));
+    }
+    // `^` starts Word's special codes (^p, ^t); a literal caret is `^^`.
+    let pattern = find.text.replace('^', "^^");
+    let end = container.int("End")?;
+    let mut pos = container.int("Start")?;
+    let want = if find.all {
+        textspan::MAX_HITS + 1
+    } else {
+        usize::try_from(find.occurrence).unwrap_or(usize::MAX)
+    };
+    let mut hits = Vec::new();
+    while hits.len() < want {
+        let r = container.obj("Duplicate")?;
+        r.put("Start", Arg::I32(i32::try_from(pos).unwrap_or(0)))?;
+        let f = r.obj("Find")?;
+        f.call("ClearFormatting", &[])?;
+        f.put("Text", Arg::Str(&pattern))?;
+        f.put("Forward", Arg::Bool(true))?;
+        f.put("Wrap", Arg::I32(0))?; // wdFindStop
+        f.put("Format", Arg::Bool(false))?;
+        f.put("MatchCase", Arg::Bool(find.match_case))?;
+        f.put("MatchWholeWord", Arg::Bool(find.whole_word))?;
+        f.put("MatchWildcards", Arg::Bool(false))?;
+        f.put("MatchSoundsLike", Arg::Bool(false))?;
+        f.put("MatchAllWordForms", Arg::Bool(false))?;
+        if f.call("Execute", &[])?.value().as_bool() != Some(true) {
+            break;
+        }
+        let (a, b) = (r.int("Start")?, r.int("End")?);
+        if b > end || b <= a || a < pos {
+            break;
+        }
+        hits.push(r);
+        pos = b;
+    }
+    let picked = textspan::select_hits(hits.len(), find).map_err(|m| {
+        OfficeError::InvalidArgument(if hits.is_empty() {
+            format!("“{}” is not in {label}", find.text)
+        } else {
+            format!("{m} in {label}")
+        })
+    })?;
+    Ok(hits
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| picked.contains(i))
+        .map(|(_, r)| r)
+        .collect())
+}
+
+/// Characters `start..start+len` of `range`, counted as Word moves (a surrogate pair — an emoji —
+/// is one character, measured 2026-10-09), refused when the text is shorter. The mark that ends a
+/// paragraph or a cell is not counted: `document.read` does not show it, so a span that reaches it
+/// is one past the text and is refused rather than moved onto the mark.
+fn chars_in(range: &Dispatch, chars: CharSpan) -> Result<Dispatch, OfficeError> {
+    let bounded = range.obj("Duplicate")?;
+    let full = bounded.string("Text").unwrap_or_default();
+    if full.ends_with(['\r', '\u{7}', '\u{c}']) {
+        bounded.call("MoveEnd", &[Arg::I32(WD_CHARACTER), Arg::I32(-1)])?;
+    }
+    let text = bounded.string("Text").unwrap_or_default();
+    // The same check and message as everywhere else characters are counted.
+    textspan::chars_to_utf16(&text, chars).map_err(OfficeError::InvalidArgument)?;
+    let bound = bounded.int("End")?;
+    let r = bounded.obj("Duplicate")?;
+    r.call("Collapse", &[Arg::I32(WD_COLLAPSE_START)])?;
+    let start = i32::try_from(chars.start).unwrap_or(i32::MAX);
+    let len = i32::try_from(chars.len).unwrap_or(i32::MAX);
+    if start > 0 {
+        let moved = r
+            .call("Move", &[Arg::I32(WD_CHARACTER), Arg::I32(start)])?
+            .value()
+            .as_i64()
+            .unwrap_or(0);
+        if moved != i64::from(start) {
+            return Err(OfficeError::InvalidArgument(format!(
+                "chars start {start}: only {moved} characters could be passed"
+            )));
+        }
+    }
+    let moved = r
+        .call("MoveEnd", &[Arg::I32(WD_CHARACTER), Arg::I32(len)])?
+        .value()
+        .as_i64()
+        .unwrap_or(0);
+    if moved != i64::from(len) || r.int("End")? > bound {
+        return Err(OfficeError::InvalidArgument(format!(
+            "chars {}..{}: the text has {} characters",
+            chars.start,
+            u64::from(chars.start) + u64::from(chars.len),
+            text.chars().count()
+        )));
+    }
+    Ok(r)
 }
 
 /// The paragraphs `from`-`to` of a document with `count` paragraphs, or the refusal (TC-07): a
@@ -520,26 +1082,6 @@ fn collapsed(s: &Session, target: &Target, at: InsertAt) -> Result<Dispatch, Off
     }
 }
 
-/// The n-th occurrence of `text`, using `Find.Execute` on a document-wide range.
-fn find_range(s: &Session, text: &str, occurrence: u32) -> Result<Dispatch, OfficeError> {
-    let range = s.document.obj("Content")?;
-    let find = range.obj("Find")?;
-    find.call("ClearFormatting", &[])?;
-    find.put("Text", Arg::Str(text))?;
-    find.put("Forward", Arg::Bool(true))?;
-    find.put("Wrap", Arg::I32(0))?; // wdFindStop
-    for _ in 0..occurrence.max(1) {
-        let found = find.call("Execute", &[])?.value();
-        if found.as_bool() != Some(true) {
-            return Err(OfficeError::InvalidArgument(format!(
-                "“{text}” is not in the document"
-            )));
-        }
-    }
-    // After a successful Execute the range *is* the match.
-    Ok(range)
-}
-
 /// Short description of a target, for the step card.
 fn describe(target: &Target) -> String {
     match target {
@@ -548,7 +1090,10 @@ fn describe(target: &Target) -> String {
         Target::Paragraphs { from, to } if from == to => format!("paragraph {from}"),
         Target::Paragraphs { from, to } => format!("paragraphs {from}–{to}"),
         Target::Find { text, .. } => format!("“{text}”"),
-        Target::Text { within, .. } => format!("text in {}", describe(within)),
+        Target::Text { within, find, .. } => match find {
+            Some(f) => format!("“{}” in {}", f.text, describe(within)),
+            None => format!("text in {}", describe(within)),
+        },
         other => other.kind().to_owned(),
     }
 }
@@ -562,6 +1107,7 @@ fn describe(target: &Target) -> String {
 /// `InsertAt::Replace` clears the range first; everything else collapses to an edge. The typed
 /// path appends chunk by chunk through `Range.InsertAfter`, moving the range end each time so the
 /// next chunk lands after the last — that is what makes the text appear letter by letter.
+#[allow(clippy::too_many_arguments)]
 fn write_text(
     s: &Session,
     target: &Target,
@@ -570,7 +1116,14 @@ fn write_text(
     style: Option<&str>,
     format: Option<&TextFormat>,
     ctx: &ApplyCtx<'_>,
+    out: &mut Collected,
 ) -> Result<Outcome, OfficeError> {
+    if target.is_text() {
+        let ranges = ranges_of(s, target)?;
+        if ranges.len() > 1 {
+            return write_at_every_match(target, &ranges, at, text, format);
+        }
+    }
     let range = range_of(s, target)?;
     let mut text = text.to_owned();
     if at == InsertAt::Replace {
@@ -587,6 +1140,14 @@ fn write_text(
         }
         range.call("Delete", &[])?;
     } else {
+        // "At the end of paragraph 3" is before its paragraph mark: collapsing the whole
+        // paragraph's range to its end lands at the start of paragraph 4 (word.json defect).
+        if at == InsertAt::End && matches!(target, Target::Paragraphs { .. }) {
+            let end = range.int("End")?;
+            if end > range.int("Start")? && char_at(s, end - 1).is_some_and(|c| c == "\r") {
+                range.put("End", Arg::I32(i32::try_from(end - 1).unwrap_or(0)))?;
+            }
+        }
         let collapse = matches!(at, InsertAt::Before | InsertAt::Start);
         range.call(
             "Collapse",
@@ -598,21 +1159,24 @@ fn write_text(
         )?;
     }
     // Word paragraphs end with \r; \n alone does not start a new paragraph.
-    let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
-    // Markdown headings ("# ", "## ", "### ") become real Word headings: the markers are removed
-    // here and the styles applied after writing. A model that writes a whole structured document
-    // in one call (the natural thing to do) then still gets its headings.
-    let headings = if style.is_none() {
-        let (plain, levels) = markdown_headings(&text);
-        text = plain;
-        levels
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    // Markdown (headings, lists, quotes, tables) becomes real Word structure when no style is
+    // given: the markers are removed here and the styles applied after writing. A model that
+    // writes a whole structured document in one call (the natural thing to do) then still gets
+    // its headings.
+    let parsed = if style.is_none() {
+        word_markdown::parse(&text)
     } else {
-        Vec::new()
+        let lines: Vec<String> = text.split('\r').map(str::to_owned).collect();
+        Parsed {
+            kinds: vec![LineKind::Body; lines.len()],
+            lines,
+            tables: Vec::new(),
+        }
     };
     // Inline **bold** loses its markers and becomes real bold (2026-09-26: "**关键词：**" was
     // written literally into a paper).
-    let (plain, bold) = markdown_bold(&text);
-    text = plain;
+    let (mut text, bold) = markdown_bold(&parsed.text());
     // Paragraph-level placements write paragraphs of their own. Without this, "end of the
     // document" lands before Word's final paragraph mark and joins the last paragraph — and a
     // heading style then restyles that whole merged paragraph (measured 2026-09-25).
@@ -652,16 +1216,7 @@ fn write_text(
     // Style and format apply to everything just written.
     let end = range.int("End").unwrap_or(start);
     if end > start {
-        let written = s
-            .document
-            .call(
-                "Range",
-                &[
-                    Arg::I32(i32::try_from(start).unwrap_or(0)),
-                    Arg::I32(i32::try_from(end).unwrap_or(0)),
-                ],
-            )?
-            .object("Range")?;
+        let written = word_format::sub_range(&range, start, end)?;
         match style {
             Some(style) => set_style(&written, style)?,
             None => {
@@ -671,12 +1226,34 @@ fn write_text(
                 if own_paragraphs(target, at) && inherits_display_style(&s.document, &written) {
                     let _ = written.put("Style", Arg::I32(WD_STYLE_NORMAL));
                 }
-                apply_heading_levels(&written, &headings);
+                apply_kinds(&written, &parsed.kinds)?;
             }
         }
-        apply_bold_spans(s, start, end, &bold);
+        apply_bold_spans(&written, start, end, &bold);
         if let Some(format) = format {
-            format_text(&written, format)?;
+            let plan = word_format::plan_size(&written, format)?;
+            word_format::format_range(&written, format, &plan)?;
+        }
+        // Tables last: converting text to a table changes the paragraphs after it. A typed write
+        // the user stopped may have left a table half written: it stays text.
+        let tables = if typed.cancelled {
+            Vec::new()
+        } else {
+            table_ranges(&written, &parsed.tables)?
+        };
+        for (span, (a, b)) in parsed.tables.iter().zip(tables).rev() {
+            let table = word_format::sub_range(&written, a, b)?
+                .call(
+                    "ConvertToTable",
+                    &[
+                        Arg::I32(WD_SEPARATE_BY_TABS),
+                        Arg::I32(i32::try_from(span.rows).unwrap_or(1)),
+                        Arg::I32(i32::try_from(span.columns).unwrap_or(1)),
+                    ],
+                )?
+                .object("ConvertToTable")?;
+            style_table(&table, true, None);
+            out.changes.push(table_change(&s.document, &table)?);
         }
     }
     Ok(Outcome {
@@ -686,26 +1263,99 @@ fn write_text(
     })
 }
 
-/// Heading level (1..=3) of each paragraph of `text` (paragraphs split on `\r`) that is written as
-/// a Markdown heading, with the markers removed from the returned text. `0` = not a heading.
-fn markdown_headings(text: &str) -> (String, Vec<u8>) {
-    let mut levels = Vec::new();
-    let lines: Vec<String> = text
-        .split('\r')
-        .map(|line| {
-            let trimmed = line.trim_start();
-            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
-            let rest = &trimmed[hashes.min(trimmed.len())..];
-            if (1..=3).contains(&hashes) && rest.starts_with(' ') && !rest.trim().is_empty() {
-                levels.push(u8::try_from(hashes).unwrap_or(1));
-                rest.trim().trim_end_matches('#').trim_end().to_owned()
-            } else {
-                levels.push(0);
-                line.to_owned()
+/// `write_text` at every match of a text target's `find.all`: plain text, last match first.
+fn write_at_every_match(
+    target: &Target,
+    ranges: &[Dispatch],
+    at: InsertAt,
+    text: &str,
+    format: Option<&TextFormat>,
+) -> Result<Outcome, OfficeError> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    let mut chars = 0u64;
+    for range in ranges.iter().rev() {
+        word_layout::place(range, at)?;
+        range.put("Text", Arg::Str(&text))?;
+        chars += text.chars().count() as u64;
+        if let Some(format) = format {
+            let plan = word_format::plan_size(range, format)?;
+            word_format::format_range(range, format, &plan)?;
+        }
+    }
+    Ok(Outcome {
+        chars,
+        cancelled: false,
+        affected: Some(describe(target)),
+    })
+}
+
+/// Give the written paragraphs the structure their Markdown asked for: heading and quote styles,
+/// lists (one list per run of consecutive items, nested by level).
+fn apply_kinds(written: &Dispatch, kinds: &[LineKind]) -> Result<(), OfficeError> {
+    if !kinds.iter().any(|k| *k != LineKind::Body) {
+        return Ok(());
+    }
+    let paragraphs = written.obj("Paragraphs")?;
+    let count = usize::try_from(paragraphs.int("Count")?).unwrap_or(0);
+    let para = |i: usize| item(&paragraphs, i64::try_from(i + 1).unwrap_or(1));
+    let mut i = 0;
+    while i < kinds.len().min(count) {
+        match kinds[i] {
+            LineKind::Heading(level) => {
+                // wdStyleHeading1 = -2 … Heading6 = -7.
+                para(i)?.put("Style", Arg::I32(-1 - i32::from(level)))?;
+                i += 1;
             }
+            LineKind::Quote => {
+                para(i)?.put("Style", Arg::I32(WD_STYLE_QUOTE))?;
+                i += 1;
+            }
+            LineKind::Bullet(_) | LineKind::Numbered(_) => {
+                let numbered = matches!(kinds[i], LineKind::Numbered(_));
+                let mut j = i;
+                while j < kinds.len().min(count)
+                    && matches!(
+                        (kinds[j], numbered),
+                        (LineKind::Numbered(_), true) | (LineKind::Bullet(_), false)
+                    )
+                {
+                    j += 1;
+                }
+                let a = para(i)?.obj("Range")?.int("Start")?;
+                let b = para(j - 1)?.obj("Range")?.int("End")?;
+                list_format(&word_format::sub_range(written, a, b)?, Some(numbered))?;
+                for (k, kind) in kinds.iter().enumerate().take(j).skip(i) {
+                    if let LineKind::Bullet(level) | LineKind::Numbered(level) = kind
+                        && *level > 1
+                    {
+                        para(k)?
+                            .obj("Range")?
+                            .obj("ListFormat")?
+                            .put("ListLevelNumber", Arg::I32(i32::from(*level)))?;
+                    }
+                }
+                i = j;
+            }
+            LineKind::Body | LineKind::TableRow => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Main-text positions `(start, end)` of the rows of each table, read before any is converted.
+fn table_ranges(written: &Dispatch, tables: &[TableSpan]) -> Result<Vec<(i64, i64)>, OfficeError> {
+    if tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paragraphs = written.obj("Paragraphs")?;
+    tables
+        .iter()
+        .map(|t| {
+            let first = item(&paragraphs, i64::try_from(t.first + 1).unwrap_or(1))?;
+            let last = item(&paragraphs, i64::try_from(t.first + t.rows).unwrap_or(1))?;
+            Ok((first.obj("Range")?.int("Start")?, last.obj("Range")?.int("End")?))
         })
-        .collect();
-    (lines.join("\r"), levels)
+        .collect()
 }
 
 /// `text` with Markdown `**bold**` markers removed, plus the bold spans as (offset, length) in
@@ -744,46 +1394,16 @@ fn utf16_len(s: &str) -> i64 {
 }
 
 /// Bold the `spans` (offsets from `start`) of what was just written, clipped to `end`.
-fn apply_bold_spans(s: &Session, start: i64, end: i64, spans: &[(i64, i64)]) {
+fn apply_bold_spans(written: &Dispatch, start: i64, end: i64, spans: &[(i64, i64)]) {
     for (off, len) in spans {
         let (a, b) = (start + off, (start + off + len).min(end));
         if b <= a {
             continue;
         }
-        let (Ok(a), Ok(b)) = (i32::try_from(a), i32::try_from(b)) else {
-            continue;
-        };
-        if let Ok(r) = s
-            .document
-            .call("Range", &[Arg::I32(a), Arg::I32(b)])
-            .and_then(|o| o.object("Range"))
+        if let Ok(r) = word_format::sub_range(written, a, b)
+            && let Ok(font) = r.obj("Font")
         {
-            if let Ok(font) = r.obj("Font") {
-                let _ = font.put("Bold", Arg::I32(-1));
-            }
-        }
-    }
-}
-
-/// Style the paragraphs of `written` whose `levels` entry is a heading level.
-fn apply_heading_levels(written: &Dispatch, levels: &[u8]) {
-    if !levels.iter().any(|l| *l > 0) {
-        return;
-    }
-    let Ok(paragraphs) = written.obj("Paragraphs") else {
-        return;
-    };
-    for (i, level) in levels.iter().enumerate() {
-        if *level == 0 {
-            continue;
-        }
-        let Ok(index) = i32::try_from(i + 1) else { return };
-        if let Ok(p) = paragraphs
-            .call("Item", &[Arg::I32(index)])
-            .and_then(|o| o.object("Item"))
-        {
-            // wdStyleHeading1 = -2, Heading2 = -3, Heading3 = -4.
-            let _ = p.put("Style", Arg::I32(-1 - i32::from(*level)));
+            let _ = font.put("Bold", Arg::I32(-1));
         }
     }
 }
@@ -794,21 +1414,15 @@ fn inherits_display_style(document: &Dispatch, written: &Dispatch) -> bool {
     let name_of = |d: &Dispatch| d.obj("Style").and_then(|st| st.string("NameLocal")).ok();
     let Some(current) = written
         .obj("Paragraphs")
-        .and_then(|ps| ps.call("Item", &[Arg::I32(1)]))
-        .and_then(|o| o.object("Item"))
+        .and_then(|ps| item(&ps, 1))
         .ok()
         .and_then(|p| name_of(&p))
     else {
         return false;
     };
-    let Ok(styles) = document.obj("Styles") else {
-        return false;
-    };
     // Title, Subtitle, Heading 1..9 (WdBuiltinStyle).
     [-63, -75, -2, -3, -4, -5, -6, -7, -8, -9, -10].iter().any(|id| {
-        styles
-            .call("Item", &[Arg::I32(*id)])
-            .and_then(|o| o.object("Item"))
+        word_layout::builtin(document, *id)
             .and_then(|st| st.string("NameLocal"))
             .is_ok_and(|n| n == current)
     })
@@ -826,16 +1440,10 @@ fn own_paragraphs(target: &Target, at: InsertAt) -> bool {
 
 /// The character at document position `pos`, or `None` outside the document.
 fn char_at(s: &Session, pos: i64) -> Option<String> {
-    let (a, b) = (i32::try_from(pos).ok()?, i32::try_from(pos + 1).ok()?);
-    if a < 0 {
+    if pos < 0 {
         return None;
     }
-    let r = s
-        .document
-        .call("Range", &[Arg::I32(a), Arg::I32(b)])
-        .ok()?
-        .object("Range")
-        .ok()?;
+    let r = word_format::doc_range(&s.document, pos, pos + 1).ok()?;
     r.string("Text").ok().filter(|t| !t.is_empty())
 }
 
@@ -852,152 +1460,96 @@ fn set_style(range: &Dispatch, style: &str) -> Result<(), OfficeError> {
         return Ok(());
     }
     Err(OfficeError::InvalidArgument(format!(
-        "no style called “{style}” in this document"
+        "no style called “{style}” in this document (define_style creates one)"
     )))
 }
 
-/// `WdBuiltinStyle` ids for the styles an agent asks for by their English names.
+/// `WdBuiltinStyle` ids for the styles an agent asks for by their English (or Chinese) names.
 ///
 /// Using the id instead of the name is what makes the same request work on a Word installed in any
-/// language — the localized name is looked up by Word itself.
-fn builtin_style_id(style: &str) -> Option<i32> {
-    let key = style.trim().to_ascii_lowercase();
+/// language — the localized name is looked up by Word itself. Values read from Word 2021's type
+/// library: List Paragraph is -180 and Quote -181 (-78 and -85 are Body Text First Indent and
+/// Block Text, which the table used to name wrongly).
+pub(crate) fn builtin_style_id(style: &str) -> Option<i32> {
+    let key: String = style
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '_' | '-' | '\u{3000}'))
+        .collect();
+    let level = |prefix: &str| -> Option<i32> {
+        key.strip_prefix(prefix)
+            .and_then(|n| n.parse::<i32>().ok())
+            .filter(|n| (1..=9).contains(n))
+    };
+    if let Some(n) = level("heading").or_else(|| level("标题")).or_else(|| level("h")) {
+        return Some(-1 - n);
+    }
+    if let Some(n) = level("toc").or_else(|| level("目录")) {
+        return Some(-19 - n);
+    }
     let id = match key.as_str() {
-        "normal" | "body" | "body text" => -1,
-        "heading 1" | "h1" | "title 1" => -2,
-        "heading 2" | "h2" => -3,
-        "heading 3" | "h3" => -4,
-        "heading 4" | "h4" => -5,
-        "heading 5" | "h5" => -6,
-        "heading 6" | "h6" => -7,
-        "heading 7" | "h7" => -8,
-        "heading 8" | "h8" => -9,
-        "heading 9" | "h9" => -10,
-        "title" => -63,
-        "subtitle" => -75,
-        "quote" | "block quote" => -85,
-        "caption" => -35,
-        "list paragraph" => -78,
+        "normal" | "body" | "bodytext" | "正文" => -1,
+        "title" | "标题" => -63,
+        "subtitle" | "副标题" => -75,
+        "caption" | "题注" => -35,
+        "quote" | "引用" => -181,
+        "intensequote" | "明显引用" => -182,
+        "blocktext" | "blockquote" | "文本块" => -85,
+        "listparagraph" | "列表段落" => -180,
+        "header" | "页眉" => -32,
+        "footer" | "页脚" => -33,
+        "footnotetext" | "脚注文本" => -30,
+        "endnotetext" | "尾注文本" => -44,
+        "tableoffigures" | "图表目录" => -36,
+        "hyperlink" | "超链接" => -86,
+        "nospacing" | "无间隔" => -158,
         _ => return None,
     };
     Some(id)
 }
 
-/// Character formatting. The fields Word's driver sets are listed in `format_caps::WORD`; the
-/// batch's preflight has refused every other field already, so none is dropped here.
-fn format_text(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError> {
-    format_caps::check_text(format, &WORD)?;
-    let font = range.obj("Font")?;
-    if let Some(name) = &format.font {
-        font.put("Name", Arg::Str(name))?;
-    }
-    if let Some(size) = format.size {
-        font.put("Size", Arg::F64(f64::from(size)))?;
-    }
-    if let Some(bold) = format.bold {
-        font.put("Bold", Arg::I32(i32::from(bold)))?;
-    }
-    if let Some(italic) = format.italic {
-        font.put("Italic", Arg::I32(i32::from(italic)))?;
-    }
-    if let Some(underline) = format.underline {
-        let code = match underline.style() {
-            UnderlineStyle::None => WD_UNDERLINE_NONE,
-            UnderlineStyle::Single => WD_UNDERLINE_SINGLE,
-            other => {
-                return Err(OfficeError::Unsupported(format!(
-                    "Word cannot set underline \"{other}\" yet; use true or false"
-                )));
-            }
-        };
-        font.put("Underline", Arg::I32(code))?;
-    }
-    if let Some(color) = format.color {
-        // Word's Color property is a COLORREF (BGR), not RGB — the byte order is reversed.
-        font.put("Color", Arg::I32(color.bgr()))?;
-    }
-    if let Some(highlight) = format.highlight {
-        range.put("HighlightColorIndex", Arg::I32(highlight_index(highlight)))?;
-    }
-    Ok(())
-}
-
-/// `WdColorIndex` of a highlighter colour.
-fn highlight_index(highlight: Highlight) -> i32 {
-    match highlight {
-        Highlight::None => 0,
-        Highlight::Black => 1,
-        Highlight::Blue => 2,
-        Highlight::Turquoise => 3,
-        Highlight::BrightGreen => 4,
-        Highlight::Pink => 5,
-        Highlight::Red => 6,
-        Highlight::Yellow => 7,
-        Highlight::White => 8,
-        Highlight::DarkBlue => 9,
-        Highlight::Teal => 10,
-        Highlight::DarkGreen => 11,
-        Highlight::Violet => 12,
-        Highlight::DarkRed => 13,
-        Highlight::DarkYellow => 14,
-        Highlight::Gray50 => 15,
-        Highlight::Gray25 => 16,
-    }
-}
-
-/// `WdParagraphAlignment` of an alignment.
-fn alignment_code(alignment: Alignment) -> i32 {
-    match alignment {
-        Alignment::Left => WD_ALIGN_LEFT,
-        Alignment::Center => WD_ALIGN_CENTER,
-        Alignment::Right => WD_ALIGN_RIGHT,
-        Alignment::Justify => WD_ALIGN_JUSTIFY,
-        Alignment::Distribute => WD_ALIGN_DISTRIBUTE,
-    }
-}
-
-fn format_paragraph(range: &Dispatch, format: &ParagraphFormat) -> Result<(), OfficeError> {
-    format_caps::check_paragraph(format, &WORD)?;
-    let paragraphs = range.obj("ParagraphFormat")?;
-    if let Some(alignment) = format.alignment {
-        paragraphs.put("Alignment", Arg::I32(alignment_code(alignment)))?;
-    }
-    if let Some(line) = format.line_spacing {
-        // `LineSpacingRule = wdLineSpaceMultiple (5)` makes LineSpacing a multiplier × 12 pt.
-        paragraphs.put("LineSpacingRule", Arg::I32(5))?;
-        paragraphs.put("LineSpacing", Arg::F64(f64::from(line) * 12.0))?;
-    }
-    if let Some(before) = format.space_before_pt {
-        paragraphs.put("SpaceBefore", Arg::F64(f64::from(before)))?;
-    }
-    if let Some(after) = format.space_after_pt {
-        paragraphs.put("SpaceAfter", Arg::F64(f64::from(after)))?;
-    }
-    if let Some(chars) = format.first_line_indent_chars {
-        // Chinese typesetting indents by characters ("首行缩进 2 字符"); Word measures in points, so
-        // the conversion goes through the paragraph's own font size — that is what a "character"
-        // means here. A missing size falls back to Word's 12 pt default.
-        let size = paragraphs
-            .obj("Parent")
-            .and_then(|p| p.obj("Font"))
-            .and_then(|f| f.int("Size"))
-            .map_or(12.0, |s| s as f64);
-        paragraphs.put("FirstLineIndent", Arg::F64(f64::from(chars) * size))?;
-    }
-    if let Some(points) = format.left_indent_pt {
-        paragraphs.put("LeftIndent", Arg::F64(f64::from(points)))?;
-    }
-    Ok(())
-}
-
 /// Bulleted / numbered list, or plain text when `numbered` is `None`.
+///
+/// `ApplyBulletDefault` / `ApplyNumberDefault` toggle: on paragraphs that already have that kind
+/// of list they remove it (word.json defect: asking twice removed the numbers). So nothing
+/// happens when every paragraph already is what was asked, and a mixed range is cleared first.
 fn list_format(range: &Dispatch, numbered: Option<bool>) -> Result<(), OfficeError> {
     let list = range.obj("ListFormat")?;
-    match numbered {
-        None => list.call("RemoveNumbers", &[])?,
-        Some(false) => list.call("ApplyBulletDefault", &[])?,
-        Some(true) => list.call("ApplyNumberDefault", &[])?,
+    let Some(numbered) = numbered else {
+        list.call("RemoveNumbers", &[])?;
+        return Ok(());
     };
+    // WdListType: 2 bullets, 6 picture bullets; 1, 3, 4, 5 numbers.
+    let wanted = |t: i64| {
+        if numbered {
+            matches!(t, 1 | 3 | 4 | 5)
+        } else {
+            matches!(t, 2 | 6)
+        }
+    };
+    let paragraphs = range.obj("Paragraphs")?;
+    let mut all = true;
+    let mut any = false;
+    for i in 1..=paragraphs.int("Count")? {
+        let t = item(&paragraphs, i)?
+            .obj("Range")?
+            .obj("ListFormat")?
+            .int("ListType")?;
+        all &= wanted(t);
+        any |= t != 0;
+    }
+    if all {
+        return Ok(());
+    }
+    if any {
+        list.call("RemoveNumbers", &[])?;
+    }
+    if numbered {
+        list.call("ApplyNumberDefault", &[])?;
+    } else {
+        list.call("ApplyBulletDefault", &[])?;
+    }
     Ok(())
 }
 
@@ -1027,6 +1579,11 @@ fn find_replace(
     if find_text.is_empty() {
         return Err(OfficeError::InvalidArgument("the text to find is empty".into()));
     }
+    if find_text.chars().count() > FIND_MAX_CHARS || replace.chars().count() > FIND_MAX_CHARS {
+        return Err(OfficeError::InvalidArgument(format!(
+            "find_replace: Word finds and replaces at most {FIND_MAX_CHARS} characters at a time; use write_text on the paragraph instead"
+        )));
+    }
     // `^c` pastes whatever the user last copied — never what the model meant.
     if replace.contains("^c") {
         return Err(OfficeError::InvalidArgument(
@@ -1046,9 +1603,12 @@ fn find_replace(
         find.obj("Replacement")?.call("ClearFormatting", &[])?;
         find.put("Text", Arg::Str(find_text))?;
         find.obj("Replacement")?.put("Text", Arg::Str(replace))?;
+        find.put("Format", Arg::Bool(false))?;
         find.put("MatchCase", Arg::Bool(match_case))?;
         find.put("MatchWholeWord", Arg::Bool(whole_word))?;
         find.put("MatchWildcards", Arg::Bool(false))?;
+        find.put("MatchSoundsLike", Arg::Bool(false))?;
+        find.put("MatchAllWordForms", Arg::Bool(false))?;
         find.put("Forward", Arg::Bool(true))?;
         find.put("Wrap", Arg::I32(0))?; // wdFindStop: once through the document, no wrapping
         Ok(find)
@@ -1093,6 +1653,61 @@ fn find_replace(
     Ok(if all { matches } else { 1 })
 }
 
+/// "Table Grid" in the names Word gives it: English, and the Chinese, Japanese and Korean UI.
+fn is_table_grid(style: &str) -> bool {
+    matches!(
+        oa_office::values::normalize_name(style).as_str(),
+        "table_grid" | "tablegrid" | "网格型" | "表_(格子)" | "표_눈금"
+    )
+}
+
+/// Header row and borders of a new table. `style`: the table style asked for (checked to exist
+/// before the batch started); left out, the plain bordered "Table Grid" — and where Word does not
+/// take that name (a localized Word calls it 网格型), every border switched on, so the table never
+/// prints without lines.
+fn style_table(table: &Dispatch, header: bool, style: Option<&str>) {
+    if header && let Ok(first) = table.obj("Rows").and_then(|r| item(&r, 1)) {
+        // `Rows(1).HeadingFormat` repeats the row on every page — what a header row means in Word.
+        let _ = first.put("HeadingFormat", Arg::Bool(true));
+        let _ = first
+            .obj("Range")
+            .and_then(|r| r.obj("Font"))
+            .and_then(|f| f.put("Bold", Arg::I32(-1)));
+    }
+    // Cells do not take the body's first-line indent.
+    if let Ok(pf) = table.obj("Range").and_then(|r| r.obj("ParagraphFormat")) {
+        let _ = pf.put("CharacterUnitFirstLineIndent", Arg::F64(0.0));
+        let _ = pf.put("FirstLineIndent", Arg::F64(0.0));
+    }
+    let named = match style {
+        Some(style) if !is_table_grid(style) => table.put("Style", Arg::Str(style)).is_ok(),
+        _ => table.put("Style", Arg::Str("Table Grid")).is_ok(),
+    };
+    let bordered = table
+        .obj("Borders")
+        .and_then(|b| b.int("InsideLineStyle"))
+        .is_ok_and(|s| s != 0);
+    if !named || !bordered {
+        let _ = table.obj("Borders").and_then(|b| b.put("Enable", Arg::I32(-1)));
+    }
+}
+
+/// The change record of a table: its 1-based number in the document, as `read table` counts.
+fn table_change(doc: &Dispatch, table: &Dispatch) -> Result<Change, OfficeError> {
+    let start = table.obj("Range")?.int("Start")?;
+    let before = word_format::doc_range(doc, 0, start)?
+        .obj("Tables")?
+        .int("Count")?;
+    Ok(Change {
+        action: ChangeAction::Created,
+        reference: json!({ "table": before + 1 }),
+        detail: Some(format!(
+            "{} rows",
+            table.obj("Rows").and_then(|r| r.int("Count")).unwrap_or(0)
+        )),
+    })
+}
+
 /// `Tables.Add` then fill the cells; the first row becomes a header when asked.
 fn insert_table(
     s: &Session,
@@ -1101,14 +1716,28 @@ fn insert_table(
     rows: &[Vec<String>],
     header: bool,
     style: Option<&str>,
-) -> Result<(), OfficeError> {
+) -> Result<Change, OfficeError> {
     if rows.is_empty() {
         return Err(OfficeError::InvalidArgument(
             "a table needs at least one row".into(),
         ));
     }
     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-    let range = collapsed(s, target, at)?;
+    // Before or after a paragraph (or at the end of the document) the table stands between
+    // paragraphs. Added on the collapsed range it took the style of the paragraph it was put in
+    // front of — every cell a numbered Heading 1 after a chapter title (measured 2026-10-09) — so
+    // it is made in an empty Normal paragraph of its own, which is removed again after it.
+    let own = match at {
+        InsertAt::Before | InsertAt::After => matches!(target, Target::Document | Target::Paragraphs { .. }),
+        InsertAt::End => matches!(target, Target::Document),
+        InsertAt::Start | InsertAt::Replace => false,
+    };
+    let range = if own {
+        let pos = own_paragraph(s, target, at)?;
+        word_format::doc_range(&s.document, pos, pos)?
+    } else {
+        collapsed(s, target, at)?
+    };
     let table = s
         .document
         .obj("Tables")?
@@ -1138,47 +1767,90 @@ fn insert_table(
             cell.obj("Range")?.put("Text", Arg::Str(value))?;
         }
     }
-    if header {
-        // `Rows(1).HeadingFormat` repeats the row on every page — what a header row means in Word.
-        if let Ok(first) = table
-            .obj("Rows")
-            .and_then(|r| r.call("Item", &[Arg::I32(1)])?.object("Item"))
+    style_table(&table, header, style);
+    if own {
+        // The holder paragraph is left after the table: remove it when something follows.
+        let end = table.obj("Range")?.int("End")?;
+        let content_end = s.document.obj("Content")?.int("End")?;
+        if end + 1 < content_end
+            && let Ok(holder) = item(
+                &word_format::doc_range(&s.document, end, end)?.obj("Paragraphs")?,
+                1,
+            )
+            && let Ok(r) = holder.obj("Range")
+            && r.string("Text").is_ok_and(|t| t == "\r")
+            && r.int("Start").is_ok_and(|a| a == end)
         {
-            let _ = first.put("HeadingFormat", Arg::Bool(true));
-            let _ = first
-                .obj("Range")
-                .and_then(|r| r.obj("Font"))
-                .and_then(|f| f.put("Bold", Arg::I32(1)));
+            let _ = r.call("Delete", &[]);
         }
     }
-    if let Some(style) = style {
-        let _ = table.put("Style", Arg::Str(style));
-    } else {
-        // Without a style a Word table has no gridlines when printed; the built-in "Table Grid"
-        // is the plain bordered table users expect.
-        let _ = table.put("Style", Arg::Str("Table Grid"));
-    }
-    Ok(())
+    table_change(&s.document, &table)
 }
 
+/// An empty Normal paragraph (no number, no indent) before the target's first paragraph or after
+/// its last one; its start position.
+fn own_paragraph(s: &Session, target: &Target, at: InsertAt) -> Result<i64, OfficeError> {
+    let doc = &s.document;
+    let range = range_of(s, target)?;
+    let paragraphs = range.obj("Paragraphs")?;
+    let pos = if at == InsertAt::Before {
+        let first = item(&paragraphs, 1)?.obj("Range")?;
+        let start = first.int("Start")?;
+        first.call("InsertParagraphBefore", &[])?;
+        start
+    } else {
+        let last = item(&paragraphs, paragraphs.int("Count")?)?.obj("Range")?;
+        let end = last.int("End")?;
+        last.call("InsertParagraphAfter", &[])?;
+        end
+    };
+    let p = item(&word_format::doc_range(doc, pos, pos)?.obj("Paragraphs")?, 1)?;
+    p.put("Style", Arg::I32(WD_STYLE_NORMAL))?;
+    let r = p.obj("Range")?;
+    let _ = r.obj("ListFormat").and_then(|l| l.call("RemoveNumbers", &[]));
+    let pf = r.obj("ParagraphFormat")?;
+    let _ = pf.put("PageBreakBefore", Arg::I32(0));
+    let _ = pf.put("CharacterUnitFirstLineIndent", Arg::F64(0.0));
+    let _ = pf.put("FirstLineIndent", Arg::F64(0.0));
+    Ok(pos)
+}
+
+/// A picture: in a paragraph of its own (centred, Normal style) when placed before or after a
+/// paragraph or at the end of the document — glued into the neighbouring text before
+/// (word.json defect) — inline otherwise.
 fn insert_image(
     s: &Session,
     target: &Target,
     at: InsertAt,
     path: &str,
     width_pt: Option<f32>,
-) -> Result<(), OfficeError> {
-    let range = collapsed(s, target, at)?;
-    let shape = s
-        .document
+) -> Result<Change, OfficeError> {
+    let doc = &s.document;
+    let own = match at {
+        InsertAt::Before | InsertAt::After => matches!(target, Target::Document | Target::Paragraphs { .. }),
+        InsertAt::End => matches!(target, Target::Document),
+        InsertAt::Start | InsertAt::Replace => false,
+    };
+    let (anchor, paragraph) = if own {
+        let pos = own_paragraph(s, target, at)?;
+        let p = item(&word_format::doc_range(doc, pos, pos)?.obj("Paragraphs")?, 1)?;
+        p.obj("Range")?
+            .obj("ParagraphFormat")?
+            .put("Alignment", Arg::I32(1))?;
+        let anchor = word_format::doc_range(doc, pos, pos)?;
+        (anchor, Some(pos))
+    } else {
+        (collapsed(s, target, at)?, None)
+    };
+    let shape = doc
         .obj("InlineShapes")?
         .call(
             "AddPicture",
             &[
-                Arg::Str(path),
+                Arg::Str(path.trim()),
                 Arg::Bool(false),
                 Arg::Bool(true),
-                Arg::Obj(&range),
+                Arg::Obj(&anchor),
             ],
         )?
         .object("AddPicture")?;
@@ -1187,163 +1859,256 @@ fn insert_image(
         let _ = shape.put("LockAspectRatio", Arg::I32(-1));
         shape.put("Width", Arg::F64(f64::from(width)))?;
     }
-    Ok(())
+    let reference = match paragraph {
+        Some(pos) => {
+            let n = word_format::paragraph_number(doc, pos)?;
+            json!({ "paragraphs": [n, n] })
+        }
+        None => json!({ "picture": describe(target) }),
+    };
+    Ok(Change {
+        action: ChangeAction::Created,
+        reference,
+        detail: None,
+    })
 }
 
-/// `TablesOfContents.Add` — the real Word table of contents, built from the heading styles.
+/// `WdBreakType` of a break kind.
+fn break_code(kind: BreakKind) -> i32 {
+    match kind {
+        BreakKind::Section => 2,
+        BreakKind::Continuous => 3,
+        BreakKind::EvenPage => 4,
+        BreakKind::OddPage => 5,
+        BreakKind::Page => 7,
+        BreakKind::Column => 8,
+    }
+}
+
+/// A break after the target (between its last paragraph and the next one) or before it.
+fn insert_break(
+    s: &Session,
+    target: &Target,
+    kind: BreakKind,
+    at: InsertAt,
+) -> Result<Option<Change>, OfficeError> {
+    let range = collapsed(s, target, at)?;
+    let pos = range.int("Start")?;
+    range.call("InsertBreak", &[Arg::I32(break_code(kind))])?;
+    if !kind.is_section() {
+        return Ok(None);
+    }
+    // A section break ends a paragraph of its own, made at the start of the paragraph after it,
+    // whose style it takes: before a numbered heading that was an empty "第2章" at the foot of
+    // the previous section (measured 2026-10-09). It is plain text, without a number.
+    if let Ok(p) = item(
+        &word_format::doc_range(&s.document, pos, pos)?.obj("Paragraphs")?,
+        1,
+    ) && p
+        .obj("Range")
+        .and_then(|r| r.string("Text"))
+        .is_ok_and(|t| t.trim_end_matches(['\r', '\u{c}']).is_empty())
+    {
+        p.put("Style", Arg::I32(WD_STYLE_NORMAL))?;
+        let r = p.obj("Range")?;
+        r.obj("ListFormat")?.call("RemoveNumbers", &[])?;
+        let pf = r.obj("ParagraphFormat")?;
+        let _ = pf.put("PageBreakBefore", Arg::I32(0));
+        let _ = pf.put("CharacterUnitFirstLineIndent", Arg::F64(0.0));
+        let _ = pf.put("FirstLineIndent", Arg::F64(0.0));
+    }
+    let after = range.obj("Duplicate")?;
+    after.call("Collapse", &[Arg::I32(WD_COLLAPSE_END)])?;
+    let section = after
+        .call("Information", &[Arg::I32(WD_ACTIVE_END_SECTION_NUMBER)])?
+        .value()
+        .as_i64()
+        .unwrap_or(0);
+    Ok(Some(Change {
+        action: ChangeAction::Created,
+        reference: json!({ "section": section }),
+        detail: Some(format!("{kind} section break")),
+    }))
+}
+
+/// The options of an `insert_toc` operation.
+struct TocSettings<'a> {
+    levels: u8,
+    title: Option<&'a str>,
+    leader: Option<TabLeader>,
+    figures: Option<&'a str>,
+}
+
+/// `TablesOfContents.Add` (or `TablesOfFigures.Add`) — the real Word table, built from the
+/// heading styles and outline levels (or the captions of one label).
 ///
 /// This is why headings matter: a TOC is generated from `Heading 1..n`, so text written with those
 /// styles turns into entries here. The field is updated immediately, otherwise it shows as empty
-/// until the user presses F9.
-fn insert_toc(s: &Session, target: &Target, levels: u8) -> Result<(), OfficeError> {
-    if !(1..=9).contains(&levels) {
-        return Err(OfficeError::InvalidArgument(format!(
-            "insert_toc levels {levels} is out of range: 1-9"
-        )));
+/// until the user presses F9. Asking for one that exists updates it instead of adding another.
+fn insert_toc(s: &Session, target: &Target, toc: &TocSettings<'_>) -> Result<Change, OfficeError> {
+    let doc = &s.document;
+    let levels = i32::from(toc.levels);
+    let leader = toc.leader.map(word_layout::leader_code);
+    if let Some(label) = toc.figures {
+        let tofs = doc.obj("TablesOfFigures")?;
+        for i in 1..=tofs.int("Count")? {
+            let tof = item(&tofs, i)?;
+            if tof.string("Caption").unwrap_or_default() == label {
+                if let Some(code) = leader {
+                    tof.put("TabLeader", Arg::I32(code))?;
+                }
+                tof.call("Update", &[])?;
+                return Ok(Change {
+                    action: ChangeAction::Modified,
+                    reference: json!({ "table_of_figures": i }),
+                    detail: Some(label.to_owned()),
+                });
+            }
+        }
+    } else {
+        let tocs = doc.obj("TablesOfContents")?;
+        // Asking for a table of contents twice must not produce two: refresh the one that exists.
+        if tocs.int("Count")? > 0 {
+            let existing = item(&tocs, 1)?;
+            existing.put("LowerHeadingLevel", Arg::I32(levels))?;
+            if let Some(code) = leader {
+                existing.put("TabLeader", Arg::I32(code))?;
+            }
+            existing.call("Update", &[])?;
+            return Ok(Change {
+                action: ChangeAction::Modified,
+                reference: json!({ "toc": 1 }),
+                detail: Some(format!("levels 1-{levels}")),
+            });
+        }
     }
-    let levels = i32::from(levels);
-    let tocs = s.document.obj("TablesOfContents")?;
-    // Asking for a table of contents twice must not produce two: refresh the one that exists.
-    if tocs.int("Count")? > 0 {
-        let toc = tocs.call("Item", &[Arg::I32(1)])?.object("Item")?;
-        let _ = toc.put("LowerHeadingLevel", Arg::I32(levels));
-        toc.call("Update", &[])?;
-        return Ok(());
+    // The table gets a paragraph of its own before the target (and the title one before that).
+    // Added straight onto a collapsed range it would land inside the target paragraph — a
+    // heading's, typically — and take its style.
+    let range = range_of(s, target)?;
+    let start = item(&range.obj("Paragraphs")?, 1)?.obj("Range")?.int("Start")?;
+    let room = if toc.title.is_some() { 2 } else { 1 };
+    for _ in 0..room {
+        word_format::doc_range(doc, start, start)?.call("InsertParagraphBefore", &[])?;
     }
-    // The TOC gets a paragraph of its own before the target. Added straight onto a collapsed range
-    // it would land inside the target paragraph — a heading's, typically — and take its style.
-    let range = collapsed(s, target, InsertAt::Start)?;
-    range.call("InsertParagraphBefore", &[])?;
-    range.call("Collapse", &[Arg::I32(WD_COLLAPSE_START)])?;
-    let _ = range.put("Style", Arg::I32(WD_STYLE_NORMAL));
-    let toc = tocs
-        .call(
-            "Add",
-            &[
-                Arg::Obj(&range),
-                Arg::Bool(true),  // UseHeadingStyles
-                Arg::I32(1),      // UpperHeadingLevel
-                Arg::I32(levels), // LowerHeadingLevel
-            ],
-        )?
-        .object("Add")?;
-    let _ = toc.call("Update", &[]);
-    Ok(())
+    let paragraphs = word_format::doc_range(doc, start, start + room)?.obj("Paragraphs")?;
+    if let Some(title) = toc.title {
+        let p = item(&paragraphs, 1)?;
+        p.put("Style", Arg::I32(WD_STYLE_NORMAL))?;
+        let r = p.obj("Range")?;
+        r.call("InsertBefore", &[Arg::Str(title.trim())])?;
+        let pf = r.obj("ParagraphFormat")?;
+        pf.put("Alignment", Arg::I32(1))?;
+        let _ = pf.put("CharacterUnitFirstLineIndent", Arg::F64(0.0));
+        let _ = pf.put("FirstLineIndent", Arg::F64(0.0));
+        pf.put("KeepWithNext", Arg::I32(-1))?;
+        let font = r.obj("Font")?;
+        font.put("Bold", Arg::I32(-1))?;
+        font.put("Size", Arg::F64(16.0))?;
+    }
+    let holder = item(&paragraphs, room)?;
+    holder.put("Style", Arg::I32(WD_STYLE_NORMAL))?;
+    let at = holder.obj("Range")?;
+    at.call("Collapse", &[Arg::I32(WD_COLLAPSE_START)])?;
+    let (added, reference) = if let Some(label) = toc.figures {
+        let tof = doc
+            .obj("TablesOfFigures")?
+            .call(
+                "Add",
+                &[
+                    Arg::Obj(&at),
+                    Arg::Str(label),  // Caption
+                    Arg::Bool(true),  // IncludeLabel
+                    Arg::Bool(false), // UseHeadingStyles
+                    Arg::Missing,     // UpperHeadingLevel
+                    Arg::Missing,     // LowerHeadingLevel
+                    Arg::Bool(false), // UseFields
+                    Arg::Missing,     // TableID
+                    Arg::Bool(true),  // RightAlignPageNumbers
+                    Arg::Bool(true),  // IncludePageNumbers
+                    Arg::Missing,     // AddedStyles
+                    Arg::Bool(true),  // UseHyperlinks
+                    Arg::Bool(true),  // HidePageNumbersInWeb
+                ],
+            )?
+            .object("Add")?;
+        let n = doc.obj("TablesOfFigures")?.int("Count")?;
+        (tof, json!({ "table_of_figures": n }))
+    } else {
+        let toc = doc
+            .obj("TablesOfContents")?
+            .call(
+                "Add",
+                &[
+                    Arg::Obj(&at),
+                    Arg::Bool(true),  // UseHeadingStyles
+                    Arg::I32(1),      // UpperHeadingLevel
+                    Arg::I32(levels), // LowerHeadingLevel
+                    Arg::Bool(false), // UseFields
+                    Arg::Missing,     // TableID
+                    Arg::Bool(true),  // RightAlignPageNumbers
+                    Arg::Bool(true),  // IncludePageNumbers
+                    Arg::Missing,     // AddedStyles
+                    Arg::Bool(true),  // UseHyperlinks
+                    Arg::Bool(true),  // HidePageNumbersInWeb
+                    Arg::Bool(true),  // UseOutlineLevels
+                ],
+            )?
+            .object("Add")?;
+        (toc, json!({ "toc": 1 }))
+    };
+    if let Some(code) = leader {
+        added.put("TabLeader", Arg::I32(code))?;
+    }
+    let _ = added.call("Update", &[]);
+    // The holder paragraph's own mark is left after the table's last entry: an empty line
+    // between the table of contents and the text (measured 2026-10-09).
+    if let Ok(end) = added.obj("Range").and_then(|r| r.int("End"))
+        && let Ok(next) = item(&word_format::doc_range(doc, end, end)?.obj("Paragraphs")?, 1)
+        && let Ok(r) = next.obj("Range")
+        && r.string("Text").is_ok_and(|t| t == "\r")
+        && r.int("Start").is_ok_and(|a| a == end)
+        && r.int("End")
+            .is_ok_and(|b| b < doc.obj("Content").and_then(|c| c.int("End")).unwrap_or(0))
+    {
+        let _ = r.call("Delete", &[]);
+    }
+    Ok(Change {
+        action: ChangeAction::Created,
+        reference,
+        detail: Some(match toc.figures {
+            Some(label) => format!("figures “{label}”"),
+            None => format!("levels 1-{levels}"),
+        }),
+    })
 }
 
-/// Delete every table of contents that overlaps `range` (see `EditOp::Delete`).
+/// Delete every table of contents or of figures that overlaps `range` (see `EditOp::Delete`).
 fn delete_tocs_within(s: &Session, range: &Dispatch) -> Result<(), OfficeError> {
     let (start, end) = (range.int("Start")?, range.int("End")?);
-    let tocs = s.document.obj("TablesOfContents")?;
-    // Backwards, so deleting one does not shift the indices still to visit.
-    for i in (1..=tocs.int("Count")?).rev() {
-        let toc = tocs
-            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
-            .object("Item")?;
-        let r = toc.obj("Range")?;
-        if r.int("Start")? < end && r.int("End")? > start {
-            toc.call("Delete", &[])?;
-        }
-    }
-    Ok(())
-}
-
-/// Primary header / footer text, and page numbers in the footer.
-fn header_footer(
-    s: &Session,
-    header: Option<&str>,
-    footer: Option<&str>,
-    page_numbers: bool,
-) -> Result<(), OfficeError> {
-    let sections = s.document.obj("Sections")?;
-    let count = sections.int("Count")?;
-    for i in 1..=count {
-        let section = sections
-            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
-            .object("Item")?;
-        if let Some(text) = header {
-            let range = section
-                .obj("Headers")?
-                .call("Item", &[Arg::I32(WD_HEADER_FOOTER_PRIMARY)])?
-                .object("Item")?
-                .obj("Range")?;
-            range.put("Text", Arg::Str(text))?;
-        }
-        if footer.is_some() || page_numbers {
-            let primary = section
-                .obj("Footers")?
-                .call("Item", &[Arg::I32(WD_HEADER_FOOTER_PRIMARY)])?
-                .object("Item")?;
-            let range = primary.obj("Range")?;
-            range.put("Text", Arg::Str(footer.unwrap_or("")))?;
-            if page_numbers {
-                // A PAGE field, not a typed number: it renumbers itself as the document grows.
-                range.call("Collapse", &[Arg::I32(WD_COLLAPSE_END)])?;
-                s.document
-                    .obj("Fields")?
-                    .call("Add", &[Arg::Obj(&range), Arg::I32(WD_FIELD_PAGE)])?;
-                let _ = range
-                    .obj("ParagraphFormat")
-                    .and_then(|p| p.put("Alignment", Arg::I32(WD_ALIGN_CENTER)));
+    for collection in ["TablesOfContents", "TablesOfFigures"] {
+        let tocs = s.document.obj(collection)?;
+        // Backwards, so deleting one does not shift the indices still to visit.
+        for i in (1..=tocs.int("Count")?).rev() {
+            let toc = item(&tocs, i)?;
+            let r = toc.obj("Range")?;
+            if r.int("Start")? < end && r.int("End")? > start {
+                toc.call("Delete", &[])?;
             }
         }
     }
     Ok(())
 }
 
-/// The paper names Word's page setup takes.
-const WORD_PAPERS: &str = "a3, a4, a5, b5, letter or legal";
-
-/// `WdPaperSize` of a paper name.
-fn paper_code(paper: &str) -> Result<i32, OfficeError> {
-    Ok(match paper.trim().to_ascii_lowercase().as_str() {
-        "letter" => 2,
-        "legal" => 4,
-        "a3" => 6,
-        "a4" => 7,
-        "a5" => 9,
-        "b5" => 11,
-        _ => {
-            return Err(OfficeError::InvalidArgument(format!(
-                "“{paper}” is not a paper size Word's page setup takes; use {WORD_PAPERS}"
-            )));
-        }
-    })
-}
-
-fn page_setup(
-    s: &Session,
-    orientation: Option<Orientation>,
-    paper: Option<&str>,
-    margins_cm: Option<&[f32; 4]>,
-) -> Result<(), OfficeError> {
-    // Checked before the first change: an unknown paper must not leave the orientation changed.
-    let paper = paper.map(paper_code).transpose()?;
-    let setup = s.document.obj("PageSetup")?;
-    if let Some(orientation) = orientation {
-        let code = match orientation {
-            Orientation::Landscape => WD_ORIENT_LANDSCAPE,
-            Orientation::Portrait => WD_ORIENT_PORTRAIT,
-        };
-        setup.put("Orientation", Arg::I32(code))?;
-    }
-    if let Some(code) = paper {
-        setup.put("PaperSize", Arg::I32(code))?;
-    }
-    if let Some([top, right, bottom, left]) = margins_cm {
-        setup.put("TopMargin", Arg::F64(f64::from(top * POINTS_PER_CM)))?;
-        setup.put("RightMargin", Arg::F64(f64::from(right * POINTS_PER_CM)))?;
-        setup.put("BottomMargin", Arg::F64(f64::from(bottom * POINTS_PER_CM)))?;
-        setup.put("LeftMargin", Arg::F64(f64::from(left * POINTS_PER_CM)))?;
-    }
-    Ok(())
-}
-
-/// Reveal a target in the window (the step card's "locate" button).
+/// Reveal a target in the window (the step card's "locate" button): exactly the span a text
+/// target selects (its first match for `find.all`).
 pub(crate) fn select(s: &Session, target: &Target) -> Result<(), OfficeError> {
-    let range = range_of(s, target)?;
+    let ranges = ranges_of(s, target)?;
+    let range = ranges
+        .first()
+        .ok_or_else(|| OfficeError::InvalidArgument("the target selects nothing".into()))?;
     range.call("Select", &[])?;
-    let _ = s.window.call("ScrollIntoView", &[Arg::Obj(&range)]);
+    let _ = s.window.call("ScrollIntoView", &[Arg::Obj(range)]);
     Ok(())
 }
 
@@ -1352,31 +2117,19 @@ fn summarize(ops: &[EditOp], chars: u64) -> String {
     if ops.len() == 1 {
         return match &ops[0] {
             EditOp::WriteText { .. } => format!("wrote {chars} characters"),
-            EditOp::InsertToc { levels, .. } => format!("inserted a table of contents ({levels} levels)"),
+            EditOp::InsertToc {
+                levels,
+                figures: None,
+                ..
+            } => format!("inserted a table of contents ({levels} levels)"),
             EditOp::InsertTable { rows, .. } => format!("inserted a {}-row table", rows.len()),
             EditOp::FindReplace { find, .. } => format!("replaced “{find}”"),
             EditOp::ApplyStyle { style, .. } => format!("applied the style “{style}”"),
+            EditOp::DefineStyle { name, .. } => format!("defined the style “{name}”"),
             other => op_name(other).to_owned(),
         };
     }
     format!("{} changes, {chars} characters written", ops.len())
-}
-
-/// The place in the document an edit happened, to keep it in view (`crate::view`).
-fn op_target(op: &EditOp) -> Option<&Target> {
-    match op {
-        EditOp::WriteText { target, .. }
-        | EditOp::FormatText { target, .. }
-        | EditOp::FormatParagraph { target, .. }
-        | EditOp::ApplyStyle { target, .. }
-        | EditOp::ListFormat { target, .. }
-        | EditOp::InsertTable { target, .. }
-        | EditOp::InsertImage { target, .. }
-        | EditOp::InsertBreak { target, .. }
-        | EditOp::InsertToc { target, .. }
-        | EditOp::Comment { target, .. } => Some(target),
-        _ => None,
-    }
 }
 
 /// Operation name without its payload, for summaries.
@@ -1397,6 +2150,15 @@ fn op_name(op: &EditOp) -> &'static str {
         EditOp::PageSetup { .. } => "changed the page setup",
         EditOp::Comment { .. } => "added a comment",
         EditOp::TrackChanges { .. } => "switched tracked changes",
+        EditOp::DefineStyle { .. } => "defined a style",
+        EditOp::HeadingNumbering { .. } => "numbered the headings",
+        EditOp::SectionSetup { .. } => "set up the section",
+        EditOp::InsertCaption { .. } => "inserted a caption",
+        EditOp::InsertCrossReference { .. } => "inserted a cross-reference",
+        EditOp::Bookmark { .. } => "added a bookmark",
+        EditOp::Hyperlink { .. } => "added a link",
+        EditOp::InsertNote { .. } => "inserted a note",
+        EditOp::UpdateFields {} => "updated the fields",
         EditOp::RunMacro { .. } => "ran a macro",
         EditOp::AddMacroModule { .. } => "added a VBA module",
         _ => "changed the document",
@@ -1406,14 +2168,7 @@ fn op_name(op: &EditOp) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn markdown_headings_become_levels_and_lose_their_markers() {
-        let (plain, levels) =
-            markdown_headings("# 年度总结\r正文一段\r## 工作回顾\r### 细节 ###\r#不是标题\r#### 太深");
-        assert_eq!(plain, "年度总结\r正文一段\r工作回顾\r细节\r#不是标题\r#### 太深");
-        assert_eq!(levels, vec![1, 0, 2, 3, 0, 0]);
-    }
+    use oa_office::Highlight;
 
     #[test]
     fn markdown_bold_loses_its_markers_and_keeps_utf16_spans() {
@@ -1426,19 +2181,25 @@ mod tests {
     }
 
     #[test]
-    fn text_without_markdown_is_left_alone() {
-        let (plain, levels) = markdown_headings("第一段\r  第二段 # 井号在中间");
-        assert_eq!(plain, "第一段\r  第二段 # 井号在中间");
-        assert!(levels.iter().all(|l| *l == 0));
-    }
-
-    #[test]
     fn builtin_styles_cover_the_names_an_agent_uses() {
         assert_eq!(builtin_style_id("Heading 1"), Some(-2));
         assert_eq!(builtin_style_id("heading 3"), Some(-4));
         assert_eq!(builtin_style_id("H2"), Some(-3));
+        assert_eq!(builtin_style_id("Heading6"), Some(-7));
+        assert_eq!(builtin_style_id("标题 1"), Some(-2), "Chinese Word's own name");
+        assert_eq!(builtin_style_id("标题"), Some(-63), "标题 alone is Title");
         assert_eq!(builtin_style_id("Title"), Some(-63));
         assert_eq!(builtin_style_id("Normal"), Some(-1));
+        assert_eq!(builtin_style_id("正文"), Some(-1));
+        assert_eq!(builtin_style_id("TOC 1"), Some(-20));
+        assert_eq!(builtin_style_id("目录 3"), Some(-22));
+        assert_eq!(builtin_style_id("Caption"), Some(-35));
+        assert_eq!(builtin_style_id("Header"), Some(-32));
+        assert_eq!(builtin_style_id("Footnote Text"), Some(-30));
+        // Read from Word 2021's type library (word.json defect: -78 and -85 were wrong).
+        assert_eq!(builtin_style_id("List Paragraph"), Some(-180));
+        assert_eq!(builtin_style_id("Quote"), Some(-181));
+        assert_eq!(builtin_style_id("heading 10"), None);
         assert_eq!(
             builtin_style_id("我的自定义样式"),
             None,
@@ -1447,24 +2208,13 @@ mod tests {
     }
 
     #[test]
-    fn highlight_names_map_to_word_indices() {
-        let index = |name: &str| Highlight::parse(name).map(highlight_index);
-        assert_eq!(index("yellow"), Ok(7));
-        assert_eq!(index("None"), Ok(0));
-        assert_eq!(index("green"), Ok(4), "green was always the bright green pen");
-        assert_eq!(index("gray"), Ok(15));
-        assert_eq!(index("dark_blue"), Ok(9));
-        assert!(
-            index("chartreuse").is_err(),
-            "an unknown pen is refused, not ignored"
-        );
-    }
-
-    #[test]
     fn excel_and_powerpoint_operations_are_not_word_operations() {
         let parse = |v: serde_json::Value| serde_json::from_value::<EditOp>(v).unwrap();
         assert!(word_supports(&parse(
             serde_json::json!({ "op": "insert_toc", "target": { "target": "document" } })
+        )));
+        assert!(word_supports(&parse(
+            serde_json::json!({ "op": "heading_numbering", "preset": "chapter" })
         )));
         assert!(!word_supports(&parse(
             serde_json::json!({ "op": "add_sheet", "name": "x" })
@@ -1475,14 +2225,16 @@ mod tests {
     }
 
     #[test]
-    fn alignments_and_papers_map_to_word_constants_or_are_refused() {
-        assert_eq!(alignment_code(Alignment::Left), 0);
-        assert_eq!(alignment_code(Alignment::Justify), 3);
-        assert_eq!(alignment_code(Alignment::Distribute), 4);
-        assert_eq!(paper_code("A4").ok(), Some(7));
-        assert_eq!(paper_code("letter").ok(), Some(2));
-        let e = paper_code("foolscap").unwrap_err().to_string();
-        assert!(e.contains("foolscap") && e.contains("a4"), "{e}");
+    fn breaks_map_to_word_constants() {
+        // WdBreakType, read from Word 2021's type library.
+        assert_eq!(break_code(BreakKind::Section), 2);
+        assert_eq!(break_code(BreakKind::Continuous), 3);
+        assert_eq!(break_code(BreakKind::EvenPage), 4);
+        assert_eq!(break_code(BreakKind::OddPage), 5);
+        assert_eq!(break_code(BreakKind::Page), 7);
+        assert_eq!(break_code(BreakKind::Column), 8);
+        let index = |name: &str| Highlight::parse(name).map(word_format::highlight_index);
+        assert_eq!(index("yellow"), Ok(7));
     }
 
     #[test]
@@ -1526,6 +2278,11 @@ mod tests {
             }),
             "“abc”"
         );
+        let text: Target = serde_json::from_value(serde_json::json!({
+            "target": "text", "in": { "target": "paragraphs", "from": 3, "to": 3 }, "find": { "text": "重要" }
+        }))
+        .unwrap();
+        assert_eq!(describe(&text), "“重要” in paragraph 3");
         assert_eq!(
             describe(&Target::Slide { index: 2 }),
             "slide",
@@ -1546,21 +2303,56 @@ mod tests {
         let toc = EditOp::InsertToc {
             target: Target::Document,
             levels: 3,
+            title: None,
+            leader: None,
+            figures: None,
         };
         assert_eq!(summarize(&[toc], 0), "inserted a table of contents (3 levels)");
         assert_eq!(
             summarize(&[write.clone(), write], 5),
             "2 changes, 5 characters written"
         );
+        assert_eq!(summarize(&[EditOp::UpdateFields {}], 0), "updated the fields");
     }
 
     #[test]
-    fn centimetres_convert_to_points() {
-        // 2.54 cm is one inch, which is 72 points.
+    fn pictures_are_local_files_that_are_pictures() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let png = dir.path().join("a.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n0000").expect("write");
+        assert!(check_picture(&png.display().to_string()).is_ok());
+        let txt = dir.path().join("a.txt");
+        std::fs::write(&txt, b"hello").expect("write");
         assert!(
-            (2.54 * POINTS_PER_CM - 72.0).abs() < 0.01,
-            "{}",
-            2.54 * POINTS_PER_CM
+            check_picture(&txt.display().to_string())
+                .unwrap_err()
+                .to_string()
+                .contains("not a picture")
         );
+        assert!(
+            check_picture(r"\\server\share\a.png")
+                .unwrap_err()
+                .to_string()
+                .contains("network")
+        );
+        assert!(
+            check_picture("a.png")
+                .unwrap_err()
+                .to_string()
+                .contains("full path")
+        );
+        assert!(
+            check_picture(&dir.path().join("missing.png").display().to_string())
+                .unwrap_err()
+                .to_string()
+                .contains("no file")
+        );
+    }
+
+    #[test]
+    fn table_grid_is_known_by_its_localized_names() {
+        assert!(is_table_grid("Table Grid"));
+        assert!(is_table_grid("网格型"));
+        assert!(!is_table_grid("Light Grid"));
     }
 }

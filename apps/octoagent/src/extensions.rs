@@ -229,6 +229,10 @@ const BUILTIN: &[(&str, &str)] = &[
     ("long-article", include_str!("../skills/long-article/SKILL.md")),
     ("ppt-design", include_str!("../skills/ppt-design/SKILL.md")),
     ("use-template", include_str!("../skills/use-template/SKILL.md")),
+    (
+        "word-long-document",
+        include_str!("../skills/word-long-document/SKILL.md"),
+    ),
 ];
 const BUILTIN_MARKER: &str = ".octoagent-builtin";
 

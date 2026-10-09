@@ -2,8 +2,8 @@
 //!
 //! One tool set covers every application, because the agent should not have to know whether it is
 //! driving Word or Notepad — it asks for an *edit*, and the layer below picks the channel (Office
-//! object model, or the keyboard for editors that have none). The five tools are deliberately few
-//! and wide rather than many and narrow: a model picks the right one out of five far more reliably
+//! object model, or the keyboard for editors that have none). The six tools are deliberately few
+//! and wide rather than many and narrow: a model picks the right one out of a handful far more reliably
 //! than out of fifty, and the breadth lives in the `EditOp` argument, whose JSON Schema is
 //! generated from the same Rust type the driver executes.
 //!
@@ -13,9 +13,10 @@
 //! | `document.edit` | one batch of edits, applied as a single undo step |
 //! | `document.save` | save in place, save as, or export a PDF |
 //! | `document.create` | a new document, named, on the Desktop |
+//! | `document.open` | an existing file (Word: docx, doc, rtf, odt, txt, html, pdf) |
 //! | `document.locate` | show the user where a change landed |
 //!
-//! The five tools implement [`oa_agent::Tool`] on top of the message-based driver contract: a
+//! The six tools implement [`oa_agent::Tool`] on top of the message-based driver contract: a
 //! tool never touches the application directly, it submits an [`oa_office::OfficeRequest`] and
 //! awaits the reply. That keeps every tool testable offline against a fake driver, and keeps COM
 //! objects on their STA thread.
@@ -518,7 +519,7 @@ pub fn now_local() -> time::OffsetDateTime {
 }
 
 // ---------------------------------------------------------------------------
-// The five tools (§10.3)
+// The six tools (§10.3)
 // ---------------------------------------------------------------------------
 
 /// `document.read` — look at the attached document before changing it.
@@ -544,6 +545,7 @@ pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(DocumentEdit));
     reg.register(Arc::new(DocumentSave));
     reg.register(Arc::new(DocumentCreate));
+    reg.register(Arc::new(DocumentOpen));
     reg.register(Arc::new(DocumentLocate));
     reg.register(Arc::new(crate::file::FileWrite));
     reg.register(Arc::new(DocumentRename));
@@ -609,6 +611,8 @@ fn query_label(query: &ReadQuery) -> String {
         ReadQuery::Slide { index } => oa_i18n::tf("slide {}", &[&index.to_string()]),
         ReadQuery::Find { text, .. } => oa_i18n::tf("finding “{}”", &[text]),
         ReadQuery::Format { .. } => oa_i18n::t("formatting"),
+        ReadQuery::Layout => oa_i18n::t("sections and page layout"),
+        ReadQuery::Styles => oa_i18n::t("styles"),
         _ => oa_i18n::t("contents"),
     }
 }
@@ -631,6 +635,15 @@ fn op_done_label(tag: &str) -> String {
         "insert_toc" => oa_i18n::t("Inserted a table of contents"),
         "comment" => oa_i18n::t("Added a comment"),
         "track_changes" => oa_i18n::t("Switched tracked changes"),
+        "define_style" => oa_i18n::t("Defined a style"),
+        "heading_numbering" => oa_i18n::t("Numbered the headings"),
+        "section_setup" => oa_i18n::t("Set up a section"),
+        "insert_caption" => oa_i18n::t("Inserted a caption"),
+        "insert_cross_reference" => oa_i18n::t("Inserted a cross-reference"),
+        "bookmark" => oa_i18n::t("Added a bookmark"),
+        "hyperlink" => oa_i18n::t("Added a link"),
+        "insert_note" => oa_i18n::t("Inserted a note"),
+        "update_fields" => oa_i18n::t("Updated the fields"),
         "write_range" => oa_i18n::t("Wrote cells"),
         "set_formula" => oa_i18n::t("Set a formula"),
         "format_cells" => oa_i18n::t("Formatted cells"),
@@ -960,7 +973,7 @@ impl Tool for DocumentSave {
                     target = SaveTarget::SaveAs { path };
                 }
             }
-            submit(
+            let reply = submit(
                 ctx,
                 OfficeRequest::Save {
                     session: doc.session,
@@ -968,13 +981,22 @@ impl Tool for DocumentSave {
                 },
             )
             .await?;
+            // The driver may have more to tell: a backup it made itself (a document opened from a
+            // PDF), fields it could not refresh, a layout that changed.
+            let report = match reply {
+                OfficeResponse::SavedWith(report) => report,
+                _ => oa_office::SaveReport::default(),
+            };
+            let backup = backup.or(report.backup);
+            let mut warnings: Vec<String> = warning.into_iter().collect();
+            warnings.extend(report.warnings);
             let mut content = serde_json::json!({
                 "saved": true,
                 "target": save_target_label(&target),
                 "backup": backup,
             });
-            if let Some(w) = warning {
-                content["warnings"] = serde_json::json!([w]);
+            if !warnings.is_empty() {
+                content["warnings"] = serde_json::json!(warnings);
             }
             Ok(ToolOutput {
                 content: content.to_string(),
@@ -1155,6 +1177,180 @@ impl Tool for DocumentCreate {
                 })
                 .to_string(),
                 summary: oa_i18n::tf("Created {}", &[&name]),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+/// Arguments of `document.open`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenArgs {
+    /// Full path of the file (or a name on the Desktop), e.g. "D:\\报告\\初稿.rtf".
+    ///
+    /// Word opens docx, docm, doc, dotx, rtf, odt, txt, htm, html and pdf (a PDF is converted into
+    /// an editable document; saving it in place writes a PDF again after backing up the original).
+    /// The file must be inside the folders the agent may use.
+    pub path: String,
+    /// Open it read-only (the user only wants it read or exported).
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// The extensions `document.open` gives to Word (`oa_office_com::save::WORD_OPENS` says the same;
+/// a test compares them).
+pub const WORD_OPEN_EXTENSIONS: &[&str] = &[
+    "docx", "docm", "doc", "dotx", "rtf", "odt", "txt", "htm", "html", "pdf",
+];
+
+/// Spreadsheet and presentation extensions, refused until their stage adds opening.
+const LATER_OPEN_EXTENSIONS: &[&str] = &[
+    "xlsx", "xlsm", "xls", "xltx", "xlsb", "csv", "ods", "pptx", "pptm", "ppt", "potx", "ppsx", "odp",
+];
+
+/// The program a file opens in, from its extension; refusals name what can be opened.
+pub fn open_kind_of(path: &std::path::Path) -> Result<DocKind, ToolError> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if WORD_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+        return Ok(DocKind::Word);
+    }
+    if LATER_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(ToolError::InvalidArgs(format!(
+            "opening .{ext} files (Excel and PowerPoint) arrives in a later version; document.open \
+             opens {} now",
+            WORD_OPEN_EXTENSIONS.join(", ")
+        )));
+    }
+    Err(ToolError::InvalidArgs(format!(
+        "{}: document.open opens {} files",
+        path.display(),
+        WORD_OPEN_EXTENSIONS.join(", ")
+    )))
+}
+
+/// `document.open` — open an existing file in its program and switch this task to it.
+pub struct DocumentOpen;
+
+impl Tool for DocumentOpen {
+    fn name(&self) -> &'static str {
+        "document.open"
+    }
+
+    fn description(&self) -> &'static str {
+        "Open an existing file in its program and switch this task to it (Word: docx, doc, rtf, \
+         odt, txt, html, pdf). The file keeps its format when saved in place; a PDF is converted \
+         to an editable document and saved back as PDF after a backup. The path must be inside \
+         the allowed folders. Example: {\"path\":\"D:\\\\docs\\\\draft.rtf\",\"read_only\":false}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        schema_of::<OpenArgs>()
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        let a = parse_args::<OpenArgs>(args.clone())?;
+        open_kind_of(std::path::Path::new(a.path.trim().trim_matches('"'))).map(drop)
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        // Opening reads a file inside the allowed folders; every change and save after it has its
+        // own risk and approval.
+        Risk::Read
+    }
+
+    fn title(&self, args: &serde_json::Value) -> String {
+        let name = args
+            .get("path")
+            .and_then(|p| p.as_str())
+            .map(|p| file_name_of(p.trim().trim_matches('"')))
+            .filter(|n| !n.trim().is_empty());
+        match name {
+            Some(n) => oa_i18n::tf("Opening {}", &[&n]),
+            None => oa_i18n::t("Opening a document"),
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<OpenArgs>(args)?;
+            let path = crate::file_ops::resolve(ctx, &args.path)?;
+            let kind = open_kind_of(&path)?;
+            if !path.is_file() {
+                return Err(ToolError::InvalidArgs(format!(
+                    "there is no file {} (file.list shows what a folder holds)",
+                    path.display()
+                )));
+            }
+            let background = ctx.mode == WorkMode::Background;
+            let reply = submit(
+                ctx,
+                OfficeRequest::Open {
+                    kind,
+                    path: path.display().to_string(),
+                    read_only: args.read_only,
+                    visible: !background,
+                },
+            )
+            .await?;
+            let (session, info, window, warnings) = match reply {
+                OfficeResponse::Opened {
+                    session,
+                    info,
+                    window,
+                    warnings,
+                } => (session, info, window, warnings),
+                _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| info.name.clone());
+            // As for a created document: dock in the foreground, never in the background (§11.1).
+            let docked = match &window {
+                Some(w) if !background => match ctx.services.dock_to(w) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not dock the panel to the opened document");
+                        false
+                    }
+                },
+                _ => false,
+            };
+            ctx.doc.set(Some(AttachedDoc {
+                session,
+                app: info.app,
+                kind,
+                label: format!("{} · {}", kind_name(kind), name),
+                window: window.clone(),
+            }));
+            let mut content = serde_json::json!({
+                "opened": true,
+                "name": name,
+                "path": path.display().to_string(),
+                "kind": kind_name(kind).to_lowercase(),
+                "read_only": info.read_only,
+                "docked": docked,
+                "mode": if background { "background" } else { "foreground" },
+            });
+            if !warnings.is_empty() {
+                content["warnings"] = serde_json::json!(warnings);
+            }
+            Ok(ToolOutput {
+                content: content.to_string(),
+                summary: oa_i18n::tf("Opened {}", &[&name]),
                 undo: None,
                 snapshot: None,
             })
@@ -1454,12 +1650,27 @@ fn schema_for_app(full: &serde_json::Value, app: Option<oa_core::AppKind>) -> se
     let kind = app.and_then(oa_core::AppKind::family);
     let mut s = full.clone();
     keep_variants(&mut s, "/$defs/EditOp/oneOf", "op", &catalog::ops_for(kind));
+    let mut brief = catalog::BRIEF_OPS.to_vec();
+    if kind.is_none() {
+        brief.extend_from_slice(catalog::BRIEF_OPS_ALL_PROGRAMS);
+    }
+    brief_variants(&mut s, "/$defs/EditOp/oneOf", "op", &brief);
     keep_variants(
         &mut s,
         "/$defs/Target/oneOf",
         "target",
         &catalog::targets_for(kind),
     );
+    // document.read and document.locate go out with document.edit, whose schema spells out the
+    // targets: theirs refers to it instead of repeating it.
+    if s.pointer("/$defs/EditOp").is_none()
+        && let Some(target) = s.pointer_mut("/$defs/Target")
+    {
+        *target = serde_json::json!({
+            "type": "object",
+            "description": "A target exactly as document.edit takes it, e.g. {\"target\":\"paragraphs\",\"from\":3,\"to\":3}."
+        });
+    }
     keep_variants(
         &mut s,
         "/$defs/ReadQuery/oneOf",
@@ -1478,6 +1689,16 @@ fn schema_for_app(full: &serde_json::Value, app: Option<oa_core::AppKind>) -> se
     );
     oa_agent::args::prune_defs(&mut s);
     let mut s = oa_agent::args::compact_schema(&s);
+    if kind.is_some() {
+        // The format fields say what they are by their names (units included: _pt, _chars,
+        // _lines); only the ones whose meaning the name does not carry keep a description here.
+        keep_descriptions(&mut s, "/$defs/TextFormat/properties", TEXT_FIELDS_DESCRIBED);
+        keep_descriptions(
+            &mut s,
+            "/$defs/ParagraphFormat/properties",
+            PARAGRAPH_FIELDS_DESCRIBED,
+        );
+    }
     // "Arguments of `document.edit`" says nothing the tool's description does not.
     if let Some(root) = s.as_object_mut() {
         root.remove("description");
@@ -1532,6 +1753,81 @@ fn label_programs(
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
         v["description"] = serde_json::Value::String(format!("{programs}: {description}"));
+    }
+}
+
+/// Replace the variants at `pointer` whose `tag` is in `names` by one variant that lists their
+/// names only: their fields (and summaries) come from document.capabilities (see
+/// `oa_office::catalog::BRIEF_OPS`).
+fn brief_variants(schema: &mut serde_json::Value, pointer: &str, tag: &str, names: &[&str]) {
+    let Some(variants) = schema
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut listed = Vec::new();
+    variants.retain(|v| {
+        match v
+            .pointer(&format!("/properties/{tag}/const"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|n| names.contains(n))
+        {
+            Some(name) => {
+                listed.push(name.to_owned());
+                false
+            }
+            None => true,
+        }
+    });
+    if listed.is_empty() {
+        return;
+    }
+    variants.push(serde_json::json!({
+        "description": format!(
+            "More operations: call document.capabilities {{\"{tag}\":\"<name>\"}} for one's fields before using it."
+        ),
+        "properties": { tag: { "enum": listed } },
+        "required": [tag],
+        "type": "object",
+    }));
+}
+
+/// Character-format fields whose description the per-program schema keeps.
+const TEXT_FIELDS_DESCRIBED: &[&str] = &[
+    "font",
+    "east_asian_font",
+    "size",
+    "size_name",
+    "size_steps",
+    "size_delta",
+    "underline",
+    "emphasis",
+];
+/// Paragraph-format fields whose description the per-program schema keeps.
+const PARAGRAPH_FIELDS_DESCRIBED: &[&str] = &[
+    "alignment",
+    "first_line_indent_chars",
+    "hanging_indent_chars",
+    "line_spacing",
+    "line_spacing_pt",
+    "space_before_lines",
+    "outline_level",
+];
+
+/// Drop the descriptions of the properties at `pointer` not named in `keep`.
+fn keep_descriptions(schema: &mut serde_json::Value, pointer: &str, keep: &[&str]) {
+    if let Some(props) = schema
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for (name, prop) in props.iter_mut() {
+            if !keep.contains(&name.as_str())
+                && let Some(p) = prop.as_object_mut()
+            {
+                p.remove("description");
+            }
+        }
     }
 }
 
@@ -1597,6 +1893,16 @@ fn is_destructive_op(op: &EditOp) -> bool {
 #[cfg(test)]
 mod arg_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn open_and_the_driver_agree_on_what_word_opens() {
+        assert_eq!(WORD_OPEN_EXTENSIONS, oa_office_com::save::WORD_OPENS);
+        for ext in WORD_OPEN_EXTENSIONS {
+            let p = PathBuf::from(format!("x.{}", ext.to_uppercase()));
+            assert_eq!(open_kind_of(&p).ok(), Some(DocKind::Word), "{ext}");
+        }
+    }
 
     #[test]
     fn nested_objects_sent_as_strings_are_decoded() {

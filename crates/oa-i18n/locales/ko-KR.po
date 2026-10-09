@@ -3145,3 +3145,45 @@ msgstr "개체 모델 호출: {}"
 
 msgid "Changed through the object model"
 msgstr "개체 모델로 변경함"
+
+msgid "Opening {}"
+msgstr "{} 여는 중"
+
+msgid "Opening a document"
+msgstr "문서 여는 중"
+
+msgid "Opened {}"
+msgstr "{} 열었음"
+
+msgid "sections and page layout"
+msgstr "구역 및 페이지 레이아웃"
+
+msgid "styles"
+msgstr "스타일"
+
+msgid "Defined a style"
+msgstr "스타일을 정의했습니다"
+
+msgid "Numbered the headings"
+msgstr "제목에 번호를 매겼습니다"
+
+msgid "Set up a section"
+msgstr "구역을 설정했습니다"
+
+msgid "Inserted a caption"
+msgstr "캡션을 삽입했습니다"
+
+msgid "Inserted a cross-reference"
+msgstr "상호 참조를 삽입했습니다"
+
+msgid "Added a bookmark"
+msgstr "책갈피를 추가했습니다"
+
+msgid "Added a link"
+msgstr "링크를 추가했습니다"
+
+msgid "Inserted a note"
+msgstr "각주를 삽입했습니다"
+
+msgid "Updated the fields"
+msgstr "필드를 업데이트했습니다"

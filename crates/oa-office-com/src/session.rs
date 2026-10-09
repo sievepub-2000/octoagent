@@ -1,11 +1,12 @@
 //! Per-STA session table and the adapter contract implemented by `word`, `excel`, `ppt`.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use oa_core::{AppKind, DocKind};
 use oa_office::{
     DocInfo, DocSession, EditOp, EditReport, OfficeError, ProgressSink, ReadQuery, ReadResult, RunControl,
-    SaveTarget, Target, UndoToken, WriteMode,
+    SaveReport, SaveTarget, Target, UndoToken, WriteMode,
 };
 
 use crate::dispatch::{Arg, Dispatch};
@@ -21,6 +22,63 @@ pub(crate) struct Session {
     pub(crate) document: Dispatch,
     /// Word/Excel `Window`, PowerPoint `DocumentWindow`
     pub(crate) window: Dispatch,
+    /// The file the document was opened from with `OfficeRequest::Open`, and its format: an
+    /// in-place save keeps that format (and re-exports a PDF). `None` for created and attached
+    /// documents.
+    pub(crate) opened: Option<Rc<Opened>>,
+}
+
+/// The warning for a document that was asked for read-only and is not: the program already had it
+/// open and gave that one back as it is, editable, with whatever is unsaved in it.
+pub(crate) fn read_only_not_applied(requested: bool, info: &DocInfo) -> Option<String> {
+    (requested && !info.read_only).then(|| {
+        format!(
+            "read_only was not applied: {} was already open, so edits and saves reach that open document, including any changes in it that are not saved yet",
+            info.name
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(read_only: bool) -> DocInfo {
+        DocInfo {
+            app: AppKind::Word,
+            kind: DocKind::Word,
+            app_version: String::new(),
+            name: "报告.docx".into(),
+            path: None,
+            saved: true,
+            read_only,
+            protected_view: false,
+            units: 0,
+            size_hint: 0,
+        }
+    }
+
+    #[test]
+    fn a_read_only_request_the_program_did_not_honour_is_said() {
+        let said = read_only_not_applied(true, &info(false)).expect("warning");
+        assert!(
+            said.contains("报告.docx") && said.contains("not saved yet"),
+            "{said}"
+        );
+        assert_eq!(read_only_not_applied(true, &info(true)), None);
+        assert_eq!(read_only_not_applied(false, &info(false)), None);
+    }
+}
+
+/// A document opened from a file by the agent (`OfficeRequest::Open`).
+#[derive(Debug)]
+pub(crate) struct Opened {
+    /// The file it came from.
+    pub(crate) path: std::path::PathBuf,
+    /// It was converted from a PDF: an in-place save exports a PDF to `path` again.
+    pub(crate) from_pdf: bool,
+    /// Where the original was copied before the first in-place save (PDF only), once made.
+    pub(crate) backup: std::cell::RefCell<Option<std::path::PathBuf>>,
 }
 
 /// What the session table keeps of an attached document between requests.
@@ -43,6 +101,8 @@ pub(crate) struct Held {
     parts: Option<(Dispatch, Dispatch)>,
     /// Excel: `Window.Hwnd` of the window the session was opened through.
     window_hwnd: Option<i64>,
+    /// See [`Session::opened`].
+    opened: Option<Rc<Opened>>,
 }
 
 impl Held {
@@ -55,6 +115,7 @@ impl Held {
             application,
             document,
             window,
+            opened,
         } = s;
         if kind == DocKind::Excel {
             Self {
@@ -64,6 +125,7 @@ impl Held {
                 document,
                 parts: None,
                 window_hwnd: crate::word::window_hwnd(&window),
+                opened,
             }
         } else {
             Self {
@@ -73,6 +135,7 @@ impl Held {
                 document,
                 parts: Some((application, window)),
                 window_hwnd: None,
+                opened,
             }
         }
     }
@@ -95,6 +158,7 @@ impl Held {
             application,
             document: self.document.clone(),
             window,
+            opened: self.opened.clone(),
         })
     }
 }
@@ -168,6 +232,21 @@ pub(crate) trait Adapter: Sync {
         template: Option<&str>,
         visible: bool,
     ) -> Result<(Dispatch, Dispatch), OfficeError>;
+    /// Open the file at `path` in `application`; returns `(document, window)`. The caller has
+    /// checked the path; `visible` is false in background mode. Programs whose stage has not
+    /// added opening yet refuse.
+    fn open_file(
+        &self,
+        application: &Dispatch,
+        path: &str,
+        read_only: bool,
+        visible: bool,
+    ) -> Result<(Dispatch, Dispatch), OfficeError> {
+        let _ = (application, path, read_only, visible);
+        Err(OfficeError::Unsupported(
+            "opening this kind of file arrives in a later version".into(),
+        ))
+    }
     fn info(&self, s: &Session) -> Result<DocInfo, OfficeError>;
     fn read(&self, s: &Session, q: &ReadQuery) -> Result<ReadResult, OfficeError>;
     /// Apply a batch inside one undo group (Word `UndoRecord`, PowerPoint `StartNewUndoEntry`) or,
@@ -176,7 +255,9 @@ pub(crate) trait Adapter: Sync {
     fn undo(&self, s: &Session, token: &UndoToken, snapshot: Option<&[u8]>) -> Result<(), OfficeError>;
     /// Select / reveal a target in the window (step card "定位").
     fn select(&self, s: &Session, target: &Target) -> Result<(), OfficeError>;
-    fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError>;
+    /// Save; the report tells what else happened (a backup, fields not refreshed, a PDF
+    /// re-export), empty for a plain save.
+    fn save(&self, s: &Session, target: &SaveTarget) -> Result<SaveReport, OfficeError>;
     /// Close the document. `save == false` closes without saving; PowerPoint has no close flag, so
     /// it saves first only when asked. After this the session is dead.
     fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError>;

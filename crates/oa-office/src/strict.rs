@@ -12,7 +12,10 @@ use serde_json::Value;
 /// Tag key and the unit variants under it that take no other field.
 const UNIT_VARIANTS: &[(&str, &[&str])] = &[
     ("target", &["selection", "document"]),
-    ("query", &["summary", "selection", "review", "sheets"]),
+    (
+        "query",
+        &["summary", "selection", "review", "sheets", "layout", "styles"],
+    ),
 ];
 
 /// Refuse a unit variant written with extra fields anywhere inside `args`, in serde's words

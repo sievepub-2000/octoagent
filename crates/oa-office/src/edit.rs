@@ -17,7 +17,12 @@ use crate::textspan::{CharSpan, FindSpan, TextSpan};
 use crate::values::{
     Alignment, BorderWeight, Caps, Color, Emphasis, Highlight, LineRule, Orientation, Position, Underline,
 };
-use crate::vocab::{Aggregate, AnimEffect, AnimTrigger, ChartType, LegendPosition, TransitionEffect};
+use crate::vocab::{
+    Aggregate, AnimEffect, AnimTrigger, CaptionPosition, ChartType, HeaderFooterKind, LegendPosition,
+    NumberingPreset, Numerals, PageNumberStyle, RefShow, SectionStart, StyleKind, TabLeader,
+    TransitionEffect, VerticalAlign,
+};
+use crate::wordkit;
 
 const fn one() -> u32 {
     1
@@ -167,8 +172,17 @@ impl Target {
         matches!(self, Target::Text { .. })
     }
 
-    /// Check what can be checked without the document (a text target's numbers and search).
+    /// Check what can be checked without the document (paragraph numbers, a text target's
+    /// numbers and search).
     pub fn validate(&self) -> Result<(), String> {
+        if let Target::Paragraphs { from, to } = self {
+            if *from == 0 || *to == 0 {
+                return Err(format!("paragraphs {from}-{to}: paragraphs are numbered from 1"));
+            }
+            if to < from {
+                return Err(format!("paragraphs {from}-{to}: `to` must not be before `from`"));
+            }
+        }
         if let Some((within, span)) = self.text_span() {
             if matches!(within, Target::Text { .. } | Target::Find { .. }) {
                 return Err(format!(
@@ -225,7 +239,9 @@ pub enum InsertAt {
 pub struct TextFormat {
     /// Font name, e.g. "微软雅黑".
     ///
-    /// Sets the Latin and the East Asian font alike, e.g. "微软雅黑" or "Times New Roman".
+    /// A Chinese, Japanese or Korean font ("宋体", "微软雅黑") sets the font of East Asian and
+    /// Latin text alike; any other font ("Times New Roman") only the font of Latin letters and
+    /// digits, as Word's font box does. latin_font and east_asian_font set one of them.
     pub font: Option<String>,
     /// Font for Latin letters and digits only.
     pub latin_font: Option<String>,
@@ -449,6 +465,12 @@ pub struct ParagraphFormat {
     pub page_break_before: Option<bool>,
     /// Avoid a single first or last line of the paragraph alone on a page.
     pub widow_control: Option<bool>,
+    /// Outline level 1-9 (shown in the table of contents), 10 = body text.
+    ///
+    /// Word. A paragraph or style with level 1-9 is listed in a table of contents like a heading
+    /// of that level without being one; 10 takes it out again.
+    #[schemars(range(min = 1, max = 10))]
+    pub outline_level: Option<u8>,
 }
 
 impl ParagraphFormat {
@@ -480,6 +502,7 @@ impl ParagraphFormat {
         add(self.keep_together.is_some(), "keep_together");
         add(self.page_break_before.is_some(), "page_break_before");
         add(self.widow_control.is_some(), "widow_control");
+        add(self.outline_level.is_some(), "outline_level");
         out
     }
 
@@ -582,6 +605,13 @@ impl ParagraphFormat {
                 return Err(format!("{name} must be a number"));
             }
         }
+        if let Some(level) = self.outline_level
+            && !(1..=10).contains(&level)
+        {
+            return Err(format!(
+                "outline_level {level} is out of range: 1-9 (a heading level) or 10 (body text)"
+            ));
+        }
         Ok(())
     }
 }
@@ -619,13 +649,17 @@ pub struct CellFormat {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditOp {
     // ---- text (Word / PowerPoint shape / Excel cell text) ----
-    /// Write text; "\n" starts a paragraph; Word: "# "/"## "/"### " lines become headings.
+    /// Write text; "\n" starts a paragraph; Word reads Markdown (# headings, - lists, > quotes, | tables).
     ///
     /// Honours the request's WriteMode (typed/instant). Word, no `style` given: lines starting
-    /// with "# ", "## ", "### " become Heading 1/2/3 (markers removed), **bold** becomes bold, the
-    /// rest is body text — a whole structured document can be written in one call. With `style`,
-    /// every written paragraph gets that style. Excel: writes into the target cell(s); PowerPoint:
-    /// into the target shape.
+    /// with "# " … "###### " become Heading 1-6 (markers removed); "- " or "* " lines become a
+    /// bulleted list and "1. " lines a numbered list (two spaces of indent per extra level); "> "
+    /// lines become quotes; consecutive "| a | b |" lines whose second line is "|---|---|" become
+    /// a real table (first row as header); **bold** becomes bold; the rest is body text — a
+    /// whole structured document can be written in one call. With `style`, every written
+    /// paragraph gets that style and only **bold** is read. at end on a paragraphs target appends
+    /// to the end of its last paragraph. Excel: writes into the target cell(s); PowerPoint: into
+    /// the target shape.
     WriteText {
         /// Where to write.
         ///
@@ -742,19 +776,31 @@ pub enum EditOp {
         /// Width in points (height keeps the picture's proportions).
         width_pt: Option<f32>,
     },
-    /// A page, section (new page) or column break at the end of the target.
+    /// A page, column or section break after the target (at before: before it).
     ///
-    /// Word.
+    /// Word. kind: page, column, or a section break that starts the new section on a new page
+    /// (section, also called next_page), on the same page (continuous), or on the next odd or even
+    /// page (odd_page, even_page: book chapters start on odd pages). The break goes after the
+    /// target — on a paragraphs target, between its last paragraph and the next one; at before
+    /// puts it in front of the target.
     InsertBreak {
         /// Where.
         target: Target,
-        /// page, section or column.
+        /// page, column, section (new page), continuous, odd_page or even_page.
         kind: BreakKind,
+        /// after (default) or before the target.
+        at: Option<InsertAt>,
     },
-    /// Header and footer text, optionally page (slide) numbers.
+    /// Header and footer text ({page}, {pages} … become fields), optionally page (slide) numbers.
     ///
-    /// Word: every section. PowerPoint: the footer and slide numbers; a header goes on the notes
-    /// pages.
+    /// Word: tokens in the text become fields: {page} the page number, {pages} the pages of the
+    /// document, {section} the section number, {section_pages} the pages of the section,
+    /// {chapter} the current Heading 1 (running heads), e.g. "第 {page} 页 共 {pages} 页"; a
+    /// footer showing the page number is centred. Every section, or only `section`; `which` picks
+    /// the primary, first-page or even-page header/footer (those need different_first_page or
+    /// odd_even_pages of section_setup); link_to_previous false (the default with `section`) gives the
+    /// section its own header/footer instead of continuing the previous section's. Page-number style and restart:
+    /// section_setup. PowerPoint: the footer and slide numbers; a header goes on the notes pages.
     HeaderFooter {
         /// Header text.
         header: Option<String>,
@@ -763,6 +809,13 @@ pub enum EditOp {
         /// Add page (slide) numbers: centred in the Word footer. Default false.
         #[serde(default)]
         page_numbers: bool,
+        /// Word: only this section (1-based); left out: every section.
+        #[schemars(range(min = 1))]
+        section: Option<u32>,
+        /// Word: primary (default), first_page or even_pages.
+        which: Option<HeaderFooterKind>,
+        /// Word: false = the section's own text (default with section); true = continue the previous one's.
+        link_to_previous: Option<bool>,
     },
     /// Page setup (Word) or slide size (PowerPoint).
     PageSetup {
@@ -776,11 +829,13 @@ pub enum EditOp {
         /// Word margins in centimetres, in the order [top, right, bottom, left].
         margins_cm: Option<[f32; 4]>,
     },
-    /// Table of contents from the headings, before `target` (an existing one is updated).
+    /// Table of contents (or of figures) before `target`; an existing one is updated.
     ///
     /// Word. In its own paragraph *before* `target` — normally the first paragraph after the
-    /// document title. If the document already has one it is updated instead, so asking twice
-    /// never produces two.
+    /// title page. If the document already has one (of the same kind) it is updated instead, so
+    /// asking twice never produces two. title adds a centred title line ("目录") above it that
+    /// is not listed itself; leader: dots (default), dashes, line or none; the entries are links.
+    /// figures: a caption label (图, 表) makes a table of figures of those captions instead.
     InsertToc {
         /// The paragraph the table of contents goes before.
         target: Target,
@@ -788,6 +843,12 @@ pub enum EditOp {
         #[serde(default = "three")]
         #[schemars(range(min = 1, max = 9))]
         levels: u8,
+        /// Title line above it, e.g. "目录".
+        title: Option<String>,
+        /// dots (default), dashes, line or none.
+        leader: Option<TabLeader>,
+        /// A caption label (图, 表): a table of figures instead.
+        figures: Option<String>,
     },
     /// A review comment on the target.
     ///
@@ -805,6 +866,164 @@ pub enum EditOp {
         /// true = record changes as revisions.
         on: bool,
     },
+    // ---- Word long documents ----
+    /// Create or change a style; every paragraph using it follows.
+    ///
+    /// Word. The way to typeset a whole document at once, e.g. body text 宋体 小四, 1.5 lines,
+    /// first line indented 2 characters:
+    /// {"op":"define_style","name":"Normal","font":{"font":"宋体","size_name":"小四"},"paragraph":{"line_spacing":1.5,"first_line_indent_chars":2}}.
+    /// name: a built-in style by its English name (Normal, Heading 1-9, Title, Subtitle, Caption,
+    /// TOC 1-9, Header, Footer, Quote, List Paragraph; these work in Word of any language) or by
+    /// its own name, or a new name (a new style, based on Normal unless based_on says otherwise).
+    /// A style has no highlight.
+    DefineStyle {
+        /// Style name, e.g. "Heading 1", "Normal" or a new one such as "摘要正文".
+        name: String,
+        /// paragraph (default) or character; only for a new style.
+        kind: Option<StyleKind>,
+        /// The style it builds on (a new style: Normal).
+        based_on: Option<String>,
+        /// The style of the paragraph that follows it.
+        next: Option<String>,
+        /// Character formatting.
+        font: Option<TextFormat>,
+        /// Paragraph formatting.
+        paragraph: Option<ParagraphFormat>,
+    },
+    /// Number Heading 1-9 automatically (第1章 / 1.1 / 1.1.1 …).
+    ///
+    /// Word. A preset — chapter (第1章, 1.1, 1.1.1), chapter_cn (第一章, 1.1, 1.1.1), decimal (1,
+    /// 1.1, 1.1.1), report_cn (一、, （一）, 1., （1）), none (remove the numbering) — or levels of
+    /// your own from Heading 1 down, e.g. [{"format":"第%1章","numerals":"chinese"},{"format":"%1.%2","numerals":"legal"}]
+    /// (%1 is the Heading 1 number, %2 the Heading 2 number …). Write heading text without
+    /// numbers: the numbers are generated and appear in the table of contents and in
+    /// cross-references. A heading that stays unnumbered (摘要, 参考文献): list_format without
+    /// `numbered` on it afterwards.
+    HeadingNumbering {
+        /// chapter, chapter_cn, decimal, report_cn or none.
+        preset: Option<NumberingPreset>,
+        /// Levels from Heading 1 down, instead of a preset.
+        #[serde(default)]
+        levels: Vec<NumberLevel>,
+    },
+    /// Page setup, start, columns and page numbers of one section (or of all).
+    ///
+    /// Word. section: 1-based as the layout read lists them; left out: every section. start:
+    /// new_page, continuous, odd_page or even_page. paper: a3, a4, a5, b5, 16k, 32k, letter or
+    /// legal, or size_cm [width, height] for any trim size (a 16 开 book: [18.5, 26]). margins_cm
+    /// [top, right, bottom, left]; gutter_cm: the binding margin; mirror_margins: inside/outside
+    /// margins for double-sided printing. columns 1-12. vertical_align center for a cover page.
+    /// different_first_page: own header/footer on the section's first page; odd_even_pages (whole
+    /// document): own headers/footers on even pages. page_number_style roman for front matter,
+    /// page_number_start 1 to restart the numbering in this section.
+    SectionSetup {
+        /// Section, 1-based; left out: every section.
+        #[schemars(range(min = 1))]
+        section: Option<u32>,
+        /// new_page, continuous, odd_page or even_page.
+        start: Option<SectionStart>,
+        /// portrait or landscape.
+        orientation: Option<Orientation>,
+        /// a3, a4, a5, b5, 16k, 32k, letter or legal.
+        paper: Option<String>,
+        /// Page size [width, height] in cm.
+        size_cm: Option<[f32; 2]>,
+        /// Margins in cm: [top, right, bottom, left].
+        margins_cm: Option<[f32; 4]>,
+        /// Binding margin in cm.
+        gutter_cm: Option<f32>,
+        /// Mirror the margins (double-sided).
+        mirror_margins: Option<bool>,
+        /// Text columns, 1-12.
+        #[schemars(range(min = 1, max = 12))]
+        columns: Option<u8>,
+        /// top, center, justify or bottom.
+        vertical_align: Option<VerticalAlign>,
+        /// Own header/footer on the section's first page.
+        different_first_page: Option<bool>,
+        /// Own headers/footers on even pages (whole document).
+        odd_even_pages: Option<bool>,
+        /// arabic, roman, upper_roman, letter, upper_letter, chinese or dash.
+        page_number_style: Option<PageNumberStyle>,
+        /// Restart the page numbers at this number.
+        page_number_start: Option<u32>,
+    },
+    /// A numbered caption ("图 1 系统结构") above or below a picture or table.
+    ///
+    /// Word. target: the picture's paragraph or any paragraph of the table. The number is a SEQ
+    /// field that renumbers itself; chapter true numbers by chapter ("图 2-1", needs
+    /// heading_numbering). The label and number get a bookmark (`bookmark`, or fig_1, tab_1 …)
+    /// for insert_cross_reference; the result names it. Default position: above a table, below
+    /// anything else.
+    InsertCaption {
+        /// The picture's paragraph or a paragraph of the table.
+        target: Target,
+        /// Label: 图, 表, 公式, Figure, Table …
+        label: String,
+        /// Text after the number.
+        text: Option<String>,
+        /// above or below.
+        position: Option<CaptionPosition>,
+        /// Number by chapter (图 2-1). Default false.
+        #[serde(default)]
+        chapter: bool,
+        /// Bookmark name for cross-references.
+        bookmark: Option<String>,
+    },
+    /// A cross-reference to a bookmark ("如图 1 所示", "见第 5 页").
+    ///
+    /// Word. A field at the end of the target (at: start or replace also work). show: text (the
+    /// bookmarked text — "图 1" for a caption, the heading for a heading), number (the heading's
+    /// number), page, above_below. Captions get their bookmark from insert_caption, any place one
+    /// from bookmark. It updates with update_fields and before saving.
+    InsertCrossReference {
+        /// Where the reference goes.
+        target: Target,
+        /// end (default), start or replace.
+        at: Option<InsertAt>,
+        /// The bookmark referred to.
+        bookmark: String,
+        /// text (default), number, page or above_below.
+        show: Option<RefShow>,
+    },
+    /// Name a place (a bookmark) for cross-references and links.
+    ///
+    /// Word. Letters, digits and underscores, starting with a letter; a bookmark of that name
+    /// that already exists moves here.
+    Bookmark {
+        /// The text or place.
+        target: Target,
+        /// Name, e.g. "结论".
+        name: String,
+    },
+    /// Make the target text a link to a web address or a bookmark.
+    ///
+    /// Word. url: http, https or mailto; bookmark: a place in this document. Give one of them.
+    Hyperlink {
+        /// The text that becomes the link.
+        target: Target,
+        /// Web or mail address.
+        url: Option<String>,
+        /// Bookmark in this document.
+        bookmark: Option<String>,
+    },
+    /// A footnote (or endnote) whose mark follows the target.
+    ///
+    /// Word. Numbered automatically, e.g. after {"target":"find","text":"龙山文化"}.
+    InsertNote {
+        /// The text the note is about; the mark follows it.
+        target: Target,
+        /// The note's text.
+        text: String,
+        /// An endnote instead. Default false.
+        #[serde(default)]
+        endnote: bool,
+    },
+    /// Update the fields: tables of contents, caption numbers, cross-references, page numbers.
+    ///
+    /// Word. Done before every save and PDF export too (unless tracked changes are on or the
+    /// document is very long); call it after large changes to read the new numbers.
+    UpdateFields {},
     // ---- Excel ----
     /// Write a block of values from `top_left`; "=…" strings are formulas, null clears.
     ///
@@ -1168,16 +1387,51 @@ pub enum EditOp {
     },
 }
 
-/// Word break kinds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BreakKind {
-    /// Page break.
-    Page,
-    /// Section break that starts a new page.
-    Section,
-    /// Column break.
-    Column,
+crate::lenient_enum! {
+    /// Word break kinds.
+    pub enum BreakKind {
+        /// Page break.
+        Page = "page" ["page_break", "分页符"],
+        /// Section break; the new section starts on a new page.
+        Section = "section" ["next_page", "section_next_page", "new_page", "分节符"],
+        /// Section break; the new section starts on the same page.
+        Continuous = "continuous" ["section_continuous", "连续"],
+        /// Section break; the new section starts on the next odd (right-hand) page.
+        OddPage = "odd_page" ["section_odd_page", "奇数页"],
+        /// Section break; the new section starts on the next even page.
+        EvenPage = "even_page" ["section_even_page", "偶数页"],
+        /// Column break.
+        Column = "column" ["column_break", "分栏符"],
+    }
+}
+
+impl BreakKind {
+    /// Whether the break starts a new section.
+    pub fn is_section(self) -> bool {
+        matches!(
+            self,
+            BreakKind::Section | BreakKind::Continuous | BreakKind::OddPage | BreakKind::EvenPage
+        )
+    }
+}
+
+/// One level of a heading numbering, from Heading 1 down.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NumberLevel {
+    /// The number's text: %1 = Heading 1's number, %2 = Heading 2's …, e.g. "第%1章", "%1.%2".
+    pub format: String,
+    /// How this level's number is written (default arabic).
+    pub numerals: Option<Numerals>,
+}
+
+/// A bookmark a reference or link may name: a valid name, or one of Word's own hidden ones
+/// (`_Toc…`, `_Ref…`).
+fn check_reference(name: &str) -> Result<(), String> {
+    match name.strip_prefix('_') {
+        Some(rest) if !rest.is_empty() && rest.chars().all(|c| c.is_alphanumeric() || c == '_') => Ok(()),
+        _ => wordkit::check_bookmark_name(name),
+    }
 }
 
 impl EditOp {
@@ -1210,6 +1464,15 @@ impl EditOp {
             Self::InsertToc { .. } => "insert_toc",
             Self::Comment { .. } => "comment",
             Self::TrackChanges { .. } => "track_changes",
+            Self::DefineStyle { .. } => "define_style",
+            Self::HeadingNumbering { .. } => "heading_numbering",
+            Self::SectionSetup { .. } => "section_setup",
+            Self::InsertCaption { .. } => "insert_caption",
+            Self::InsertCrossReference { .. } => "insert_cross_reference",
+            Self::Bookmark { .. } => "bookmark",
+            Self::Hyperlink { .. } => "hyperlink",
+            Self::InsertNote { .. } => "insert_note",
+            Self::UpdateFields {} => "update_fields",
             Self::WriteRange { .. } => "write_range",
             Self::SetFormula { .. } => "set_formula",
             Self::FormatCells { .. } => "format_cells",
@@ -1253,18 +1516,24 @@ impl EditOp {
             | Self::InsertImage { target, .. }
             | Self::InsertBreak { target, .. }
             | Self::InsertToc { target, .. }
-            | Self::Comment { target, .. } => Some(target),
+            | Self::Comment { target, .. }
+            | Self::InsertCaption { target, .. }
+            | Self::InsertCrossReference { target, .. }
+            | Self::Bookmark { target, .. }
+            | Self::Hyperlink { target, .. }
+            | Self::InsertNote { target, .. } => Some(target),
             _ => None,
         }
     }
 
     /// Every character format the operation carries (format_text, write_text's and
-    /// add_text_box's format, format_cells' text).
+    /// add_text_box's format, format_cells' text, define_style's font).
     pub fn text_formats(&self) -> Vec<&TextFormat> {
         match self {
             Self::FormatText { format, .. } => vec![format],
             Self::WriteText { format, .. } | Self::AddTextBox { format, .. } => format.iter().collect(),
             Self::FormatCells { format, .. } => format.text.iter().collect(),
+            Self::DefineStyle { font, .. } => font.iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -1273,8 +1542,43 @@ impl EditOp {
     pub fn paragraph_format(&self) -> Option<&ParagraphFormat> {
         match self {
             Self::FormatParagraph { format, .. } => Some(format),
+            Self::DefineStyle { paragraph, .. } => paragraph.as_ref(),
             _ => None,
         }
+    }
+
+    /// The levels a heading numbering asks for (a preset's or its own), checked.
+    pub fn numbering_levels(&self) -> Option<Result<Vec<wordkit::LevelSpec>, String>> {
+        let Self::HeadingNumbering { preset, levels } = self else {
+            return None;
+        };
+        Some(match (preset, levels.is_empty()) {
+            (Some(_), false) => Err("heading_numbering: give a preset or levels, not both".into()),
+            (None, true) => Err(
+                "heading_numbering: give a preset (chapter, chapter_cn, decimal, report_cn, none) or levels"
+                    .into(),
+            ),
+            (Some(p), true) => Ok(wordkit::preset_levels(*p)),
+            (None, false) => {
+                if levels.len() > 9 {
+                    Err(format!(
+                        "heading_numbering: {} levels; Word has 9 heading levels",
+                        levels.len()
+                    ))
+                } else {
+                    levels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| {
+                            wordkit::check_level_format(i + 1, &l.format).map(|()| wordkit::LevelSpec {
+                                format: l.format.clone(),
+                                numerals: l.numerals.unwrap_or(Numerals::Arabic),
+                            })
+                        })
+                        .collect()
+                }
+            }
+        })
     }
 
     /// Check what can be checked without the document: targets, formats, numbers that must be
@@ -1289,9 +1593,142 @@ impl EditOp {
         if let Some(format) = self.paragraph_format() {
             format.validate()?;
         }
+        if let Some(levels) = self.numbering_levels() {
+            levels?;
+        }
         match self {
             Self::InsertToc { levels, .. } if !(1..=9).contains(levels) => {
                 Err(format!("insert_toc levels {levels} is out of range: 1-9"))
+            }
+            Self::InsertToc { title, figures, .. } => {
+                if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                    return Err("insert_toc title is empty; leave it out for no title".into());
+                }
+                figures.as_deref().map_or(Ok(()), wordkit::check_caption_label)
+            }
+            Self::InsertBreak {
+                at: Some(InsertAt::Replace),
+                ..
+            } => Err("insert_break at replace: a break goes before or after the target".into()),
+            // An unknown {name} in the text is not refused: calls written before the tokens existed
+            // have such text, and the driver writes it literally and says so.
+            Self::HeaderFooter { section, .. } => {
+                if *section == Some(0) {
+                    return Err("header_footer section 0: sections count from 1".into());
+                }
+                Ok(())
+            }
+            Self::DefineStyle {
+                name,
+                kind,
+                font,
+                paragraph,
+                ..
+            } => {
+                if name.trim().is_empty() || name.chars().count() > 100 {
+                    return Err("define_style name: 1-100 characters, e.g. \"Heading 1\"".into());
+                }
+                if *kind == Some(StyleKind::Character) && paragraph.is_some() {
+                    return Err(
+                        "define_style: a character style has no paragraph formatting; use kind paragraph"
+                            .into(),
+                    );
+                }
+                if font.as_ref().is_some_and(|f| f.highlight.is_some()) {
+                    return Err(
+                        "define_style: a style cannot carry a highlight; use shading, or format_text with highlight on the text".into(),
+                    );
+                }
+                Ok(())
+            }
+            Self::SectionSetup {
+                section,
+                start,
+                orientation,
+                paper,
+                size_cm,
+                margins_cm,
+                gutter_cm,
+                mirror_margins,
+                columns,
+                vertical_align,
+                different_first_page,
+                odd_even_pages,
+                page_number_style,
+                page_number_start,
+            } => {
+                if *section == Some(0) {
+                    return Err("section_setup section 0: sections count from 1".into());
+                }
+                let anything = start.is_some()
+                    || orientation.is_some()
+                    || paper.is_some()
+                    || size_cm.is_some()
+                    || margins_cm.is_some()
+                    || gutter_cm.is_some()
+                    || mirror_margins.is_some()
+                    || columns.is_some()
+                    || vertical_align.is_some()
+                    || different_first_page.is_some()
+                    || odd_even_pages.is_some()
+                    || page_number_style.is_some()
+                    || page_number_start.is_some();
+                if !anything {
+                    return Err("section_setup changes nothing; give at least one setting".into());
+                }
+                if paper.is_some() && size_cm.is_some() {
+                    return Err("section_setup: give paper or size_cm, not both".into());
+                }
+                if let Some([w, h]) = size_cm
+                    && (!(1.0..=55.8).contains(w) || !(1.0..=55.8).contains(h))
+                {
+                    return Err(format!(
+                        "section_setup size_cm [{w}, {h}]: width and height are 1-55.8 cm"
+                    ));
+                }
+                if let Some(m) = margins_cm
+                    && m.iter().any(|v| !(0.0..=50.0).contains(v))
+                {
+                    return Err("section_setup margins_cm: each 0-50 cm".into());
+                }
+                if let Some(g) = gutter_cm
+                    && !(0.0..=20.0).contains(g)
+                {
+                    return Err(format!("section_setup gutter_cm {g}: 0-20 cm"));
+                }
+                if let Some(c) = columns
+                    && !(1..=12).contains(c)
+                {
+                    return Err(format!("section_setup columns {c} is out of range: 1-12"));
+                }
+                if let Some(n) = page_number_start
+                    && *n > 32_767
+                {
+                    return Err(format!("section_setup page_number_start {n}: at most 32767"));
+                }
+                Ok(())
+            }
+            Self::InsertCaption {
+                label,
+                text,
+                bookmark,
+                ..
+            } => {
+                wordkit::check_caption_label(label)?;
+                if text.as_deref().is_some_and(|t| t.contains(['\r', '\n'])) {
+                    return Err("insert_caption text is one line".into());
+                }
+                bookmark.as_deref().map_or(Ok(()), wordkit::check_bookmark_name)
+            }
+            Self::InsertCrossReference { bookmark, .. } => check_reference(bookmark),
+            Self::Bookmark { name, .. } => wordkit::check_bookmark_name(name),
+            Self::Hyperlink { url, bookmark, .. } => match (url, bookmark) {
+                (Some(u), None) => wordkit::check_url(u),
+                (None, Some(b)) => check_reference(b),
+                _ => Err("hyperlink: give url or bookmark (one of them)".into()),
+            },
+            Self::InsertNote { text, .. } if text.trim().is_empty() => {
+                Err("insert_note text is empty".into())
             }
             Self::Sort { key_column: 0, .. } => {
                 Err("sort key_column 0: columns count from 1 (1 = the range's first column)".into())
@@ -1648,7 +2085,7 @@ mod tests {
     fn every_variant_and_field_is_documented_in_the_schema() {
         let schema = serde_json::to_value(schemars::schema_for!(EditOp)).unwrap();
         let variants = schema["oneOf"].as_array().unwrap();
-        assert_eq!(variants.len(), 42);
+        assert_eq!(variants.len(), 51);
         for v in variants {
             let tag = v["properties"]["op"]["const"].as_str().unwrap();
             assert!(
@@ -1666,7 +2103,7 @@ mod tests {
             }
         }
         let defs = schema["$defs"].as_object().unwrap();
-        for def in ["TextFormat", "ParagraphFormat", "CellFormat"] {
+        for def in ["TextFormat", "ParagraphFormat", "CellFormat", "NumberLevel"] {
             for (name, prop) in defs[def]["properties"].as_object().unwrap() {
                 assert!(
                     prop.get("description").is_some(),
@@ -1685,5 +2122,161 @@ mod tests {
                 .is_some_and(|e| e.len() >= 12),
             "chart types are listed"
         );
+    }
+
+    #[test]
+    fn paragraph_targets_refuse_zero_and_backwards_ranges_before_the_document() {
+        let zero = Target::Paragraphs { from: 0, to: 2 };
+        assert!(zero.validate().unwrap_err().contains("numbered from 1"));
+        let back = Target::Paragraphs { from: 5, to: 3 };
+        assert!(back.validate().unwrap_err().contains("must not be before"));
+        assert!(Target::Paragraphs { from: 3, to: 3 }.validate().is_ok());
+        let op = op(serde_json::json!({
+            "op": "format_text", "target": { "target": "paragraphs", "from": 0, "to": 0 }, "format": { "bold": true }
+        }));
+        assert!(op.validate().is_err());
+    }
+
+    #[test]
+    fn old_break_and_header_footer_calls_still_parse_and_new_kinds_too() {
+        let b = op(serde_json::json!({
+            "op": "insert_break", "target": { "target": "document" }, "kind": "section"
+        }));
+        assert!(matches!(
+            b,
+            EditOp::InsertBreak {
+                kind: BreakKind::Section,
+                at: None,
+                ..
+            }
+        ));
+        for (raw, want) in [
+            ("next_page", BreakKind::Section),
+            ("odd page", BreakKind::OddPage),
+            ("continuous", BreakKind::Continuous),
+            ("even_page", BreakKind::EvenPage),
+        ] {
+            assert_eq!(BreakKind::parse(raw), Ok(want), "{raw}");
+        }
+        assert!(BreakKind::OddPage.is_section() && !BreakKind::Page.is_section());
+        let replace = op(serde_json::json!({
+            "op": "insert_break", "target": { "target": "document" }, "kind": "page", "at": "replace"
+        }));
+        assert!(replace.validate().is_err());
+        let hf = op(serde_json::json!({
+            "op": "header_footer", "footer": "第 {page} 页 共 {pages} 页", "section": 3,
+            "which": "first_page", "link_to_previous": false
+        }));
+        assert_eq!(hf.validate(), Ok(()));
+        // Old text with a brace word is not an error: it is written as it is (the driver warns).
+        let old = op(serde_json::json!({ "op": "header_footer", "footer": "{Confidential} 2025" }));
+        assert_eq!(old.validate(), Ok(()));
+    }
+
+    #[test]
+    fn long_document_operations_check_their_arguments() {
+        let ok = [
+            serde_json::json!({ "op": "define_style", "name": "Heading 1", "font": { "east_asian_font": "黑体", "size_name": "三号" }, "paragraph": { "alignment": "center", "page_break_before": true } }),
+            serde_json::json!({ "op": "heading_numbering", "preset": "chapter" }),
+            serde_json::json!({ "op": "heading_numbering", "levels": [{ "format": "第%1章", "numerals": "chinese" }, { "format": "%1.%2", "numerals": "legal" }] }),
+            serde_json::json!({ "op": "section_setup", "section": 2, "page_number_style": "roman", "page_number_start": 1 }),
+            serde_json::json!({ "op": "insert_caption", "target": { "target": "paragraphs", "from": 4, "to": 4 }, "label": "图", "text": "系统结构" }),
+            serde_json::json!({ "op": "insert_cross_reference", "target": { "target": "find", "text": "如" }, "bookmark": "fig_1", "show": "text" }),
+            serde_json::json!({ "op": "insert_cross_reference", "target": { "target": "document" }, "bookmark": "_Toc123" }),
+            serde_json::json!({ "op": "bookmark", "target": { "target": "paragraphs", "from": 9, "to": 9 }, "name": "结论" }),
+            serde_json::json!({ "op": "hyperlink", "target": { "target": "find", "text": "官网" }, "url": "https://example.com" }),
+            serde_json::json!({ "op": "insert_note", "target": { "target": "find", "text": "龙山文化" }, "text": "见《考古》1990 年第 3 期。" }),
+            serde_json::json!({ "op": "update_fields" }),
+            serde_json::json!({ "op": "insert_toc", "target": { "target": "paragraphs", "from": 3, "to": 3 }, "title": "目录", "leader": "dots", "figures": "图" }),
+        ];
+        for raw in ok {
+            let parsed = op(raw.clone());
+            assert_eq!(parsed.validate(), Ok(()), "{raw}");
+            let again: EditOp = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+            assert_eq!(again, parsed, "round trip {raw}");
+        }
+        let refused = [
+            (serde_json::json!({ "op": "heading_numbering" }), "give a preset"),
+            (
+                serde_json::json!({ "op": "heading_numbering", "preset": "chapter", "levels": [{ "format": "%1" }] }),
+                "not both",
+            ),
+            (
+                serde_json::json!({ "op": "heading_numbering", "levels": [{ "format": "%1" }, { "format": "%1" }] }),
+                "lacks %2",
+            ),
+            (
+                serde_json::json!({ "op": "section_setup", "section": 1 }),
+                "changes nothing",
+            ),
+            (
+                serde_json::json!({ "op": "section_setup", "paper": "a4", "size_cm": [18.5, 26] }),
+                "not both",
+            ),
+            (
+                serde_json::json!({ "op": "section_setup", "size_cm": [0.2, 26] }),
+                "1-55.8",
+            ),
+            (
+                serde_json::json!({ "op": "section_setup", "columns": 20 }),
+                "1-12",
+            ),
+            (
+                serde_json::json!({ "op": "insert_caption", "target": { "target": "document" }, "label": "My Figure" }),
+                "without spaces",
+            ),
+            (
+                serde_json::json!({ "op": "bookmark", "target": { "target": "document" }, "name": "1x" }),
+                "starting with a letter",
+            ),
+            (
+                serde_json::json!({ "op": "hyperlink", "target": { "target": "document" }, "url": "file:///c:/x" }),
+                "http",
+            ),
+            (
+                serde_json::json!({ "op": "hyperlink", "target": { "target": "document" } }),
+                "one of them",
+            ),
+            (
+                serde_json::json!({ "op": "insert_note", "target": { "target": "document" }, "text": " " }),
+                "empty",
+            ),
+            (
+                serde_json::json!({ "op": "define_style", "name": "x", "font": { "highlight": "yellow" } }),
+                "highlight",
+            ),
+            (
+                serde_json::json!({ "op": "define_style", "name": "x", "kind": "character", "paragraph": { "alignment": "center" } }),
+                "character style",
+            ),
+            (
+                serde_json::json!({ "op": "insert_toc", "target": { "target": "document" }, "figures": "a b" }),
+                "without spaces",
+            ),
+        ];
+        for (raw, why) in refused {
+            let e = op(raw.clone()).validate().unwrap_err();
+            assert!(e.contains(why), "{raw}: {e}");
+        }
+        assert!(
+            serde_json::from_value::<EditOp>(serde_json::json!({ "op": "update_fields", "all": true }))
+                .is_err(),
+            "unknown fields of an empty operation are refused"
+        );
+    }
+
+    #[test]
+    fn outline_levels_are_one_to_ten() {
+        let p = ParagraphFormat {
+            outline_level: Some(11),
+            ..ParagraphFormat::default()
+        };
+        assert!(p.validate().unwrap_err().contains("1-9"));
+        let p = ParagraphFormat {
+            outline_level: Some(10),
+            ..ParagraphFormat::default()
+        };
+        assert_eq!(p.validate(), Ok(()));
+        assert_eq!(p.given(), vec!["outline_level"]);
     }
 }

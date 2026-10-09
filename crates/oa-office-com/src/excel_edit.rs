@@ -2324,6 +2324,9 @@ mod tests {
         let op = EditOp::InsertToc {
             target: Target::Document,
             levels: 3,
+            title: None,
+            leader: None,
+            figures: None,
         };
         assert_eq!(
             op_name(&op),

@@ -117,8 +117,8 @@ impl Adapter for ExcelAdapter {
     fn select(&self, s: &Session, target: &Target) -> Result<(), OfficeError> {
         crate::excel_edit::select(s, target)
     }
-    fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
-        crate::save::excel(s, target)
+    fn save(&self, s: &Session, target: &SaveTarget) -> Result<oa_office::SaveReport, OfficeError> {
+        crate::save::excel(s, target).map(|()| oa_office::SaveReport::default())
     }
     fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError> {
         // `Workbook.Close([SaveChanges])` takes a real VARIANT boolean.

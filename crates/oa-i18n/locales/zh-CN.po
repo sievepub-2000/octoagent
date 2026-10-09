@@ -3145,3 +3145,45 @@ msgstr "对象模型调用：{}"
 
 msgid "Changed through the object model"
 msgstr "已通过对象模型修改"
+
+msgid "Opening {}"
+msgstr "打开 {}"
+
+msgid "Opening a document"
+msgstr "打开文档"
+
+msgid "Opened {}"
+msgstr "已打开 {}"
+
+msgid "sections and page layout"
+msgstr "分节与页面布局"
+
+msgid "styles"
+msgstr "样式"
+
+msgid "Defined a style"
+msgstr "已定义样式"
+
+msgid "Numbered the headings"
+msgstr "已为标题编号"
+
+msgid "Set up a section"
+msgstr "已设置分节"
+
+msgid "Inserted a caption"
+msgstr "已插入题注"
+
+msgid "Inserted a cross-reference"
+msgstr "已插入交叉引用"
+
+msgid "Added a bookmark"
+msgstr "已添加书签"
+
+msgid "Added a link"
+msgstr "已添加链接"
+
+msgid "Inserted a note"
+msgstr "已插入注释"
+
+msgid "Updated the fields"
+msgstr "已更新域"

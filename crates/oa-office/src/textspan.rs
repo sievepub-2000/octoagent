@@ -25,20 +25,28 @@ pub const MAX_HITS: usize = 500;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindSpan {
-    /// The text to find (not empty). Matched literally: no wildcards, no regular expressions.
+    /// The text to find, matched literally.
+    ///
+    /// Not empty; no wildcards, no regular expressions.
     pub text: String,
-    /// Which match, 1 = first, counted in reading order inside the container the same way
-    /// `document.read` `find` numbers its hits. Default 1. Ignored with `all`.
+    /// Which match, 1 = first (default 1).
+    ///
+    /// Counted in reading order inside the container, the same way `document.read` `find`
+    /// numbers its hits. Ignored with `all`.
     #[serde(default = "one")]
     #[schemars(range(min = 1))]
     pub occurrence: u32,
-    /// Every match instead of one (at most 500). Cannot be combined with `chars`.
+    /// Every match instead of one (at most 500).
+    ///
+    /// Cannot be combined with `chars`.
     #[serde(default)]
     pub all: bool,
-    /// Upper and lower case must match exactly. Default false.
+    /// Case must match (default false).
     #[serde(default)]
     pub match_case: bool,
-    /// Only whole words match (a CJK character is a word of its own). Default false.
+    /// Whole words only (default false).
+    ///
+    /// A CJK character is a word of its own.
     #[serde(default)]
     pub whole_word: bool,
 }
@@ -51,8 +59,9 @@ const fn one() -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CharSpan {
-    /// First character, 0-based, counted in Unicode characters of the text the previous
-    /// refinement selected (as the last read showed it).
+    /// First character, 0-based, in Unicode characters.
+    ///
+    /// Counted in the text the previous refinement selected (as the last read showed it).
     pub start: u32,
     /// How many characters (at least 1).
     #[schemars(range(min = 1))]
@@ -242,28 +251,37 @@ pub fn find_all(haystack: &str, needle: &str, match_case: bool, whole_word: bool
 /// [`MAX_HITS`] for `all`.
 pub fn plan_find(haystack: &str, find: &FindSpan) -> Result<Vec<(usize, usize)>, String> {
     let hits = find_all(haystack, &find.text, find.match_case, find.whole_word);
-    let count = hits.len();
+    let picked = select_hits(hits.len(), find)?;
+    Ok(picked.into_iter().filter_map(|i| hits.get(i).copied()).collect())
+}
+
+/// Which of `count` matches (found in reading order, by Word's own search or by [`find_all`]) a
+/// [`FindSpan`] selects, as 0-based indices: its occurrence, or all of them. Refuses with the
+/// real count when there is no match, fewer than the occurrence asked, or more than
+/// [`MAX_HITS`] for `all` (a caller that stops searching at `MAX_HITS + 1` still gets this).
+pub fn select_hits(count: usize, find: &FindSpan) -> Result<Vec<usize>, String> {
     if count == 0 {
         return Err(format!("“{}” is not in the text", find.text));
     }
     if find.all {
         if count > MAX_HITS {
             return Err(format!(
-                "“{}” occurs {count} times; at most {MAX_HITS} can be changed at once — narrow the container",
+                "“{}” occurs more than {MAX_HITS} times; at most {MAX_HITS} can be changed at once — narrow the container",
                 find.text
             ));
         }
-        return Ok(hits);
+        return Ok((0..count).collect());
     }
     let n = usize::try_from(find.occurrence).unwrap_or(usize::MAX);
-    hits.get(n.wrapping_sub(1)).map(|h| vec![*h]).ok_or_else(|| {
-        format!(
+    if n == 0 || n > count {
+        return Err(format!(
             "“{}” occurs {count} time{}, occurrence {} asked",
             find.text,
             if count == 1 { "" } else { "s" },
             find.occurrence
-        )
-    })
+        ));
+    }
+    Ok(vec![n - 1])
 }
 
 /// The error a driver returns for a text target it does not handle yet.
@@ -363,6 +381,18 @@ mod tests {
         let many = "a".repeat(MAX_HITS + 1);
         let e = plan_find(&many, &all).unwrap_err();
         assert!(e.contains("at most 500"), "{e}");
+        assert_eq!(select_hits(3, &find("x", 2)), Ok(vec![1]));
+        assert_eq!(select_hits(3, &all), Ok(vec![0, 1, 2]));
+        assert!(
+            select_hits(0, &find("x", 1))
+                .unwrap_err()
+                .contains("not in the text")
+        );
+        assert!(
+            select_hits(1, &find("x", 3))
+                .unwrap_err()
+                .contains("occurs 1 time")
+        );
     }
 
     #[test]

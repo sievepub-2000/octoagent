@@ -107,6 +107,17 @@ const EDIT_OPS: &[&str] = &[
     r##"{"op":"set_transition","slide":2,"effect":"push","duration_s":1.0,"advance_after_s":null}"##,
     r##"{"op":"set_transition","slide":2,"effect":"fade_smoothly"}"##,
     r##"{"op":"set_transition","slide":2,"effect":"none"}"##,
+    // Word long documents (S1): the shapes the word-long-document skill and the tool examples
+    // teach; from now on they are calls written before the next change, so they stay here.
+    r##"{"op":"define_style","name":"Heading 1","font":{"font":"黑体","size_name":"三号"},"paragraph":{"alignment":"center"}}"##,
+    r##"{"op":"heading_numbering","preset":"chapter"}"##,
+    r##"{"op":"section_setup","section":2,"page_number_style":"roman","page_number_start":1}"##,
+    r##"{"op":"insert_caption","target":{"target":"paragraphs","from":4,"to":4},"label":"图","text":"系统结构","position":null,"chapter":false,"bookmark":null}"##,
+    r##"{"op":"insert_cross_reference","target":{"target":"find","text":"如所示"},"at":"end","bookmark":"fig_1","show":"text"}"##,
+    r##"{"op":"bookmark","target":{"target":"paragraphs","from":9,"to":9},"name":"结论"}"##,
+    r##"{"op":"hyperlink","target":{"target":"find","text":"官网"},"url":"https://example.com","bookmark":null}"##,
+    r##"{"op":"insert_note","target":{"target":"find","text":"龙山文化"},"text":"出处。","endnote":false}"##,
+    r##"{"op":"update_fields"}"##,
 ];
 
 /// Queries as they were written before.

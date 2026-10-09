@@ -11,7 +11,8 @@
 
 use oa_core::DocKind;
 use oa_office::{
-    DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveTarget, Target, UndoToken,
+    DocInfo, EditOp, EditReport, OfficeError, ReadQuery, ReadResult, SaveReport, SaveTarget, Target,
+    UndoToken,
 };
 
 use crate::dispatch::{Arg, Dispatch};
@@ -69,7 +70,13 @@ impl Adapter for WordAdapter {
             args.push(Arg::Missing);
             args.push(Arg::I32(v));
         }
-        let document = match documents.call("Add", &args) {
+        // A macro-enabled template (.dotm) would run its AutoNew macro: not with automation.
+        let added = if template.is_some() {
+            with_macros_disabled(application, || documents.call("Add", &args))
+        } else {
+            documents.call("Add", &args)
+        };
+        let document = match added {
             Ok(out) => out.object("Add")?,
             // A build that will not take the `Visible` argument still owes us a document.
             Err(e) if !visible => {
@@ -97,15 +104,95 @@ impl Adapter for WordAdapter {
         Ok((document, window))
     }
 
+    /// `Documents.Open` with nothing that can ask: no conversion prompt (`ConfirmConversions`),
+    /// no encoding dialog (`NoEncodingDialog`), an empty password (a protected file fails instead
+    /// of asking), not in the recent-files list, and Word's alerts off for the call — a PDF opens
+    /// after a "Word will now convert your PDF" notice that would otherwise block a hidden
+    /// instance. A file Word already has open is used as it is.
+    fn open_file(
+        &self,
+        application: &Dispatch,
+        path: &str,
+        read_only: bool,
+        _visible: bool,
+    ) -> Result<(Dispatch, Dispatch), OfficeError> {
+        let documents = application.obj("Documents")?;
+        for i in 1..=documents.int("Count").unwrap_or(0) {
+            if let Ok(doc) = crate::word_layout::item(&documents, i)
+                && doc
+                    .string("FullName")
+                    .is_ok_and(|full| full.eq_ignore_ascii_case(path))
+            {
+                let window = doc.obj("ActiveWindow")?;
+                return Ok((doc, window));
+            }
+        }
+        let alerts = application.val("DisplayAlerts").ok().and_then(|v| v.as_i64());
+        let _ = application.put("DisplayAlerts", Arg::I32(0)); // wdAlertsNone
+        // Opening a file is a read: no AutoOpen / Document_Open macro of a .docm, .dotm, .doc or
+        // .dot may run because of it. Word's automation default would run them.
+        let opened = with_macros_disabled(application, || {
+            documents.call(
+                "Open",
+                &[
+                    Arg::Str(path),
+                    Arg::Bool(false),     // ConfirmConversions
+                    Arg::Bool(read_only), // ReadOnly
+                    Arg::Bool(false),     // AddToRecentFiles
+                    Arg::Str(""),         // PasswordDocument
+                    Arg::Str(""),         // PasswordTemplate
+                    Arg::Bool(false),     // Revert
+                    Arg::Str(""),         // WritePasswordDocument
+                    Arg::Str(""),         // WritePasswordTemplate
+                    Arg::Missing,         // Format: by the file's content
+                    Arg::Missing,         // Encoding
+                    // Visible: always true. A document opened invisible in a hidden instance took
+                    // the whole WINWORD.EXE down (every object "disconnected" right after `Open`
+                    // returned, measured on Word 2021, 2026-10-09); in a hidden instance the window
+                    // stays out of sight anyway, the application's visibility decides.
+                    Arg::Bool(true),
+                    Arg::Missing,    // OpenAndRepair
+                    Arg::Missing,    // DocumentDirection
+                    Arg::Bool(true), // NoEncodingDialog
+                ],
+            )
+        });
+        if let Some(level) = alerts {
+            let _ = application.put("DisplayAlerts", Arg::I32(i32::try_from(level).unwrap_or(-1)));
+        }
+        let document = opened
+            .map_err(|e| e.with_note(&format!("opening {path}")))?
+            .object("Open")?;
+        let window = document.obj("ActiveWindow")?;
+        if let Err(e) = window
+            .obj("View")
+            .and_then(|v| v.put("Type", Arg::I32(WD_PRINT_VIEW)))
+        {
+            tracing::debug!(error = %e, "could not switch the opened document to Print Layout");
+        }
+        Ok((document, window))
+    }
+
     fn info(&self, s: &Session) -> Result<DocInfo, OfficeError> {
         let doc = &s.document;
         // An unsaved document has a `Path` of "" — report it as "no path yet" rather than "".
-        let path = doc.string("Path").unwrap_or_default();
+        let mut path = doc.string("Path").unwrap_or_default();
+        let mut name = doc.string("Name").unwrap_or_default();
+        // A document converted from a PDF is the PDF for the user, also after its first save made
+        // Word keep a working copy elsewhere (`save::release_pdf`).
+        if let Some(opened) = s.opened.as_deref().filter(|o| o.from_pdf) {
+            if let Some(folder) = opened.path.parent() {
+                path = folder.display().to_string();
+            }
+            if let Some(file) = opened.path.file_name() {
+                name = file.to_string_lossy().into_owned();
+            }
+        }
         Ok(DocInfo {
             app: s.app,
             kind: DocKind::Word,
             app_version: s.application.string("Version").unwrap_or_default(),
-            name: doc.string("Name").unwrap_or_default(),
+            name,
             path: (!path.is_empty()).then(|| path.clone()),
             saved: doc.boolean("Saved").unwrap_or(false),
             read_only: doc.boolean("ReadOnly").unwrap_or(false),
@@ -132,7 +219,15 @@ impl Adapter for WordAdapter {
                 match_case,
                 max_hits,
             } => find(s, text, *match_case, *max_hits),
-            ReadQuery::Format { .. } => Err(oa_office::textspan::format_read_not_yet("Word")),
+            ReadQuery::Format { target } => format(s, target),
+            ReadQuery::Layout => {
+                let (data, truncated) = crate::word_layout::layout(s)?;
+                Ok(ReadResult { data, truncated })
+            }
+            ReadQuery::Styles => {
+                let (data, truncated) = crate::word_layout::styles(s)?;
+                Ok(ReadResult { data, truncated })
+            }
             _ => Err(todo_op("read of this query")),
         }
     }
@@ -145,7 +240,7 @@ impl Adapter for WordAdapter {
     fn select(&self, s: &Session, target: &Target) -> Result<(), OfficeError> {
         crate::word_edit::select(s, target)
     }
-    fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
+    fn save(&self, s: &Session, target: &SaveTarget) -> Result<SaveReport, OfficeError> {
         crate::save::word(s, target)
     }
     fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError> {
@@ -157,6 +252,36 @@ impl Adapter for WordAdapter {
             )
             .map(|_| ())
     }
+}
+
+/// `msoAutomationSecurityForceDisable`: a file opened by automation runs no macro.
+const MSO_AUTOMATION_SECURITY_FORCE_DISABLE: i32 = 3;
+
+/// Run `open` with `Application.AutomationSecurity` at force-disable, then put the previous value
+/// back (also when `open` fails). Refuses when the setting cannot be made: a macro-capable file
+/// must not be opened with Word's automation default, which runs its AutoOpen macros.
+pub(crate) fn with_macros_disabled<T>(
+    application: &Dispatch,
+    open: impl FnOnce() -> Result<T, OfficeError>,
+) -> Result<T, OfficeError> {
+    let previous = application
+        .val("AutomationSecurity")
+        .ok()
+        .and_then(|v| v.as_i64());
+    application
+        .put(
+            "AutomationSecurity",
+            Arg::I32(MSO_AUTOMATION_SECURITY_FORCE_DISABLE),
+        )
+        .map_err(|e| e.with_note("could not turn macros off before opening the file"))?;
+    let result = open();
+    if let Some(level) = previous {
+        let _ = application.put(
+            "AutomationSecurity",
+            Arg::I32(i32::try_from(level).unwrap_or(MSO_AUTOMATION_SECURITY_FORCE_DISABLE)),
+        );
+    }
+    result
 }
 
 /// Cut `text` to `max_chars` characters on a character boundary; also reports whether it was cut.
@@ -246,11 +371,18 @@ fn selection(s: &Session) -> Result<ReadResult, OfficeError> {
     })
 }
 
-/// Paragraphs `from..=to` (1-based, inclusive), capped at `max_chars`.
+/// Paragraphs `from..=to` (1-based, inclusive), capped at `max_chars`. A `to` past the end reads
+/// to the end (the documented way to read "the rest"); a `from` of 0 or past the end is refused.
 fn paragraphs(s: &Session, from: u32, to: u32, max_chars: u32) -> Result<ReadResult, OfficeError> {
     let paragraphs = s.document.obj("Paragraphs")?;
     let count = paragraphs.int("Count")?;
-    let first = i64::from(from.max(1));
+    if from == 0 || i64::from(from) > count.max(1) {
+        return Err(OfficeError::InvalidArgument(format!(
+            "paragraphs from {from}: the document has {count} paragraph{} (numbered from 1)",
+            if count == 1 { "" } else { "s" }
+        )));
+    }
+    let first = i64::from(from);
     let last = i64::from(to).min(count);
     let mut items = Vec::new();
     let mut chars = 0usize;
@@ -273,10 +405,68 @@ fn paragraphs(s: &Session, from: u32, to: u32, max_chars: u32) -> Result<ReadRes
             truncated = true;
             break;
         }
-        items.push(serde_json::json!({ "index": i, "text": text }));
+        items.push(paragraph_item(&paragraph, i, text));
     }
     Ok(ReadResult {
         data: serde_json::json!({ "total": count, "paragraphs": items }),
+        truncated,
+    })
+}
+
+/// One paragraph of a `paragraphs` read: its number and text, its style, its outline level when
+/// it is a heading, the number Word generated for it ("第1章", "1.2", a bullet: not part of its
+/// text) and whether it sits in a table.
+fn paragraph_item(paragraph: &Dispatch, index: i64, text: String) -> serde_json::Value {
+    let mut item = serde_json::json!({ "index": index, "text": text });
+    if let Ok(style) = paragraph.obj("Style").and_then(|st| st.string("NameLocal")) {
+        item["style"] = serde_json::json!(style);
+    }
+    let level = paragraph
+        .int("OutlineLevel")
+        .unwrap_or(WD_OUTLINE_LEVEL_BODY_TEXT);
+    if level < WD_OUTLINE_LEVEL_BODY_TEXT {
+        item["level"] = serde_json::json!(level);
+    }
+    if let Ok(range) = paragraph.obj("Range") {
+        if let Ok(list) = range.obj("ListFormat").and_then(|l| l.string("ListString"))
+            && !list.is_empty()
+        {
+            item["list"] = serde_json::json!(list);
+        }
+        // `Range.Information(wdWithInTable)`.
+        if range
+            .call("Information", &[Arg::I32(12)])
+            .map(|o| o.value())
+            .is_ok_and(|v| v.as_bool() == Some(true))
+        {
+            item["table"] = serde_json::json!(true);
+        }
+    }
+    item
+}
+
+/// `ReadQuery::Format`: the runs of uniform formatting of a target's text (each with its text
+/// and format fields) and the format of the paragraphs it touches.
+fn format(s: &Session, target: &Target) -> Result<ReadResult, OfficeError> {
+    let ranges = crate::word_edit::target_ranges(s, target)?;
+    let mut runs = Vec::new();
+    let mut paragraphs = Vec::new();
+    let mut truncated = false;
+    for range in ranges.iter().take(20) {
+        let (r, cut) = crate::word_format::read_runs(range)?;
+        runs.extend(r);
+        truncated |= cut;
+        let (p, cut) = crate::word_format::read_paragraphs(range)?;
+        truncated |= cut;
+        for item in p {
+            if !paragraphs.contains(&item) {
+                paragraphs.push(item);
+            }
+        }
+    }
+    truncated |= ranges.len() > 20;
+    Ok(ReadResult {
+        data: serde_json::json!({ "runs": runs, "paragraphs": paragraphs }),
         truncated,
     })
 }

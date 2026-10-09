@@ -31,7 +31,10 @@ pub enum ReadQuery {
     Selection,
     /// Paragraphs `from`-`to` (1-based, inclusive), each with its number.
     ///
-    /// Word. A `to` past the end reads to the end. Example: {"query":"paragraphs","from":1,"to":50}
+    /// Word. A `to` past the end reads to the end; a `from` past the end is refused. Each
+    /// paragraph comes with its style, its outline level when it is a heading, its generated
+    /// number ("第1章", "1.2", a bullet) when it has one, and `table` when it sits in a table.
+    /// Example: {"query":"paragraphs","from":1,"to":50}
     Paragraphs {
         /// First paragraph, 1-based.
         #[schemars(range(min = 1))]
@@ -110,11 +113,30 @@ pub enum ReadQuery {
     },
     /// The formatting of a target's text (runs with font, size, colour …; paragraphs).
     ///
-    /// Programs answer as their stage adds it.
+    /// Word. The text is split into runs of uniform formatting, each with its text and the
+    /// format fields of document.edit (font, east_asian_font, size, size_name, bold, color,
+    /// underline …; only what is set), followed by the paragraph format of every paragraph
+    /// touched (alignment, indents in characters and points, line spacing, spacing, style,
+    /// outline level). Check a change with it. Example:
+    /// {"query":"format","target":{"target":"text","in":{"target":"paragraphs","from":3,"to":3},"find":{"text":"重要"}}}
     Format {
-        /// What to read.
+        /// What to read: any document.edit target.
         target: Target,
     },
+    /// Sections (page setup, headers/footers, page numbers), tables of contents, bookmarks, notes.
+    ///
+    /// Word. Every section with its first paragraph, start, paper size and margins (cm),
+    /// columns, page-number style and restart, and its primary / first-page / even-page header
+    /// and footer (text, field codes, whether it continues the previous section's); then the
+    /// tables of contents and of figures, the bookmarks with their paragraph, captions, footnotes
+    /// and endnotes. Read it to check long-document work.
+    Layout,
+    /// The styles in use (and the built-in headings) with font, size and paragraph settings.
+    ///
+    /// Word. Each style with its type, base style, font (Latin and East Asian), size and named
+    /// size, bold, alignment, line spacing, first-line indent in characters, outline level and,
+    /// for numbered headings, its number format.
+    Styles,
 }
 
 /// Result of a read (already JSON-shaped for the model).
@@ -161,6 +183,11 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(q, ReadQuery::Format { .. }));
+        for (raw, want) in [("layout", ReadQuery::Layout), ("styles", ReadQuery::Styles)] {
+            let q: ReadQuery = serde_json::from_value(serde_json::json!({ "query": raw })).unwrap();
+            assert_eq!(q, want);
+            assert_eq!(serde_json::to_value(&q).unwrap()["query"], raw);
+        }
     }
 
     #[test]

@@ -104,6 +104,157 @@ crate::lenient_enum! {
     }
 }
 
+// ---- Word long documents (S1) ----
+
+crate::lenient_enum! {
+    /// Which header or footer of a section.
+    pub enum HeaderFooterKind {
+        /// Every page (the usual one).
+        Primary = "primary" ["default", "all_pages", "every_page", "主页眉"],
+        /// The section's first page (needs different_first_page).
+        FirstPage = "first_page" ["first", "首页"],
+        /// Even pages (needs odd_even_pages).
+        EvenPages = "even_pages" ["even", "偶数页"],
+    }
+}
+
+crate::lenient_enum! {
+    /// How a section starts.
+    pub enum SectionStart {
+        /// On a new page.
+        NewPage = "new_page" ["next_page", "page", "下一页"],
+        /// On the same page.
+        Continuous = "continuous" ["连续"],
+        /// On the next odd (right-hand) page: book chapters.
+        OddPage = "odd_page" ["odd", "奇数页"],
+        /// On the next even page.
+        EvenPage = "even_page" ["even", "偶数页"],
+    }
+}
+
+crate::lenient_enum! {
+    /// How page numbers are written.
+    pub enum PageNumberStyle {
+        /// 1, 2, 3.
+        Arabic = "arabic" ["decimal", "阿拉伯数字"],
+        /// i, ii, iii (front matter).
+        Roman = "roman" ["lower_roman", "小写罗马数字", "罗马数字"],
+        /// I, II, III.
+        UpperRoman = "upper_roman" ["大写罗马数字"],
+        /// a, b, c.
+        Letter = "letter" ["lower_letter"],
+        /// A, B, C.
+        UpperLetter = "upper_letter",
+        /// 一, 二, 三.
+        Chinese = "chinese" ["中文数字", "汉字"],
+        /// - 1 -.
+        Dash = "dash" ["number_in_dash"],
+    }
+}
+
+crate::lenient_enum! {
+    /// How the number of one heading level is written.
+    pub enum Numerals {
+        /// 1, 2, 3.
+        Arabic = "arabic" ["decimal", "阿拉伯数字"],
+        /// 一, 二, 三.
+        Chinese = "chinese" ["中文数字", "汉字"],
+        /// 壹, 贰, 叁.
+        ChineseUpper = "chinese_upper" ["大写汉字", "大写中文数字"],
+        /// i, ii, iii.
+        Roman = "roman" ["lower_roman"],
+        /// I, II, III.
+        UpperRoman = "upper_roman",
+        /// a, b, c.
+        Letter = "letter" ["lower_letter"],
+        /// A, B, C.
+        UpperLetter = "upper_letter",
+        /// ①, ②, ③.
+        Circled = "circled" ["number_in_circle", "圈码"],
+        /// 01, 02, 03.
+        ZeroPadded = "zero_padded" ["leading_zero", "arabic_lz"],
+        /// Arabic digits, and the higher levels this level shows in Arabic digits too ("1.1" under
+        /// "第一章").
+        Legal = "legal" ["arabic_legal"],
+    }
+}
+
+crate::lenient_enum! {
+    /// A ready-made heading numbering.
+    pub enum NumberingPreset {
+        /// 第1章 / 1.1 / 1.1.1.
+        Chapter = "chapter" ["第1章"],
+        /// 第一章 / 1.1 / 1.1.1.
+        ChapterCn = "chapter_cn" ["第一章"],
+        /// 1 / 1.1 / 1.1.1.
+        Decimal = "decimal" ["numeric", "1.1"],
+        /// 一、/ （一）/ 1. / （1） (Chinese reports and official documents).
+        ReportCn = "report_cn" ["公文", "一、"],
+        /// Remove the numbering from Heading 1-9.
+        None = "none" ["off", "remove", "无"],
+    }
+}
+
+crate::lenient_enum! {
+    /// The line between a table-of-contents entry and its page number.
+    pub enum TabLeader {
+        /// ……… (the usual one).
+        Dots = "dots" ["dot", "点"],
+        /// - - - -.
+        Dashes = "dashes" ["dash"],
+        /// ____.
+        Line = "line" ["lines", "underline"],
+        /// Blank.
+        None = "none" ["spaces", "无"],
+    }
+}
+
+crate::lenient_enum! {
+    /// Vertical alignment of the text on a page.
+    pub enum VerticalAlign {
+        Top = "top" ["顶端"],
+        /// Centred on the page (a cover).
+        Center = "center" ["centre", "middle", "居中"],
+        /// Spread over the page.
+        Justify = "justify" ["两端对齐"],
+        Bottom = "bottom" ["底端"],
+    }
+}
+
+crate::lenient_enum! {
+    /// Kind of a new style.
+    pub enum StyleKind {
+        /// A paragraph style (headings, body text …).
+        Paragraph = "paragraph" ["段落"],
+        /// A character style (for words inside a paragraph).
+        Character = "character" ["字符"],
+    }
+}
+
+crate::lenient_enum! {
+    /// Where a caption goes.
+    pub enum CaptionPosition {
+        /// Above (tables).
+        Above = "above" ["before", "上方"],
+        /// Below (pictures).
+        Below = "below" ["after", "下方"],
+    }
+}
+
+crate::lenient_enum! {
+    /// What a cross-reference shows.
+    pub enum RefShow {
+        /// The bookmarked text: "图 1" for a caption, the heading's text for a heading.
+        Text = "text" ["label_number", "content", "文字"],
+        /// The heading's or list paragraph's number, e.g. "1.2".
+        Number = "number" ["paragraph_number", "编号"],
+        /// The page number.
+        Page = "page" ["page_number", "页码"],
+        /// "above" or "below" (上方 / 下方 in Chinese Word).
+        AboveBelow = "above_below" ["上方/下方"],
+    }
+}
+
 /// PowerPoint layout names accepted by `add_slide` (spaces, hyphens and underscores are
 /// interchangeable, case does not matter), for the field documentation and error messages.
 pub const SLIDE_LAYOUTS: &str = "title, text (title and content), two_content, comparison, table, title_only, section_header, blank, picture, content_only, vertical_text";
@@ -172,5 +323,26 @@ mod tests {
         );
         let e = TransitionEffect::parse("morph").unwrap_err();
         assert!(e.contains("cover"), "{e}");
+    }
+
+    #[test]
+    fn word_long_document_names_parse_leniently_and_refuse_the_unknown() {
+        assert_eq!(SectionStart::parse("next page"), Ok(SectionStart::NewPage));
+        assert_eq!(SectionStart::parse("奇数页"), Ok(SectionStart::OddPage));
+        assert_eq!(PageNumberStyle::parse("Lower-Roman"), Ok(PageNumberStyle::Roman));
+        assert_eq!(PageNumberStyle::parse("罗马数字"), Ok(PageNumberStyle::Roman));
+        assert_eq!(Numerals::parse("圈码"), Ok(Numerals::Circled));
+        assert_eq!(NumberingPreset::parse("第一章"), Ok(NumberingPreset::ChapterCn));
+        assert_eq!(TabLeader::parse("dot"), Ok(TabLeader::Dots));
+        assert_eq!(HeaderFooterKind::parse("首页"), Ok(HeaderFooterKind::FirstPage));
+        assert_eq!(RefShow::parse("page number"), Ok(RefShow::Page));
+        assert_eq!(CaptionPosition::parse("below"), Ok(CaptionPosition::Below));
+        for e in [
+            SectionStart::parse("sideways").unwrap_err(),
+            PageNumberStyle::parse("klingon").unwrap_err(),
+            Numerals::parse("hex").unwrap_err(),
+        ] {
+            assert!(e.contains("use one of"), "{e}");
+        }
     }
 }

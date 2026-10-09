@@ -64,6 +64,7 @@ impl OfficeDriver for FakeDriver {
             OfficeRequest::Select { .. } => "select",
             OfficeRequest::Save { .. } => "save",
             OfficeRequest::Close { .. } => "close",
+            OfficeRequest::Open { .. } => "open",
         };
         if let OfficeRequest::Create { visible, .. } = &req {
             self.visible.lock().expect("lock").push(*visible);
@@ -690,7 +691,20 @@ fn tags(schema: &serde_json::Value, def: &str, tag: &str) -> Vec<String> {
         .as_array()
         .map(|v| {
             v.iter()
-                .filter_map(|x| x["properties"][tag]["const"].as_str().map(str::to_owned))
+                .flat_map(|x| {
+                    // One variant lists the operations shown without fields (catalog::BRIEF_OPS).
+                    let listed: Vec<String> = x["properties"][tag]["enum"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n.as_str().map(str::to_owned))
+                        .collect();
+                    x["properties"][tag]["const"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .into_iter()
+                        .chain(listed)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -724,8 +738,15 @@ fn each_program_is_shown_only_its_own_operations() {
         "query",
     );
     assert!(excel_reads.contains(&"range".to_owned()) && !excel_reads.contains(&"paragraphs".to_owned()));
+    // document.locate (and document.read) refer to document.edit's targets instead of repeating them.
+    assert!(
+        DocumentLocate.schema_for(Some(AppKind::PowerPoint))["$defs"]["Target"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("document.edit")
+    );
     let ppt_locate = tags(
-        &DocumentLocate.schema_for(Some(AppKind::PowerPoint)),
+        &DocumentEdit.schema_for(Some(AppKind::PowerPoint)),
         "Target",
         "target",
     );
@@ -747,7 +768,7 @@ fn each_program_is_shown_only_its_own_operations() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|v| v["properties"]["op"]["const"] == "create_pivot")
+        .find(|v| v["properties"]["op"]["const"] == "write_range")
         .unwrap()
         .clone();
     assert!(
@@ -1230,6 +1251,7 @@ fn register_all_offers_the_document_tools_plus_file_write() {
             "document.create",
             "document.edit",
             "document.locate",
+            "document.open",
             "document.read",
             "document.rename",
             "document.save",
@@ -1468,6 +1490,19 @@ fn every_field_of_an_operation_the_model_is_shown_is_in_its_schema() {
                     continue;
                 };
                 for variant in variants {
+                    if let Some(listed) = variant["properties"][tag]["enum"].as_array() {
+                        // The operations shown by name only: each is one the catalog says so of.
+                        for n in listed {
+                            let n = n.as_str().unwrap();
+                            assert!(
+                                oa_office::catalog::BRIEF_OPS.contains(&n)
+                                    || (app.is_none()
+                                        && oa_office::catalog::BRIEF_OPS_ALL_PROGRAMS.contains(&n)),
+                                "{n} is listed without fields"
+                            );
+                        }
+                        continue;
+                    }
                     let name = variant["properties"][tag]["const"]
                         .as_str()
                         .unwrap_or_else(|| panic!("{}: a {def} without its tag: {variant}", tool.name()));
@@ -1697,4 +1732,129 @@ async fn capabilities_without_a_program_answer_for_the_docked_document() {
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
     assert_eq!(v["data"]["program"], serde_json::json!("word"));
     assert!(h.seen().is_empty(), "the reference needs no driver");
+}
+
+// ---------------------------------------------------------------------------
+// document.open
+// ---------------------------------------------------------------------------
+
+fn opened(app: AppKind, name: &str, warnings: Vec<String>) -> Result<OfficeResponse, OfficeError> {
+    Ok(OfficeResponse::Opened {
+        session: DocSession(11),
+        info: doc_info(app, name, Some("x")),
+        window: Some(window_ref(app, name)),
+        warnings,
+    })
+}
+
+#[tokio::test]
+async fn open_switches_the_task_to_the_file_and_docks_to_it() {
+    use oa_tools::document::DocumentOpen;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("初稿.pdf");
+    std::fs::write(&file, b"%PDF-1.7").expect("write");
+    let mut h = Harness::empty(vec![opened(
+        AppKind::Word,
+        "初稿.pdf",
+        vec![oa_office::FROM_PDF_WARNING.to_owned()],
+    )]);
+    h.ctx.allowed_dirs = Arc::new(vec![dir.path().to_path_buf()]);
+    let out = ok(DocumentOpen
+        .run(&h.ctx, serde_json::json!({ "path": file.display().to_string() }))
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(v["opened"], true);
+    assert_eq!(v["kind"], "word");
+    assert_eq!(v["warnings"][0], oa_office::FROM_PDF_WARNING);
+    assert_eq!(h.seen(), vec!["open"]);
+    assert_eq!(h.docks(), vec!["初稿.pdf"]);
+    let doc = h.ctx.doc.get().expect("attached");
+    assert_eq!(doc.session, DocSession(11));
+    assert_eq!(
+        DocumentOpen.risk(&serde_json::json!({ "path": "a.docx" })),
+        Risk::Read
+    );
+}
+
+#[tokio::test]
+async fn open_reports_whether_the_document_is_read_only_not_whether_that_was_asked() {
+    use oa_tools::document::DocumentOpen;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("报告.docx");
+    std::fs::write(&file, b"PK").expect("write");
+    // The driver found the document open and editable already, and said so.
+    let mut h = Harness::empty(vec![opened(
+        AppKind::Word,
+        "报告.docx",
+        vec!["read_only was not applied: 报告.docx was already open".to_owned()],
+    )]);
+    h.ctx.allowed_dirs = Arc::new(vec![dir.path().to_path_buf()]);
+    let out = ok(DocumentOpen
+        .run(
+            &h.ctx,
+            serde_json::json!({ "path": file.display().to_string(), "read_only": true }),
+        )
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(v["read_only"], false, "{v}");
+    assert!(
+        v["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("read_only was not applied")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_files_outside_the_allowed_folders_and_later_programs() {
+    use oa_tools::document::DocumentOpen;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("a.rtf");
+    std::fs::write(&file, b"{\\rtf1}").expect("write");
+    let h = Harness::empty(vec![]);
+    let e = DocumentOpen
+        .run(&h.ctx, serde_json::json!({ "path": file.display().to_string() }))
+        .await
+        .expect_err("outside");
+    assert!(
+        matches!(&e, ToolError::InvalidArgs(m) if m.contains("outside")),
+        "{e:?}"
+    );
+    let e = DocumentOpen
+        .check(&serde_json::json!({ "path": "D:/a/表.xlsx" }))
+        .expect_err("later");
+    assert!(
+        matches!(&e, ToolError::InvalidArgs(m) if m.contains("later version")),
+        "{e:?}"
+    );
+    let e = DocumentOpen
+        .check(&serde_json::json!({ "path": "D:/a/b.exe" }))
+        .expect_err("not a document");
+    assert!(
+        matches!(&e, ToolError::InvalidArgs(m) if m.contains("rtf")),
+        "{e:?}"
+    );
+    assert!(
+        DocumentOpen
+            .check(&serde_json::json!({ "path": "a.odt", "mode": 1 }))
+            .is_err()
+    );
+    assert!(h.seen().is_empty(), "nothing reaches the driver");
+}
+
+#[tokio::test]
+async fn a_save_hands_on_what_the_driver_reports() {
+    let h = Harness::with_doc(vec![
+        info_reply(Some("C:/x/初稿.pdf")),
+        Ok(OfficeResponse::SavedWith(oa_office::SaveReport {
+            warnings: vec![oa_office::FROM_PDF_WARNING.to_owned()],
+            backup: Some("C:/x/初稿 (备份).pdf".into()),
+        })),
+    ]);
+    let out = ok(DocumentSave
+        .run(&h.ctx, serde_json::json!({ "where": "in_place" }))
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    assert_eq!(v["backup"], "C:/x/初稿 (备份).pdf");
+    assert_eq!(v["warnings"][0], oa_office::FROM_PDF_WARNING);
 }

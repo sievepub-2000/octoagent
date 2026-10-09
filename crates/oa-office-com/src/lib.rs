@@ -68,6 +68,12 @@ mod smoke_tests;
 mod word;
 #[cfg(windows)]
 mod word_edit;
+#[cfg(windows)]
+mod word_format;
+#[cfg(windows)]
+mod word_layout;
+#[cfg(windows)]
+mod word_markdown;
 
 #[cfg(windows)]
 pub use driver::ComDriver;
@@ -197,6 +203,62 @@ mod driver {
                 Ok(app)
             }
         }
+    }
+
+    /// The application kind a ProgID drives (WPS's ProgIDs start with K).
+    fn app_kind(prog: &str, kind: DocKind) -> AppKind {
+        match (prog.starts_with('K'), kind) {
+            (true, DocKind::Word) => AppKind::WpsWriter,
+            (true, DocKind::Excel) => AppKind::WpsSheets,
+            (true, DocKind::PowerPoint) => AppKind::WpsPresentation,
+            (false, DocKind::Word) => AppKind::Word,
+            (false, DocKind::Excel) => AppKind::Excel,
+            (false, DocKind::PowerPoint) => AppKind::PowerPoint,
+        }
+    }
+
+    /// The program's name for messages, by family and suite.
+    fn program_label(kind: DocKind) -> &'static str {
+        match kind {
+            DocKind::Word => "Microsoft Word or WPS Writer",
+            DocKind::Excel => "Microsoft Excel or WPS Spreadsheets",
+            DocKind::PowerPoint => "Microsoft PowerPoint or WPS Presentation",
+        }
+    }
+
+    /// The application, document and window of an `Open`: the application as `Create` gets it,
+    /// then the adapter's `open_file`. A missing program is said plainly.
+    #[allow(clippy::too_many_arguments)]
+    fn open_document(
+        st: &mut StaState,
+        key: u32,
+        prog: &str,
+        kind: DocKind,
+        background: bool,
+        pids: &crate::watchdog::PidTable,
+        path: &str,
+        read_only: bool,
+        visible: bool,
+    ) -> Result<
+        (
+            crate::dispatch::Dispatch,
+            crate::dispatch::Dispatch,
+            crate::dispatch::Dispatch,
+        ),
+        OfficeError,
+    > {
+        let application = create_application(st, key, prog, kind, background, pids).map_err(|e| match e {
+            OfficeError::Unsupported(m) if m.contains("not installed") => OfficeError::Unsupported(format!(
+                "{} is not installed on this computer, so {path} cannot be opened (document.open needs one of them)",
+                program_label(kind)
+            )),
+            other => other,
+        })?;
+        if visible {
+            let _ = application.put("Visible", Arg::Bool(true));
+        }
+        let (document, window) = adapter(kind).open_file(&application, path, read_only, visible)?;
+        Ok((application, document, window))
     }
 
     struct Inner {
@@ -486,6 +548,7 @@ mod driver {
                             application,
                             document,
                             window: win,
+                            opened: None,
                         };
                         let info = a.info(&s)?;
                         st.sessions.insert(id, Held::keep(s));
@@ -540,6 +603,7 @@ mod driver {
                             application,
                             document,
                             window,
+                            opened: None,
                         };
                         let info = a.info(&s)?;
                         let window_ref = handle.map(|h| oa_core::WindowRef {
@@ -559,6 +623,77 @@ mod driver {
                             session: id,
                             info,
                             window: if background { None } else { window_ref },
+                        })
+                    });
+                }
+                OfficeRequest::Open {
+                    kind,
+                    path,
+                    read_only,
+                    visible,
+                } => {
+                    let id = DocSession(self.inner.next.fetch_add(1, Ordering::Relaxed));
+                    let key = launcher_key(kind);
+                    self.inner.sessions.lock().insert(id, key);
+                    let prog = prog_id(kind, self.inner.prefer_wps);
+                    let background = self.inner.background;
+                    // As for `Create`: the mode decides visibility, not the caller.
+                    let _requested = visible;
+                    let visible = !background;
+                    let pids = std::sync::Arc::clone(&self.inner.pids);
+                    let hwnds = std::sync::Arc::clone(&self.inner.hwnds);
+                    let inner = std::sync::Arc::clone(&self.inner);
+                    self.dispatch_job(key, tx, move |st| {
+                        let opened =
+                            open_document(st, key, prog, kind, background, &pids, &path, read_only, visible);
+                        if opened.is_err() {
+                            inner.sessions.lock().remove(&id);
+                        }
+                        let (application, document, window) = opened?;
+                        let app = app_kind(prog, kind);
+                        let handle = crate::word::window_hwnd(&window);
+                        let from_pdf = std::path::Path::new(&path)
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+                        let s = Session {
+                            id,
+                            app,
+                            kind,
+                            application,
+                            document,
+                            window,
+                            opened: Some(std::rc::Rc::new(crate::session::Opened {
+                                path: std::path::PathBuf::from(&path),
+                                from_pdf,
+                                backup: std::cell::RefCell::new(None),
+                            })),
+                        };
+                        let info = adapter(kind).info(&s)?;
+                        let window_ref = handle.map(|h| oa_core::WindowRef {
+                            id: oa_core::WindowId(h as u64),
+                            pid: 0,
+                            app,
+                            title: info.name.clone(),
+                            process: String::new(),
+                            class: String::new(),
+                        });
+                        st.sessions.insert(id, Held::keep(s));
+                        if let (false, Some(h)) = (background, handle) {
+                            hwnds.lock().insert(id, h as isize);
+                        }
+                        let mut warnings = if from_pdf {
+                            vec![oa_office::FROM_PDF_WARNING.to_owned()]
+                        } else {
+                            Vec::new()
+                        };
+                        // A document the program already had open is used as it is, whatever was
+                        // asked: it is editable, and it may hold changes nobody has saved yet.
+                        warnings.extend(crate::session::read_only_not_applied(read_only, &info));
+                        Ok(OfficeResponse::Opened {
+                            session: id,
+                            info,
+                            window: if background { None } else { window_ref },
+                            warnings,
                         })
                     });
                 }
@@ -595,6 +730,7 @@ mod driver {
                         },
                         OfficeRequest::Attach { .. }
                         | OfficeRequest::Create { .. }
+                        | OfficeRequest::Open { .. }
                         | OfficeRequest::Detach { .. } => unreachable_route(),
                     };
                     match this.key_of(session) {
@@ -694,8 +830,12 @@ mod driver {
                 Ok(OfficeResponse::Selected)
             }
             OfficeRequest::Save { target, .. } => {
-                a.save(s, &target)?;
-                Ok(OfficeResponse::Saved)
+                let report = a.save(s, &target)?;
+                Ok(if report.is_empty() {
+                    OfficeResponse::Saved
+                } else {
+                    OfficeResponse::SavedWith(report)
+                })
             }
             OfficeRequest::Close { save, .. } => {
                 a.close(s, save)?;
@@ -703,9 +843,10 @@ mod driver {
                 st.sessions.remove(&session);
                 Ok(OfficeResponse::Closed)
             }
-            OfficeRequest::Attach { .. } | OfficeRequest::Create { .. } | OfficeRequest::Detach { .. } => {
-                Err(OfficeError::InvalidArgument("misrouted request".into()))
-            }
+            OfficeRequest::Attach { .. }
+            | OfficeRequest::Create { .. }
+            | OfficeRequest::Open { .. }
+            | OfficeRequest::Detach { .. } => Err(OfficeError::InvalidArgument("misrouted request".into())),
         }
     }
 

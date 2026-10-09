@@ -3145,3 +3145,45 @@ msgstr "オブジェクト モデルの呼び出し: {}"
 
 msgid "Changed through the object model"
 msgstr "オブジェクト モデルで変更しました"
+
+msgid "Opening {}"
+msgstr "{} を開いています"
+
+msgid "Opening a document"
+msgstr "文書を開いています"
+
+msgid "Opened {}"
+msgstr "{} を開きました"
+
+msgid "sections and page layout"
+msgstr "セクションとページレイアウト"
+
+msgid "styles"
+msgstr "スタイル"
+
+msgid "Defined a style"
+msgstr "スタイルを定義しました"
+
+msgid "Numbered the headings"
+msgstr "見出しに番号を付けました"
+
+msgid "Set up a section"
+msgstr "セクションを設定しました"
+
+msgid "Inserted a caption"
+msgstr "図表番号を挿入しました"
+
+msgid "Inserted a cross-reference"
+msgstr "相互参照を挿入しました"
+
+msgid "Added a bookmark"
+msgstr "ブックマークを追加しました"
+
+msgid "Added a link"
+msgstr "リンクを追加しました"
+
+msgid "Inserted a note"
+msgstr "注を挿入しました"
+
+msgid "Updated the fields"
+msgstr "フィールドを更新しました"

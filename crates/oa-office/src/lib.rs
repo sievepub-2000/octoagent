@@ -23,8 +23,11 @@ pub mod strict;
 pub mod textspan;
 pub mod values;
 pub mod vocab;
+pub mod wordkit;
 
-pub use edit::{BreakKind, CellFormat, EditOp, InsertAt, ParagraphFormat, ShapeRef, Target, TextFormat};
+pub use edit::{
+    BreakKind, CellFormat, EditOp, InsertAt, NumberLevel, ParagraphFormat, ShapeRef, Target, TextFormat,
+};
 pub use format_caps::FormatCaps;
 pub use ladder::{SizeName, SizeSpec};
 pub use plugin::{OfficeAppPlugin, PluginStatus, not_yet, plugin_for, plugins};
@@ -34,7 +37,11 @@ pub use values::{
     Alignment, BorderWeight, Caps, Color, Emphasis, Highlight, LineRule, Orientation, Position, Underline,
     UnderlineStyle,
 };
-pub use vocab::{Aggregate, AnimEffect, AnimTrigger, ChartType, LegendPosition, TransitionEffect};
+pub use vocab::{
+    Aggregate, AnimEffect, AnimTrigger, CaptionPosition, ChartType, HeaderFooterKind, LegendPosition,
+    NumberingPreset, Numerals, PageNumberStyle, RefShow, SectionStart, StyleKind, TabLeader,
+    TransitionEffect, VerticalAlign,
+};
 
 /// Paths the [`lenient_enum!`] macro expands to, so crates using it need no direct dependency
 /// on these.
@@ -254,6 +261,28 @@ pub enum SaveTarget {
     ExportPdf { path: String },
 }
 
+/// What a save did besides saving, when there is something to tell (a backup it made, fields it
+/// could not refresh, a format that changes the layout).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SaveReport {
+    /// Things the model and the user should know although the save succeeded.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// A copy of the file as it was, made before this save (full path).
+    #[serde(default)]
+    pub backup: Option<String>,
+}
+
+impl SaveReport {
+    /// Nothing to tell.
+    pub fn is_empty(&self) -> bool {
+        self.warnings.is_empty() && self.backup.is_none()
+    }
+}
+
+/// The warning every save and open of a document converted from a PDF carries.
+pub const FROM_PDF_WARNING: &str = "converted from PDF; the layout may differ from the original";
+
 /// Requests handled by a driver.
 pub enum OfficeRequest {
     Attach {
@@ -262,6 +291,17 @@ pub enum OfficeRequest {
     Create {
         kind: DocKind,
         template: Option<String>,
+        visible: bool,
+    },
+    /// Open an existing file (docx, doc, rtf, odt, txt, html, pdf …) in its program, as a new
+    /// session. The file keeps its format when it is saved in place.
+    Open {
+        kind: DocKind,
+        /// Full path, already checked against the allowed folders by the caller.
+        path: String,
+        /// Open it read-only.
+        read_only: bool,
+        /// Show its window (foreground mode); the driver's mode decides, as for `Create`.
         visible: bool,
     },
     Detach {
@@ -325,6 +365,14 @@ pub enum OfficeResponse {
         info: DocInfo,
         window: Option<WindowRef>,
     },
+    /// Reply to [`OfficeRequest::Open`].
+    Opened {
+        session: DocSession,
+        info: DocInfo,
+        window: Option<WindowRef>,
+        /// e.g. [`FROM_PDF_WARNING`].
+        warnings: Vec<String>,
+    },
     Detached,
     Info(DocInfo),
     Read(ReadResult),
@@ -334,6 +382,8 @@ pub enum OfficeResponse {
     Undone,
     Selected,
     Saved,
+    /// A save with something to report ([`SaveReport`]); a plain save answers `Saved`.
+    SavedWith(SaveReport),
     /// Reply to [`OfficeRequest::Close`].
     Closed,
 }

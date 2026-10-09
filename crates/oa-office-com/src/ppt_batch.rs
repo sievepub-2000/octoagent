@@ -76,6 +76,38 @@ pub(crate) fn unsupported(op: &EditOp) -> Option<String> {
         EditOp::TrackChanges { .. } => {
             "PowerPoint does not track revisions; use comments to mark up a deck".into()
         }
+        EditOp::HeaderFooter {
+            section,
+            which,
+            link_to_previous,
+            header,
+            footer,
+            ..
+        } => {
+            if section.is_some() || which.is_some() || link_to_previous.is_some() {
+                "PowerPoint has no sections with headers of their own; header_footer sets the footer and slide numbers of every slide (leave out section, which and link_to_previous)".into()
+            } else if [header, footer].into_iter().flatten().any(|t| {
+                oa_office::wordkit::parse_lenient(t)
+                    .0
+                    .iter()
+                    .any(|x| matches!(x, oa_office::wordkit::Piece::Field(_)))
+            }) {
+                "PowerPoint footers take no {page} … tokens; use page_numbers for slide numbers".into()
+            } else {
+                return None;
+            }
+        }
+        EditOp::DefineStyle { .. }
+        | EditOp::HeadingNumbering { .. }
+        | EditOp::SectionSetup { .. }
+        | EditOp::InsertCaption { .. }
+        | EditOp::InsertCrossReference { .. }
+        | EditOp::Bookmark { .. }
+        | EditOp::Hyperlink { .. }
+        | EditOp::InsertNote { .. }
+        | EditOp::UpdateFields {} => {
+            format!("PowerPoint cannot do {}: it is a Word operation", op.tag())
+        }
         EditOp::WriteRange { .. }
         | EditOp::SetFormula { .. }
         | EditOp::FormatCells { .. }

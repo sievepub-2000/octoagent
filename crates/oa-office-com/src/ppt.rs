@@ -136,8 +136,8 @@ impl Adapter for PptAdapter {
         }
         crate::ppt_edit::select(s, target)
     }
-    fn save(&self, s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
-        crate::save::powerpoint(s, target)
+    fn save(&self, s: &Session, target: &SaveTarget) -> Result<oa_office::SaveReport, OfficeError> {
+        crate::save::powerpoint(s, target).map(|()| oa_office::SaveReport::default())
     }
     fn close(&self, s: &Session, save: bool) -> Result<(), OfficeError> {
         // `Presentation.Close` has no save flag: save first when the caller asked to keep edits.

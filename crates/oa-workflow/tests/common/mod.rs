@@ -341,6 +341,7 @@ fn kind_name(req: &OfficeRequest) -> &'static str {
         OfficeRequest::Select { .. } => "select",
         OfficeRequest::Save { .. } => "save",
         OfficeRequest::Close { .. } => "close",
+        OfficeRequest::Open { .. } => "open",
     }
 }
 

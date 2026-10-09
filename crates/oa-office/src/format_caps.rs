@@ -33,6 +33,8 @@ pub struct FormatCaps {
     pub size_step_pt: Option<f32>,
     /// What to do instead, for fields the program does not have at all.
     pub hints: &'static [(&'static str, &'static str)],
+    /// The driver resolves `{"target":"text", …}` targets (part of a paragraph, words, characters).
+    pub text_targets: bool,
 }
 
 const ALL_ALIGNMENTS: &[Alignment] = &[
@@ -45,31 +47,69 @@ const ALL_ALIGNMENTS: &[Alignment] = &[
 
 const ON_OFF: &[UnderlineStyle] = &[UnderlineStyle::None, UnderlineStyle::Single];
 
-/// Word (and WPS Writer): `Range.Font`, `Range.HighlightColorIndex`, `Range.ParagraphFormat`.
+/// Every underline style (Word's `WdUnderline` has all of them).
+const ALL_UNDERLINES: &[UnderlineStyle] = UnderlineStyle::ALL;
+
+/// Word (and WPS Writer): `Range.Font` (names, size, styles, effects, spacing, emphasis marks,
+/// shading), `Range.HighlightColorIndex` and `Range.ParagraphFormat` (alignment, indents in
+/// characters or points, line spacing rules, spacing in points or lines, pagination, outline
+/// level) — every field of the two formats (S1).
 pub const WORD: FormatCaps = FormatCaps {
     program: "Word",
     text: &[
         "font",
+        "latin_font",
+        "east_asian_font",
         "size",
+        "size_name",
+        "size_steps",
+        "size_delta",
         "bold",
         "italic",
         "underline",
+        "underline_color",
+        "strike",
+        "double_strike",
+        "superscript",
+        "subscript",
+        "caps",
+        "spacing_pt",
+        "scale_percent",
+        "position_pt",
+        "emphasis",
         "color",
         "highlight",
+        "shading",
     ],
     paragraph: &[
         "alignment",
         "first_line_indent_chars",
+        "first_line_indent_pt",
+        "hanging_indent_chars",
+        "hanging_indent_pt",
+        "left_indent_chars",
         "left_indent_pt",
-        "space_before_pt",
-        "space_after_pt",
+        "right_indent_chars",
+        "right_indent_pt",
         "line_spacing",
+        "line_spacing_pt",
+        "line_rule",
+        "space_before_pt",
+        "space_before_lines",
+        "space_after_pt",
+        "space_after_lines",
+        "keep_with_next",
+        "keep_together",
+        "page_break_before",
+        "widow_control",
+        "outline_level",
     ],
-    underline_styles: ON_OFF,
+    underline_styles: ALL_UNDERLINES,
     alignments: ALL_ALIGNMENTS,
     size_pt: (1.0, 1638.0),
     size_step_pt: Some(0.5),
     hints: &[],
+    text_targets: true,
 };
 
 /// Excel (and WPS Spreadsheets): `Range.Font` of whole cells.
@@ -86,6 +126,7 @@ pub const EXCEL: FormatCaps = FormatCaps {
         ("shading", "use format_cells with a fill"),
         ("alignment", "use format_cells h_align"),
     ],
+    text_targets: false,
 };
 
 /// PowerPoint (and WPS Presentation): `TextRange.Font`, `TextRange.ParagraphFormat`.
@@ -108,6 +149,7 @@ pub const POWERPOINT: FormatCaps = FormatCaps {
             "PowerPoint indents by outline level; paragraph indents arrive in a later version",
         ),
     ],
+    text_targets: false,
 };
 
 /// Publisher (`publisher.format_text`): `TextRange.Font`, `ParagraphFormat.Alignment`.
@@ -125,6 +167,7 @@ pub const PUBLISHER: FormatCaps = FormatCaps {
     size_pt: (0.5, 999.9),
     size_step_pt: None,
     hints: &[],
+    text_targets: false,
 };
 
 /// Visio (`visio.format_shape`): the shape's `Char.Size`, `Char.Style` and `Char.Color` cells.
@@ -137,6 +180,7 @@ pub const VISIO: FormatCaps = FormatCaps {
     size_pt: (1.0, 400.0),
     size_step_pt: None,
     hints: &[],
+    text_targets: false,
 };
 
 /// OneNote: no formatting tool yet.
@@ -149,6 +193,7 @@ pub const ONENOTE: FormatCaps = FormatCaps {
     size_pt: (1.0, 400.0),
     size_step_pt: None,
     hints: &[],
+    text_targets: false,
 };
 
 /// Outlook drafts: no formatting tool yet.
@@ -161,6 +206,7 @@ pub const OUTLOOK: FormatCaps = FormatCaps {
     size_pt: (1.0, 1638.0),
     size_step_pt: None,
     hints: &[],
+    text_targets: false,
 };
 
 /// The table of a document family's driver.
@@ -307,7 +353,7 @@ pub fn preflight(ops: &[EditOp], caps: &FormatCaps) -> Result<(), OfficeError> {
     for (i, op) in ops.iter().enumerate() {
         op.validate()
             .map_err(|m| at(i, OfficeError::InvalidArgument(m)))?;
-        if op.target().is_some_and(crate::edit::Target::is_text) {
+        if !caps.text_targets && op.target().is_some_and(crate::edit::Target::is_text) {
             return Err(at(i, textspan::not_yet(caps.program)));
         }
         let mut texts = op.text_formats().into_iter();
@@ -356,7 +402,8 @@ mod tests {
             );
         }
         let steps = text(serde_json::json!({ "size_steps": 1 }));
-        for caps in [&WORD, &EXCEL, &POWERPOINT, &PUBLISHER, &VISIO] {
+        assert!(check_text(&steps, &WORD).is_ok(), "Word has size_steps (S1)");
+        for caps in [&EXCEL, &POWERPOINT, &PUBLISHER, &VISIO] {
             assert!(
                 check_text(&steps, caps).is_err(),
                 "{} has no size_steps yet",
@@ -367,7 +414,8 @@ mod tests {
             underline: Some(Underline::Style(UnderlineStyle::Double)),
             ..TextFormat::default()
         };
-        let m = check_text(&double, &WORD).unwrap_err().to_string();
+        assert!(check_text(&double, &WORD).is_ok(), "Word has every underline");
+        let m = check_text(&double, &POWERPOINT).unwrap_err().to_string();
         assert!(m.contains("underline \"double\""), "{m}");
         let highlight = TextFormat {
             highlight: Some(Highlight::DarkBlue),
@@ -380,6 +428,31 @@ mod tests {
                 .to_string()
                 .contains("shape fill")
         );
+    }
+
+    #[test]
+    fn word_sets_every_field_of_both_formats() {
+        let text = crate::catalog::text_fields_for(Some(oa_core::DocKind::Word));
+        let all_text = TextFormat {
+            size: Some(12.0),
+            ..TextFormat::default()
+        };
+        assert!(check_text(&all_text, &WORD).is_ok());
+        for field in serde_json::to_value(schemars::schema_for!(TextFormat)).unwrap()["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            assert!(WORD.text.contains(&field.as_str()), "Word lacks {field}");
+            assert!(text.contains(field), "{field}");
+        }
+        for field in serde_json::to_value(schemars::schema_for!(ParagraphFormat)).unwrap()["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            assert!(WORD.paragraph.contains(&field.as_str()), "Word lacks {field}");
+        }
     }
 
     #[test]
@@ -423,8 +496,9 @@ mod tests {
             { "op": "format_text", "target": { "target": "document" }, "format": { "size_name": "小四" } }
         ]))
         .unwrap();
-        let e = preflight(&ops, &WORD).unwrap_err().to_string();
+        let e = preflight(&ops, &EXCEL).unwrap_err().to_string();
         assert!(e.contains("operation 2") && e.contains("size_name"), "{e}");
+        assert!(preflight(&ops, &WORD).is_ok(), "Word has named sizes (S1)");
         let text_target: Vec<EditOp> = serde_json::from_value(serde_json::json!([{
             "op": "format_text",
             "target": { "target": "text", "in": { "target": "document" }, "find": { "text": "重要" } },
@@ -434,6 +508,11 @@ mod tests {
         let e = preflight(&text_target, &EXCEL).unwrap_err();
         assert!(matches!(e, OfficeError::Unsupported(_)));
         assert!(e.to_string().contains("later version"), "{e}");
+        assert!(
+            preflight(&text_target, &WORD).is_ok(),
+            "Word resolves text targets (S1)"
+        );
+        const { assert!(WORD.text_targets && !POWERPOINT.text_targets && !EXCEL.text_targets) };
         let fine: Vec<EditOp> = vec![EditOp::Delete {
             target: Target::Selection,
         }];

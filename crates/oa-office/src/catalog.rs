@@ -31,8 +31,6 @@ const WP: &[DocKind] = &[W, P];
 const WORD: &[DocKind] = &[W];
 const EXCEL: &[DocKind] = &[X];
 const PPT: &[DocKind] = &[P];
-/// Not supported by any program yet (its program's stage adds it).
-const NOT_YET: &[DocKind] = &[];
 
 /// The programs that support one operation, target or read query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +62,15 @@ pub const OPS: &[Support] = &[
     s("insert_toc", WORD),
     s("comment", WP),
     s("track_changes", WORD),
+    s("define_style", WORD),
+    s("heading_numbering", WORD),
+    s("section_setup", WORD),
+    s("insert_caption", WORD),
+    s("insert_cross_reference", WORD),
+    s("bookmark", WORD),
+    s("hyperlink", WORD),
+    s("insert_note", WORD),
+    s("update_fields", WORD),
     s("write_range", EXCEL),
     s("set_formula", EXCEL),
     s("format_cells", EXCEL),
@@ -93,6 +100,45 @@ pub const OPS: &[Support] = &[
     s("add_macro_module", WXP),
 ];
 
+/// Operations the per-request schema shows by name and summary only: their fields (and an example)
+/// come from `document.capabilities`, which keeps the schema the model receives with every request
+/// within its budget. These are the long-document and setup operations a task uses a few times
+/// at most, normally following a skill that spells the call out.
+pub const BRIEF_OPS: &[&str] = &[
+    "page_setup",
+    "header_footer",
+    "comment",
+    "track_changes",
+    "define_style",
+    "heading_numbering",
+    "section_setup",
+    "insert_caption",
+    "insert_cross_reference",
+    "bookmark",
+    "hyperlink",
+    "insert_note",
+    "run_macro",
+    "add_macro_module",
+];
+
+/// Further operations shown without fields when every program's vocabulary is shown at once (no
+/// document docked yet): once a document is docked, its program's schema has their fields.
+pub const BRIEF_OPS_ALL_PROGRAMS: &[&str] = &[
+    "insert_toc",
+    "insert_break",
+    "conditional_format",
+    "create_pivot",
+    "format_chart",
+    "freeze_panes",
+    "auto_filter",
+    "add_animation",
+    "clear_animations",
+    "set_transition",
+    "apply_design",
+    "set_notes",
+    "move_slide",
+];
+
 /// Every `Target` kind, with the programs whose driver resolves it.
 pub const TARGETS: &[Support] = &[
     s("selection", WXP),
@@ -102,7 +148,7 @@ pub const TARGETS: &[Support] = &[
     s("range", EXCEL),
     s("shape", PPT),
     s("slide", PPT),
-    s("text", NOT_YET),
+    s("text", WORD),
 ];
 
 /// Every `ReadQuery`, with the programs whose driver answers it.
@@ -117,7 +163,9 @@ pub const QUERIES: &[Support] = &[
     s("sheets", EXCEL),
     s("slide", PPT),
     s("find", WXP),
-    s("format", NOT_YET),
+    s("format", WORD),
+    s("layout", WORD),
+    s("styles", WORD),
 ];
 
 /// Valid examples of every operation (parsed and validated by a test; shown by
@@ -138,6 +186,14 @@ pub const OP_EXAMPLES: &[(&str, &str)] = &[
     (
         "format_text",
         r##"{"op":"format_text","target":{"target":"paragraphs","from":2,"to":2},"format":{"bold":true,"color":"#C00000","size":14}}"##,
+    ),
+    (
+        "format_text",
+        r#"{"op":"format_text","target":{"target":"paragraphs","from":3,"to":3},"format":{"size_steps":1}}"#,
+    ),
+    (
+        "format_text",
+        r#"{"op":"format_text","target":{"target":"text","in":{"target":"document"},"find":{"text":"重要","all":true}},"format":{"color":"red","bold":true,"underline":"wavy"}}"#,
     ),
     (
         "format_paragraph",
@@ -168,8 +224,16 @@ pub const OP_EXAMPLES: &[(&str, &str)] = &[
         r#"{"op":"insert_break","target":{"target":"paragraphs","from":12,"to":12},"kind":"page"}"#,
     ),
     (
+        "insert_break",
+        r#"{"op":"insert_break","target":{"target":"paragraphs","from":5,"to":5},"kind":"odd_page"}"#,
+    ),
+    (
         "header_footer",
         r#"{"op":"header_footer","header":"年度报告","page_numbers":true}"#,
+    ),
+    (
+        "header_footer",
+        r#"{"op":"header_footer","section":3,"link_to_previous":false,"header":"{chapter}","footer":"第 {page} 页 共 {pages} 页"}"#,
     ),
     (
         "page_setup",
@@ -177,13 +241,62 @@ pub const OP_EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "insert_toc",
-        r#"{"op":"insert_toc","target":{"target":"paragraphs","from":2,"to":2},"levels":3}"#,
+        r#"{"op":"insert_toc","target":{"target":"paragraphs","from":2,"to":2},"levels":3,"title":"目录","leader":"dots"}"#,
+    ),
+    (
+        "insert_toc",
+        r#"{"op":"insert_toc","target":{"target":"paragraphs","from":3,"to":3},"figures":"图"}"#,
     ),
     (
         "comment",
         r#"{"op":"comment","target":{"target":"find","text":"预算"},"text":"请核对这个数字"}"#,
     ),
     ("track_changes", r#"{"op":"track_changes","on":true}"#),
+    (
+        "define_style",
+        r#"{"op":"define_style","name":"Heading 1","font":{"font":"黑体","size_name":"三号","bold":true},"paragraph":{"alignment":"center","space_before_lines":1,"space_after_lines":1,"page_break_before":true}}"#,
+    ),
+    (
+        "define_style",
+        r#"{"op":"define_style","name":"Normal","font":{"east_asian_font":"宋体","latin_font":"Times New Roman","size_name":"小四"},"paragraph":{"line_spacing":1.5,"first_line_indent_chars":2}}"#,
+    ),
+    (
+        "heading_numbering",
+        r#"{"op":"heading_numbering","preset":"chapter"}"#,
+    ),
+    (
+        "heading_numbering",
+        r#"{"op":"heading_numbering","levels":[{"format":"第%1章","numerals":"chinese"},{"format":"%1.%2","numerals":"legal"},{"format":"%1.%2.%3","numerals":"legal"}]}"#,
+    ),
+    (
+        "section_setup",
+        r#"{"op":"section_setup","section":2,"page_number_style":"roman","page_number_start":1}"#,
+    ),
+    (
+        "section_setup",
+        r#"{"op":"section_setup","size_cm":[18.5,26],"margins_cm":[2.5,2,2.5,2],"gutter_cm":0.5,"mirror_margins":true}"#,
+    ),
+    (
+        "insert_caption",
+        r#"{"op":"insert_caption","target":{"target":"paragraphs","from":12,"to":12},"label":"图","text":"系统结构"}"#,
+    ),
+    (
+        "insert_cross_reference",
+        r#"{"op":"insert_cross_reference","target":{"target":"find","text":"如所示"},"at":"end","bookmark":"fig_1","show":"text"}"#,
+    ),
+    (
+        "bookmark",
+        r#"{"op":"bookmark","target":{"target":"paragraphs","from":20,"to":20},"name":"结论"}"#,
+    ),
+    (
+        "hyperlink",
+        r#"{"op":"hyperlink","target":{"target":"find","text":"官方网站"},"url":"https://www.example.com"}"#,
+    ),
+    (
+        "insert_note",
+        r#"{"op":"insert_note","target":{"target":"find","text":"龙山文化"},"text":"见《考古》1990 年第 3 期。"}"#,
+    ),
+    ("update_fields", r#"{"op":"update_fields"}"#),
     (
         "write_range",
         r#"{"op":"write_range","sheet":"Sheet1","top_left":"A1","values":[["月份","销售额"],["7月",120],["合计","=SUM(B2:B2)"]]}"#,
@@ -280,6 +393,10 @@ pub const TARGET_EXAMPLES: &[(&str, &str)] = &[
         "text",
         r#"{"target":"text","in":{"target":"paragraphs","from":3,"to":3},"find":{"text":"重要","occurrence":2}}"#,
     ),
+    (
+        "text",
+        r#"{"target":"text","in":{"target":"paragraphs","from":2,"to":2},"sentence":1,"chars":{"start":0,"len":3}}"#,
+    ),
 ];
 
 /// Valid examples of every read query.
@@ -301,6 +418,8 @@ pub const QUERY_EXAMPLES: &[(&str, &str)] = &[
         "format",
         r#"{"query":"format","target":{"target":"paragraphs","from":2,"to":2}}"#,
     ),
+    ("layout", r#"{"query":"layout"}"#),
+    ("styles", r#"{"query":"styles"}"#),
 ];
 
 /// The name a program goes by in the catalog and in `document.capabilities`.
@@ -963,11 +1082,15 @@ mod tests {
         let ppt = ops_for(Some(DocKind::PowerPoint));
         assert!(ppt.contains(&"add_animation") && !ppt.contains(&"write_range"));
         assert_eq!(ops_for(None).len(), OPS.len());
+        assert!(targets_for(Some(DocKind::Word)).contains(&"text"));
         assert!(
-            !targets_for(None).contains(&"text"),
-            "no program has text targets yet"
+            !targets_for(Some(DocKind::PowerPoint)).contains(&"text")
+                && !targets_for(Some(DocKind::Excel)).contains(&"text"),
+            "PowerPoint and Excel get text targets in their stages"
         );
-        assert!(!queries_for(None).contains(&"format"));
+        assert!(queries_for(Some(DocKind::Word)).contains(&"format"));
+        assert!(!queries_for(Some(DocKind::Excel)).contains(&"format"));
+        assert!(word.contains(&"heading_numbering") && !ppt.contains(&"section_setup"));
         assert_eq!(
             text_fields_for(Some(DocKind::Excel)),
             vec!["bold", "color", "font", "italic", "size", "underline"]
@@ -1014,7 +1137,7 @@ mod tests {
         let q = query_card("range", None).unwrap();
         assert_eq!(q["examples"][0]["address"], "A1:D20");
         let t = target_card("text", None).unwrap();
-        assert_eq!(t["programs"], json!([]));
+        assert_eq!(t["programs"], json!(["word"]));
         assert!(format_card("paragraph", Some(DocKind::Word)).is_ok());
         assert!(format_card("border", None).is_err());
     }
@@ -1029,7 +1152,9 @@ mod tests {
             None,
         ] {
             let text = serde_json::to_string(&overview(kind)).unwrap();
-            let limit = if kind.is_some() { 3500 } else { 8000 };
+            // Word's long-document operations and its full format vocabulary (S1) roughly doubled
+            // its overview; it is an on-demand answer, not part of every request.
+            let limit = if kind.is_some() { 6000 } else { 10_000 };
             println!("overview {kind:?}: {} bytes", text.len());
             assert!(text.len() <= limit, "{kind:?}: {} bytes", text.len());
         }
