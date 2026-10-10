@@ -92,6 +92,8 @@ mod imp {
                             address: "B4".into(),
                             formula: "=SUM(B2:B3)".into(),
                             fill_to: None,
+                            array: false,
+                            r1c1: false,
                         },
                     ],
                 ),

@@ -13,6 +13,7 @@
 //! `AccessVBOM` registry value: flipping a security setting from automation is exactly what this
 //! driver exists not to do.
 
+use oa_core::DocKind;
 use oa_office::{EditOp, OfficeError};
 
 use crate::dispatch::{Arg, Dispatch};
@@ -27,6 +28,29 @@ pub(crate) const MAX_MACRO_ARGS: usize = 10;
 
 /// The Trust Center instruction shown when `VBProject` cannot be read (trust setting off).
 pub(crate) const TRUST_CENTER_MESSAGE: &str = "需要在 Office 信任中心开启\u{201c}信任对 VBA 工程对象模型的访问\u{201d}\u{2014}\u{2014}这是安全设置，请用户自己打开";
+
+/// What the model is told besides [`TRUST_CENTER_MESSAGE`]: the route that needs no VBA.
+pub(crate) const NO_VBA_ROUTE: &str = "nothing was changed. Without VBA, do the same with document.edit operations, loop over them in script.run, or set one object-model property with office.invoke";
+
+/// [`NO_VBA_ROUTE`] with the operations of `kind` that most often replace a macro.
+pub(crate) fn no_vba_route(kind: DocKind) -> String {
+    let ops = match kind {
+        DocKind::Excel => {
+            "write_range, set_formula, statistics, create_pivot, create_chart, conditional_format"
+        }
+        DocKind::Word => "write_text, find_replace, format_text, format_paragraph, insert_table",
+        DocKind::PowerPoint => "add_slide, write_text, add_text_box, add_shape, insert_image, set_transition",
+    };
+    NO_VBA_ROUTE.replacen(
+        "document.edit operations",
+        &format!("document.edit operations ({ops})"),
+        1,
+    )
+}
+
+/// The message of a macro Excel refuses to run. Excel says the same for a macro that is not there
+/// and for macros that are disabled for the file, so the message names both.
+pub(crate) const MACROS_DISABLED_MESSAGE: &str = "找不到这个宏，或宏被禁用：请确认宏名（模块名.过程名）存在于这个文档中；宏被禁用时请用户在信任中心启用宏，或在文档的消息栏中点击\u{201c}启用内容\u{201d}。不用宏也可以：用 document.edit 的操作，或在 script.run 里循环调用它们";
 
 /// Validate a macro call before it reaches Office: a name, and at most [`MAX_MACRO_ARGS`] arguments.
 ///
@@ -50,15 +74,48 @@ pub(crate) fn check_run(name: &str, args: &[serde_json::Value]) -> Result<(), Of
 pub(crate) fn run(s: &Session, name: &str, args: &[serde_json::Value]) -> Result<String, OfficeError> {
     check_run(name, args)?;
     let name = name.trim();
+    // Excel: an unqualified name runs the macro of the agent's own workbook, not one of the same
+    // name in another workbook the user has open.
+    let qualified = match s.kind {
+        oa_core::DocKind::Excel => qualify(name, &s.document.string("Name").unwrap_or_default()),
+        _ => name.to_owned(),
+    };
     let com_args: Vec<Arg<'_>> = args.iter().map(Arg::Json).collect();
     let result = s
         .application
         .call(
             "Run",
-            &[Arg::Str(name)].into_iter().chain(com_args).collect::<Vec<_>>(),
-        )?
+            &[Arg::Str(&qualified)]
+                .into_iter()
+                .chain(com_args)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|e| match &e {
+            // Retryable, not Fatal: a wrong macro name is the model's to fix, and without macros
+            // the work still has a route (document.edit, script.run).
+            OfficeError::Com(m) if disabled(m) => OfficeError::Unsupported(MACROS_DISABLED_MESSAGE.into()),
+            _ => e,
+        })?
         .value();
     Ok(describe_return(name, &result))
+}
+
+/// `'Book 1.xlsm'!Module1.Report` for `Module1.Report` (apostrophes doubled); a name that names
+/// its workbook already is kept.
+pub(crate) fn qualify(name: &str, workbook: &str) -> String {
+    if name.contains('!') || workbook.is_empty() {
+        return name.to_owned();
+    }
+    format!("'{}'!{name}", workbook.replace('\'', "''"))
+}
+
+/// Excel's words for "macros are disabled" / "the macro may not be available".
+fn disabled(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.contains("may not be available")
+        || m.contains("macros may be disabled")
+        || m.contains("宏可能")
+        || m.contains("禁用")
 }
 
 /// Add a standard VBA module holding `code`:
@@ -67,7 +124,13 @@ pub(crate) fn run(s: &Session, name: &str, args: &[serde_json::Value]) -> Result
 ///
 /// Reading `VBProject` is the step that fails when the Trust Center setting is off; that failure
 /// is reported as `Blocked` with the user-facing instruction, and nothing else is attempted.
-pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Result<String, OfficeError> {
+pub(crate) fn add_module(
+    document: &Dispatch,
+    kind: DocKind,
+    module: &str,
+    code: &str,
+    replace: bool,
+) -> Result<String, OfficeError> {
     let module = module.trim();
     if module.is_empty() {
         return Err(OfficeError::InvalidArgument("a macro module needs a name".into()));
@@ -85,27 +148,59 @@ pub(crate) fn add_module(document: &Dispatch, module: &str, code: &str) -> Resul
              into the document; the result is reported in the chat"
         )));
     }
-    let vb_project = document
+    // The trust check comes first and changes nothing: with the setting off, reading
+    // `VBProject` (or its components) fails, and the call is refused before anything is added.
+    let components = document
         .obj("VBProject")
-        .map_err(|_| OfficeError::Blocked(TRUST_CENTER_MESSAGE.into()))?;
-    let components = vb_project.obj("VBComponents")?;
-    let added = components
-        .call("Add", &[Arg::I32(VBEXT_CT_STD_MODULE)])?
-        .object("Add")?;
-    // A rejected module name (not a valid VBA identifier, or already taken) is the model's
-    // mistake; Office's own error would say "not a valid name" without naming the module.
-    added.put("Name", Arg::Str(module)).map_err(|_| {
-        OfficeError::InvalidArgument(format!(
-            "\u{201c}{module}\u{201d} cannot be a VBA module name (letters, digits and underscores, not starting with a digit, and not already in use)"
-        ))
-    })?;
+        .and_then(|p| p.obj("VBComponents"))
+        .map_err(|_| OfficeError::Blocked(format!("{TRUST_CENTER_MESSAGE}; {}", no_vba_route(kind))))?;
     // `ActiveDocument` / `ActiveWorkbook` are whatever the user activated last — maybe another
     // file they opened while the agent works. The module lives in the agent's own document, so
     // `ThisDocument` / `ThisWorkbook` always mean that one.
     let code = bind_to_own_document(code);
-    added
-        .obj("CodeModule")?
-        .call("AddFromString", &[Arg::Str(&code)])?;
+    let existing = components
+        .call("Item", &[Arg::Str(module)])
+        .and_then(|o| o.object("Item"))
+        .ok();
+    if let Some(existing) = existing {
+        if !replace {
+            return Err(OfficeError::InvalidArgument(format!(
+                "there is a VBA module \u{201c}{module}\u{201d} already; give replace true to replace its code, or another name"
+            )));
+        }
+        let code_module = existing.obj("CodeModule")?;
+        let lines = code_module.int("CountOfLines").unwrap_or(0);
+        if lines > 0 {
+            code_module.call(
+                "DeleteLines",
+                &[Arg::I32(1), Arg::I32(i32::try_from(lines).unwrap_or(i32::MAX))],
+            )?;
+        }
+        code_module.call("AddFromString", &[Arg::Str(&code)])?;
+        return Ok(format!(
+            "replaced the code of the VBA module \u{201c}{module}\u{201d} ({} lines)",
+            code.lines().count()
+        ));
+    }
+    let added = components
+        .call("Add", &[Arg::I32(VBEXT_CT_STD_MODULE)])?
+        .object("Add")?;
+    // A rejected module name (not a valid VBA identifier) is the model's mistake; Office's own
+    // error would say "not a valid name" without naming the module. The empty module goes again,
+    // so nothing is left half-done.
+    if added.put("Name", Arg::Str(module)).is_err() {
+        let _ = components.call("Remove", &[Arg::Obj(&added)]);
+        return Err(OfficeError::InvalidArgument(format!(
+            "\u{201c}{module}\u{201d} cannot be a VBA module name (letters, digits and underscores, not starting with a digit)"
+        )));
+    }
+    if let Err(e) = added
+        .obj("CodeModule")
+        .and_then(|m| m.call("AddFromString", &[Arg::Str(&code)]))
+    {
+        let _ = components.call("Remove", &[Arg::Obj(&added)]);
+        return Err(e);
+    }
     Ok(format!(
         "added the VBA module \u{201c}{module}\u{201d} ({} lines)",
         code.lines().count()
@@ -299,7 +394,8 @@ End Sub";
         }));
         assert!(is_macro_op(&EditOp::AddMacroModule {
             module: "M".into(),
-            code: "Sub X(): End Sub".into()
+            code: "Sub X(): End Sub".into(),
+            replace: false,
         }));
     }
 
@@ -401,6 +497,49 @@ End Sub";
             !TRUST_CENTER_MESSAGE.contains("请 agent 修改"),
             "the driver must never offer to change it itself"
         );
+    }
+
+    #[test]
+    fn excel_macro_names_are_qualified_with_the_agent_s_workbook() {
+        assert_eq!(
+            qualify("Module1.Report", "销售.xlsm"),
+            "'销售.xlsm'!Module1.Report"
+        );
+        assert_eq!(qualify("Report", "O'Neil.xlsm"), "'O''Neil.xlsm'!Report");
+        assert_eq!(
+            qualify("'Other.xlsm'!Report", "销售.xlsm"),
+            "'Other.xlsm'!Report",
+            "a name that names its workbook is kept"
+        );
+        assert_eq!(qualify("Report", ""), "Report");
+        assert!(disabled(
+            "Cannot run the macro 'X'. The macro may not be available in this workbook or all macros may be disabled."
+        ));
+        assert!(!disabled("Type mismatch"));
+        assert!(NO_VBA_ROUTE.contains("script.run") && NO_VBA_ROUTE.contains("nothing was changed"));
+        assert!(MACROS_DISABLED_MESSAGE.contains("启用"));
+    }
+
+    #[test]
+    fn the_no_vba_route_names_operations_of_the_program_that_refused() {
+        for kind in [DocKind::Word, DocKind::Excel, DocKind::PowerPoint] {
+            let route = no_vba_route(kind);
+            assert!(
+                route.contains("nothing was changed") && route.contains("script.run"),
+                "{route}"
+            );
+            let named = route
+                .split_once('(')
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .map(|(ops, _)| ops)
+                .unwrap_or_else(|| panic!("{kind:?}: {route}"));
+            let carried = oa_office::catalog::ops_for(Some(kind));
+            for op in named.split(", ") {
+                assert!(carried.contains(&op), "{kind:?} cannot do {op}");
+            }
+        }
+        // Word is never sent to Excel's cell operations.
+        assert!(!no_vba_route(DocKind::Word).contains("write_range"));
     }
 
     #[test]

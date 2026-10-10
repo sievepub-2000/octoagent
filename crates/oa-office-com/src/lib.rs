@@ -53,7 +53,13 @@ mod view;
 mod watchdog;
 
 #[cfg(windows)]
+mod excel_chart;
+#[cfg(windows)]
+mod excel_data;
+#[cfg(windows)]
 mod excel_edit;
+#[cfg(windows)]
+mod excel_format;
 pub mod plugin;
 // Planning of PowerPoint batches: used by the Windows-only editor, tested on every platform.
 #[cfg(all(test, windows))]
@@ -64,6 +70,12 @@ mod ppt_batch;
 mod ppt_edit;
 #[cfg(all(test, windows))]
 mod smoke_tests;
+// Real-Excel tests of stage S2 (ignored by default; hidden private instances only).
+#[cfg(all(test, windows))]
+mod excel_smoke_tests;
+// Independent real-Excel check of stage S2 (ignored by default; hidden private instances only).
+#[cfg(all(test, windows))]
+mod excel_verify_tests;
 #[cfg(windows)]
 mod word;
 #[cfg(windows)]
@@ -336,6 +348,13 @@ mod driver {
         /// True when this driver runs hidden instances in the background.
         pub fn is_background(&self) -> bool {
             self.inner.background
+        }
+
+        /// The process ids of the hidden instances this driver started and still runs (tests:
+        /// exactly the processes a test may wait for and end — never another Excel).
+        #[cfg(test)]
+        pub(crate) fn instance_pids(&self) -> Vec<u32> {
+            self.inner.pids.lock().values().copied().collect()
         }
 
         /// Quit every hidden application instance this driver started (§11.3: the workflow quits

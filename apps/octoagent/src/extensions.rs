@@ -226,6 +226,10 @@ const BUILTIN: &[(&str, &str)] = &[
         "chinese-plain-writing",
         include_str!("../skills/chinese-plain-writing/SKILL.md"),
     ),
+    (
+        "excel-analysis",
+        include_str!("../skills/excel-analysis/SKILL.md"),
+    ),
     ("long-article", include_str!("../skills/long-article/SKILL.md")),
     ("ppt-design", include_str!("../skills/ppt-design/SKILL.md")),
     ("use-template", include_str!("../skills/use-template/SKILL.md")),

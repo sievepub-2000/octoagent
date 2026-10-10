@@ -118,6 +118,16 @@ const EDIT_OPS: &[&str] = &[
     r##"{"op":"hyperlink","target":{"target":"find","text":"官网"},"url":"https://example.com","bookmark":null}"##,
     r##"{"op":"insert_note","target":{"target":"find","text":"龙山文化"},"text":"出处。","endnote":false}"##,
     r##"{"op":"update_fields"}"##,
+    // Excel (S2): the shapes the excel-analysis skill and the tool examples teach.
+    r##"{"op":"statistics","source":"B1:C101","dest":"F1","measures":["mean","median","stdev"],"bins":[60,70,80,90,100]}"##,
+    r##"{"op":"create_chart","chart_type":"combo","series":[{"name":"销售额","values":"B2:B13","x_values":"A2:A13","chart_type":"column"},{"name":"增长率","values":"C2:C13","chart_type":"line_markers","axis":"secondary"}]}"##,
+    r##"{"op":"format_chart","chart":"占比","labels":{"percent":true,"number_format":"0.0%","position":"best_fit"}}"##,
+    r##"{"op":"format_series","chart":1,"series":2,"marker":"circle","trendline":{"kind":"linear","show_r2":true}}"##,
+    r##"{"op":"create_pivot","source":"A1:E500","dest_sheet":"透视","rows":["地区"],"values":[{"field":"金额","aggregate":"sum"},{"field":"金额","show_as":"percent_of_total"}]}"##,
+    r##"{"op":"data_validation","address":"C2:C200","kind":"list","values":["是","否"]}"##,
+    r##"{"op":"define_name","name":"销售额","refers_to":"数据!C2:C101"}"##,
+    r##"{"op":"delete_name","name":"销售额"}"##,
+    r##"{"op":"format_text","target":{"target":"text","in":{"target":"range","address":"B3"},"find":{"text":"合计"}},"format":{"bold":true,"color":"red"}}"##,
 ];
 
 /// Queries as they were written before.

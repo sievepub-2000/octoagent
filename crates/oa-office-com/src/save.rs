@@ -19,7 +19,10 @@
 //!    reports both the backup and the warning ([`oa_office::FROM_PDF_WARNING`]).
 //!
 //! A document opened from a file keeps that file's format when it is saved in place: .rtf stays
-//! RTF, .odt OpenDocument (`wdFormatOpenDocumentText`), .doc Word 97, .txt plain text (UTF-8).
+//! RTF, .odt OpenDocument (`wdFormatOpenDocumentText`), .doc Word 97, .txt plain text (UTF-8);
+//! a workbook .ods (`xlOpenDocumentSpreadsheet`), .csv (UTF-8 or ANSI as it was), .xls, .xlsm
+//! (S2). A workbook with VBA code is never saved as .xlsx, which would drop the code: it goes to
+//! the .xlsm beside it.
 //!
 //! Before Word saves or exports a PDF it updates the document's numbering, reference and
 //! table-of-contents fields ([`crate::word_layout::update_fields`]), so page numbers and caption
@@ -33,6 +36,7 @@
 use std::path::{Path, PathBuf};
 
 use oa_office::{OfficeError, SaveReport, SaveTarget};
+use serde_json::Value;
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::session::Session;
@@ -231,6 +235,9 @@ pub const WORD_OPENS: &[&str] = &[
     "docx", "docm", "doc", "dotx", "rtf", "odt", "txt", "htm", "html", "pdf",
 ];
 
+/// The extensions `document.open` hands to Excel (S2).
+pub const EXCEL_OPENS: &[&str] = &["xlsx", "xlsm", "xls", "xlsb", "xltx", "csv", "ods"];
+
 /// `SaveAs2(FileName, FileFormat[, …, Encoding])`: plain text gets UTF-8, everything else its
 /// format alone. Word's alerts are off for the call: a format with fewer features than Word's own
 /// (RTF, ODT, .doc) may otherwise stop to ask whether to keep it.
@@ -408,6 +415,20 @@ fn backup_stamp() -> String {
     )
 }
 
+/// `XlFileFormat` values (read from Excel 2021's type library).
+const XL_OPEN_XML_WORKBOOK: i32 = 51;
+const XL_OPEN_XML_WORKBOOK_MACRO_ENABLED: i32 = 52;
+const XL_EXCEL12: i32 = 50;
+const XL_EXCEL8: i32 = 56;
+pub(crate) const XL_CSV: i32 = 6;
+const XL_CSV_UTF8: i32 = 62;
+const XL_OPEN_DOCUMENT_SPREADSHEET: i32 = 60;
+const XL_UNICODE_TEXT: i32 = 42;
+const XL_OPEN_XML_TEMPLATE: i32 = 54;
+const XL_OPEN_XML_TEMPLATE_MACRO_ENABLED: i32 = 53;
+/// `XlCellType.xlCellTypeFormulas`.
+const XL_CELL_TYPE_FORMULAS: i32 = -4123;
+
 /// `XlFileFormat` for an extension (learn.microsoft.com/office/vba/api/excel.xlfileformat).
 pub(crate) fn excel_format_for(path: &str) -> i32 {
     let ext = Path::new(path)
@@ -415,14 +436,256 @@ pub(crate) fn excel_format_for(path: &str) -> i32 {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "xlsm" => 52, // xlOpenXMLWorkbookMacroEnabled
-        "xlsb" => 50, // xlExcel12
-        "xls" => 56,  // xlExcel8
-        "csv" => 62,  // xlCSVUTF8 (keeps Chinese text)
-        "txt" => 42,  // xlUnicodeText
-        "xltx" => 54, // xlOpenXMLTemplate
-        _ => 51,      // xlOpenXMLWorkbook (.xlsx)
+        "xlsm" => XL_OPEN_XML_WORKBOOK_MACRO_ENABLED,
+        "xlsb" => XL_EXCEL12,
+        "xls" => XL_EXCEL8,
+        "csv" => XL_CSV_UTF8, // keeps Chinese text
+        "txt" => XL_UNICODE_TEXT,
+        "xltx" => XL_OPEN_XML_TEMPLATE,
+        "xltm" => XL_OPEN_XML_TEMPLATE_MACRO_ENABLED,
+        "ods" => XL_OPEN_DOCUMENT_SPREADSHEET,
+        _ => XL_OPEN_XML_WORKBOOK, // .xlsx
     }
+}
+
+/// The CSV flavour a file is written back in: UTF-8 (with its byte order mark) when it was UTF-8,
+/// else the system's ANSI code page.
+fn csv_format_of(path: &Path) -> i32 {
+    match std::fs::read(path) {
+        Ok(bytes) if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) || crate::excel::needs_bom(&bytes) => XL_CSV_UTF8,
+        Ok(_) => XL_CSV,
+        Err(_) => XL_CSV_UTF8,
+    }
+}
+
+/// File formats that keep a VBA project.
+fn keeps_macros(format: i32) -> bool {
+    matches!(
+        format,
+        XL_OPEN_XML_WORKBOOK_MACRO_ENABLED | XL_EXCEL12 | XL_EXCEL8 | XL_OPEN_XML_TEMPLATE_MACRO_ENABLED
+    )
+}
+
+/// The xlsm trap: a workbook holding VBA code saved as .xlsx loses the code without a word
+/// (Excel's "VB project cannot be saved in a macro-free workbook" question is answered "yes,
+/// drop it" while alerts are off). Such a save goes to the .xlsm beside the .xlsx instead; a CSV
+/// or ODS keeps its format and the result says the code is not in it.
+fn vba_guard(s: &Session, path: &str, format: i32, report: &mut SaveReport) -> (String, i32) {
+    // `HasVBProject` needs no access to the VBA project: safe to read with the trust setting off.
+    if !s.document.boolean("HasVBProject").unwrap_or(false) || keeps_macros(format) {
+        return (path.to_owned(), format);
+    }
+    if format == XL_OPEN_XML_WORKBOOK {
+        let target = Path::new(path).with_extension("xlsm");
+        let target = if target.exists() && !same_file(s, &target) {
+            unique(&target)
+        } else {
+            target
+        };
+        let shown = target.display().to_string();
+        report.warnings.push(format!(
+            "the workbook holds VBA code, which .xlsx cannot keep: it was saved as {shown} (macro-enabled) instead; {path} was not changed"
+        ));
+        return (shown, XL_OPEN_XML_WORKBOOK_MACRO_ENABLED);
+    }
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    report.warnings.push(format!(
+        "the VBA code of the workbook is not kept in a .{ext} file; save a copy as .xlsm to keep it"
+    ));
+    (path.to_owned(), format)
+}
+
+/// Whether `path` is the workbook's own file.
+fn same_file(s: &Session, path: &Path) -> bool {
+    s.document
+        .string("FullName")
+        .is_ok_and(|full| Path::new(&full) == path)
+}
+
+/// The warning every CSV save carries.
+fn csv_warning(s: &Session) -> String {
+    let sheet = s
+        .document
+        .obj("ActiveSheet")
+        .and_then(|w| w.string("Name"))
+        .unwrap_or_default();
+    let others = s
+        .document
+        .obj("Worksheets")
+        .and_then(|w| w.int("Count"))
+        .unwrap_or(1)
+        - 1;
+    let mut m = format!(
+        "a CSV file keeps only the values of the active sheet “{sheet}”: formatting, formulas (their results stay), charts and pivot tables are not in it"
+    );
+    if others > 0 {
+        m.push_str(&format!(", nor the other {others} sheet(s)"));
+    }
+    m
+}
+
+/// The CSV flavours of `XlFileFormat` (xlCSV, xlCSVMac, xlCSVMSDOS, xlCSVWindows, xlCSVUTF8).
+fn is_csv(format: i32) -> bool {
+    matches!(format, XL_CSV | 22 | 24 | 23 | XL_CSV_UTF8)
+}
+
+/// Where and how an in-place save writes.
+#[derive(Debug, PartialEq, Eq)]
+struct InPlace {
+    dest: String,
+    format: i32,
+    /// `Workbook.Save` keeps the file's own format; otherwise `SaveAs` with `format`.
+    keep_format: bool,
+}
+
+/// The in-place save of the workbook whose file is `full`: back into `original` while the
+/// workbook is the marked copy of a CSV, else into its own file. The extensions the driver opens
+/// (`EXCEL_OPENS`) are written in the format their extension names (a CSV as UTF-8 or ANSI as it
+/// was, read by `csv_format`); any other file (.xml, .htm, .txt, a workbook the user opened) keeps
+/// the format Excel opened it in (`file_format`, `Workbook.FileFormat`) through `Save`.
+fn in_place_plan(
+    full: &str,
+    original: Option<&Path>,
+    file_format: Option<i32>,
+    csv_format: impl Fn(&Path) -> i32,
+) -> InPlace {
+    let dest = original.map_or_else(|| full.to_owned(), |o| o.display().to_string());
+    let ext = Path::new(&dest)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "csv" {
+        let format = csv_format(Path::new(&dest));
+        return InPlace {
+            dest,
+            format,
+            keep_format: false,
+        };
+    }
+    if EXCEL_OPENS.contains(&ext.as_str()) {
+        let format = excel_format_for(&dest);
+        let keep_format = matches!(
+            format,
+            XL_OPEN_XML_WORKBOOK | XL_OPEN_XML_WORKBOOK_MACRO_ENABLED | XL_EXCEL12 | XL_EXCEL8
+        );
+        return InPlace {
+            dest,
+            format,
+            keep_format,
+        };
+    }
+    InPlace {
+        dest,
+        // Unknown: only `vba_guard` looks at it, to say that VBA code is not kept.
+        format: file_format.unwrap_or(0),
+        keep_format: true,
+    }
+}
+
+/// Most formula cells of one sheet looked at one by one for a dynamic-array spill.
+const SPILL_CELLS: i64 = 2_000;
+
+/// What an OpenDocument file loses of this workbook, or `None` when it holds none of it.
+/// Measured with Excel 2021 (2026-10-10): chart series names become 系列1 / 系列2, pivot value
+/// fields get their default captions back (求和项:销售额), and a dynamic-array formula becomes a
+/// fixed array formula that no longer spills; data, formulas and chart types survive.
+fn ods_warning(s: &Session) -> Option<String> {
+    let count = |o: &Dispatch, name: &str| o.obj(name).and_then(|c| c.int("Count")).unwrap_or(0);
+    let mut charts = count(&s.document, "Charts") > 0;
+    let mut pivots = false;
+    let mut spills = false;
+    let sheets = s.document.obj("Worksheets").ok()?;
+    for i in 1..=sheets.int("Count").unwrap_or(0) {
+        let Ok(ws) = sheets
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+        else {
+            continue;
+        };
+        charts |= count(&ws, "ChartObjects") > 0;
+        pivots |= count(&ws, "PivotTables") > 0;
+        spills = spills || sheet_spills(&ws);
+    }
+    let mut lost = Vec::new();
+    if charts {
+        lost.push("chart series names (they become 系列1, 系列2 …)");
+    }
+    if pivots {
+        lost.push("pivot table value captions (back to 求和项:… )");
+    }
+    if spills {
+        lost.push("dynamic-array formulas (they become fixed array formulas that no longer spill)");
+    }
+    (!lost.is_empty()).then(|| {
+        format!(
+            "an OpenDocument (.ods) file does not keep everything Excel has: {} are lost or changed; save a copy as .xlsx to keep them",
+            lost.join(", ")
+        )
+    })
+}
+
+/// Whether a formula on the sheet spills (`Range.HasSpill`, Excel 2019 / 365 and later).
+fn sheet_spills(ws: &Dispatch) -> bool {
+    let Ok(formulas) = ws
+        .obj("UsedRange")
+        .and_then(|u| u.call("SpecialCells", &[Arg::I32(XL_CELL_TYPE_FORMULAS)]))
+        .and_then(|o| o.object("SpecialCells"))
+    else {
+        return false; // no formula at all (SpecialCells raises)
+    };
+    if formulas.int("Count").unwrap_or(i64::MAX) > SPILL_CELLS {
+        // Too many to look at one by one: what the whole block answers (Null = some do).
+        return !matches!(formulas.val("HasSpill"), Ok(Value::Bool(false)) | Err(_));
+    }
+    let item = |collection: &Dispatch, i: i64| {
+        collection
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .and_then(|o| o.object("Item"))
+    };
+    let Ok(areas) = formulas.obj("Areas") else {
+        return false;
+    };
+    // Area by area: `Cells(i)` of a block of several areas counts on below the first one.
+    (1..=areas.int("Count").unwrap_or(0)).any(|a| {
+        item(&areas, a).is_ok_and(|area| {
+            (1..=area.int("Count").unwrap_or(0)).any(|i| {
+                item(&area, i)
+                    .and_then(|c| c.boolean("HasSpill"))
+                    .unwrap_or(false)
+            })
+        })
+    })
+}
+
+/// `Workbook.SaveAs(Filename, FileFormat, …, Local)` with Excel's alerts off: no "keep this
+/// format?" or "replace the file?" question can stop a hidden instance. A CSV is written with the
+/// system's separators (`Local:=True`), as it was read.
+fn excel_save_as(s: &Session, path: &str, format: i32) -> Result<(), OfficeError> {
+    let csv = matches!(format, XL_CSV | XL_CSV_UTF8);
+    let with_local = |format: i32| {
+        let mut args = vec![Arg::Str(path), Arg::I32(format)];
+        if csv {
+            // Password … TextVisualLayout (9 arguments), then Local.
+            args.extend(std::iter::repeat_with(|| Arg::Missing).take(9));
+            args.push(Arg::Bool(true));
+        }
+        args
+    };
+    let _alerts = crate::excel_edit::AlertsOff::new(&s.application);
+    s.document
+        .call("SaveAs", &with_local(format))
+        .or_else(|e| {
+            if format == XL_CSV_UTF8 {
+                // Excel before 2016 has no UTF-8 CSV.
+                s.document.call("SaveAs", &with_local(XL_CSV))
+            } else {
+                Err(e)
+            }
+        })
+        .map(drop)
 }
 
 /// `PpSaveAsFileType` for an extension (learn.microsoft.com/office/vba/api/powerpoint.ppsaveasfiletype).
@@ -442,34 +705,73 @@ pub(crate) fn ppt_format_for(path: &str) -> i32 {
 }
 
 /// Save an Excel workbook.
-pub(crate) fn excel(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
+///
+/// In place, the file keeps its format: .xlsx, .xlsm, .xls, .xlsb as they are, .ods as
+/// OpenDocument (`xlOpenDocumentSpreadsheet`), .csv as CSV (UTF-8 or ANSI as it was, with a
+/// warning about what CSV cannot hold), any other file through `Save` in the format Excel opened
+/// it in — always into the workbook's current file (after a save as, the new one), the original
+/// CSV only while the workbook is its marked copy (see `in_place_plan`). A workbook holding VBA
+/// code is never written to a .xlsx (see `vba_guard`); a save to .ods says what OpenDocument
+/// loses (`ods_warning`).
+pub(crate) fn excel(s: &Session, target: &SaveTarget) -> Result<SaveReport, OfficeError> {
+    let mut report = SaveReport::default();
     match target {
-        SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
+        SaveTarget::Save => {
+            let full = s.document.string("FullName").unwrap_or_default();
+            let has_folder = !s.document.string("Path").unwrap_or_default().is_empty();
+            if !has_folder {
+                return save_in_place(&s.document, s.kind, "Save").map(|()| report);
+            }
+            // The workbook's own file — the original CSV while it is still the marked copy.
+            let original = crate::excel::csv_original(s);
+            let plan = in_place_plan(
+                &full,
+                original.as_deref(),
+                s.document
+                    .int("FileFormat")
+                    .ok()
+                    .and_then(|f| i32::try_from(f).ok()),
+                csv_format_of,
+            );
+            let (dest, format) = vba_guard(s, &plan.dest, plan.format, &mut report);
+            if is_csv(format) {
+                report.warnings.push(csv_warning(s));
+            }
+            if format == XL_OPEN_DOCUMENT_SPREADSHEET
+                && let Some(w) = ods_warning(s)
+            {
+                report.warnings.push(w);
+            }
+            if plan.keep_format && dest.eq_ignore_ascii_case(&full) {
+                // `Save` writes the file in its own format; alerts off, so no "keep this
+                // format?" question can stop a hidden instance.
+                let _alerts = crate::excel_edit::AlertsOff::new(&s.application);
+                s.document.call("Save", &[])?;
+            } else {
+                excel_save_as(s, &dest, format)?;
+            }
+        }
         SaveTarget::SaveAs { path } => {
             // The format always follows the extension (without it Excel writes .xlsx content under
-            // a .xls/.csv name and warns about the mismatch). Its "keep this format?" prompts are
-            // answered by the format we pass, so alerts are off for the call.
+            // a .xls/.csv name and warns about the mismatch).
             let format = excel_format_for(path);
-            let previous = s.application.boolean("DisplayAlerts").unwrap_or(true);
-            let _ = s.application.put("DisplayAlerts", Arg::Bool(false));
-            let result = s
-                .document
-                .call("SaveAs", &[Arg::Str(path), Arg::I32(format)])
-                .or_else(|e| {
-                    if format == 62 {
-                        s.document.call("SaveAs", &[Arg::Str(path), Arg::I32(6)])
-                    } else {
-                        Err(e)
-                    }
-                });
-            let _ = s.application.put("DisplayAlerts", Arg::Bool(previous));
-            result.map(|_| ())
+            let (dest, format) = vba_guard(s, path, format, &mut report);
+            if is_csv(format) {
+                report.warnings.push(csv_warning(s));
+            }
+            if format == XL_OPEN_DOCUMENT_SPREADSHEET
+                && let Some(w) = ods_warning(s)
+            {
+                report.warnings.push(w);
+            }
+            excel_save_as(s, &dest, format)?;
         }
-        SaveTarget::ExportPdf { path } => s
-            .document
-            .call("ExportAsFixedFormat", &[Arg::I32(0), Arg::Str(path)])
-            .map(|_| ()),
+        SaveTarget::ExportPdf { path } => {
+            s.document
+                .call("ExportAsFixedFormat", &[Arg::I32(0), Arg::Str(path)])?;
+        }
     }
+    Ok(report)
 }
 
 /// Save a PowerPoint presentation.
@@ -544,9 +846,81 @@ mod tests {
         assert_eq!(excel_format_for("a.XLS"), 56);
         assert_eq!(excel_format_for("a.csv"), 62);
         assert_eq!(excel_format_for("a.xlsm"), 52);
+        assert_eq!(excel_format_for("a.ODS"), 60, "xlOpenDocumentSpreadsheet");
+        assert_eq!(excel_format_for("a.xlsb"), 50);
+        assert!(keeps_macros(52) && keeps_macros(56) && !keeps_macros(51) && !keeps_macros(60));
         assert_eq!(ppt_format_for("a.pptx"), 24);
         assert_eq!(ppt_format_for("a.ppt"), 1);
         assert_eq!(ppt_format_for("a.pdf"), PP_SAVE_AS_PDF);
+    }
+
+    #[test]
+    fn an_in_place_save_goes_to_the_workbook_s_own_file_in_its_own_format() {
+        let csv = |_: &Path| XL_CSV;
+        // After a save as, the workbook's file is the new one: that is where Save goes.
+        assert_eq!(
+            in_place_plan(r"D:\报表\新.xlsx", None, Some(51), csv),
+            InPlace {
+                dest: r"D:\报表\新.xlsx".into(),
+                format: 51,
+                keep_format: true
+            }
+        );
+        // Only the marked copy of a CSV is written back to the original.
+        let copy = in_place_plan(
+            r"C:\Temp\OctoAgent\csv-edits\名单.csv",
+            Some(Path::new(r"D:\数据\名单.csv")),
+            Some(62),
+            |p: &Path| {
+                assert_eq!(
+                    p,
+                    Path::new(r"D:\数据\名单.csv"),
+                    "the original's encoding counts"
+                );
+                XL_CSV_UTF8
+            },
+        );
+        assert_eq!(copy.dest, r"D:\数据\名单.csv");
+        assert_eq!((copy.format, copy.keep_format), (XL_CSV_UTF8, false));
+        // An ANSI CSV stays ANSI.
+        assert_eq!(in_place_plan(r"D:\a.CSV", None, Some(6), csv).format, XL_CSV);
+        // Formats the driver knows by extension.
+        let ods = in_place_plan(r"D:\预算.ods", None, Some(60), csv);
+        assert_eq!(
+            (ods.format, ods.keep_format),
+            (XL_OPEN_DOCUMENT_SPREADSHEET, false)
+        );
+        assert!(in_place_plan(r"D:\a.xlsm", None, Some(52), csv).keep_format);
+        assert!(in_place_plan(r"D:\a.xls", None, Some(56), csv).keep_format);
+        // Anything else keeps the format Excel opened it in: `Save`, never xlsx under its name.
+        for (file, format) in [
+            (r"D:\report.xml", 46),
+            (r"D:\page.htm", 44),
+            (r"D:\data.txt", -4158),
+        ] {
+            let plan = in_place_plan(file, None, Some(format), csv);
+            assert_eq!(
+                (plan.dest.as_str(), plan.format, plan.keep_format),
+                (file, format, true)
+            );
+        }
+        assert!(is_csv(6) && is_csv(62) && is_csv(23) && !is_csv(51) && !is_csv(60));
+    }
+
+    #[test]
+    fn a_workbook_is_the_marked_copy_of_a_csv_only_while_it_lives_in_the_copies_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let copies = dir.path().join("csv-edits");
+        std::fs::create_dir_all(&copies).expect("copies");
+        let copy = copies.join("名单.csv");
+        std::fs::write(&copy, b"x").expect("copy");
+        let original = dir.path().join("名单.csv");
+        std::fs::write(&original, b"x").expect("original");
+        assert!(crate::excel::is_csv_copy(&copy, &original, &copies));
+        // Saved back (or saved as anywhere): the workbook's own file.
+        assert!(!crate::excel::is_csv_copy(&original, &original, &copies));
+        let elsewhere = dir.path().join("新.xlsx");
+        assert!(!crate::excel::is_csv_copy(&elsewhere, &original, &copies));
     }
 
     #[test]

@@ -109,6 +109,30 @@ impl OwnedVariant {
         })
     }
 
+    /// A 0-based one-dimensional VT_ARRAY|VT_VARIANT SAFEARRAY of `items` (VBA's `Array(…)`).
+    pub(crate) fn from_json_1d(items: &[Value]) -> Result<Self, String> {
+        let bounds = [SAFEARRAYBOUND {
+            cElements: u32::try_from(items.len()).map_err(|_| "too many items")?,
+            lLbound: 0,
+        }];
+        // SAFETY: bounds points to 1 valid SAFEARRAYBOUND entry for a 1-D array.
+        let psa = unsafe { SafeArrayCreate(VT_VARIANT, 1, bounds.as_ptr()) };
+        if psa.is_null() {
+            return Err("SafeArrayCreate failed".into());
+        }
+        // `out` owns psa from here on: any early return below frees it through VariantClear.
+        let out = Self::with(VARENUM(VT_ARRAY.0 | VT_VARIANT.0), |u| u.parray = psa);
+        for (i, item) in items.iter().enumerate() {
+            let cell = Self::from_json(item)?;
+            let idx = [i32::try_from(i).unwrap_or(i32::MAX)];
+            // SAFETY: psa is a live 1-D VT_VARIANT array and idx is inside its bounds;
+            // SafeArrayPutElement copies (VariantCopy) the element, `cell` is cleared on drop.
+            unsafe { SafeArrayPutElement(psa, idx.as_ptr(), std::ptr::from_ref(&cell.0).cast()) }
+                .map_err(|e| format!("SafeArrayPutElement: {e}"))?;
+        }
+        Ok(out)
+    }
+
     fn from_2d(rows: &[Value]) -> Result<Self, String> {
         let nrows = rows.len();
         let ncols = rows

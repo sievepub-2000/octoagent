@@ -18,9 +18,11 @@ use crate::values::{
     Alignment, BorderWeight, Caps, Color, Emphasis, Highlight, LineRule, Orientation, Position, Underline,
 };
 use crate::vocab::{
-    Aggregate, AnimEffect, AnimTrigger, CaptionPosition, ChartType, HeaderFooterKind, LegendPosition,
-    NumberingPreset, Numerals, PageNumberStyle, RefShow, SectionStart, StyleKind, TabLeader,
-    TransitionEffect, VerticalAlign,
+    Aggregate, AlertStyle, AnimEffect, AnimTrigger, AxisGroup, BorderEdge, BorderLine, CaptionPosition,
+    ChartType, CompareOp, ConditionKind, FilterKind, GroupBy, HeaderFooterKind, IconSet, LabelPosition,
+    LegendPosition, MarkerStyle, NumberingPreset, Numerals, PageNumberStyle, PlotBy, RefShow, SectionStart,
+    ShowAs, StatMeasure, StyleKind, TabLeader, TransitionEffect, TrendlineKind, ValidationKind,
+    VerticalAlign,
 };
 use crate::wordkit;
 
@@ -60,9 +62,10 @@ pub enum Target {
     ///
     /// Word.
     Document,
-    /// The `occurrence`-th match of `text` in the body.
+    /// The `occurrence`-th match of `text` in the body (Excel: in the active sheet's cells).
     ///
-    /// Word. Short form of
+    /// Word; Excel (counted cell by cell along the rows, several matches in one cell each count).
+    /// Short form of
     /// {"target":"text","in":{"target":"document"},"find":{"text":…,"occurrence":…}}.
     Find {
         /// Text to find, matched literally.
@@ -102,13 +105,17 @@ pub enum Target {
     /// Part of the text inside another target: cell, paragraph, sentence, word, match or chars.
     ///
     /// Narrowed in this order: cell, paragraph, sentence, word, find, chars (each step inside the
-    /// previous one). Example (2nd "重要" in paragraph 3):
+    /// previous one). Excel: in a range (or the selection, or document = the active sheet); cell is
+    /// [row, column] inside the range, paragraph a line inside the cell; only literal text (not a
+    /// formula or number) can be formatted in part. Example (2nd "重要" in paragraph 3):
     /// {"target":"text","in":{"target":"paragraphs","from":3,"to":3},"find":{"text":"重要","occurrence":2}}
+    /// Excel ("合计" in B3 bold red):
+    /// {"target":"text","in":{"target":"range","address":"B3"},"find":{"text":"合计"}}
     Text {
         /// The container: document, selection, paragraphs, range, shape or slide.
         #[serde(rename = "in")]
         within: Box<Target>,
-        /// Table cell [row, column], both 1-based (a table shape in PowerPoint, a table in Word).
+        /// Cell [row, column], both 1-based: of a table (Word, PowerPoint) or of the range (Excel).
         cell: Option<[u32; 2]>,
         /// Paragraph inside the container, 1-based.
         #[schemars(range(min = 1))]
@@ -617,28 +624,282 @@ impl ParagraphFormat {
 }
 
 /// Excel cell formatting; only the fields given change.
+///
+/// Every change is undoable (fonts, fills, borders, alignment, merging, sizes are kept in the
+/// step's snapshot for ranges up to the snapshot limit).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CellFormat {
     /// Excel number format code, e.g. "0.00", "#,##0", "0%", "yyyy-mm-dd", "@" (text).
-    pub number_format: Option<String>,
-    /// Font of the cells' text.
     ///
-    /// Excel sets font, size, bold, italic, underline and color.
+    /// More: "0.0%", "#,##0.00", "[$¥-804]#,##0.00" (yuan), "yyyy\"年\"m\"月\"d\"日\"", "0.00E+00".
+    pub number_format: Option<String>,
+    /// Font of the cells' text (size_steps works per cell).
+    ///
+    /// Excel sets font, size (or size_name, size_steps, size_delta), bold, italic, underline
+    /// (single, double), strike, superscript, subscript and color. For part of a cell's text use
+    /// format_text with a text target.
     pub text: Option<TextFormat>,
     /// Background fill of the cells.
     pub fill: Option<Color>,
+    /// Two-colour gradient fill [from, to], left to right.
+    pub gradient: Option<[Color; 2]>,
     /// Border on every edge of every cell (none removes them).
     pub border: Option<BorderWeight>,
-    /// Horizontal alignment: left, center, right, justify or distribute.
+    /// Colour of `border`.
+    pub border_color: Option<Color>,
+    /// Borders edge by edge, each with its own style, weight and colour.
+    ///
+    /// E.g. [{"edge":"outline","weight":"thick"},{"edge":"inside_horizontal","style":"dot"}].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub borders: Vec<EdgeBorder>,
+    /// Horizontal alignment.
     pub h_align: Option<Alignment>,
+    /// Vertical alignment.
+    pub v_align: Option<VerticalAlign>,
+    /// Indent level of the text, 0-15.
+    #[schemars(range(min = 0, max = 15))]
+    pub indent: Option<u8>,
     /// Wrap long text inside the cells.
     pub wrap: Option<bool>,
-    /// Column width in characters of the standard font (Excel's own unit), 0-255.
+    /// Shrink the text to fit the cell.
+    pub shrink_to_fit: Option<bool>,
+    /// Text angle in degrees, -90 to 90.
+    #[schemars(range(min = -90, max = 90))]
+    pub orientation_deg: Option<i32>,
+    /// true merges the range into one cell (only the top-left value stays), false unmerges.
+    pub merge: Option<bool>,
+    /// Row height in points, 0-409.
+    #[schemars(range(min = 0, max = 409))]
+    pub row_height_pt: Option<f32>,
+    /// Column width in characters of the standard font, 0-255.
+    #[schemars(range(min = 0, max = 255))]
+    pub column_width_chars: Option<f32>,
+    /// Column width in characters (older name of column_width_chars).
     #[schemars(range(min = 0, max = 255))]
     pub column_width: Option<f32>,
-    /// Fit the columns to their contents (applied after column_width).
+    /// Fit the columns to their contents (applied after the width).
     pub autofit: Option<bool>,
+    /// Fit the rows' heights to their contents.
+    pub autofit_rows: Option<bool>,
+}
+
+impl CellFormat {
+    /// Check the format on its own (ranges, one width field, a text format that is valid).
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(text) = &self.text {
+            text.validate()?;
+        }
+        if self.column_width.is_some() && self.column_width_chars.is_some() {
+            return Err("give column_width_chars or column_width, not both".into());
+        }
+        if let Some(w) = self.column_width_chars.or(self.column_width)
+            && (!w.is_finite() || !(0.0..=255.0).contains(&w))
+        {
+            return Err(format!(
+                "format_cells column_width {w} is out of range: 0-255 characters"
+            ));
+        }
+        if let Some(h) = self.row_height_pt
+            && (!h.is_finite() || !(0.0..=409.0).contains(&h))
+        {
+            return Err(format!("row_height_pt {h} is out of range: 0-409 pt"));
+        }
+        if let Some(i) = self.indent
+            && i > 15
+        {
+            return Err(format!("indent {i} is out of range: 0-15"));
+        }
+        if let Some(d) = self.orientation_deg
+            && !(-90..=90).contains(&d)
+        {
+            return Err(format!("orientation_deg {d} is out of range: -90 to 90"));
+        }
+        if self.fill.is_some() && self.gradient.is_some() {
+            return Err("give fill or gradient, not both".into());
+        }
+        if self.border.is_some() && !self.borders.is_empty() {
+            return Err("give border (every edge) or borders (edge by edge), not both".into());
+        }
+        if self.border_color.is_some() && self.border.is_none() {
+            return Err(
+                "border_color colours `border`; give border too (borders carry their own color)".into(),
+            );
+        }
+        for b in &self.borders {
+            if b.style.is_none() && b.weight.is_none() && b.color.is_none() {
+                return Err(format!(
+                    "borders: the {} edge has no style, weight or color",
+                    b.edge
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A border on some edges of a range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeBorder {
+    /// Which edges of the range.
+    pub edge: BorderEdge,
+    /// Line style (default continuous; none removes the border).
+    pub style: Option<BorderLine>,
+    /// Line weight (default thin).
+    pub weight: Option<BorderWeight>,
+    /// Line colour.
+    pub color: Option<Color>,
+}
+
+/// One series of a chart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SeriesSpec {
+    /// Legend name: text, or a cell starting with "=", e.g. "=数据!$C$1".
+    pub name: Option<String>,
+    /// Values, e.g. "C2:C13" (the chart's sheet) or "数据!C2:C13".
+    pub values: String,
+    /// Category labels (x values of a scatter), e.g. "A2:A13".
+    pub x_values: Option<String>,
+    /// This series' own chart type (combo charts, e.g. line on columns).
+    pub chart_type: Option<ChartType>,
+    /// primary (default) or secondary value axis.
+    pub axis: Option<AxisGroup>,
+}
+
+/// Data labels of a chart or a series; only the fields given change.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LabelSpec {
+    /// Show the value.
+    pub value: Option<bool>,
+    /// Show the percentage (pie and doughnut charts).
+    pub percent: Option<bool>,
+    /// Show the category name.
+    pub category: Option<bool>,
+    /// Show the series name.
+    pub series_name: Option<bool>,
+    /// Number format of the labels, e.g. "0.0%", "#,##0".
+    pub number_format: Option<String>,
+    /// Where the labels sit.
+    pub position: Option<LabelPosition>,
+}
+
+impl LabelSpec {
+    /// Whether no field is given.
+    pub fn is_empty(&self) -> bool {
+        self == &LabelSpec::default()
+    }
+}
+
+/// A trendline of a series.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrendlineSpec {
+    /// linear, exponential, logarithmic, polynomial, power or moving_average.
+    pub kind: TrendlineKind,
+    /// Polynomial order, 2-6.
+    #[schemars(range(min = 2, max = 6))]
+    pub order: Option<u8>,
+    /// Moving-average period, at least 2 points.
+    #[schemars(range(min = 2))]
+    pub period: Option<u32>,
+    /// Extend forward by this many periods.
+    pub forward: Option<f64>,
+    /// Extend backward by this many periods.
+    pub backward: Option<f64>,
+    /// Show the equation on the chart. Default false.
+    #[serde(default)]
+    pub show_equation: bool,
+    /// Show R² on the chart. Default false.
+    #[serde(default)]
+    pub show_r2: bool,
+}
+
+/// One sort key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SortKey {
+    /// Column inside the range, 1 = its first column.
+    #[schemars(range(min = 1))]
+    pub column: u32,
+    /// Largest first. Default false.
+    #[serde(default)]
+    pub descending: bool,
+}
+
+/// A pivot value field: a header name (summarised by `aggregate`) or a full spec.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum PivotValue {
+    /// Header name.
+    Field(String),
+    /// A field with its own summary.
+    Spec(PivotValueSpec),
+}
+
+impl PivotValue {
+    /// The header name of the field.
+    pub fn field(&self) -> &str {
+        match self {
+            PivotValue::Field(f) => f,
+            PivotValue::Spec(s) => &s.field,
+        }
+    }
+}
+
+/// A value field with its own aggregate, caption, number format and "show as".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PivotValueSpec {
+    /// Header name.
+    pub field: String,
+    /// How it is summarised (default: the op's aggregate).
+    pub aggregate: Option<Aggregate>,
+    /// Column caption, e.g. "销售额合计".
+    pub caption: Option<String>,
+    /// Number format, e.g. "#,##0" or "0.0%".
+    pub number_format: Option<String>,
+    /// Show it as a share, running total or rank instead of the plain value.
+    pub show_as: Option<ShowAs>,
+}
+
+/// Grouping of a pivot row or column field: by date parts or in numeric steps.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PivotGroup {
+    /// Header name of a row or column field.
+    pub field: String,
+    /// Date parts: days, months, quarters, years (a date field).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<GroupBy>,
+    /// Numeric step, e.g. 10 for 0-9, 10-19 … (a number field).
+    pub step: Option<f64>,
+}
+
+/// A calculated pivot field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CalculatedField {
+    /// Name of the new field.
+    pub name: String,
+    /// Formula over field names, e.g. "=利润/销售额".
+    pub formula: String,
+}
+
+/// An A1 reference a chart or a validation can name: `B2:B9`, `$B$2`, `数据!B2:B9`, `'My data'!B2`.
+pub(crate) fn check_series_address(what: &str, address: &str) -> Result<(), String> {
+    let a = address.trim();
+    if a.is_empty() {
+        return Err(format!("{what} is empty; give an address such as B2:B13"));
+    }
+    if a.starts_with('=') {
+        return Err(format!(
+            "{what} “{a}”: give the address without “=”, e.g. 数据!B2:B13"
+        ));
+    }
+    Ok(())
 }
 
 /// One edit primitive.
@@ -1036,9 +1297,14 @@ pub enum EditOp {
         /// Rows of cell values (text, numbers, booleans, null).
         values: Vec<Vec<serde_json::Value>>,
     },
-    /// Set a formula in `address`, optionally filled down/right to `fill_to`.
+    /// Set a formula in `address`, optionally filled to `fill_to`; dynamic arrays spill.
     ///
-    /// Excel.
+    /// Excel. English function names and commas ("=SUMIFS(C:C,A:A,\"华东\")"); written as Excel
+    /// 365/2021 does (Range.Formula2): =UNIQUE(A2:A50), =FILTER(…), =SORT(…), =SEQUENCE(10) spill
+    /// into the cells below without "@". array true writes a legacy array formula (Ctrl+Shift+Enter)
+    /// over fill_to (or address), e.g. =FREQUENCY(B2:B101,E2:E6) over F2:F7 or =LINEST(…). r1c1:
+    /// the formula is in R1C1 notation (=RC[-2]*RC[-1]). Use $ for references that must not move
+    /// while filling. In a table, structured references work (=[@销售额]-[@成本]).
     SetFormula {
         /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
@@ -1048,6 +1314,12 @@ pub enum EditOp {
         formula: String,
         /// Fill the formula over this block, references adjusting, e.g. "D2:D20".
         fill_to: Option<String>,
+        /// A legacy array formula over fill_to or address. Default false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        array: bool,
+        /// The formula uses R1C1 references. Default false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        r1c1: bool,
     },
     /// Format cells (number format, font, fill, border, alignment, wrap, width).
     ///
@@ -1060,9 +1332,10 @@ pub enum EditOp {
         /// What to change.
         format: CellFormat,
     },
-    /// Sort the rows of a range by one column.
+    /// Sort the rows of a range by one column (key_column) or several (keys).
     ///
-    /// Excel.
+    /// Excel. keys: e.g. [{"column":1},{"column":3,"descending":true}] — by the first column,
+    /// then by the third, largest first.
     Sort {
         /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
@@ -1070,17 +1343,25 @@ pub enum EditOp {
         address: String,
         /// Sort key: column number inside the range, 1 = its first column.
         #[schemars(range(min = 1))]
-        key_column: u32,
+        key_column: Option<u32>,
         /// Largest first. Default false (ascending).
         #[serde(default)]
         descending: bool,
+        /// Several keys in order, instead of key_column.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keys: Vec<SortKey>,
         /// The first row is a header and stays on top. Default true.
         #[serde(default = "yes")]
         has_header: bool,
     },
-    /// Switch the filter arrows of a range on or off.
+    /// Filter arrows on or off; with field and filter, filter that column.
     ///
-    /// Excel.
+    /// Excel. field: column inside the range (1 = first). filter values keeps rows whose cell is
+    /// one of `values`; top / bottom the `count` largest / smallest (top_percent, bottom_percent:
+    /// percent); above_average, below_average; between `min`..`max`; greater (> min); less (< max);
+    /// contains / equals `text`. Filters on other columns of the range stay and combine (on false
+    /// takes them all off); another range's filter on the sheet is replaced. Example:
+    /// {"op":"auto_filter","address":"A1:D200","field":2,"filter":"values","values":["华东","华南"]}
     AutoFilter {
         /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
@@ -1089,10 +1370,32 @@ pub enum EditOp {
         /// true = show the filter arrows (default), false = remove them.
         #[serde(default = "yes")]
         on: bool,
+        /// Column to filter, 1-based inside the range.
+        #[schemars(range(min = 1))]
+        field: Option<u32>,
+        /// How the column is filtered.
+        filter: Option<FilterKind>,
+        /// The values kept (filter values).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<String>,
+        /// How many items (or percent) for top / bottom.
+        #[schemars(range(min = 1))]
+        count: Option<u32>,
+        /// Lower bound (between, greater).
+        min: Option<f64>,
+        /// Upper bound (between, less).
+        max: Option<f64>,
+        /// Text (contains, equals).
+        text: Option<String>,
     },
-    /// Highlight cells that meet a rule (light red fill, dark red text).
+    /// Highlight cells by a rule, or colour scale, data bars, icons, top-N …
     ///
-    /// Excel.
+    /// Excel. rule: a comparison (">100", "<=0", "=失败") or a formula ("=AND($B2>0,$C2<1)")
+    /// written for the top-left cell of `address`; default look light red fill, dark red text, or
+    /// fill / font_color / bold. kind instead of rule: color_scale (colors [low, high] or [low,
+    /// mid, high]), data_bar (colors [bar]), icon_set (icons), duplicates, unique, top / bottom
+    /// (count, percent), above_average, below_average, text_contains (text), between (min, max),
+    /// blanks. Example: {"op":"conditional_format","address":"C2:C20","kind":"data_bar","colors":["#5B9BD5"]}
     ConditionalFormat {
         /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
@@ -1101,7 +1404,32 @@ pub enum EditOp {
         /// A comparison (">100", "<=0", "=失败") or a formula ("=AND($B2>0,$C2<1)").
         ///
         /// A formula starts with "=" and refers to the top-left cell of `address`.
-        rule: String,
+        rule: Option<String>,
+        /// A kind of rule other than a comparison or formula.
+        kind: Option<ConditionKind>,
+        /// Fill of the matching cells.
+        fill: Option<Color>,
+        /// Text colour of the matching cells.
+        font_color: Option<Color>,
+        /// Bold text in the matching cells.
+        bold: Option<bool>,
+        /// Colours of a color_scale (2-3) or data_bar (1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        colors: Vec<Color>,
+        /// Icon set of icon_set.
+        icons: Option<IconSet>,
+        /// N of top / bottom (default 10).
+        #[schemars(range(min = 1))]
+        count: Option<u32>,
+        /// top / bottom count is a percentage. Default false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        percent: bool,
+        /// Text of text_contains.
+        text: Option<String>,
+        /// Lower bound of between.
+        min: Option<f64>,
+        /// Upper bound of between.
+        max: Option<f64>,
     },
     /// Turn a range into a real table (filters, banded rows).
     ///
@@ -1116,25 +1444,55 @@ pub enum EditOp {
         /// Table style, e.g. "TableStyleMedium2".
         style: Option<String>,
     },
-    /// Chart from `source` (header row and first column become the labels).
+    /// Chart from `source` (header row, first column as labels) or from `series`.
     ///
-    /// Excel. Example: {"op":"create_chart","source":"A1:B7","chart_type":"pie","title":"占比"}
+    /// Excel. The result's changes name the chart ({"sheet","chart"}) for format_chart and
+    /// format_series. series: each {name, values, x_values, chart_type, axis}, e.g. a combo of
+    /// amounts as columns and a rate as a line on the secondary axis (chart_type combo). plot_by
+    /// rows when each row is a series. Size and place in pt (left_pt/top_pt or anchor);
+    /// new_sheet puts the chart on a chart sheet of that name. Chart types: column,
+    /// stacked_column, stacked_column_100, column_3d, bar, stacked_bar, stacked_bar_100, line,
+    /// line_markers, stacked_line, stacked_line_100, pie, pie_exploded, pie_of_pie, bar_of_pie,
+    /// pie_3d, doughnut, doughnut_exploded, scatter, scatter_lines, scatter_lines_no_markers,
+    /// scatter_smooth, scatter_smooth_no_markers, area, stacked_area, stacked_area_100, radar,
+    /// radar_markers, radar_filled, bubble, combo (Chinese names such as 饼图, 柱状图, 折线图 work).
+    /// Example: {"op":"create_chart","source":"A1:B7","chart_type":"pie","title":"占比"}
     CreateChart {
         /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
-        /// Data block, e.g. "A1:C13".
-        source: String,
+        /// Data block, e.g. "A1:C13" (not needed with series).
+        source: Option<String>,
         /// Chart type.
         chart_type: ChartType,
         /// Chart title.
         title: Option<String>,
         /// Cell the chart's top-left corner sits on, e.g. "E2".
         anchor: Option<String>,
+        /// Name of the chart, e.g. "销售趋势" (default: Excel's "Chart 1").
+        name: Option<String>,
+        /// Series in rows or columns of `source`.
+        plot_by: Option<PlotBy>,
+        /// The series one by one, instead of (or replacing those of) source.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<SeriesSpec>,
+        /// Distance from the sheet's left edge, pt.
+        left_pt: Option<f32>,
+        /// Distance from the sheet's top, pt.
+        top_pt: Option<f32>,
+        /// Width, pt (default 360).
+        width_pt: Option<f32>,
+        /// Height, pt (default 216).
+        height_pt: Option<f32>,
+        /// Put the chart on a new chart sheet of this name.
+        new_sheet: Option<String>,
     },
-    /// Format an existing chart; only the fields given change.
+    /// Format a chart: titles, legend, labels, axes, gaps, size; only the fields given.
     ///
-    /// Excel. The chart by its 1-based index on the sheet or by its shape name; everything not
-    /// given is left as it is.
+    /// Excel. chart: its name (from create_chart's changes or read sheets) or 1-based index on
+    /// the sheet (sheet: a chart sheet's name works too). labels: e.g. {"percent":true,
+    /// "number_format":"0.0%","position":"best_fit"} on a pie. y_* set the value axis
+    /// (axis secondary: the secondary one): y_min, y_max, y_major_unit, y_log, y_number_format.
+    /// gap_width 0-500 and overlap -100..100 for columns and bars; hole_size 10-90 for doughnuts.
     FormatChart {
         /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
@@ -1154,10 +1512,90 @@ pub enum EditOp {
         data_labels: Option<bool>,
         /// Excel chart style number (e.g. 201-352 in Excel 2013+).
         style: Option<i32>,
+        /// What the data labels of every series show.
+        labels: Option<LabelSpec>,
+        /// Which value axis y_* change (default primary).
+        axis: Option<AxisGroup>,
+        /// Value axis minimum.
+        y_min: Option<f64>,
+        /// Value axis maximum.
+        y_max: Option<f64>,
+        /// Value axis major unit.
+        y_major_unit: Option<f64>,
+        /// Logarithmic value axis.
+        y_log: Option<bool>,
+        /// Number format of the value axis, e.g. "0%".
+        y_number_format: Option<String>,
+        /// Major gridlines of the value axis on or off.
+        gridlines: Option<bool>,
+        /// Gap between columns or bars, 0-500 (% of a bar).
+        #[schemars(range(min = 0, max = 500))]
+        gap_width: Option<i32>,
+        /// Overlap of columns or bars, -100..100.
+        #[schemars(range(min = -100, max = 100))]
+        overlap: Option<i32>,
+        /// Doughnut hole, 10-90 (%).
+        #[schemars(range(min = 10, max = 90))]
+        hole_size: Option<i32>,
+        /// Font of the chart title.
+        title_font: Option<TextFormat>,
+        /// Rename the chart.
+        name: Option<String>,
+        /// Move: distance from the left, pt.
+        left_pt: Option<f32>,
+        /// Move: distance from the top, pt.
+        top_pt: Option<f32>,
+        /// Resize: width, pt.
+        width_pt: Option<f32>,
+        /// Resize: height, pt.
+        height_pt: Option<f32>,
     },
-    /// Pivot table at A3 of `dest_sheet` (an existing sheet: add_sheet first).
+    /// Format one series of a chart: type, axis, colours, markers, labels, trendline.
     ///
-    /// Excel.
+    /// Excel. series: 1-based or its name. color fills columns, bars and slices; line_color and
+    /// line_width_pt draw lines; marker, marker_size, smooth for lines; point_colors colour the
+    /// points (pie slices) one by one; labels as in format_chart; trendline e.g.
+    /// {"kind":"linear","show_r2":true} (polynomial: order 2-6; moving_average: period).
+    FormatSeries {
+        /// Sheet name; the active sheet when left out.
+        sheet: Option<String>,
+        /// The chart: name or 1-based index.
+        chart: ShapeRef,
+        /// The series: 1-based or its name.
+        series: ShapeRef,
+        /// This series' chart type (makes a combo chart).
+        chart_type: Option<ChartType>,
+        /// primary or secondary value axis.
+        axis: Option<AxisGroup>,
+        /// Fill colour (columns, bars, areas, slices).
+        color: Option<Color>,
+        /// Line colour.
+        line_color: Option<Color>,
+        /// Line width, pt.
+        line_width_pt: Option<f32>,
+        /// Marker of each point.
+        marker: Option<MarkerStyle>,
+        /// Marker size, 2-72.
+        #[schemars(range(min = 2, max = 72))]
+        marker_size: Option<u32>,
+        /// Smooth line.
+        smooth: Option<bool>,
+        /// Colours of the points one by one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        point_colors: Vec<Color>,
+        /// Data labels of this series.
+        labels: Option<LabelSpec>,
+        /// Add a trendline.
+        trendline: Option<TrendlineSpec>,
+    },
+    /// Pivot table on `dest_sheet` (an existing sheet: add_sheet first), at dest_cell (A3).
+    ///
+    /// Excel. values: header names (summarised by aggregate) or {field, aggregate, caption,
+    /// number_format, show_as} each, e.g. [{"field":"金额","aggregate":"sum"},
+    /// {"field":"金额","show_as":"percent_of_total","caption":"占比"}]. filters: report filter
+    /// fields. group: {field, by: [months, quarters, years]} for dates or {field, step} for numbers.
+    /// calculated: [{name, formula: "=利润/销售额"}]. chart adds a pivot chart of that type. The
+    /// result's changes name the pivot (and its chart).
     CreatePivot {
         /// Sheet of the source data; the active sheet when left out.
         source_sheet: Option<String>,
@@ -1171,11 +1609,114 @@ pub enum EditOp {
         /// Header names placed as column fields.
         #[serde(default)]
         columns: Vec<String>,
-        /// Header names summarised as value fields (at least one).
-        values: Vec<String>,
+        /// Value fields: header names or {field, aggregate, caption, number_format, show_as}.
+        values: Vec<PivotValue>,
         /// How the values are summarised (default sum).
         #[serde(default = "sum")]
         aggregate: Aggregate,
+        /// Header names placed as report filters.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        filters: Vec<String>,
+        /// Top-left cell of the pivot table (default A3).
+        dest_cell: Option<String>,
+        /// Pivot table name.
+        name: Option<String>,
+        /// Grouping of row or column fields.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        group: Vec<PivotGroup>,
+        /// Calculated fields.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calculated: Vec<CalculatedField>,
+        /// Add a pivot chart of this type.
+        chart: Option<ChartType>,
+    },
+    /// Descriptive statistics of a range as live formulas in a block at `dest`.
+    ///
+    /// Excel. One column of results per source column (header names from the first row with
+    /// has_header), one row per measure (default count, sum, mean, median, stdev, min, max, q1,
+    /// q3), then percentiles (e.g. [0.1, 0.9]) and, with bins (ascending upper bounds), a
+    /// frequency table (COUNTIFS) for a histogram. Labels in Chinese (english true: English).
+    /// Example: {"op":"statistics","source":"B1:C101","dest":"F1","measures":["mean","median","stdev"],"bins":[60,70,80,90,100]}
+    Statistics {
+        /// Sheet of the source; the active sheet when left out.
+        sheet: Option<String>,
+        /// Source columns, e.g. "B1:C101".
+        source: String,
+        /// Top-left cell of the result block, e.g. "F1".
+        dest: String,
+        /// Sheet of the result block (default: the source's).
+        dest_sheet: Option<String>,
+        /// The first row of source names the columns. Default true.
+        #[serde(default = "yes")]
+        has_header: bool,
+        /// Statistics, in order (default count, sum, mean, median, stdev, min, max, q1, q3).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        measures: Vec<StatMeasure>,
+        /// Percentiles as fractions 0-1, e.g. [0.1, 0.9].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        percentiles: Vec<f64>,
+        /// Histogram bin upper bounds, ascending.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bins: Vec<f64>,
+        /// English labels. Default false (Chinese).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        english: bool,
+    },
+    /// What cells accept: a drop-down list, numbers, dates, text length or a formula.
+    ///
+    /// Excel. kind list takes values (["是","否"]) or formula1 "=$H$2:$H$9"; whole, decimal,
+    /// date, time, text_length take operator and formula1 (formula2 for between / not_between),
+    /// e.g. {"kind":"whole","operator":"between","formula1":"1","formula2":"100"}; custom takes
+    /// formula1 (=AND(B2>0,B2<1)); any removes the validation. Messages shown when a cell is
+    /// selected (input_*) and when a wrong value is entered (error_*); alert stop, warning or
+    /// information.
+    DataValidation {
+        /// Sheet name; the active sheet when left out.
+        sheet: Option<String>,
+        /// Cells, e.g. "C2:C200".
+        address: String,
+        /// What the cells accept.
+        kind: ValidationKind,
+        /// Comparison of whole, decimal, date, time and text_length.
+        operator: Option<CompareOp>,
+        /// List items.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<String>,
+        /// First bound, list source or custom formula.
+        formula1: Option<String>,
+        /// Second bound (between, not_between).
+        formula2: Option<String>,
+        /// Title of the input message.
+        input_title: Option<String>,
+        /// Input message.
+        input_message: Option<String>,
+        /// Title of the error message.
+        error_title: Option<String>,
+        /// Error message.
+        error_message: Option<String>,
+        /// stop (default), warning or information.
+        alert: Option<AlertStyle>,
+        /// Empty cells are allowed. Default true.
+        allow_blank: Option<bool>,
+    },
+    /// Name a range ("销售额" = 数据!$C$2:$C$101) for formulas, charts and validation.
+    ///
+    /// Excel. refers_to: an address of `sheet` (B2:B101) or with its sheet (数据!B2:B101), or a
+    /// formula or constant starting with "=". A name that exists is redefined.
+    DefineName {
+        /// The name: letters, digits, _ and ., starting with a letter or _ (Chinese works).
+        name: String,
+        /// What it refers to.
+        refers_to: String,
+        /// Sheet of refers_to when it names none; the active sheet when left out.
+        sheet: Option<String>,
+    },
+    /// Delete a name.
+    ///
+    /// Excel. Formulas using it then show #NAME?.
+    DeleteName {
+        /// The name.
+        name: String,
     },
     /// Add a sheet after the last one.
     ///
@@ -1378,12 +1919,19 @@ pub enum EditOp {
     /// `code` is the full VBA source; no MsgBox / InputBox. To report a result, write a Function:
     /// `Public Function Name() As String` … `Name = "…"` … `End Function` (a Sub cannot return a
     /// value). Needs "Trust access to the VBA project object model" enabled by the user in the
-    /// Trust Center; the document must be saved as a macro-enabled file (.docm / .xlsm / .pptm).
+    /// Trust Center; when it is off the call is refused and nothing changes — then do the work
+    /// with document.edit operations, or loop over them in script.run. Excel saves a workbook
+    /// with VBA as .xlsm (an in-place save of a .xlsx writes the .xlsm beside it). replace true
+    /// replaces the code of a module of that name. Office Scripts and Python in Excel cannot be
+    /// automated from here.
     AddMacroModule {
         /// Module name.
         module: String,
         /// Full VBA source.
         code: String,
+        /// Replace the code of an existing module of that name. Default false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
     },
 }
 
@@ -1483,6 +2031,11 @@ impl EditOp {
             Self::CreateChart { .. } => "create_chart",
             Self::FormatChart { .. } => "format_chart",
             Self::CreatePivot { .. } => "create_pivot",
+            Self::FormatSeries { .. } => "format_series",
+            Self::Statistics { .. } => "statistics",
+            Self::DataValidation { .. } => "data_validation",
+            Self::DefineName { .. } => "define_name",
+            Self::DeleteName { .. } => "delete_name",
             Self::AddSheet { .. } => "add_sheet",
             Self::RenameSheet { .. } => "rename_sheet",
             Self::DeleteSheet { .. } => "delete_sheet",
@@ -1533,6 +2086,7 @@ impl EditOp {
             Self::FormatText { format, .. } => vec![format],
             Self::WriteText { format, .. } | Self::AddTextBox { format, .. } => format.iter().collect(),
             Self::FormatCells { format, .. } => format.text.iter().collect(),
+            Self::FormatChart { title_font, .. } => title_font.iter().collect(),
             Self::DefineStyle { font, .. } => font.iter().collect(),
             _ => Vec::new(),
         }
@@ -1730,19 +2284,10 @@ impl EditOp {
             Self::InsertNote { text, .. } if text.trim().is_empty() => {
                 Err("insert_note text is empty".into())
             }
-            Self::Sort { key_column: 0, .. } => {
-                Err("sort key_column 0: columns count from 1 (1 = the range's first column)".into())
-            }
-            Self::FormatCells { format, .. } => match format.column_width {
-                Some(w) if !(0.0..=255.0).contains(&w) => Err(format!(
-                    "format_cells column_width {w} is out of range: 0-255 characters"
-                )),
-                _ => Ok(()),
-            },
             Self::FindReplace { find, .. } if find.is_empty() => {
                 Err("find_replace find is empty; give the text to find".into())
             }
-            _ => Ok(()),
+            _ => crate::excelkit::validate(self),
         }
     }
 }
@@ -1763,7 +2308,8 @@ mod tests {
         assert!(
             EditOp::AddMacroModule {
                 module: "Mod".into(),
-                code: "Sub X(): End Sub".into()
+                code: "Sub X(): End Sub".into(),
+                replace: false,
             }
             .is_destructive()
         );
@@ -1792,6 +2338,7 @@ mod tests {
         let add = EditOp::AddMacroModule {
             module: "ModUtil".into(),
             code: "Sub Hi()\nEnd Sub".into(),
+            replace: false,
         };
         let json = serde_json::to_string(&add).unwrap();
         assert!(json.contains("\"op\":\"add_macro_module\""), "{json}");
@@ -2085,7 +2632,7 @@ mod tests {
     fn every_variant_and_field_is_documented_in_the_schema() {
         let schema = serde_json::to_value(schemars::schema_for!(EditOp)).unwrap();
         let variants = schema["oneOf"].as_array().unwrap();
-        assert_eq!(variants.len(), 51);
+        assert_eq!(variants.len(), 56);
         for v in variants {
             let tag = v["properties"]["op"]["const"].as_str().unwrap();
             assert!(

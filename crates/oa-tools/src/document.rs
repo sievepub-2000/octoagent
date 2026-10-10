@@ -1192,6 +1192,8 @@ pub struct OpenArgs {
     ///
     /// Word opens docx, docm, doc, dotx, rtf, odt, txt, htm, html and pdf (a PDF is converted into
     /// an editable document; saving it in place writes a PDF again after backing up the original).
+    /// Excel opens xlsx, xlsm, xls, xlsb, xltx, csv (with the system's separators; saved back as
+    /// CSV, which keeps only the active sheet's values) and ods (saved back as OpenDocument).
     /// The file must be inside the folders the agent may use.
     pub path: String,
     /// Open it read-only (the user only wants it read or exported).
@@ -1205,10 +1207,21 @@ pub const WORD_OPEN_EXTENSIONS: &[&str] = &[
     "docx", "docm", "doc", "dotx", "rtf", "odt", "txt", "htm", "html", "pdf",
 ];
 
-/// Spreadsheet and presentation extensions, refused until their stage adds opening.
-const LATER_OPEN_EXTENSIONS: &[&str] = &[
-    "xlsx", "xlsm", "xls", "xltx", "xlsb", "csv", "ods", "pptx", "pptm", "ppt", "potx", "ppsx", "odp",
-];
+/// The extensions `document.open` gives to Excel (`oa_office_com::save::EXCEL_OPENS` says the
+/// same; a test compares them).
+pub const EXCEL_OPEN_EXTENSIONS: &[&str] = &["xlsx", "xlsm", "xls", "xlsb", "xltx", "csv", "ods"];
+
+/// Presentation extensions, refused until their stage (S3) adds opening.
+const LATER_OPEN_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppt", "potx", "ppsx", "odp"];
+
+/// Every extension `document.open` takes, for refusals.
+fn openable() -> String {
+    format!(
+        "{} (Word) and {} (Excel)",
+        WORD_OPEN_EXTENSIONS.join(", "),
+        EXCEL_OPEN_EXTENSIONS.join(", ")
+    )
+}
 
 /// The program a file opens in, from its extension; refusals name what can be opened.
 pub fn open_kind_of(path: &std::path::Path) -> Result<DocKind, ToolError> {
@@ -1219,17 +1232,19 @@ pub fn open_kind_of(path: &std::path::Path) -> Result<DocKind, ToolError> {
     if WORD_OPEN_EXTENSIONS.contains(&ext.as_str()) {
         return Ok(DocKind::Word);
     }
+    if EXCEL_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+        return Ok(DocKind::Excel);
+    }
     if LATER_OPEN_EXTENSIONS.contains(&ext.as_str()) {
         return Err(ToolError::InvalidArgs(format!(
-            "opening .{ext} files (Excel and PowerPoint) arrives in a later version; document.open \
-             opens {} now",
-            WORD_OPEN_EXTENSIONS.join(", ")
+            "opening .{ext} files (PowerPoint) arrives in a later version; document.open opens {} now",
+            openable()
         )));
     }
     Err(ToolError::InvalidArgs(format!(
         "{}: document.open opens {} files",
         path.display(),
-        WORD_OPEN_EXTENSIONS.join(", ")
+        openable()
     )))
 }
 
@@ -1243,9 +1258,10 @@ impl Tool for DocumentOpen {
 
     fn description(&self) -> &'static str {
         "Open an existing file in its program and switch this task to it (Word: docx, doc, rtf, \
-         odt, txt, html, pdf). The file keeps its format when saved in place; a PDF is converted \
-         to an editable document and saved back as PDF after a backup. The path must be inside \
-         the allowed folders. Example: {\"path\":\"D:\\\\docs\\\\draft.rtf\",\"read_only\":false}"
+         odt, txt, html, pdf; Excel: xlsx, xlsm, xls, csv, ods). The file keeps its format when \
+         saved in place; a PDF is converted to an editable document and saved back as PDF after a \
+         backup. The path must be inside the allowed folders. Example: \
+         {\"path\":\"D:\\\\docs\\\\draft.rtf\",\"read_only\":false}"
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -1650,11 +1666,7 @@ fn schema_for_app(full: &serde_json::Value, app: Option<oa_core::AppKind>) -> se
     let kind = app.and_then(oa_core::AppKind::family);
     let mut s = full.clone();
     keep_variants(&mut s, "/$defs/EditOp/oneOf", "op", &catalog::ops_for(kind));
-    let mut brief = catalog::BRIEF_OPS.to_vec();
-    if kind.is_none() {
-        brief.extend_from_slice(catalog::BRIEF_OPS_ALL_PROGRAMS);
-    }
-    brief_variants(&mut s, "/$defs/EditOp/oneOf", "op", &brief);
+    brief_variants(&mut s, "/$defs/EditOp/oneOf", "op", &catalog::brief_ops_for(kind));
     keep_variants(
         &mut s,
         "/$defs/Target/oneOf",
@@ -1698,6 +1710,10 @@ fn schema_for_app(full: &serde_json::Value, app: Option<oa_core::AppKind>) -> se
             "/$defs/ParagraphFormat/properties",
             PARAGRAPH_FIELDS_DESCRIBED,
         );
+    }
+    if kind == Some(DocKind::Excel) {
+        // Excel's vocabulary is the largest: fields whose names say what they are go without.
+        drop_descriptions_named(&mut s, EXCEL_FIELDS_UNDESCRIBED);
     }
     // "Arguments of `document.edit`" says nothing the tool's description does not.
     if let Some(root) = s.as_object_mut() {
@@ -1815,6 +1831,100 @@ const PARAGRAPH_FIELDS_DESCRIBED: &[&str] = &[
     "outline_level",
 ];
 
+/// Fields of the Excel schema shown without a description: their names (units included) say what
+/// they are; `document.capabilities` has every description.
+const EXCEL_FIELDS_UNDESCRIBED: &[&str] = &[
+    "sheet",
+    "source_sheet",
+    "dest_sheet",
+    "name",
+    "title",
+    "anchor",
+    "left_pt",
+    "top_pt",
+    "width_pt",
+    "height_pt",
+    "row_height_pt",
+    "column_width_chars",
+    "column_width",
+    "descending",
+    "has_header",
+    "english",
+    "autofit",
+    "autofit_rows",
+    "wrap",
+    "shrink_to_fit",
+    "fill",
+    "gradient",
+    "h_align",
+    "v_align",
+    "indent",
+    "merge",
+    "orientation_deg",
+    "border_color",
+    "caption",
+    "field",
+    "edge",
+    "style",
+    "weight",
+    "color",
+    "dest_cell",
+    "paragraph",
+    "sentence",
+    "word",
+    "occurrence",
+    "plot_by",
+    "chart_type",
+    "axis",
+    "x_values",
+    "rows",
+    "columns",
+    "filters",
+    "calculated",
+    "group",
+    "step",
+    "by",
+    "column",
+    "percentiles",
+    "bins",
+    "dest",
+    "r1c1",
+    "new_sheet",
+    "aggregate",
+    "match_case",
+    "whole_word",
+    "format",
+    "target",
+    "at",
+    "top_left",
+];
+
+/// Drop the description of every property (at any depth) named in `names`.
+fn drop_descriptions_named(schema: &mut serde_json::Value, names: &[&str]) {
+    match schema {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Object(props)) = map.get_mut("properties") {
+                for (name, prop) in props.iter_mut() {
+                    if names.contains(&name.as_str())
+                        && let Some(p) = prop.as_object_mut()
+                    {
+                        p.remove("description");
+                    }
+                }
+            }
+            for v in map.values_mut() {
+                drop_descriptions_named(v, names);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for v in items {
+                drop_descriptions_named(v, names);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Drop the descriptions of the properties at `pointer` not named in `keep`.
 fn keep_descriptions(schema: &mut serde_json::Value, pointer: &str, keep: &[&str]) {
     if let Some(props) = schema
@@ -1902,6 +2012,18 @@ mod arg_tests {
             let p = PathBuf::from(format!("x.{}", ext.to_uppercase()));
             assert_eq!(open_kind_of(&p).ok(), Some(DocKind::Word), "{ext}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_and_the_driver_agree_on_what_excel_opens() {
+        assert_eq!(EXCEL_OPEN_EXTENSIONS, oa_office_com::save::EXCEL_OPENS);
+        for ext in EXCEL_OPEN_EXTENSIONS {
+            let p = PathBuf::from(format!("x.{}", ext.to_uppercase()));
+            assert_eq!(open_kind_of(&p).ok(), Some(DocKind::Excel), "{ext}");
+        }
+        let e = open_kind_of(&PathBuf::from("x.pptx")).unwrap_err().to_string();
+        assert!(e.contains("later version") && e.contains("ods"), "{e}");
     }
 
     #[test]

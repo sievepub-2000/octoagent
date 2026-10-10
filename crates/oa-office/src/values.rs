@@ -610,6 +610,8 @@ lenient_enum! {
 lenient_enum! {
     /// Border of Excel cells.
     pub enum BorderWeight {
+        /// The thinnest line.
+        Hairline = "hairline" ["极细"],
         /// Thin lines (Excel's default border).
         Thin = "thin" ["细", "细线"],
         /// Medium lines.

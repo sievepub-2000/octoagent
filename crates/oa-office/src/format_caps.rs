@@ -112,12 +112,34 @@ pub const WORD: FormatCaps = FormatCaps {
     text_targets: true,
 };
 
-/// Excel (and WPS Spreadsheets): `Range.Font` of whole cells.
+/// Excel underlines (`XlUnderlineStyle`: none, single, double).
+const EXCEL_UNDERLINES: &[UnderlineStyle] = &[
+    UnderlineStyle::None,
+    UnderlineStyle::Single,
+    UnderlineStyle::Double,
+];
+
+/// Excel (and WPS Spreadsheets): `Range.Font` of whole cells and `Range.Characters(…).Font` of
+/// part of a cell's text (S2): name, size (named sizes and steps per cell or run), bold, italic,
+/// underline (single, double), strikethrough, superscript, subscript, colour.
 pub const EXCEL: FormatCaps = FormatCaps {
     program: "Excel",
-    text: &["font", "size", "bold", "italic", "underline", "color"],
+    text: &[
+        "font",
+        "size",
+        "size_name",
+        "size_steps",
+        "size_delta",
+        "bold",
+        "italic",
+        "underline",
+        "strike",
+        "superscript",
+        "subscript",
+        "color",
+    ],
     paragraph: &[],
-    underline_styles: ON_OFF,
+    underline_styles: EXCEL_UNDERLINES,
     alignments: &[],
     size_pt: (1.0, 409.0),
     size_step_pt: None,
@@ -125,8 +147,13 @@ pub const EXCEL: FormatCaps = FormatCaps {
         ("highlight", "use format_cells with a fill"),
         ("shading", "use format_cells with a fill"),
         ("alignment", "use format_cells h_align"),
+        ("latin_font", "Excel has one font per character; use font"),
+        ("east_asian_font", "Excel has one font per character; use font"),
+        ("double_strike", "Excel has one strikethrough; use strike"),
+        ("left_indent_chars", "use format_cells indent"),
+        ("first_line_indent_chars", "use format_cells indent"),
     ],
-    text_targets: false,
+    text_targets: true,
 };
 
 /// PowerPoint (and WPS Presentation): `TextRange.Font`, `TextRange.ParagraphFormat`.
@@ -403,7 +430,8 @@ mod tests {
         }
         let steps = text(serde_json::json!({ "size_steps": 1 }));
         assert!(check_text(&steps, &WORD).is_ok(), "Word has size_steps (S1)");
-        for caps in [&EXCEL, &POWERPOINT, &PUBLISHER, &VISIO] {
+        assert!(check_text(&steps, &EXCEL).is_ok(), "Excel has size_steps (S2)");
+        for caps in [&POWERPOINT, &PUBLISHER, &VISIO] {
             assert!(
                 check_text(&steps, caps).is_err(),
                 "{} has no size_steps yet",
@@ -456,6 +484,27 @@ mod tests {
     }
 
     #[test]
+    fn excel_sets_the_cell_font_fields_and_names_the_rest() {
+        let ok = text(serde_json::json!({
+            "font": "等线", "size_name": "小四", "bold": true, "underline": "double",
+            "strike": true, "superscript": true, "color": "red"
+        }));
+        assert_eq!(check_text(&ok, &EXCEL).map_err(|e| e.to_string()), Ok(()));
+        let wavy = text(serde_json::json!({ "underline": "wavy" }));
+        let m = check_text(&wavy, &EXCEL).unwrap_err().to_string();
+        assert!(
+            m.contains("underline \"wavy\"") && m.contains("none, single, double"),
+            "{m}"
+        );
+        let fonts = text(serde_json::json!({ "east_asian_font": "黑体", "double_strike": true }));
+        let m = check_text(&fonts, &EXCEL).unwrap_err().to_string();
+        assert!(
+            m.contains("east_asian_font (Excel has one font") && m.contains("use strike"),
+            "{m}"
+        );
+    }
+
+    #[test]
     fn sizes_are_checked_against_each_program() {
         assert!(check_size(1638.0, &WORD).is_ok());
         let e = check_size(1638.5, &WORD).unwrap_err().to_string();
@@ -493,26 +542,30 @@ mod tests {
     fn a_batch_is_refused_whole_before_anything_changes() {
         let ops: Vec<EditOp> = serde_json::from_value(serde_json::json!([
             { "op": "write_text", "target": { "target": "document" }, "at": "end", "text": "x" },
-            { "op": "format_text", "target": { "target": "document" }, "format": { "size_name": "小四" } }
+            { "op": "format_text", "target": { "target": "document" }, "format": { "emphasis": "dot" } }
         ]))
         .unwrap();
         let e = preflight(&ops, &EXCEL).unwrap_err().to_string();
-        assert!(e.contains("operation 2") && e.contains("size_name"), "{e}");
-        assert!(preflight(&ops, &WORD).is_ok(), "Word has named sizes (S1)");
+        assert!(e.contains("operation 2") && e.contains("emphasis"), "{e}");
+        assert!(preflight(&ops, &WORD).is_ok(), "Word has emphasis marks (S1)");
         let text_target: Vec<EditOp> = serde_json::from_value(serde_json::json!([{
             "op": "format_text",
             "target": { "target": "text", "in": { "target": "document" }, "find": { "text": "重要" } },
             "format": { "bold": true }
         }]))
         .unwrap();
-        let e = preflight(&text_target, &EXCEL).unwrap_err();
+        let e = preflight(&text_target, &POWERPOINT).unwrap_err();
         assert!(matches!(e, OfficeError::Unsupported(_)));
         assert!(e.to_string().contains("later version"), "{e}");
         assert!(
             preflight(&text_target, &WORD).is_ok(),
             "Word resolves text targets (S1)"
         );
-        const { assert!(WORD.text_targets && !POWERPOINT.text_targets && !EXCEL.text_targets) };
+        assert!(
+            preflight(&text_target, &EXCEL).is_ok(),
+            "Excel resolves text targets inside cells (S2)"
+        );
+        const { assert!(WORD.text_targets && !POWERPOINT.text_targets && EXCEL.text_targets) };
         let fine: Vec<EditOp> = vec![EditOp::Delete {
             target: Target::Selection,
         }];

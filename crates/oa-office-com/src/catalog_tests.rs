@@ -51,6 +51,36 @@ fn the_catalog_lists_exactly_the_operations_excel_carries_out() {
     }
 }
 
+/// The catalog's Excel targets are exactly the ones the Excel driver lets through.
+#[test]
+fn the_catalog_lists_exactly_the_targets_excel_resolves() {
+    let samples = [
+        serde_json::json!({ "target": "selection" }),
+        serde_json::json!({ "target": "paragraphs", "from": 1, "to": 2 }),
+        serde_json::json!({ "target": "document" }),
+        serde_json::json!({ "target": "find", "text": "合计" }),
+        serde_json::json!({ "target": "range", "address": "A1:B2" }),
+        serde_json::json!({ "target": "shape", "slide": 1, "shape": 1 }),
+        serde_json::json!({ "target": "slide", "index": 1 }),
+        serde_json::json!({ "target": "text", "in": { "target": "range", "address": "B3" }, "find": { "text": "x" } }),
+    ];
+    let listed = oa_office::catalog::targets_for(Some(DocKind::Excel));
+    let mut kinds = Vec::new();
+    for sample in samples {
+        let target: oa_office::Target =
+            serde_json::from_value(sample.clone()).unwrap_or_else(|e| panic!("{sample}: {e}"));
+        kinds.push(target.kind());
+        assert_eq!(
+            crate::excel_format::check_target(&target).is_ok(),
+            listed.contains(&target.kind()),
+            "{sample}"
+        );
+    }
+    for name in oa_office::catalog::targets_for(None) {
+        assert!(kinds.contains(&name), "no sample of the {name} target");
+    }
+}
+
 #[test]
 fn the_catalog_lists_exactly_the_operations_powerpoint_carries_out() {
     for op in one_of_each() {

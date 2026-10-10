@@ -59,7 +59,7 @@ schema 里 "More operations" 一项只列了名字、没有字段的操作（def
 - `document.open {"path":"D:\\资料\\初稿.rtf"}` 打开 docx、doc、rtf、odt、txt、html、pdf（必须在允许的文件夹内）。只看不改：`"read_only":true`。
 - 原地保存保持原格式：rtf 还是 rtf，odt 还是 odt。
 - PDF 会被 Word 转成可编辑文档；原地保存时先自动备份原 PDF，再重新导出 PDF，结果里有备份路径和提示"版式可能与原文件不同"——要告诉用户。想要 Word 文件：`document.save {"where":"as","path":"初稿.docx"}`。
-- Excel、PowerPoint 文件的打开在后续版本提供。
+- Excel 文件（xlsx、xls、csv、ods）同样用 `document.open` 打开，做法见 excel-analysis 技能；PowerPoint 文件的打开在后续版本提供。
 
 ## 注意
 

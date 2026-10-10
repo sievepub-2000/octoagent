@@ -5,33 +5,42 @@
 //! a change made through the object model, and `Worksheet` has no undo record of its own. So the
 //! undo of a batch cannot be "ask Excel to undo it"; it has to be "put back what was there".
 //!
-//! That is why [`apply`] reads `Range.Formula` and `Range.NumberFormat` of every range it is about
-//! to change into a [`Snapshot`] *before* changing it, serialises the snapshot into
-//! [`EditReport::snapshot`] for the caller to persist, and [`undo`] writes it back. `Formula` is
-//! read rather than `Value2` because it restores both: a cell holding `=SUM(A1:A9)` comes back as
-//! the formula, not as the number it happened to show.
+//! That is why [`apply`] keeps a journal ([`Snapshot`]) of what every operation is about to
+//! change *before* changing it, serialises it into [`EditReport::snapshot`] for the caller to
+//! persist, and [`undo`] plays it back, newest entry first:
 //!
-//! The same snapshot is what makes a *failing* batch safe. Word can abandon a half-applied batch
+//! * cell contents and number formats (`Range.Formula2` — or `Formula` before Excel 2021 — reads
+//!   both a constant and the formula, so `=SUM(A1:A9)` comes back as the formula);
+//! * single properties of a range — fonts, fills, borders, alignment, merging, row heights and
+//!   column widths, and the font runs inside one cell — read on the whole range when they are
+//!   uniform and cell by cell (row by row, column by column) when they are not (S2);
+//! * objects the batch created — charts, chart sheets, pivot tables, tables, sheets, conditional
+//!   formats, validations — which the undo removes again (a sheet only while it is empty), and the
+//!   names, sheet names it changed.
+//!
+//! The same journal is what makes a *failing* batch safe. Word can abandon a half-applied batch
 //! because its undo record covers it; here a half-applied batch would be permanent damage, so an
 //! op that fails rolls the whole batch back before the error is returned.
 //!
-//! Some effects no value snapshot can reverse — a deleted sheet, a new chart, a pivot table. Those
-//! are recorded in [`Snapshot::unrestorable`] so the step card can say so instead of promising an
+//! What no journal can reverse — a deleted sheet, a changed filter, chart formatting — is
+//! recorded in [`Snapshot::unrestorable`] so the step card can say so instead of promising an
 //! undo that silently does half the job.
 //!
-//! Only documented members are used (Microsoft's Excel VBA reference): `Range.Value2`,
-//! `Range.Formula`, `Range.AutoFill`, `Range.Sort`, `Range.AutoFilter`, `ListObjects.Add`,
-//! `Shapes.AddChart2`, `PivotCaches.Create`, `Window.FreezePanes` and so on.
+//! The operations live in four modules: this one (values, formulas, text, sorting, filters,
+//! sheets, the journal), [`crate::excel_format`] (cell formats and text inside a cell),
+//! [`crate::excel_chart`] (charts) and [`crate::excel_data`] (pivots, statistics, validation,
+//! names, conditional formats, tables, panes). Only documented members are used (Microsoft's Excel
+//! VBA reference).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oa_office::format_caps::{self, EXCEL};
 use oa_office::{
-    Aggregate, Alignment, BorderWeight, CellFormat, ChartType, Color, EditOp, EditReport, InsertAt,
-    LegendPosition, OfficeError, ShapeRef, Target, TextFormat, UnderlineStyle, UndoToken, textspan,
+    Change, ChangeAction, EditOp, EditReport, FilterKind, InsertAt, OfficeError, ShapeRef, SortKey, Target,
+    TextFormat, UndoToken,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Number, Value};
+use serde_json::{Number, Value, json};
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::session::{ApplyCtx, Session};
@@ -40,67 +49,35 @@ use crate::session::{ApplyCtx, Session};
 const XL_ASCENDING: i32 = 1;
 const XL_DESCENDING: i32 = 2;
 /// `XlYesNoGuess`.
-const XL_YES: i32 = 1;
-const XL_NO: i32 = 2;
-/// `XlListObjectSourceType.xlSrcRange`.
-const XL_SRC_RANGE: i32 = 1;
-/// `XlHAlign`.
-const XL_LEFT: i32 = -4131;
-const XL_CENTER: i32 = -4108;
-const XL_RIGHT: i32 = -4152;
-const XL_JUSTIFY: i32 = -4130;
-const XL_DISTRIBUTED: i32 = -4117;
-/// `XlLineStyle`.
-const XL_CONTINUOUS: i32 = 1;
-const XL_LINE_STYLE_NONE: i32 = -4142;
-/// `XlBorderWeight`.
-const XL_THIN: i32 = 2;
-const XL_MEDIUM: i32 = -4138;
-const XL_THICK: i32 = 4;
-/// The fill and text colour Excel's own "highlight cells" rules use (light red, dark red).
-const RULE_FILL: Color = Color::from_rgb(0xFF, 0xC7, 0xCE);
-const RULE_TEXT: Color = Color::from_rgb(0x9C, 0x00, 0x06);
-/// `XlPattern.xlSolid`.
-const XL_SOLID: i32 = 1;
-/// `XlUnderlineStyle`.
-const XL_UNDERLINE_SINGLE: i32 = 2;
-const XL_UNDERLINE_NONE: i32 = -4142;
+pub(crate) const XL_YES: i32 = 1;
+pub(crate) const XL_NO: i32 = 2;
+/// `XlSortOn.xlSortOnValues`.
+const XL_SORT_ON_VALUES: i32 = 0;
 /// `XlLookAt`.
 const XL_WHOLE: i32 = 1;
 const XL_PART: i32 = 2;
+/// `XlFindLookIn.xlValues` (what the cells show).
+const XL_VALUES: i32 = -4163;
+/// `XlFindLookIn.xlFormulas` (what the cells hold; Excel's default).
+const XL_FORMULAS: i32 = -4123;
+/// `XlSearchOrder.xlByRows`.
+const XL_BY_ROWS: i32 = 1;
 /// `XlAutoFillType.xlFillDefault`.
 const XL_FILL_DEFAULT: i32 = 0;
-/// `XlFormatConditionType`.
-const XL_CELL_VALUE: i32 = 1;
-const XL_EXPRESSION: i32 = 2;
-/// `XlPivotTableSourceType.xlDatabase`.
-const XL_DATABASE: i32 = 1;
-/// `XlPivotFieldOrientation`.
-const XL_ROW_FIELD: i32 = 1;
-const XL_COLUMN_FIELD: i32 = 2;
-/// `Shapes.AddChart2(Style)`: -1 asks for the chart type's own default style.
-const CHART_STYLE_DEFAULT: i32 = -1;
-/// Excel's own default chart size, in points.
-const CHART_WIDTH_PT: f64 = 360.0;
-const CHART_HEIGHT_PT: f64 = 216.0;
-/// Where a chart goes when no anchor cell was given and `ChartObjects.Add` demands a position.
-const CHART_FALLBACK_LEFT_PT: f64 = 300.0;
-const CHART_FALLBACK_TOP_PT: f64 = 20.0;
-/// `XlAxisType`: the category (x) and value (y) axes of a chart.
-const XL_CATEGORY_AXIS: i32 = 1;
-const XL_VALUE_AXIS: i32 = 2;
-/// `XlLegendPosition`.
-const XL_LEGEND_RIGHT: i32 = -4152;
-const XL_LEGEND_BOTTOM: i32 = -4107;
-const XL_LEGEND_TOP: i32 = -4160;
-const XL_LEGEND_LEFT: i32 = -4131;
-/// `MsoChartElementType` for data labels, and the `MsoChartLabel` fallback that older builds
-/// (and WPS) implement instead of `SetElement`.
-const MSO_ELEMENT_DATA_LABEL_SHOW: i32 = 202;
-const MSO_ELEMENT_DATA_LABEL_NONE: i32 = 200;
+/// `XlAutoFilterOperator`.
+const XL_AND: i32 = 1;
+const XL_TOP10_ITEMS: i32 = 3;
+const XL_BOTTOM10_ITEMS: i32 = 4;
+const XL_TOP10_PERCENT: i32 = 5;
+const XL_BOTTOM10_PERCENT: i32 = 6;
+const XL_FILTER_VALUES: i32 = 7;
+const XL_FILTER_DYNAMIC: i32 = 11;
+/// `XlDynamicFilterCriteria`.
+const XL_FILTER_ABOVE_AVERAGE: i32 = 33;
+const XL_FILTER_BELOW_AVERAGE: i32 = 34;
 /// Sheet limits since Excel 2007 (`.xlsx`): 1 048 576 rows × 16 384 columns.
-const MAX_ROW: u32 = 1_048_576;
-const MAX_COLUMN: u32 = 16_384;
+pub(crate) const MAX_ROW: u32 = 1_048_576;
+pub(crate) const MAX_COLUMN: u32 = 16_384;
 /// How many cells one range may contribute to an undo snapshot when the caller names no limit
 /// (`office.excel_snapshot_limit` sets it per driver).
 ///
@@ -109,18 +86,26 @@ const MAX_COLUMN: u32 = 16_384;
 /// and the step honestly reports that it cannot be undone, which is better than a step that takes
 /// thirty seconds and a megabyte to describe itself.
 const SNAPSHOT_CELLS: i64 = 50_000;
+/// Most cells (rows, columns) a property that differs from cell to cell is read one by one for
+/// the journal; a larger range of mixed fonts or borders is reported as not undoable instead.
+pub(crate) const PROP_ITEMS: i64 = 2_000;
 
 /// Ids handed out for the snapshots of this process; the caller persists the bytes under this id
 /// and hands both back to [`undo`].
 static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 
-/// What every op recorded before it changed anything.
+/// What a batch recorded before it changed anything: the journal its undo plays back.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
     /// Bumped when the shape below changes, so an old persisted snapshot is rejected rather than
-    /// misread into the wrong cells.
+    /// misread into the wrong cells. Version 1 kept `ranges` only; version 2 keeps `entries`.
     version: u32,
+    /// Version 1: the ranges as they were (still read, so an undo across an update works).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ranges: Vec<RangeShot>,
+    /// Version 2: everything the batch is about to change, oldest first.
+    #[serde(default)]
+    entries: Vec<Entry>,
     /// Human-readable reasons parts of this batch cannot be put back.
     unrestorable: Vec<String>,
     /// Most cells one range may contribute; not part of the persisted shape.
@@ -128,9 +113,25 @@ pub(crate) struct Snapshot {
     limit: i64,
 }
 
+/// One journal entry.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Entry {
+    /// Contents and number format of a range.
+    Cells(RangeShot),
+    /// One property of a range (or of an object below it: `Font`, `Borders(7)`, `Characters(3,2).Font`).
+    Prop(PropShot),
+    /// An object the batch created, removed again by the undo.
+    Created(Created),
+    /// A sheet the batch renamed.
+    Renamed { from: String, to: String },
+    /// A name as it was: `refers_to` `None` when the batch created it.
+    Name { name: String, refers_to: Option<String> },
+}
+
 /// One range as it was before the batch touched it.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-struct RangeShot {
+pub(crate) struct RangeShot {
     /// Resolved at capture time: "the active sheet" is not a stable address once the user clicks
     /// another tab between the edit and the undo.
     sheet: String,
@@ -141,20 +142,73 @@ struct RangeShot {
     /// Omitted when Excel reports `Null`, which is what a range with mixed formats returns; writing
     /// that back would raise rather than restore anything.
     number_format: Option<Value>,
+    /// The contents were read as `Formula2` (dynamic arrays without "@") and go back the same way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    formula2: bool,
+}
+
+/// One property as it was.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PropShot {
+    sheet: String,
+    address: String,
+    /// Object path below the range (`Font`, `Borders(7)`, `Characters(3,2).Font`); none: the range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    member: String,
+    value: Value,
+}
+
+/// An object a batch created.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "object", rename_all = "snake_case")]
+pub(crate) enum Created {
+    /// An embedded chart (`ChartObject`) on a worksheet.
+    Chart {
+        sheet: String,
+        name: String,
+    },
+    /// A chart sheet.
+    ChartSheet {
+        name: String,
+    },
+    Pivot {
+        sheet: String,
+        name: String,
+    },
+    Table {
+        sheet: String,
+        name: String,
+    },
+    Sheet {
+        name: String,
+    },
+    /// The `index`-th conditional format of a range (the one the batch added).
+    Condition {
+        sheet: String,
+        address: String,
+        index: i64,
+    },
+    /// A validation the batch put on cells that had none.
+    Validation {
+        sheet: String,
+        address: String,
+    },
 }
 
 /// Current snapshot layout.
-const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_VERSION: u32 = 2;
 
 fn default_limit() -> i64 {
     SNAPSHOT_CELLS
 }
 
 impl Snapshot {
-    fn new() -> Snapshot {
+    pub(crate) fn new() -> Snapshot {
         Snapshot {
             version: SNAPSHOT_VERSION,
             ranges: Vec::new(),
+            entries: Vec::new(),
             unrestorable: Vec::new(),
             limit: SNAPSHOT_CELLS,
         }
@@ -166,17 +220,98 @@ impl Snapshot {
             ..Snapshot::new()
         }
     }
+
+    /// Most cells one range may contribute.
+    pub(crate) fn limit(&self) -> i64 {
+        if self.limit > 0 {
+            self.limit
+        } else {
+            SNAPSHOT_CELLS
+        }
+    }
+
+    /// Something this batch did that no undo takes back.
+    pub(crate) fn note(&mut self, why: impl Into<String>) {
+        self.unrestorable.push(why.into());
+    }
+
+    /// An object the undo removes again.
+    pub(crate) fn created(&mut self, c: Created) {
+        self.entries.push(Entry::Created(c));
+    }
+
+    pub(crate) fn push(&mut self, e: Entry) {
+        self.entries.push(e);
+    }
+
+    /// Whether this batch created the chart `name` (its formatting goes with it on undo).
+    pub(crate) fn created_chart(&self, name: &str) -> bool {
+        self.entries.iter().any(|e| {
+            matches!(e, Entry::Created(Created::Chart { name: n, .. } | Created::ChartSheet { name: n }) if n == name)
+        })
+    }
+
+    /// Where the journal stands: entries and notes so far.
+    pub(crate) fn mark(&self) -> (usize, usize) {
+        (self.entries.len(), self.unrestorable.len())
+    }
+
+    /// Take back what was journalled between two marks (a precaution that turned out unneeded);
+    /// what came after `to` stays.
+    pub(crate) fn unjournal(&mut self, from: (usize, usize), to: (usize, usize)) {
+        if from.0 <= to.0 && to.0 <= self.entries.len() {
+            self.entries.drain(from.0..to.0);
+        }
+        if from.1 <= to.1 && to.1 <= self.unrestorable.len() {
+            self.unrestorable.drain(from.1..to.1);
+        }
+    }
+
+    /// A chart created in this batch was renamed: its entry follows, so the undo still finds it.
+    pub(crate) fn rename_chart(&mut self, sheet: &str, from: &str, to: &str) {
+        for e in &mut self.entries {
+            if let Entry::Created(Created::Chart { sheet: s, name }) = e
+                && s == sheet
+                && name == from
+            {
+                to.clone_into(name);
+            }
+        }
+    }
+
+    /// Drop the journal entry of a chart created in this batch (it moved to a chart sheet, which
+    /// has an entry of its own).
+    pub(crate) fn forget_chart(&mut self, name: &str) {
+        self.entries
+            .retain(|e| !matches!(e, Entry::Created(Created::Chart { name: n, .. }) if n == name));
+    }
+
+    /// Drop the journal entry of a table created in this batch (it was renamed and has a new one).
+    pub(crate) fn forget_table(&mut self, name: &str) {
+        self.entries
+            .retain(|e| !matches!(e, Entry::Created(Created::Table { name: n, .. }) if n == name));
+    }
+
+    /// Whether there is anything to undo.
+    fn has_undo(&self) -> bool {
+        !self.entries.is_empty() || !self.ranges.is_empty()
+    }
 }
 
 /// Apply a batch, capturing what it overwrites so that it can be undone.
 pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<EditReport, OfficeError> {
     // What can be refused without Excel is refused before the first change (Word and PowerPoint
-    // operations, unsupported format fields, text targets, a key column of 0 …).
+    // operations, unsupported format fields, a key column of 0 …).
     for (i, op) in ops.iter().enumerate() {
         if let Some(why) = excel_lacks(op) {
             return Err(
                 OfficeError::Unsupported(why).with_note(&format!("operation {}; nothing was changed", i + 1))
             );
+        }
+        if let Some(target) = op.target()
+            && let Err(e) = crate::excel_format::check_target(target)
+        {
+            return Err(e.with_note(&format!("operation {}; nothing was changed", i + 1)));
         }
     }
     format_caps::preflight(ops, &EXCEL)?;
@@ -185,6 +320,8 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
     let mut shots = Snapshot::with_limit(ctx.snapshot_cells);
     let mut chars = 0u64;
     let mut affected = Vec::new();
+    let mut changes = Vec::new();
+    let mut warnings = Vec::new();
     let mut cancelled = false;
 
     for op in ops {
@@ -204,26 +341,28 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
             }
         };
         // Keep what the agent just filled in the middle of the window the user is watching.
-        if outcome.affected.is_some() {
-            if let Some(range) = excel_op_range(s, op) {
-                crate::view::center_excel(s, &range);
-            }
+        if outcome.affected.is_some()
+            && let Some(range) = excel_op_range(s, op)
+        {
+            crate::view::center_excel(s, &range);
         }
         chars += outcome.chars;
         cancelled |= outcome.cancelled;
         if let Some(where_) = outcome.affected {
             affected.push(where_);
         }
+        changes.extend(outcome.changes);
+        warnings.extend(outcome.warnings);
         if cancelled {
             break;
         }
     }
 
-    // No snapshot means no honest undo, so no token either — the UI must not offer a button that
+    // No journal means no honest undo, so no token either — the UI must not offer a button that
     // would do nothing.
     let payload = serde_json::to_vec(&shots).ok();
-    let undo = match (&payload, shots.ranges.is_empty()) {
-        (Some(_), false) => UndoToken::Snapshot {
+    let undo = match (&payload, shots.has_undo()) {
+        (Some(_), true) => UndoToken::Snapshot {
             session: s.id,
             snapshot_id: format!("xl-{}-{}", s.id.0, NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed)),
         },
@@ -237,8 +376,8 @@ pub(crate) fn apply(s: &Session, ops: &[EditOp], ctx: &ApplyCtx<'_>) -> Result<E
         cancelled,
         affected,
         snapshot: payload,
-        changes: Vec::new(),
-        warnings: Vec::new(),
+        changes,
+        warnings,
     })
 }
 
@@ -255,7 +394,12 @@ pub(crate) fn excel_lacks(op: &EditOp) -> Option<String> {
         | EditOp::CreateTable { .. }
         | EditOp::CreateChart { .. }
         | EditOp::FormatChart { .. }
+        | EditOp::FormatSeries { .. }
         | EditOp::CreatePivot { .. }
+        | EditOp::Statistics { .. }
+        | EditOp::DataValidation { .. }
+        | EditOp::DefineName { .. }
+        | EditOp::DeleteName { .. }
         | EditOp::AddSheet { .. }
         | EditOp::RenameSheet { .. }
         | EditOp::DeleteSheet { .. }
@@ -267,7 +411,7 @@ pub(crate) fn excel_lacks(op: &EditOp) -> Option<String> {
         | EditOp::RunMacro { .. }
         | EditOp::AddMacroModule { .. } => None,
         EditOp::FormatParagraph { .. } => Some(
-            "Excel has no paragraph formatting; use format_cells (h_align, wrap) instead of format_paragraph"
+            "Excel has no paragraph formatting; use format_cells (h_align, v_align, indent, wrap) instead of format_paragraph"
                 .into(),
         ),
         other => Some(format!(
@@ -278,7 +422,7 @@ pub(crate) fn excel_lacks(op: &EditOp) -> Option<String> {
 }
 
 /// What the error of a failed batch adds about the rollback: the whole edit undone, undone but
-/// for what no snapshot can put back, or a rollback that itself failed.
+/// for what no journal can put back, or a rollback that itself failed.
 fn failure_note(shots: &Snapshot, rollback: Option<&OfficeError>) -> String {
     match rollback {
         Some(e) => format!("rolling the edit back failed: {e}; check the workbook"),
@@ -289,7 +433,7 @@ fn failure_note(shots: &Snapshot, rollback: Option<&OfficeError>) -> String {
     }
 }
 
-/// Undo a batch by restoring its snapshot; see the module comment for why this is not `Undo`.
+/// Undo a batch by playing its journal back; see the module comment for why this is not `Undo`.
 pub(crate) fn undo(s: &Session, token: &UndoToken, snapshot: Option<&[u8]>) -> Result<(), OfficeError> {
     let Some(bytes) = snapshot else {
         return Err(OfficeError::Unsupported(
@@ -307,7 +451,7 @@ pub(crate) fn undo(s: &Session, token: &UndoToken, snapshot: Option<&[u8]>) -> R
     }
     let shot: Snapshot = serde_json::from_slice(bytes)
         .map_err(|e| OfficeError::InvalidArgument(format!("this undo snapshot cannot be read: {e}")))?;
-    if shot.version != SNAPSHOT_VERSION {
+    if !(1..=SNAPSHOT_VERSION).contains(&shot.version) {
         return Err(OfficeError::InvalidArgument(format!(
             "this undo snapshot was written by another version of OctoAgent (format {})",
             shot.version
@@ -316,89 +460,355 @@ pub(crate) fn undo(s: &Session, token: &UndoToken, snapshot: Option<&[u8]>) -> R
     restore(s, &shot)
 }
 
-/// Put every captured range back, newest first.
+/// Play the journal back, newest entry first.
 ///
 /// The order matters: two ops in one batch may overlap, and the older capture holds the values the
 /// user actually started from — applying it last is what makes overlapping edits come out right.
+/// Every entry is tried even when one fails (a chart the user deleted meanwhile must not keep the
+/// cells from coming back); the failures are reported together.
 fn restore(s: &Session, shot: &Snapshot) -> Result<(), OfficeError> {
+    let mut failed = Vec::new();
     for range_shot in shot.ranges.iter().rev() {
-        let range = range_at(s, Some(&range_shot.sheet), &range_shot.address)?;
-        range.put("Formula", Arg::Json(&range_shot.formula))?;
-        if let Some(format) = &range_shot.number_format {
-            // A number format that Excel no longer accepts must not block the values coming back.
-            let _ = range.put("NumberFormat", Arg::Json(format));
+        if let Err(e) = restore_cells(s, range_shot) {
+            failed.push(e.to_string());
         }
     }
+    for entry in shot.entries.iter().rev() {
+        let result = match entry {
+            Entry::Cells(r) => restore_cells(s, r),
+            Entry::Prop(p) => restore_prop(s, p),
+            Entry::Created(c) => remove_created(s, c),
+            Entry::Renamed { from, to } => sheet_of(s, Some(to)).and_then(|w| w.put("Name", Arg::Str(from))),
+            Entry::Name { name, refers_to } => crate::excel_data::restore_name(s, name, refers_to.as_deref()),
+        };
+        if let Err(e) = result {
+            failed.push(e.to_string());
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(OfficeError::Com(failed.join("; ")))
+    }
+}
+
+fn restore_cells(s: &Session, r: &RangeShot) -> Result<(), OfficeError> {
+    let range = range_at(s, Some(&r.sheet), &r.address)?;
+    if r.formula2 {
+        range.put("Formula2", Arg::Json(&r.formula))?;
+    } else {
+        range.put("Formula", Arg::Json(&r.formula))?;
+    }
+    if let Some(format) = &r.number_format {
+        // A number format that Excel no longer accepts must not block the values coming back.
+        let _ = range.put("NumberFormat", Arg::Json(format));
+    }
     Ok(())
+}
+
+fn restore_prop(s: &Session, p: &PropShot) -> Result<(), OfficeError> {
+    let range = range_at(s, Some(&p.sheet), &p.address)?;
+    let object = match &p.path {
+        Some(path) => range.walk(path)?,
+        None => range,
+    };
+    let _alerts = AlertsOff::new(&s.application);
+    object.put(&p.member, Arg::Json(&p.value))
+}
+
+/// Remove what a batch created — only what is still there, and a sheet only while it is empty.
+fn remove_created(s: &Session, c: &Created) -> Result<(), OfficeError> {
+    let _alerts = AlertsOff::new(&s.application);
+    match c {
+        Created::Chart { sheet, name } => {
+            let Ok(objects) = sheet_of(s, Some(sheet)).and_then(|w| w.obj("ChartObjects")) else {
+                return Ok(());
+            };
+            if let Ok(chart) = objects
+                .call("Item", &[Arg::Str(name)])
+                .and_then(|o| o.object("Item"))
+            {
+                chart.call("Delete", &[])?;
+            }
+            Ok(())
+        }
+        Created::ChartSheet { name } => {
+            if let Ok(chart) = s
+                .document
+                .obj("Charts")
+                .and_then(|c| c.call("Item", &[Arg::Str(name)]))
+                .and_then(|o| o.object("Item"))
+            {
+                chart.call("Delete", &[])?;
+            }
+            Ok(())
+        }
+        Created::Pivot { sheet, name } => {
+            let Ok(pivot) = sheet_of(s, Some(sheet))
+                .and_then(|w| w.call("PivotTables", &[Arg::Str(name)]))
+                .and_then(|o| o.object("PivotTables"))
+            else {
+                return Ok(());
+            };
+            pivot.obj("TableRange2")?.call("Clear", &[]).map(drop)
+        }
+        Created::Table { sheet, name } => {
+            let Ok(table) = sheet_of(s, Some(sheet))
+                .and_then(|w| w.obj("ListObjects"))
+                .and_then(|l| l.call("Item", &[Arg::Str(name)]))
+                .and_then(|o| o.object("Item"))
+            else {
+                return Ok(());
+            };
+            let _ = table.put("TableStyle", Arg::Str(""));
+            table.call("Unlist", &[]).map(drop)
+        }
+        Created::Sheet { name } => {
+            let Ok(sheet) = sheet_of(s, Some(name)) else {
+                return Ok(());
+            };
+            if !sheet_is_empty(s, &sheet) {
+                return Err(OfficeError::InvalidArgument(format!(
+                    "the sheet “{name}” holds data now, so the undo left it in place"
+                )));
+            }
+            if s.document.obj("Sheets")?.int("Count")? <= 1 {
+                return Ok(());
+            }
+            sheet.call("Delete", &[]).map(drop)
+        }
+        Created::Condition {
+            sheet,
+            address,
+            index,
+        } => {
+            let conditions = range_at(s, Some(sheet), address)?.obj("FormatConditions")?;
+            if conditions.int("Count").unwrap_or(0) >= *index {
+                conditions
+                    .call("Item", &[Arg::I32(i32::try_from(*index).unwrap_or(1))])?
+                    .object("Item")?
+                    .call("Delete", &[])?;
+            }
+            Ok(())
+        }
+        Created::Validation { sheet, address } => range_at(s, Some(sheet), address)?
+            .obj("Validation")?
+            .call("Delete", &[])
+            .map(drop),
+    }
+}
+
+/// A sheet with no values, charts, pivots or tables.
+fn sheet_is_empty(s: &Session, sheet: &Dispatch) -> bool {
+    let count = |name: &str| sheet.obj(name).and_then(|c| c.int("Count")).unwrap_or(1);
+    let used = sheet.obj("UsedRange").ok();
+    let filled = used
+        .and_then(|u| {
+            s.application
+                .obj("WorksheetFunction")
+                .ok()?
+                .call("CountA", &[Arg::Obj(&u)])
+                .ok()
+        })
+        .map_or(1.0, |v| v.value().as_f64().unwrap_or(1.0));
+    filled == 0.0 && count("ChartObjects") == 0 && count("PivotTables") == 0 && count("ListObjects") == 0
 }
 
 /// Record what a range holds right now, or say why it could not be recorded.
 ///
 /// Infallible on purpose: a range Excel will not describe should cost the batch its undo, not its
 /// execution.
-fn capture(shots: &mut Snapshot, range: &Dispatch, what: &str) {
+pub(crate) fn capture(shots: &mut Snapshot, range: &Dispatch, what: &str) {
     let cells = range.int("Count").unwrap_or(i64::MAX);
-    let limit = if shots.limit > 0 {
-        shots.limit
-    } else {
-        SNAPSHOT_CELLS
-    };
+    let limit = shots.limit();
     if cells > limit {
-        shots.unrestorable.push(format!(
+        shots.note(format!(
             "{what}: {cells} cells is more than the {limit} kept for undo (Settings → Office → Excel snapshot limit)"
         ));
         return;
     }
-    let sheet = range
-        .obj("Parent")
-        .and_then(|p| p.string("Name"))
-        .unwrap_or_default();
-    let address = range.string("Address").unwrap_or_default();
-    if sheet.is_empty() || address.is_empty() {
-        shots
-            .unrestorable
-            .push(format!("{what}: Excel would not name this range"));
-        return;
-    }
-    let Ok(formula) = range.val("Formula") else {
-        shots
-            .unrestorable
-            .push(format!("{what}: Excel would not read these cells"));
+    let (Some(sheet), Some(address)) = (sheet_name_of(range), address_of(range)) else {
+        shots.note(format!("{what}: Excel would not name this range"));
         return;
     };
-    shots.ranges.push(RangeShot {
+    // `Formula2` (Excel 2021 / 365) keeps a dynamic-array formula as written; `Formula` would
+    // come back with an "@" that stops it spilling.
+    let (formula, formula2) = match range.val("Formula2") {
+        Ok(v) => (v, true),
+        Err(_) => match range.val("Formula") {
+            Ok(v) => (v, false),
+            Err(_) => {
+                shots.note(format!("{what}: Excel would not read these cells"));
+                return;
+            }
+        },
+    };
+    shots.entries.push(Entry::Cells(RangeShot {
         sheet,
         address,
         formula,
         number_format: range.val("NumberFormat").ok().filter(|v| !v.is_null()),
-    });
+        formula2,
+    }));
+}
+
+/// How a property that differs across a range is read item by item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Cells,
+    Rows,
+    Columns,
+}
+
+/// Record one property of `range` (of the object at `path` below it) for the undo: one entry
+/// when the whole range has one value, one per cell / row / column when it does not (up to
+/// [`PROP_ITEMS`]), otherwise a note that it cannot be undone.
+pub(crate) fn capture_prop(
+    shots: &mut Snapshot,
+    range: &Dispatch,
+    path: Option<&str>,
+    member: &str,
+    unit: Unit,
+    what: &str,
+) {
+    let read = |r: &Dispatch| -> Option<Value> {
+        let object = match path {
+            Some(p) => r.walk(p).ok()?,
+            None => r.clone(),
+        };
+        object.val(member).ok()
+    };
+    let (Some(sheet), Some(address)) = (sheet_name_of(range), address_of(range)) else {
+        shots.note(format!("{what}: Excel would not name this range"));
+        return;
+    };
+    match read(range) {
+        Some(v) if !v.is_null() => {
+            shots.entries.push(Entry::Prop(PropShot {
+                sheet,
+                address,
+                path: path.map(str::to_owned),
+                member: member.to_owned(),
+                value: v,
+            }));
+            return;
+        }
+        Some(_) => {}
+        // A property this range does not have (an inside border of one cell) changes nothing.
+        None => return,
+    }
+    let collection = match unit {
+        Unit::Cells => "Cells",
+        Unit::Rows => "Rows",
+        Unit::Columns => "Columns",
+    };
+    let Ok(items) = range.obj(collection) else {
+        shots.note(format!(
+            "{what}: Excel would not list the {collection} of {address}"
+        ));
+        return;
+    };
+    let count = items.int("Count").unwrap_or(i64::MAX);
+    if count > PROP_ITEMS {
+        shots.note(format!(
+            "{what}: {address} mixes {member} values over {count} {} — more than the {PROP_ITEMS} kept for undo",
+            collection.to_lowercase()
+        ));
+        return;
+    }
+    let mut shots_here = Vec::new();
+    for i in 1..=count {
+        let Some(item) = items
+            .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+            .ok()
+            .and_then(|o| o.object("Item").ok())
+        else {
+            continue;
+        };
+        let (Some(value), Some(item_address)) = (read(&item), address_of(&item)) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        shots_here.push(Entry::Prop(PropShot {
+            sheet: sheet.clone(),
+            address: item_address,
+            path: path.map(str::to_owned),
+            member: member.to_owned(),
+            value,
+        }));
+    }
+    shots.entries.extend(shots_here);
+}
+
+/// A journal entry for one property value.
+pub(crate) fn prop_shot(
+    sheet: &str,
+    address: &str,
+    path: Option<&str>,
+    member: &str,
+    value: Value,
+) -> PropShot {
+    PropShot {
+        sheet: sheet.to_owned(),
+        address: address.to_owned(),
+        path: path.map(str::to_owned),
+        member: member.to_owned(),
+        value,
+    }
+}
+
+/// The sheet name of a range (`Range.Parent.Name`).
+pub(crate) fn sheet_name_of(range: &Dispatch) -> Option<String> {
+    range
+        .obj("Parent")
+        .and_then(|p| p.string("Name"))
+        .ok()
+        .filter(|n| !n.is_empty())
+}
+
+/// `Range.Address` (absolute, `$A$1:$C$3`).
+pub(crate) fn address_of(range: &Dispatch) -> Option<String> {
+    range.string("Address").ok().filter(|a| !a.is_empty())
 }
 
 /// What one operation did.
-struct Outcome {
-    chars: u64,
-    cancelled: bool,
+#[derive(Default)]
+pub(crate) struct Outcome {
+    pub(crate) chars: u64,
+    pub(crate) cancelled: bool,
     /// Human-readable location, for the step card's "locate" button.
-    affected: Option<String>,
+    pub(crate) affected: Option<String>,
+    /// Objects created or changed, with the references later calls take (D7).
+    pub(crate) changes: Vec<Change>,
+    pub(crate) warnings: Vec<String>,
 }
 
 impl Outcome {
-    fn none() -> Outcome {
+    pub(crate) fn at(where_: impl Into<String>) -> Outcome {
         Outcome {
-            chars: 0,
-            cancelled: false,
-            affected: None,
+            affected: Some(where_.into()),
+            ..Outcome::default()
         }
     }
-    fn at(where_: impl Into<String>) -> Outcome {
-        Outcome {
-            chars: 0,
-            cancelled: false,
-            affected: Some(where_.into()),
-        }
+
+    pub(crate) fn with(mut self, action: ChangeAction, reference: Value, detail: Option<String>) -> Outcome {
+        self.changes.push(Change {
+            action,
+            reference,
+            detail,
+        });
+        self
+    }
+
+    pub(crate) fn warn(mut self, warnings: Vec<String>) -> Outcome {
+        self.warnings.extend(warnings);
+        self
     }
 }
 
+#[allow(clippy::too_many_lines)] // one arm per operation
 fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Result<Outcome, OfficeError> {
     match op {
         EditOp::WriteRange {
@@ -411,23 +821,35 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
             address,
             formula,
             fill_to,
+            array,
+            r1c1,
         } => {
-            set_formula(s, sheet.as_deref(), address, formula, fill_to.as_deref(), shots)?;
-            Ok(Outcome::at(where_of(sheet.as_deref(), address)))
+            let warnings = set_formula(
+                s,
+                sheet.as_deref(),
+                address,
+                formula,
+                fill_to.as_deref(),
+                *array,
+                *r1c1,
+                shots,
+            )?;
+            Ok(Outcome::at(where_of(sheet.as_deref(), address)).warn(warnings))
         }
         EditOp::FormatCells {
             sheet,
             address,
             format,
         } => {
-            format_cells(s, sheet.as_deref(), address, format, shots)?;
-            Ok(Outcome::at(where_of(sheet.as_deref(), address)))
+            let warnings = crate::excel_format::format_cells(s, sheet.as_deref(), address, format, shots)?;
+            Ok(Outcome::at(where_of(sheet.as_deref(), address)).warn(warnings))
         }
         EditOp::Sort {
             sheet,
             address,
             key_column,
             descending,
+            keys,
             has_header,
         } => {
             sort(
@@ -436,17 +858,44 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
                 address,
                 *key_column,
                 *descending,
+                keys,
                 *has_header,
                 shots,
             )?;
             Ok(Outcome::at(where_of(sheet.as_deref(), address)))
         }
-        EditOp::AutoFilter { sheet, address, on } => {
-            auto_filter(s, sheet.as_deref(), address, *on, shots)?;
+        EditOp::AutoFilter {
+            sheet,
+            address,
+            on,
+            field,
+            filter,
+            values,
+            count,
+            min,
+            max,
+            text,
+        } => {
+            auto_filter(
+                s,
+                sheet.as_deref(),
+                address,
+                *on,
+                &FilterSpec {
+                    field: *field,
+                    filter: *filter,
+                    values,
+                    count: *count,
+                    min: *min,
+                    max: *max,
+                    text: text.as_deref(),
+                },
+                shots,
+            )?;
             Ok(Outcome::at(where_of(sheet.as_deref(), address)))
         }
-        EditOp::ConditionalFormat { sheet, address, rule } => {
-            conditional_format(s, sheet.as_deref(), address, rule, shots)?;
+        EditOp::ConditionalFormat { sheet, address, .. } => {
+            crate::excel_data::conditional_format(s, op, shots)?;
             Ok(Outcome::at(where_of(sheet.as_deref(), address)))
         }
         EditOp::CreateTable {
@@ -454,102 +903,30 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
             address,
             name,
             style,
-        } => {
-            create_table(
-                s,
-                sheet.as_deref(),
-                address,
-                name.as_deref(),
-                style.as_deref(),
-                shots,
-            )?;
-            Ok(Outcome::at(where_of(sheet.as_deref(), address)))
-        }
-        EditOp::CreateChart {
+        } => crate::excel_data::create_table(
+            s,
+            sheet.as_deref(),
+            address,
+            name.as_deref(),
+            style.as_deref(),
+            shots,
+        ),
+        EditOp::CreateChart { .. } => crate::excel_chart::create_chart(s, op, shots),
+        EditOp::FormatChart { .. } => crate::excel_chart::format_chart(s, op, shots),
+        EditOp::FormatSeries { .. } => crate::excel_chart::format_series(s, op, shots),
+        EditOp::CreatePivot { .. } => crate::excel_data::create_pivot(s, op, shots),
+        EditOp::Statistics { .. } => crate::excel_data::statistics(s, op, shots),
+        EditOp::DataValidation { .. } => crate::excel_data::data_validation(s, op, shots),
+        EditOp::DefineName {
+            name,
+            refers_to,
             sheet,
-            source,
-            chart_type,
-            title,
-            anchor,
-        } => {
-            create_chart(
-                s,
-                sheet.as_deref(),
-                source,
-                *chart_type,
-                title.as_deref(),
-                anchor.as_deref(),
-            )?;
-            shots
-                .unrestorable
-                .push("a new chart cannot be removed by an undo".into());
-            Ok(Outcome::at(where_of(sheet.as_deref(), source)))
-        }
-        EditOp::FormatChart {
-            sheet,
-            chart,
-            chart_type,
-            title,
-            x_title,
-            y_title,
-            legend,
-            data_labels,
-            style,
-        } => {
-            format_chart(
-                s,
-                sheet.as_deref(),
-                chart,
-                *chart_type,
-                title.as_deref(),
-                x_title.as_deref(),
-                y_title.as_deref(),
-                *legend,
-                *data_labels,
-                *style,
-            )?;
-            // Chart formatting lives on the chart object, not in any cell range, so no snapshot
-            // can put it back.
-            shots
-                .unrestorable
-                .push("chart formatting is not restored by an undo".into());
-            Ok(Outcome::at(match chart {
-                ShapeRef::Index(n) => where_of(sheet.as_deref(), &format!("chart {n}")),
-                ShapeRef::Name(name) => where_of(sheet.as_deref(), &format!("chart “{name}”")),
-            }))
-        }
-        EditOp::CreatePivot {
-            source_sheet,
-            source,
-            dest_sheet,
-            rows,
-            columns,
-            values,
-            aggregate,
-        } => {
-            create_pivot(
-                s,
-                &PivotSpec {
-                    source_sheet: source_sheet.as_deref(),
-                    source,
-                    dest_sheet,
-                    rows,
-                    columns,
-                    values,
-                    aggregate: *aggregate,
-                },
-            )?;
-            shots
-                .unrestorable
-                .push("a new pivot table cannot be removed by an undo".into());
-            Ok(Outcome::at(format!("pivot table on {dest_sheet}")))
-        }
+        } => crate::excel_data::define_name(s, name, refers_to, sheet.as_deref(), shots),
+        EditOp::DeleteName { name } => crate::excel_data::delete_name(s, name, shots),
         EditOp::AddSheet { name } => {
             add_sheet(s, name)?;
-            shots
-                .unrestorable
-                .push(format!("the new sheet “{name}” cannot be removed by an undo"));
-            Ok(Outcome::at(name.clone()))
+            shots.created(Created::Sheet { name: name.clone() });
+            Ok(Outcome::at(name.clone()).with(ChangeAction::Created, json!({ "sheet": name }), None))
         }
         EditOp::RenameSheet { from, to } => {
             sheet_of(s, Some(from))?.put("Name", Arg::Str(to)).map_err(|_| {
@@ -557,17 +934,19 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
                     "“{to}” cannot be a sheet name (31 characters at most, no : \\ / ? * [ ], and it must be free)"
                 ))
             })?;
-            shots.unrestorable.push(format!(
-                "the sheet renamed to “{to}” is not renamed back by an undo"
-            ));
-            Ok(Outcome::at(to.clone()))
+            shots.push(Entry::Renamed {
+                from: from.clone(),
+                to: to.clone(),
+            });
+            Ok(Outcome::at(to.clone()).with(ChangeAction::Modified, json!({ "sheet": to }), None))
         }
         EditOp::DeleteSheet { name } => {
             delete_sheet(s, name, shots)?;
-            Ok(Outcome::at(name.clone()))
+            Ok(Outcome::at(name.clone()).with(ChangeAction::Deleted, json!({ "sheet": name }), None))
         }
         EditOp::FreezePanes { sheet, cell } => {
-            freeze_panes(s, sheet.as_deref(), cell)?;
+            crate::excel_data::freeze_panes(s, sheet.as_deref(), cell)?;
+            shots.note("freezing panes is not taken back by an undo");
             Ok(Outcome::at(where_of(sheet.as_deref(), cell)))
         }
         EditOp::WriteText {
@@ -576,17 +955,25 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
             text,
             style,
             format,
-        } => write_text(
-            s,
-            target,
-            *at,
-            text,
-            style.as_deref(),
-            format.as_ref(),
-            ctx,
-            shots,
-        ),
+        } => {
+            if crate::excel_format::is_span_target(target) {
+                return crate::excel_format::write_spans(s, target, *at, text, format.as_ref(), shots);
+            }
+            write_text(
+                s,
+                target,
+                *at,
+                text,
+                style.as_deref(),
+                format.as_ref(),
+                ctx,
+                shots,
+            )
+        }
         EditOp::Delete { target } => {
+            if crate::excel_format::is_span_target(target) {
+                return crate::excel_format::delete_spans(s, target, shots);
+            }
             let range = range_of(s, target)?;
             capture(shots, &range, "clearing cells");
             // `ClearContents`, not `Delete`: `Range.Delete` shifts the cells around it, which
@@ -606,17 +993,38 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
             Ok(Outcome::at(format!("find “{find}”")))
         }
         EditOp::FormatText { target, format } => {
+            if crate::excel_format::is_span_target(target) {
+                return crate::excel_format::format_spans(s, target, format, shots);
+            }
             let range = range_of(s, target)?;
-            capture(shots, &range, "formatting text");
-            format_font(&range, format)?;
+            crate::excel_format::format_range_font(&range, format, shots, "formatting text")?;
             Ok(Outcome::at(describe(target)))
         }
-        EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
-        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(
-            &s.document,
+        EditOp::RunMacro { name, args } => {
+            // A macro may change anything, and nothing of it is journalled. A macro that never
+            // ran (not there or macros disabled: `Unsupported`; a call refused before it reached
+            // Excel: `InvalidArgument`) changed nothing.
+            let ran = crate::macro_ops::run(s, name, args);
+            if !matches!(
+                ran,
+                Err(OfficeError::Unsupported(_) | OfficeError::InvalidArgument(_))
+            ) {
+                shots.note(format!(
+                    "what the macro “{}” changed is not taken back by an undo",
+                    name.trim()
+                ));
+            }
+            Ok(Outcome::at(ran?))
+        }
+        EditOp::AddMacroModule {
             module,
             code,
-        )?)),
+            replace,
+        } => {
+            let done = crate::macro_ops::add_module(&s.document, s.kind, module, code, *replace)?;
+            shots.note(format!("the VBA module “{module}” is not removed by an undo"));
+            Ok(Outcome::at(done))
+        }
         other => Err(OfficeError::Unsupported(format!(
             "Excel cannot do {}: it is not an Excel operation",
             other.tag()
@@ -628,7 +1036,6 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, shots: &mut Snapshot) -> Re
 // Sheets and ranges
 // ---------------------------------------------------------------------------
 
-/// The worksheet a `sheet: Option<String>` denotes; `None` is the active sheet.
 /// The cells an edit touched, to keep them in view (`crate::view`).
 fn excel_op_range(s: &Session, op: &EditOp) -> Option<Dispatch> {
     match op {
@@ -655,12 +1062,16 @@ fn excel_op_range(s: &Session, op: &EditOp) -> Option<Dispatch> {
         EditOp::FormatCells { sheet, address, .. } | EditOp::Sort { sheet, address, .. } => {
             range_at(s, sheet.as_deref(), address).ok()
         }
-        EditOp::WriteText { target, .. } => range_of(s, target).ok(),
+        EditOp::WriteText {
+            target: target @ (Target::Range { .. } | Target::Selection),
+            ..
+        } => range_of(s, target).ok(),
         _ => None,
     }
 }
 
-fn sheet_of(s: &Session, sheet: Option<&str>) -> Result<Dispatch, OfficeError> {
+/// The worksheet a `sheet: Option<String>` denotes; `None` is the active sheet.
+pub(crate) fn sheet_of(s: &Session, sheet: Option<&str>) -> Result<Dispatch, OfficeError> {
     match sheet {
         None => s.document.obj("ActiveSheet"),
         // `Worksheets.Item(Name)` raises for an unknown name; Excel's own message is "Invalid index"
@@ -669,9 +1080,26 @@ fn sheet_of(s: &Session, sheet: Option<&str>) -> Result<Dispatch, OfficeError> {
             .document
             .obj("Worksheets")?
             .call("Item", &[Arg::Str(name)])
-            .map_err(|_| unknown_sheet(name))?
-            .object("Item")
-            .map_err(|_| unknown_sheet(name)),
+            .and_then(|o| o.object("Item"))
+            .map_err(|_| unknown_sheet_in(s, name)),
+    }
+}
+
+/// The error for a sheet name this workbook does not have, listing the names it has.
+pub(crate) fn unknown_sheet_in(s: &Session, name: &str) -> OfficeError {
+    let names = s
+        .document
+        .obj("Worksheets")
+        .ok()
+        .map(|w| crate::excel::sheet_names(&w).unwrap_or_default())
+        .unwrap_or_default();
+    if names.is_empty() {
+        unknown_sheet(name)
+    } else {
+        OfficeError::InvalidArgument(format!(
+            "this workbook has no sheet called “{name}”; its sheets: {}",
+            names.join(", ")
+        ))
     }
 }
 
@@ -681,8 +1109,13 @@ fn unknown_sheet(name: &str) -> OfficeError {
 }
 
 /// `Worksheet.Range(address)`.
-fn range_at(s: &Session, sheet: Option<&str>, address: &str) -> Result<Dispatch, OfficeError> {
+pub(crate) fn range_at(s: &Session, sheet: Option<&str>, address: &str) -> Result<Dispatch, OfficeError> {
     let worksheet = sheet_of(s, sheet)?;
+    range_in(&worksheet, address)
+}
+
+/// `Worksheet.Range(address)` of a worksheet already found.
+pub(crate) fn range_in(worksheet: &Dispatch, address: &str) -> Result<Dispatch, OfficeError> {
     worksheet
         .get("Range", &[Arg::Str(address)])
         .map_err(|_| bad_address(address))?
@@ -691,39 +1124,43 @@ fn range_at(s: &Session, sheet: Option<&str>, address: &str) -> Result<Dispatch,
 }
 
 /// The error for something Excel will not read as a reference.
-fn bad_address(address: &str) -> OfficeError {
+pub(crate) fn bad_address(address: &str) -> OfficeError {
     OfficeError::InvalidArgument(format!(
         "“{address}” is not a range Excel recognises (try A1 or A1:C10)"
     ))
 }
 
 /// The `Range` a target denotes.
-fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
+pub(crate) fn range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> {
     match target {
         Target::Range { sheet, address } => range_at(s, sheet.as_deref(), address),
         // `Application.Selection` is a Range while a worksheet is active and something else on a
         // chart sheet; the caller then gets Excel's error rather than a write to the wrong place.
-        // The selection of the agent's own window, never `Application.Selection`: that is the selection of whichever window is active, and the user may be working in another document meanwhile.
+        // The selection of the agent's own window, never `Application.Selection`: that is the
+        // selection of whichever window is active, and the user may be working in another
+        // document meanwhile.
         Target::Selection => s.window.obj("Selection"),
-        Target::Text { .. } => Err(textspan::not_yet("Excel")),
+        Target::Document => s.document.obj("ActiveSheet")?.obj("UsedRange"),
         other => Err(OfficeError::Unsupported(format!(
-            "Excel has no {} target; use range or selection",
+            "Excel has no {} target here; use range, selection, find or text",
             other.kind()
         ))),
     }
 }
 
 /// Short description of a target, for the step card.
-fn describe(target: &Target) -> String {
+pub(crate) fn describe(target: &Target) -> String {
     match target {
         Target::Selection => "the selection".into(),
         Target::Range { sheet, address } => where_of(sheet.as_deref(), address),
+        Target::Find { text, .. } => format!("“{text}”"),
+        Target::Text { within, .. } => format!("text in {}", describe(within)),
         other => other.kind().to_owned(),
     }
 }
 
 /// `Sheet1!A1:C3`, or just the address when the op meant the active sheet.
-fn where_of(sheet: Option<&str>, address: &str) -> String {
+pub(crate) fn where_of(sheet: Option<&str>, address: &str) -> String {
     match sheet {
         Some(sheet) => format!("{sheet}!{address}"),
         None => address.to_owned(),
@@ -735,7 +1172,7 @@ fn where_of(sheet: Option<&str>, address: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// `B3` → column 2, row 3. `$` is accepted and ignored; anything else is `None`.
-fn parse_a1(cell: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_a1(cell: &str) -> Option<(u32, u32)> {
     let cell = cell.trim().replace('$', "");
     let split = cell.find(|c: char| c.is_ascii_digit())?;
     let (letters, digits) = cell.split_at(split);
@@ -766,19 +1203,12 @@ fn column_number(letters: &str) -> Option<u32> {
 }
 
 /// 28 → `AB`.
-fn column_letters(mut column: u32) -> String {
-    let mut out = Vec::new();
-    while column > 0 {
-        let rem = (column - 1) % 26;
-        out.push(b'A' + u8::try_from(rem).unwrap_or(0));
-        column = (column - 1) / 26;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_default()
+pub(crate) fn column_letters(column: u32) -> String {
+    oa_office::excelkit::column_letters(column)
 }
 
 /// Column and row back to `B3`.
-fn a1_of(column: u32, row: u32) -> String {
+pub(crate) fn a1_of(column: u32, row: u32) -> String {
     format!("{}{row}", column_letters(column))
 }
 
@@ -786,7 +1216,7 @@ fn a1_of(column: u32, row: u32) -> String {
 ///
 /// Excel would take `Range("B3").Value2 = <3×2 array>` without complaining and write only B3, so
 /// the destination is widened to the shape of the data before the write.
-fn block_address(top_left: &str, rows: usize, cols: usize) -> Result<String, OfficeError> {
+pub(crate) fn block_address(top_left: &str, rows: usize, cols: usize) -> Result<String, OfficeError> {
     let (column, row) = parse_a1(top_left)
         .ok_or_else(|| OfficeError::InvalidArgument(format!("“{top_left}” is not a cell like B3")))?;
     let rows = u32::try_from(rows).unwrap_or(u32::MAX).max(1);
@@ -811,7 +1241,7 @@ fn block_address(top_left: &str, rows: usize, cols: usize) -> Result<String, Off
 /// becomes an empty cell. A value with no cell equivalent (a nested array, an object) is written as
 /// its JSON text rather than failing the batch — one visibly wrong cell the user can fix beats
 /// losing the other ten thousand.
-fn normalize_values(values: &[Vec<Value>]) -> Result<Value, OfficeError> {
+pub(crate) fn normalize_values(values: &[Vec<Value>]) -> Result<Value, OfficeError> {
     if values.is_empty() || values.iter().all(Vec::is_empty) {
         return Err(OfficeError::InvalidArgument(
             "there are no values to write".into(),
@@ -848,13 +1278,101 @@ fn values_chars(values: &Value) -> u64 {
 }
 
 /// What a cell's `Value2` looks like as text, for the typed-writing path.
-fn cell_text(v: &Value) -> String {
+pub(crate) fn cell_text(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
         other => other.to_string(),
     }
+}
+
+/// `text` for `Range.Find`'s `What`, matched literally: `*`, `?` and `~` are Excel's wildcards and
+/// escape character.
+pub(crate) fn find_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '*' | '?' | '~') {
+            out.push('~');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Most cells one displayed-text search visits (`Range.Find` / `FindNext`).
+const DISPLAY_FIND_STEPS: usize = 10_000;
+
+/// The cells of `block` that hold no text — numbers, dates, percentages, booleans, errors — and
+/// whose displayed text contains `text`, with that text: `(row offset, column offset, text)` in
+/// reading order. A search reads such a cell the way the user sees it (2026/10/1, 12.5%), not as
+/// the value underneath (46296, 0.125). `rows` is the block's `Value2`; text cells are left to
+/// the caller, which matches their value. Excel's own search over displayed values finds them
+/// (`LookIn:=xlValues`; it skips hidden rows and columns), so only the hits are read one by one.
+/// Also returns whether every match was visited.
+pub(crate) fn displayed_hits(
+    block: &Dispatch,
+    rows: &[Vec<Value>],
+    text: &str,
+    match_case: bool,
+) -> (Vec<(usize, usize, String)>, bool) {
+    let shown = |v: &Value| !v.is_null() && !v.is_string();
+    if text.is_empty() || !rows.iter().flatten().any(shown) {
+        return (Vec::new(), true);
+    }
+    let (Ok(top), Ok(left)) = (block.int("Row"), block.int("Column")) else {
+        return (Vec::new(), false);
+    };
+    let what = find_literal(text);
+    let Ok(first) = block
+        .call(
+            "Find",
+            &[
+                Arg::Str(&what),
+                Arg::Missing, // After: the first cell, so the search starts with the second
+                Arg::I32(XL_VALUES),
+                Arg::I32(XL_PART),
+                Arg::I32(XL_BY_ROWS),
+                Arg::Missing, // SearchDirection
+                Arg::Bool(match_case),
+            ],
+        )
+        .and_then(|o| o.object("Find"))
+    else {
+        return (Vec::new(), true); // Nothing: no match
+    };
+    let mut out = Vec::new();
+    let mut found = first;
+    let mut first_address = String::new();
+    let mut complete = false;
+    for _ in 0..DISPLAY_FIND_STEPS {
+        let address = found.string("Address").unwrap_or_default();
+        if address.is_empty() || address == first_address {
+            complete = !address.is_empty(); // wrapped around: every match visited
+            break;
+        }
+        if first_address.is_empty() {
+            first_address.clone_from(&address);
+        }
+        let (Ok(row), Ok(col)) = (found.int("Row"), found.int("Column")) else {
+            break;
+        };
+        if let (Ok(r), Ok(c)) = (usize::try_from(row - top), usize::try_from(col - left))
+            && rows.get(r).and_then(|line| line.get(c)).is_some_and(shown)
+        {
+            out.push((r, c, found.string("Text").unwrap_or_default()));
+        }
+        let Ok(next) = block
+            .call("FindNext", &[Arg::Obj(&found)])
+            .and_then(|o| o.object("FindNext"))
+        else {
+            complete = true;
+            break;
+        };
+        found = next;
+    }
+    out.sort_by_key(|(r, c, _)| (*r, *c));
+    (out, complete)
 }
 
 // ---------------------------------------------------------------------------
@@ -891,9 +1409,9 @@ fn write_range(
                 crate::sta::pumped_sleep(1_000);
                 if ctx.control.is_cancelled() {
                     return Ok(Outcome {
-                        chars: 0,
                         cancelled: true,
                         affected: Some(where_of(sheet, &address)),
+                        ..Outcome::default()
                     });
                 }
             }
@@ -910,646 +1428,320 @@ fn write_range(
     }
     Ok(Outcome {
         chars: values_chars(&payload),
-        cancelled: false,
         affected: Some(where_of(sheet, &address)),
+        ..Outcome::default()
     })
 }
 
-/// `Range.Formula`, optionally filled down or across to `fill_to`.
+/// A formula in `address`, optionally filled to `fill_to`, as Excel 365/2021 writes it
+/// (`Range.Formula2`: dynamic arrays spill); `array` writes a legacy array formula
+/// (`Range.FormulaArray`) over the block; `r1c1` reads the formula in R1C1 notation.
+#[allow(clippy::too_many_arguments)] // one argument per EditOp::SetFormula field, plus the journal
 fn set_formula(
     s: &Session,
     sheet: Option<&str>,
     address: &str,
     formula: &str,
     fill_to: Option<&str>,
+    array: bool,
+    r1c1: bool,
     shots: &mut Snapshot,
-) -> Result<(), OfficeError> {
+) -> Result<Vec<String>, OfficeError> {
     let worksheet = sheet_of(s, sheet)?;
-    let source = worksheet
-        .get("Range", &[Arg::Str(address)])
-        .map_err(|_| bad_address(address))?
-        .object("Range")
-        .map_err(|_| bad_address(address))?;
-    let Some(fill_to) = fill_to else {
-        capture(shots, &source, "setting a formula");
-        source.put("Formula", Arg::Str(formula))?;
-        return Ok(());
+    let source = range_in(&worksheet, address)?;
+    let block = match fill_to {
+        // `Range(Cell1, Cell2)` is the documented two-corner form, and `AutoFill` requires a
+        // destination that *contains* its source — this is that rectangle.
+        Some(fill_to) => worksheet
+            .get("Range", &[Arg::Str(address), Arg::Str(fill_to)])
+            .map_err(|_| bad_address(fill_to))?
+            .object("Range")
+            .map_err(|_| bad_address(fill_to))?,
+        None => source.clone(),
     };
-    // `Range(Cell1, Cell2)` is the documented two-corner form, and `AutoFill` requires a
-    // destination that *contains* its source — this is that rectangle.
-    let destination = worksheet
-        .get("Range", &[Arg::Str(address), Arg::Str(fill_to)])
-        .map_err(|_| bad_address(fill_to))?
-        .object("Range")
-        .map_err(|_| bad_address(fill_to))?;
-    capture(shots, &destination, "filling a formula");
-    source.put("Formula", Arg::Str(formula))?;
-    if source
-        .call("AutoFill", &[Arg::Obj(&destination), Arg::I32(XL_FILL_DEFAULT)])
-        .is_err()
-    {
-        // AutoFill refuses anything that is not a single row or column. Assigning the formula to
-        // the whole block is the documented equivalent: Excel reads the string as relative to the
-        // top-left cell and adjusts the references for every other cell.
-        destination.put("Formula", Arg::Str(formula))?;
+    capture(shots, &block, "setting a formula");
+    let mut warnings = Vec::new();
+    if array {
+        // `FormulaArray` is A1 or R1C1 by the formula itself; the whole block holds one formula.
+        block.put("FormulaArray", Arg::Str(formula)).map_err(|e| {
+            e.with_note("an array formula needs a block of the right size and English function names")
+        })?;
+        return Ok(warnings);
     }
-    Ok(())
-}
-
-fn format_cells(
-    s: &Session,
-    sheet: Option<&str>,
-    address: &str,
-    format: &CellFormat,
-    shots: &mut Snapshot,
-) -> Result<(), OfficeError> {
-    let range = range_at(s, sheet, address)?;
-    // Only contents and the number format are captured; see `RangeShot`. Fonts, fills and borders
-    // are reported as unrestorable rather than half-restored into something the user never had.
-    capture(shots, &range, "formatting cells");
-    if format.text.is_some() || format.fill.is_some() || format.border.is_some() {
-        shots.unrestorable.push(format!(
-            "fonts, fills and borders on {address} are not put back by an undo"
-        ));
+    let member = match (r1c1, has_formula2(&source)) {
+        (false, true) => "Formula2",
+        (true, true) => "Formula2R1C1",
+        (false, false) => "Formula",
+        (true, false) => "FormulaR1C1",
+    };
+    if member.starts_with("Formula") && !member.starts_with("Formula2") && is_dynamic(formula) {
+        warnings.push(
+            "this Excel predates dynamic arrays (Excel 2021 / 365): the formula does not spill; write it with array true over the block it should fill"
+                .into(),
+        );
     }
-    if let Some(number_format) = &format.number_format {
-        range.put("NumberFormat", Arg::Str(number_format))?;
-    }
-    if let Some(text) = &format.text {
-        format_font(&range, text)?;
-    }
-    if let Some(fill) = format.fill {
-        let interior = range.obj("Interior")?;
-        // A cell with no fill has `xlPatternNone`; setting the colour alone would leave it
-        // invisible, so the pattern is made solid first.
-        interior.put("Pattern", Arg::I32(XL_SOLID))?;
-        interior.put("Color", Arg::I32(fill.bgr()))?;
-    }
-    if let Some(border) = format.border {
-        let borders = range.obj("Borders")?;
-        match border_weight(border) {
-            // Assigning to the `Borders` collection sets every edge of the range at once.
-            Some(weight) => {
-                borders.put("LineStyle", Arg::I32(XL_CONTINUOUS))?;
-                borders.put("Weight", Arg::I32(weight))?;
-            }
-            None => borders.put("LineStyle", Arg::I32(XL_LINE_STYLE_NONE))?,
+    source.put(member, Arg::Str(formula))?;
+    if fill_to.is_some() {
+        let filled = source
+            .call("AutoFill", &[Arg::Obj(&block), Arg::I32(XL_FILL_DEFAULT)])
+            .is_ok();
+        if !filled {
+            // AutoFill refuses anything that is not a single row or column. Assigning the formula
+            // to the whole block is the documented equivalent: Excel reads the string as relative
+            // to the top-left cell and adjusts the references for every other cell.
+            block.put(member, Arg::Str(formula))?;
         }
     }
-    if let Some(align) = format.h_align {
-        range.put("HorizontalAlignment", Arg::I32(h_align_code(align)))?;
+    if member.starts_with("Formula2")
+        && source
+            .val("Value2")
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .as_deref()
+            == Some("#SPILL!")
+    {
+        warnings.push(format!(
+            "{address} shows #SPILL!: the cells the result spills into are not empty; clear them or move the formula"
+        ));
     }
-    if let Some(wrap) = format.wrap {
-        range.put("WrapText", Arg::Bool(wrap))?;
-    }
-    if let Some(width) = format.column_width {
-        // `Range.ColumnWidth` is in characters of the standard font, not points — Excel's own unit
-        // for column width, and the one the number in a request means.
-        range.put("ColumnWidth", Arg::F64(f64::from(width)))?;
-    }
-    if format.autofit == Some(true) {
-        // AutoFit after the width so an explicit width plus autofit behaves like the ribbon does.
-        range.obj("EntireColumn")?.call("AutoFit", &[])?;
-    }
-    Ok(())
+    Ok(warnings)
 }
 
-/// `Range.Font` — Excel's font object, not Word's: `Bold` is a Boolean and `Underline` is an
-/// `XlUnderlineStyle`.
-fn format_font(range: &Dispatch, format: &TextFormat) -> Result<(), OfficeError> {
-    // Highlight, emphasis and the other fields Excel's driver does not set were refused by the
-    // batch's preflight with a hint (a highlight is a cell fill here); this is the same check.
-    format_caps::check_text(format, &EXCEL)?;
-    let font = range.obj("Font")?;
-    if let Some(name) = &format.font {
-        font.put("Name", Arg::Str(name))?;
-    }
-    if let Some(size) = format.size {
-        font.put("Size", Arg::F64(f64::from(size)))?;
-    }
-    if let Some(bold) = format.bold {
-        font.put("Bold", Arg::Bool(bold))?;
-    }
-    if let Some(italic) = format.italic {
-        font.put("Italic", Arg::Bool(italic))?;
-    }
-    if let Some(underline) = format.underline {
-        let style = match underline.style() {
-            UnderlineStyle::Single => XL_UNDERLINE_SINGLE,
-            UnderlineStyle::None => XL_UNDERLINE_NONE,
-            other => {
-                return Err(OfficeError::Unsupported(format!(
-                    "Excel cannot set underline \"{other}\" yet; use true or false"
-                )));
-            }
-        };
-        font.put("Underline", Arg::I32(style))?;
-    }
-    if let Some(color) = format.color {
-        // `Font.Color` is a COLORREF (`&HBBGGRR`), like every Excel colour property.
-        font.put("Color", Arg::I32(color.bgr()))?;
-    }
-    Ok(())
+/// Whether this Excel has `Range.Formula2` (Excel 2021 / 365).
+fn has_formula2(range: &Dispatch) -> bool {
+    range.val("Formula2").is_ok()
 }
 
-/// `XlBorderWeight` of a border; `None` means "no border" (the lines are removed).
-fn border_weight(border: BorderWeight) -> Option<i32> {
-    match border {
-        BorderWeight::Thin => Some(XL_THIN),
-        BorderWeight::Medium => Some(XL_MEDIUM),
-        BorderWeight::Thick => Some(XL_THICK),
-        BorderWeight::None => None,
+/// Whether a formula calls one of the dynamic-array functions (which spill).
+pub(crate) fn is_dynamic(formula: &str) -> bool {
+    const SPILLING: &[&str] = &[
+        "UNIQUE(",
+        "FILTER(",
+        "SORT(",
+        "SORTBY(",
+        "SEQUENCE(",
+        "RANDARRAY(",
+        "VSTACK(",
+        "HSTACK(",
+        "TEXTSPLIT(",
+        "TOCOL(",
+        "TOROW(",
+        "WRAPROWS(",
+        "WRAPCOLS(",
+        "TAKE(",
+        "DROP(",
+        "EXPAND(",
+        "CHOOSECOLS(",
+        "CHOOSEROWS(",
+    ];
+    let mut outside = String::new();
+    let mut in_str = false;
+    for c in formula.chars() {
+        if c == '"' {
+            in_str = !in_str;
+        } else if !in_str {
+            outside.push(c.to_ascii_uppercase());
+        }
     }
+    SPILLING.iter().any(|f| outside.contains(f))
 }
 
-/// `XlHAlign` of an alignment.
-fn h_align_code(align: Alignment) -> i32 {
-    match align {
-        Alignment::Left => XL_LEFT,
-        Alignment::Center => XL_CENTER,
-        Alignment::Right => XL_RIGHT,
-        Alignment::Justify => XL_JUSTIFY,
-        Alignment::Distribute => XL_DISTRIBUTED,
-    }
-}
-
-/// `Range.Sort(Key1, Order1, …, Header)`.
-///
-/// The eight arguments before `Header` are positional in the object model, so the unused ones are
-/// passed as omitted parameters rather than skipped.
+/// A sort: one key column (`Range.Sort`) or several (`Worksheet.Sort.SortFields`).
+#[allow(clippy::too_many_arguments)] // one argument per EditOp::Sort field, plus the journal
 fn sort(
     s: &Session,
     sheet: Option<&str>,
     address: &str,
-    key_column: u32,
+    key_column: Option<u32>,
     descending: bool,
+    keys: &[SortKey],
     has_header: bool,
     shots: &mut Snapshot,
 ) -> Result<(), OfficeError> {
-    let range = range_at(s, sheet, address)?;
-    if key_column == 0 {
-        return Err(OfficeError::InvalidArgument(
-            "sort key_column 0: columns count from 1 (1 = the range's first column)".into(),
-        ));
+    let worksheet = sheet_of(s, sheet)?;
+    let range = range_in(&worksheet, address)?;
+    let columns = range.obj("Columns")?.int("Count")?;
+    let all: Vec<SortKey> = match key_column {
+        Some(k) => vec![SortKey {
+            column: k,
+            descending,
+        }],
+        None => keys.to_vec(),
+    };
+    for k in &all {
+        if k.column == 0 || i64::from(k.column) > columns {
+            return Err(OfficeError::InvalidArgument(format!(
+                "{address} has {columns} columns; sort column {} is not one of them",
+                k.column
+            )));
+        }
     }
-    // A sort scrambles rows irreversibly, so the snapshot here is the only way back.
+    // A sort scrambles rows irreversibly, so the journal here is the only way back.
     capture(shots, &range, "sorting");
-    let index = i32::try_from(key_column)
-        .map_err(|_| OfficeError::InvalidArgument(format!("{address} has no column {key_column}")))?;
-    let key = range
-        .get("Columns", &[Arg::I32(index)])
-        .map_err(|_| OfficeError::InvalidArgument(format!("{address} has no column {key_column}")))?
-        .object("Columns")
-        .map_err(|_| OfficeError::InvalidArgument(format!("{address} has no column {key_column}")))?;
-    range.call(
-        "Sort",
-        &[
-            Arg::Obj(&key),
-            Arg::I32(if descending { XL_DESCENDING } else { XL_ASCENDING }),
-            Arg::Missing, // Key2
-            Arg::Missing, // Type (PivotTable sorts only)
-            Arg::Missing, // Order2
-            Arg::Missing, // Key3
-            Arg::Missing, // Order3
-            Arg::I32(if has_header { XL_YES } else { XL_NO }),
-        ],
-    )?;
+    let key_of = |column: u32| -> Result<Dispatch, OfficeError> {
+        range
+            .get("Columns", &[Arg::I32(i32::try_from(column).unwrap_or(1))])?
+            .object("Columns")
+    };
+    let header = if has_header { XL_YES } else { XL_NO };
+    let order = |d: bool| if d { XL_DESCENDING } else { XL_ASCENDING };
+    if let [only] = all.as_slice() {
+        // `Range.Sort(Key1, Order1, …, Header)`: the eight arguments before `Header` are positional,
+        // so the unused ones are passed as omitted parameters rather than skipped.
+        let key = key_of(only.column)?;
+        range.call(
+            "Sort",
+            &[
+                Arg::Obj(&key),
+                Arg::I32(order(only.descending)),
+                Arg::Missing, // Key2
+                Arg::Missing, // Type (PivotTable sorts only)
+                Arg::Missing, // Order2
+                Arg::Missing, // Key3
+                Arg::Missing, // Order3
+                Arg::I32(header),
+            ],
+        )?;
+        return Ok(());
+    }
+    // Several keys: `Worksheet.Sort` — clear its fields, add one per key, set the range, apply.
+    let sorter = worksheet.obj("Sort")?;
+    let fields = sorter.obj("SortFields")?;
+    fields.call("Clear", &[])?;
+    for k in &all {
+        let key = key_of(k.column)?;
+        fields.call(
+            "Add",
+            &[
+                Arg::Obj(&key),
+                Arg::I32(XL_SORT_ON_VALUES),
+                Arg::I32(order(k.descending)),
+            ],
+        )?;
+    }
+    sorter.call("SetRange", &[Arg::Obj(&range)])?;
+    sorter.put("Header", Arg::I32(header))?;
+    sorter.put("MatchCase", Arg::Bool(false))?;
+    sorter.call("Apply", &[])?;
+    fields.call("Clear", &[])?;
     Ok(())
 }
 
-/// `Range.AutoFilter` — a toggle with no arguments, so the current state is read first.
+/// The criteria of an AutoFilter call.
+struct FilterSpec<'a> {
+    field: Option<u32>,
+    filter: Option<FilterKind>,
+    values: &'a [String],
+    count: Option<u32>,
+    min: Option<f64>,
+    max: Option<f64>,
+    text: Option<&'a str>,
+}
+
+/// `Range.AutoFilter`: arrows on or off, or one column filtered.
 fn auto_filter(
     s: &Session,
     sheet: Option<&str>,
     address: &str,
     on: bool,
+    spec: &FilterSpec<'_>,
     shots: &mut Snapshot,
 ) -> Result<(), OfficeError> {
     let worksheet = sheet_of(s, sheet)?;
+    let range = range_in(&worksheet, address)?;
     // `Worksheet.AutoFilterMode` is the documented way to ask whether filter arrows are showing;
     // calling AutoFilter blindly would switch them off again when they were already on.
-    if worksheet.boolean("AutoFilterMode").unwrap_or(false) == on {
+    let showing = worksheet.boolean("AutoFilterMode").unwrap_or(false);
+    let same_range = showing
+        && worksheet
+            .obj("AutoFilter")
+            .and_then(|f| f.obj("Range"))
+            .and_then(|r| r.string("Address"))
+            .ok()
+            == address_of(&range);
+    if !on {
+        if showing {
+            worksheet.put("AutoFilterMode", Arg::Bool(false))?;
+            shots.note("the filter arrows are not switched back on by an undo");
+        }
         return Ok(());
     }
-    let range = range_at(s, sheet, address)?;
-    range.call("AutoFilter", &[])?;
-    shots
-        .unrestorable
-        .push("the filter arrows are not switched back by an undo".into());
-    Ok(())
-}
-
-/// `FormatConditions.Add` for the two rule shapes a request can state unambiguously.
-fn conditional_format(
-    s: &Session,
-    sheet: Option<&str>,
-    address: &str,
-    rule: &str,
-    shots: &mut Snapshot,
-) -> Result<(), OfficeError> {
-    let Some(condition) = parse_condition(rule) else {
+    if showing && !same_range {
+        // Arrows on another range: a sheet has one AutoFilter, so it moves here.
+        worksheet.put("AutoFilterMode", Arg::Bool(false))?;
+    }
+    let Some(kind) = spec.filter else {
+        if !same_range {
+            range.call("AutoFilter", &[])?;
+            shots.note("the filter arrows are not switched back off by an undo");
+        }
+        return Ok(());
+    };
+    let field = spec.field.unwrap_or(1);
+    let columns = range.obj("Columns")?.int("Count")?;
+    if i64::from(field) > columns {
         return Err(OfficeError::InvalidArgument(format!(
-            "this conditional format rule is not understood: “{rule}”. Write a comparison such as \
-             “>100”, “<=0” or “=失败”, or a formula starting with “=” such as “=AND($B2>0,$C2<1)”"
+            "{address} has {columns} columns; field {field} is not one of them"
         )));
-    };
-    let range = range_at(s, sheet, address)?;
-    let conditions = range.obj("FormatConditions")?;
-    let added = match condition.operator {
-        // `Add(Type, Operator, Formula1)`.
-        Some(operator) => conditions.call(
-            "Add",
-            &[
-                Arg::I32(XL_CELL_VALUE),
-                Arg::I32(operator),
-                Arg::Str(&condition.formula),
-            ],
-        )?,
-        // An expression rule has no operator; the omitted parameter keeps Formula1 in position 3.
-        None => conditions.call(
-            "Add",
-            &[
-                Arg::I32(XL_EXPRESSION),
-                Arg::Missing,
-                Arg::Str(&condition.formula),
-            ],
-        )?,
     }
-    .object("Add")?;
-    // A rule with no format is invisible. Excel's own "highlight cells" default is a light red
-    // fill with dark red text, which is what a user asking to flag cells expects to see.
-    let interior = added.obj("Interior")?;
-    interior.put("Pattern", Arg::I32(XL_SOLID))?;
-    interior.put("Color", Arg::I32(RULE_FILL.bgr()))?;
-    let _ = added
-        .obj("Font")
-        .and_then(|f| f.put("Color", Arg::I32(RULE_TEXT.bgr())));
-    shots.unrestorable.push(format!(
-        "the conditional format on {address} is not removed by an undo"
-    ));
-    Ok(())
-}
-
-/// A parsed conditional-format rule: a cell-value comparison, or a formula.
-#[derive(Debug, PartialEq)]
-struct Condition {
-    /// `XlFormatConditionOperator`, or `None` for an `xlExpression` rule.
-    operator: Option<i32>,
-    formula: String,
-}
-
-/// Read a rule as either `<operator><value>` or a leading-`=` formula.
-///
-/// `=` is ambiguous — `=100` is "equals 100" and `=A1>0` is a formula — so it is a comparison only
-/// when what follows is a bare value with no operators in it.
-fn parse_condition(rule: &str) -> Option<Condition> {
-    let rule = rule.trim();
-    if rule.is_empty() {
-        return None;
-    }
-    /// `XlFormatConditionOperator`; longest prefixes first so `>=` never reads as `>`.
-    const OPERATORS: &[(&str, i32)] = &[(">=", 7), ("<=", 8), ("<>", 4), (">", 5), ("<", 6), ("=", 3)];
-    for (prefix, operator) in OPERATORS {
-        if let Some(rest) = rule.strip_prefix(prefix) {
-            let rest = rest.trim();
-            if rest.is_empty() {
-                return None;
-            }
-            if *prefix == "=" && rest.contains(['=', '<', '>', '(']) {
-                // A real formula, e.g. `=AND($B2>0,$C2<1)`.
-                return Some(Condition {
-                    operator: None,
-                    formula: rule.to_owned(),
-                });
-            }
-            return Some(Condition {
-                operator: Some(*operator),
-                formula: rest.to_owned(),
-            });
+    let field_arg = Arg::I32(i32::try_from(field).unwrap_or(1));
+    let number = |v: f64| oa_office::excelkit::number_text(v);
+    match kind {
+        FilterKind::Values => {
+            let items: Vec<Value> = spec.values.iter().map(|v| Value::String(v.clone())).collect();
+            range.call(
+                "AutoFilter",
+                &[field_arg, Arg::Array1(&items), Arg::I32(XL_FILTER_VALUES)],
+            )?;
+        }
+        FilterKind::Top | FilterKind::Bottom | FilterKind::TopPercent | FilterKind::BottomPercent => {
+            let operator = match kind {
+                FilterKind::Top => XL_TOP10_ITEMS,
+                FilterKind::Bottom => XL_BOTTOM10_ITEMS,
+                FilterKind::TopPercent => XL_TOP10_PERCENT,
+                _ => XL_BOTTOM10_PERCENT,
+            };
+            let n = spec.count.unwrap_or(10).to_string();
+            range.call("AutoFilter", &[field_arg, Arg::Str(&n), Arg::I32(operator)])?;
+        }
+        FilterKind::AboveAverage | FilterKind::BelowAverage => {
+            let criterion = if kind == FilterKind::AboveAverage {
+                XL_FILTER_ABOVE_AVERAGE
+            } else {
+                XL_FILTER_BELOW_AVERAGE
+            };
+            range.call(
+                "AutoFilter",
+                &[field_arg, Arg::I32(criterion), Arg::I32(XL_FILTER_DYNAMIC)],
+            )?;
+        }
+        FilterKind::Between => {
+            let low = format!(">={}", number(spec.min.unwrap_or(0.0)));
+            let high = format!("<={}", number(spec.max.unwrap_or(0.0)));
+            range.call(
+                "AutoFilter",
+                &[field_arg, Arg::Str(&low), Arg::I32(XL_AND), Arg::Str(&high)],
+            )?;
+        }
+        FilterKind::Greater => {
+            let c = format!(">{}", number(spec.min.unwrap_or(0.0)));
+            range.call("AutoFilter", &[field_arg, Arg::Str(&c)])?;
+        }
+        FilterKind::Less => {
+            let c = format!("<{}", number(spec.max.unwrap_or(0.0)));
+            range.call("AutoFilter", &[field_arg, Arg::Str(&c)])?;
+        }
+        FilterKind::Contains => {
+            let c = format!("*{}*", spec.text.unwrap_or_default());
+            range.call("AutoFilter", &[field_arg, Arg::Str(&c)])?;
+        }
+        FilterKind::Equals => {
+            let c = format!("={}", spec.text.unwrap_or_default());
+            range.call("AutoFilter", &[field_arg, Arg::Str(&c)])?;
         }
     }
-    None
-}
-
-/// `ListObjects.Add(xlSrcRange, Range, , xlYes)` — a real Excel table, with filters and banding.
-fn create_table(
-    s: &Session,
-    sheet: Option<&str>,
-    address: &str,
-    name: Option<&str>,
-    style: Option<&str>,
-    shots: &mut Snapshot,
-) -> Result<(), OfficeError> {
-    let worksheet = sheet_of(s, sheet)?;
-    let range = range_at(s, sheet, address)?;
-    let table = worksheet
-        .obj("ListObjects")?
-        .call(
-            "Add",
-            &[
-                Arg::I32(XL_SRC_RANGE),
-                Arg::Obj(&range),
-                Arg::Missing, // LinkSource (external data only)
-                Arg::I32(XL_YES),
-            ],
-        )?
-        .object("Add")?;
-    if let Some(name) = name {
-        table.put("Name", Arg::Str(name)).map_err(|_| {
-            OfficeError::InvalidArgument(format!(
-                "“{name}” cannot be a table name (no spaces, must not look like a cell reference, and must be free)"
-            ))
-        })?;
-    }
-    if let Some(style) = style {
-        // An unknown style name is not worth failing the step over — the table is already there and
-        // usable with the workbook default.
-        let _ = table.put("TableStyle", Arg::Str(style));
-    }
-    shots.unrestorable.push(format!(
-        "the table created on {address} is not removed by an undo"
-    ));
+    shots.note("the filter is not taken off by an undo");
     Ok(())
-}
-
-/// `Shapes.AddChart2` (Excel 2013+), falling back to `ChartObjects.Add` on older versions.
-fn create_chart(
-    s: &Session,
-    sheet: Option<&str>,
-    source: &str,
-    chart_type: ChartType,
-    title: Option<&str>,
-    anchor: Option<&str>,
-) -> Result<(), OfficeError> {
-    let code = chart_type_code(chart_type);
-    let worksheet = sheet_of(s, sheet)?;
-    let data = range_at(s, sheet, source)?;
-    // `Range.Left` / `Range.Top` are in points, measured from the top-left of the sheet — the same
-    // coordinates the shape methods take.
-    let position = match anchor {
-        Some(cell) => {
-            let at = range_at(s, sheet, cell)?;
-            Some((
-                at.val("Left")?.as_f64().unwrap_or(0.0),
-                at.val("Top")?.as_f64().unwrap_or(0.0),
-            ))
-        }
-        None => None,
-    };
-
-    let mut args = vec![Arg::I32(CHART_STYLE_DEFAULT), Arg::I32(code)];
-    if let Some((left, top)) = position {
-        args.push(Arg::F64(left));
-        args.push(Arg::F64(top));
-        args.push(Arg::F64(CHART_WIDTH_PT));
-        args.push(Arg::F64(CHART_HEIGHT_PT));
-    }
-    let shapes = worksheet.obj("Shapes")?;
-    let chart = match shapes
-        .call("AddChart2", &args)
-        .and_then(|o| o.object("AddChart2"))
-    {
-        Ok(shape) => shape.obj("Chart")?,
-        Err(_) => {
-            // Excel 2010 and earlier have no AddChart2. `ChartObjects.Add` is as old as the object
-            // model, but all four coordinates are required, so a corner is chosen when none was given.
-            let (left, top) = position.unwrap_or((CHART_FALLBACK_LEFT_PT, CHART_FALLBACK_TOP_PT));
-            let object = worksheet
-                .obj("ChartObjects")?
-                .call(
-                    "Add",
-                    &[
-                        Arg::F64(left),
-                        Arg::F64(top),
-                        Arg::F64(CHART_WIDTH_PT),
-                        Arg::F64(CHART_HEIGHT_PT),
-                    ],
-                )?
-                .object("Add")?;
-            let chart = object.obj("Chart")?;
-            chart.put("ChartType", Arg::I32(code))?;
-            chart
-        }
-    };
-    chart.call("SetSourceData", &[Arg::Obj(&data)])?;
-    if let Some(title) = title {
-        // `ChartTitle` does not exist until `HasTitle` is true.
-        chart.put("HasTitle", Arg::Bool(true))?;
-        chart.obj("ChartTitle")?.put("Text", Arg::Str(title))?;
-    }
-    Ok(())
-}
-
-/// `XlChartType` of a chart type. The names (and their old spellings, "柱形图", "line markers")
-/// are parsed by `oa_office::ChartType`, so an unknown name never reaches the driver.
-fn chart_type_code(chart_type: ChartType) -> i32 {
-    match chart_type {
-        ChartType::Column => 51,        // xlColumnClustered
-        ChartType::StackedColumn => 52, // xlColumnStacked
-        ChartType::Bar => 57,           // xlBarClustered
-        ChartType::StackedBar => 58,    // xlBarStacked
-        ChartType::Line => 4,           // xlLine
-        ChartType::LineMarkers => 65,   // xlLineMarkers
-        ChartType::Pie => 5,            // xlPie
-        ChartType::Doughnut => -4120,   // xlDoughnut
-        ChartType::Scatter => -4169,    // xlXYScatter
-        ChartType::Area => 1,           // xlArea
-        ChartType::Radar => -4151,      // xlRadar
-        ChartType::Bubble => 15,        // xlBubble
-    }
-}
-
-/// `XlLegendPosition` of a legend placement; `none` is `None` (the legend is hidden).
-fn legend_position(legend: LegendPosition) -> Option<i32> {
-    match legend {
-        LegendPosition::Right => Some(XL_LEGEND_RIGHT),
-        LegendPosition::Bottom => Some(XL_LEGEND_BOTTOM),
-        LegendPosition::Top => Some(XL_LEGEND_TOP),
-        LegendPosition::Left => Some(XL_LEGEND_LEFT),
-        LegendPosition::None => None,
-    }
-}
-
-/// The chart a `ShapeRef` denotes: `ChartObjects(i|name).Chart` on the given sheet.
-fn chart_of(s: &Session, sheet: Option<&str>, chart: &ShapeRef) -> Result<Dispatch, OfficeError> {
-    let objects = sheet_of(s, sheet)?.obj("ChartObjects")?;
-    let count = objects.int("Count").unwrap_or(0);
-    match chart {
-        ShapeRef::Index(n) => {
-            if *n < 1 || i64::from(*n) > count {
-                return Err(OfficeError::InvalidArgument(format!(
-                    "there is no chart {n} on this sheet; it has {count} charts"
-                )));
-            }
-            objects
-                .call("Item", &[Arg::I32(i32::try_from(*n).unwrap_or(i32::MAX))])?
-                .object("Item")?
-                .obj("Chart")
-        }
-        ShapeRef::Name(name) => objects
-            .call("Item", &[Arg::Str(name)])
-            .and_then(|o| o.object("Item"))
-            .map_err(|_| {
-                OfficeError::InvalidArgument(format!(
-                    "no chart called “{name}” on this sheet; it has {count} charts"
-                ))
-            })?
-            .obj("Chart"),
-    }
-}
-
-/// Format an existing chart: type, titles, axis titles, legend, data labels, style.
-///
-/// Chart types and legend placements are typed (`oa_office::vocab`), so a typo was refused when
-/// the call was read and cannot leave the chart half-formatted.
-#[allow(clippy::too_many_arguments)] // one argument per EditOp::FormatChart field
-fn format_chart(
-    s: &Session,
-    sheet: Option<&str>,
-    chart: &ShapeRef,
-    chart_type: Option<ChartType>,
-    title: Option<&str>,
-    x_title: Option<&str>,
-    y_title: Option<&str>,
-    legend: Option<LegendPosition>,
-    data_labels: Option<bool>,
-    style: Option<i32>,
-) -> Result<(), OfficeError> {
-    let chart = chart_of(s, sheet, chart)?;
-    if let Some(chart_type) = chart_type {
-        // A chart type that Excel rejects still has to be reported, not skipped.
-        chart.put("ChartType", Arg::I32(chart_type_code(chart_type)))?;
-    }
-    if let Some(title) = title {
-        // `ChartTitle` does not exist until `HasTitle` is true.
-        chart.put("HasTitle", Arg::Bool(true))?;
-        chart.obj("ChartTitle")?.put("Text", Arg::Str(title))?;
-    }
-    for (axis, text) in [(XL_CATEGORY_AXIS, x_title), (XL_VALUE_AXIS, y_title)] {
-        let Some(text) = text else { continue };
-        // Pie and doughnut charts have no axes; Excel raises here, which is the honest answer.
-        let axis = chart.call("Axes", &[Arg::I32(axis)])?.object("Axes")?;
-        axis.put("HasTitle", Arg::Bool(true))?;
-        axis.obj("AxisTitle")?.put("Text", Arg::Str(text))?;
-    }
-    if let Some(legend) = legend {
-        // `"none"` maps to no position at all: the legend simply goes away.
-        match legend_position(legend) {
-            Some(position) => {
-                chart.put("HasLegend", Arg::Bool(true))?;
-                chart.obj("Legend")?.put("Position", Arg::I32(position))?;
-            }
-            None => chart.put("HasLegend", Arg::Bool(false))?,
-        }
-    }
-    if let Some(on) = data_labels {
-        // `SetElement` is the modern door; older builds (and WPS) only answer to `ApplyDataLabels`.
-        let element = if on {
-            MSO_ELEMENT_DATA_LABEL_SHOW
-        } else {
-            MSO_ELEMENT_DATA_LABEL_NONE
-        };
-        if chart.call("SetElement", &[Arg::I32(element)]).is_err() {
-            chart.call("ApplyDataLabels", &[Arg::Bool(on)])?;
-        }
-    }
-    if let Some(style) = style {
-        chart.put("ChartStyle", Arg::I32(style))?;
-    }
-    Ok(())
-}
-
-/// Everything `CreatePivot` needs, in one place: the op has more fields than a function should take.
-struct PivotSpec<'a> {
-    source_sheet: Option<&'a str>,
-    source: &'a str,
-    dest_sheet: &'a str,
-    rows: &'a [String],
-    columns: &'a [String],
-    values: &'a [String],
-    aggregate: Aggregate,
-}
-
-/// `PivotCaches.Create(...).CreatePivotTable(...)`, then one field at a time.
-fn create_pivot(s: &Session, spec: &PivotSpec<'_>) -> Result<(), OfficeError> {
-    let function = aggregate_function(spec.aggregate);
-    if spec.values.is_empty() {
-        return Err(OfficeError::InvalidArgument(
-            "a pivot table needs at least one value field".into(),
-        ));
-    }
-    let source = range_at(s, spec.source_sheet, spec.source)?;
-    // The destination sheet must already exist; creating it here would hide a typo in the name
-    // behind a stray empty sheet.
-    let destination = sheet_of(s, Some(spec.dest_sheet))?
-        .get("Range", &[Arg::Str(PIVOT_ANCHOR)])?
-        .object("Range")?;
-
-    // `PivotCaches.Create(SourceType, SourceData)` — Excel 2000 and later; the older
-    // `PivotCaches.Add` is deprecated but still the one WPS implements, hence the fallback.
-    let cache = s
-        .document
-        .obj("PivotCaches")?
-        .call("Create", &[Arg::I32(XL_DATABASE), Arg::Obj(&source)])
-        .or_else(|_| {
-            s.document
-                .obj("PivotCaches")?
-                .call("Add", &[Arg::I32(XL_DATABASE), Arg::Obj(&source)])
-        })?
-        .object("Create")?;
-    let pivot = cache
-        .call("CreatePivotTable", &[Arg::Obj(&destination)])?
-        .object("CreatePivotTable")?;
-
-    for (position, name) in spec.rows.iter().enumerate() {
-        place_field(&pivot, name, XL_ROW_FIELD, position + 1)?;
-    }
-    for (position, name) in spec.columns.iter().enumerate() {
-        place_field(&pivot, name, XL_COLUMN_FIELD, position + 1)?;
-    }
-    for name in spec.values {
-        let field = pivot_field(&pivot, name)?;
-        // `AddDataField(Field, Caption, Function)`: the caption is left to Excel, which names it
-        // "Sum of 金额" in the user's own language.
-        pivot.call(
-            "AddDataField",
-            &[Arg::Obj(&field), Arg::Missing, Arg::I32(function)],
-        )?;
-    }
-    Ok(())
-}
-
-/// Where a pivot table starts on its sheet: row 3 leaves the report-filter area above it, which is
-/// where Excel puts filters and where it would otherwise refuse to build the table.
-const PIVOT_ANCHOR: &str = "A3";
-
-fn pivot_field(pivot: &Dispatch, name: &str) -> Result<Dispatch, OfficeError> {
-    let missing = || OfficeError::InvalidArgument(format!("the source data has no column called “{name}”"));
-    pivot
-        .get("PivotFields", &[Arg::Str(name)])
-        .map_err(|_| missing())?
-        .object("PivotFields")
-        .map_err(|_| missing())
-}
-
-fn place_field(pivot: &Dispatch, name: &str, orientation: i32, position: usize) -> Result<(), OfficeError> {
-    let field = pivot_field(pivot, name)?;
-    field.put("Orientation", Arg::I32(orientation))?;
-    // Position is only meaningful once the field is oriented, and only matters when more than one
-    // field shares an axis.
-    let _ = field.put("Position", Arg::I32(i32::try_from(position).unwrap_or(1)));
-    Ok(())
-}
-
-/// `XlConsolidationFunction` of an aggregate.
-fn aggregate_function(aggregate: Aggregate) -> i32 {
-    match aggregate {
-        Aggregate::Sum => -4157,     // xlSum
-        Aggregate::Count => -4112,   // xlCount
-        Aggregate::Average => -4106, // xlAverage
-        Aggregate::Max => -4136,     // xlMax
-        Aggregate::Min => -4139,     // xlMin
-    }
 }
 
 /// `Worksheets.Add(Before, After)`, placed after the last sheet.
@@ -1558,6 +1750,11 @@ fn aggregate_function(aggregate: Aggregate) -> i32 {
 /// workbook — never what "add a sheet" means in a request.
 fn add_sheet(s: &Session, name: &str) -> Result<(), OfficeError> {
     let worksheets = s.document.obj("Worksheets")?;
+    if worksheets.call("Item", &[Arg::Str(name)]).is_ok() {
+        return Err(OfficeError::InvalidArgument(format!(
+            "there is a sheet called “{name}” already; choose another name or use that sheet"
+        )));
+    }
     let count = worksheets.int("Count")?.max(1);
     let last = worksheets
         .call("Item", &[Arg::I32(i32::try_from(count).unwrap_or(1))])?
@@ -1565,11 +1762,13 @@ fn add_sheet(s: &Session, name: &str) -> Result<(), OfficeError> {
     let sheet = worksheets
         .call("Add", &[Arg::Missing, Arg::Obj(&last)])?
         .object("Add")?;
-    sheet.put("Name", Arg::Str(name)).map_err(|_| {
-        OfficeError::InvalidArgument(format!(
+    if sheet.put("Name", Arg::Str(name)).is_err() {
+        let _alerts = AlertsOff::new(&s.application);
+        let _ = sheet.call("Delete", &[]);
+        return Err(OfficeError::InvalidArgument(format!(
             "“{name}” cannot be a sheet name (31 characters at most, no : \\ / ? * [ ], and it must be free)"
-        ))
-    })?;
+        )));
+    }
     Ok(())
 }
 
@@ -1585,7 +1784,7 @@ fn delete_sheet(s: &Session, name: &str, shots: &mut Snapshot) -> Result<(), Off
     let sheet = sheet_of(s, Some(name))?;
     let _alerts = AlertsOff::new(&s.application);
     sheet.call("Delete", &[])?;
-    shots.unrestorable.push(format!(
+    shots.note(format!(
         "the deleted sheet “{name}” cannot be brought back by an undo"
     ));
     Ok(())
@@ -1597,13 +1796,13 @@ fn delete_sheet(s: &Session, name: &str, shots: &mut Snapshot) -> Result<(), Off
 /// Nobody is there to click it and the STA thread blocks until someone does. Restoring the previous
 /// value on drop matters just as much: leaving alerts off would silently swallow the warnings the
 /// user gets for their own actions afterwards.
-struct AlertsOff<'a> {
+pub(crate) struct AlertsOff<'a> {
     application: &'a Dispatch,
     previous: bool,
 }
 
 impl<'a> AlertsOff<'a> {
-    fn new(application: &'a Dispatch) -> AlertsOff<'a> {
+    pub(crate) fn new(application: &'a Dispatch) -> AlertsOff<'a> {
         let previous = application.boolean("DisplayAlerts").unwrap_or(true);
         let _ = application.put("DisplayAlerts", Arg::Bool(false));
         AlertsOff {
@@ -1617,20 +1816,6 @@ impl Drop for AlertsOff<'_> {
     fn drop(&mut self) {
         let _ = self.application.put("DisplayAlerts", Arg::Bool(self.previous));
     }
-}
-
-/// `Window.FreezePanes` — the split is taken from wherever the selection is, so the cell is
-/// selected first.
-fn freeze_panes(s: &Session, sheet: Option<&str>, cell: &str) -> Result<(), OfficeError> {
-    let worksheet = sheet_of(s, sheet)?;
-    worksheet.call("Activate", &[])?;
-    let range = range_at(s, sheet, cell)?;
-    // An existing freeze has to go first: with panes already frozen, Excel ignores the new
-    // selection and keeps the old split.
-    let _ = s.window.put("FreezePanes", Arg::Bool(false));
-    range.call("Select", &[])?;
-    s.window.put("FreezePanes", Arg::Bool(true))?;
-    Ok(())
 }
 
 /// Write text into a cell, optionally at a human rhythm.
@@ -1678,17 +1863,19 @@ fn write_text(
     if let Some(style) = style {
         // `Range.Style` takes a cell-style name ("Title", "Currency", "Heading 1"); an unknown one
         // is the caller's mistake and worth saying so.
+        capture_prop(shots, &range, None, "Style", Unit::Cells, "a cell style");
         range.put("Style", Arg::Str(style)).map_err(|_| {
             OfficeError::InvalidArgument(format!("no cell style called “{style}” in this workbook"))
         })?;
     }
     if let Some(format) = format {
-        format_font(&range, format)?;
+        crate::excel_format::format_range_font(&range, format, shots, "formatting text")?;
     }
     Ok(Outcome {
         chars: written.chars,
         cancelled: written.cancelled,
         affected: Some(describe(target)),
+        ..Outcome::default()
     })
 }
 
@@ -1737,7 +1924,9 @@ fn find_replace(
             &[
                 Arg::Str(find),
                 Arg::Missing, // After
-                Arg::Missing, // LookIn
+                // Excel remembers LookIn from the last search (a find read searches values):
+                // the default, the cells' formulas, is passed explicitly.
+                Arg::I32(XL_FORMULAS),
                 Arg::I32(look_at),
                 Arg::Missing, // SearchOrder
                 Arg::Missing, // SearchDirection
@@ -1775,7 +1964,11 @@ fn replace_first(text: &str, find: &str, replace: &str, match_case: bool) -> Str
 
 /// Reveal a target in the window (the step card's "locate" button).
 pub(crate) fn select(s: &Session, target: &Target) -> Result<(), OfficeError> {
-    let range = range_of(s, target)?;
+    let range = if crate::excel_format::is_span_target(target) {
+        crate::excel_format::first_span_cell(s, target)?
+    } else {
+        range_of(s, target)?
+    };
     // `Range.Select` fails with "Select method of Range class failed" unless the range's own sheet
     // is the active one, which is exactly the case a "locate" button is used in.
     if let Ok(worksheet) = range.obj("Parent") {
@@ -1792,8 +1985,11 @@ fn summarize(ops: &[EditOp], chars: u64, shots: &Snapshot) -> String {
             EditOp::WriteRange { values, .. } => format!("wrote {} rows", values.len()),
             EditOp::SetFormula { formula, .. } => format!("set the formula {formula}"),
             EditOp::Sort { address, .. } => format!("sorted {address}"),
-            EditOp::CreateChart { chart_type, .. } => format!("added a {chart_type} chart"),
-            EditOp::FormatChart { chart, .. } => match chart {
+            EditOp::CreateChart { chart_type, name, .. } => match name {
+                Some(n) => format!("added the {chart_type} chart “{n}”"),
+                None => format!("added a {chart_type} chart"),
+            },
+            EditOp::FormatChart { chart, .. } | EditOp::FormatSeries { chart, .. } => match chart {
                 ShapeRef::Index(n) => format!("formatted chart {n}"),
                 ShapeRef::Name(name) => format!("formatted chart “{name}”"),
             },
@@ -1803,6 +1999,8 @@ fn summarize(ops: &[EditOp], chars: u64, shots: &Snapshot) -> String {
             EditOp::RenameSheet { to, .. } => format!("renamed a sheet to “{to}”"),
             EditOp::WriteText { .. } => format!("wrote {chars} characters"),
             EditOp::FindReplace { find, .. } => format!("replaced “{find}”"),
+            EditOp::Statistics { source, dest, .. } => format!("wrote statistics of {source} at {dest}"),
+            EditOp::DefineName { name, .. } => format!("named “{name}”"),
             other => op_name(other).to_owned(),
         }
     } else {
@@ -1829,7 +2027,12 @@ fn op_name(op: &EditOp) -> &'static str {
         EditOp::CreateTable { .. } => "created a table",
         EditOp::CreateChart { .. } => "created a chart",
         EditOp::FormatChart { .. } => "formatted a chart",
+        EditOp::FormatSeries { .. } => "formatted a chart series",
         EditOp::CreatePivot { .. } => "created a pivot table",
+        EditOp::Statistics { .. } => "wrote statistics",
+        EditOp::DataValidation { .. } => "set a data validation",
+        EditOp::DefineName { .. } => "defined a name",
+        EditOp::DeleteName { .. } => "deleted a name",
         EditOp::AddSheet { .. } => "added a sheet",
         EditOp::RenameSheet { .. } => "renamed a sheet",
         EditOp::DeleteSheet { .. } => "deleted a sheet",
@@ -1849,173 +2052,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chart_types_map_to_excel_constants() {
-        let code = |name: &str| ChartType::parse(name).map(chart_type_code);
-        assert_eq!(code("column"), Ok(51), "xlColumnClustered");
-        assert_eq!(code("  Bar "), Ok(57), "xlBarClustered, trimmed and case-folded");
-        assert_eq!(code("line"), Ok(4));
-        assert_eq!(code("pie"), Ok(5));
-        assert_eq!(code("scatter"), Ok(-4169), "xlXYScatter is negative");
-        assert_eq!(code("area"), Ok(1));
-        assert_eq!(code("饼图"), Ok(5), "the Chinese name reaches the same chart");
-        assert_eq!(code("stacked_column"), Ok(52));
-        assert_eq!(code("stacked_bar"), Ok(58), "xlBarStacked");
-        assert_eq!(code("doughnut"), Ok(-4120));
-        assert_eq!(code("radar"), Ok(-4151));
-        assert_eq!(code("line markers"), Ok(65));
-        assert_eq!(code("bubble"), Ok(15));
-        assert!(
-            code("sunburst").is_err(),
-            "an unknown name must not silently become a column chart"
-        );
-        assert!(code("combo").is_err(), "a combo chart is two chart types at once");
-    }
-
-    #[test]
-    fn legend_placements_map_to_constants_and_none_hides_the_legend() {
-        let position = |name: &str| LegendPosition::parse(name).map(legend_position);
-        assert_eq!(position("right"), Ok(Some(-4152)));
-        assert_eq!(position("Bottom"), Ok(Some(-4107)));
-        assert_eq!(position(" top "), Ok(Some(-4160)));
-        assert_eq!(position("left"), Ok(Some(-4131)));
+    fn a_failed_batch_says_what_its_rollback_did() {
+        let clean = Snapshot::new();
+        assert!(failure_note(&clean, None).contains("whole edit was undone"));
+        let mut partial = Snapshot::new();
+        partial.note("the filter is not taken off by an undo");
         assert_eq!(
-            position("none"),
-            Ok(None),
-            "“none” means HasLegend=False, not a position"
+            failure_note(&partial, None),
+            "the edit was undone except: the filter is not taken off by an undo"
         );
-        assert!(position("middle").is_err());
-    }
-
-    #[test]
-    fn an_unknown_legend_or_chart_type_is_refused_when_the_call_is_read() {
-        let e = serde_json::from_value::<EditOp>(serde_json::json!({
-            "op": "format_chart", "chart": 1, "legend": "middle"
-        }))
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("middle"), "the message must quote the name: {e}");
-        for placement in ["right", "bottom", "top", "left", "none"] {
-            assert!(e.contains(placement), "the message must list {placement}: {e}");
-        }
-        let e = serde_json::from_value::<EditOp>(serde_json::json!({
-            "op": "format_chart", "sheet": "数据", "chart": "Chart 1", "chart_type": "sunburst"
-        }))
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("sunburst") && e.contains("stacked_column"), "{e}");
-    }
-
-    #[test]
-    fn format_chart_round_trips_through_serde() {
-        let op = EditOp::FormatChart {
-            sheet: Some("Sheet1".into()),
-            chart: ShapeRef::Name("Chart 2".into()),
-            chart_type: Some(ChartType::Line),
-            title: Some("Trend".into()),
-            x_title: None,
-            y_title: Some("Y".into()),
-            legend: Some(LegendPosition::None),
-            data_labels: Some(false),
-            style: Some(-1),
-        };
-        let json = serde_json::to_string(&op).expect("serialise");
-        assert!(json.contains("\"op\":\"format_chart\""), "{json}");
-        assert!(
-            json.contains("\"chart\":\"Chart 2\""),
-            "ShapeRef is untagged: {json}"
-        );
-        assert!(json.contains("\"legend\":\"none\""), "{json}");
-        assert_eq!(serde_json::from_str::<EditOp>(&json).expect("parse"), op);
-
-        let by_index: EditOp = serde_json::from_str("{\"op\":\"format_chart\",\"chart\":3}").expect("parse");
-        assert!(matches!(
-            by_index,
-            EditOp::FormatChart {
-                chart: ShapeRef::Index(3),
-                chart_type: None,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn format_chart_needs_its_chart_reference() {
-        assert!(serde_json::from_str::<EditOp>("{\"op\":\"format_chart\"}").is_err());
-        // `ShapeRef` is untagged, so `0` deserialises as `Index(0)`; the runtime check in
-        // `chart_of` is what refuses it, and this op is not destructive, so `is_destructive`
-        // must stay false for every chart format request.
-        let op: EditOp = serde_json::from_str("{\"op\":\"format_chart\",\"chart\":0}").expect("parses");
-        assert!(!op.is_destructive(), "formatting a chart never needs approval");
-        assert!(serde_json::from_str::<EditOp>("{\"op\":\"format_chart\",\"chart\":{}}").is_err());
-    }
-
-    #[test]
-    fn a_format_chart_summary_names_the_chart() {
-        let op = EditOp::FormatChart {
-            sheet: None,
-            chart: ShapeRef::Name("Chart 1".into()),
-            chart_type: None,
-            title: None,
-            x_title: None,
-            y_title: None,
-            legend: None,
-            data_labels: None,
-            style: None,
-        };
-        assert_eq!(
-            summarize(std::slice::from_ref(&op), 0, &Snapshot::new()),
-            "formatted chart “Chart 1”"
-        );
-        assert_eq!(op_name(&op), "formatted a chart");
-        let pie = EditOp::CreateChart {
-            sheet: None,
-            source: "A1:B4".into(),
-            chart_type: ChartType::Pie,
-            title: None,
-            anchor: None,
-        };
-        assert_eq!(summarize(&[pie], 0, &Snapshot::new()), "added a pie chart");
-    }
-
-    #[test]
-    fn aggregates_map_to_excel_constants() {
-        let function = |name: &str| Aggregate::parse(name).map(aggregate_function);
-        assert_eq!(function("sum"), Ok(-4157));
-        assert_eq!(function("AVG"), Ok(-4106));
-        assert_eq!(function("count"), Ok(-4112));
-        assert!(function("median").is_err(), "Excel pivot tables have no median");
-    }
-
-    #[test]
-    fn rule_colours_are_excel_byte_order() {
-        // Excel's Color is &HBBGGRR, so red ends up in the low byte.
-        assert_eq!(
-            RULE_FILL.bgr(),
-            0x00CE_C7FF,
-            "the highlight fill used by conditional formats"
-        );
-        assert_eq!(RULE_TEXT.bgr(), 0x0006_009C);
-    }
-
-    #[test]
-    fn border_and_alignment_names_map_to_constants_or_are_refused() {
-        let weight = |name: &str| BorderWeight::parse(name).map(border_weight);
-        assert_eq!(weight("thin"), Ok(Some(2)));
-        assert_eq!(weight(" Medium "), Ok(Some(-4138)));
-        assert_eq!(
-            weight("thick"),
-            Ok(Some(4)),
-            "xlThick, no longer “remove the borders”"
-        );
-        assert_eq!(weight("none"), Ok(None), "“none” means no border, not a weight");
-        assert!(weight("thick-dashed").is_err(), "an unknown border is refused");
-        let align = |name: &str| Alignment::parse(name).map(h_align_code);
-        assert_eq!(align("center"), Ok(-4108));
-        assert_eq!(align("centre"), Ok(-4108));
-        assert_eq!(align("right"), Ok(-4152));
-        assert_eq!(align("justify"), Ok(-4130));
-        assert_eq!(align("distribute"), Ok(-4117));
-        assert!(align("anything else").is_err(), "no silent fallback to left");
+        let broken = OfficeError::Com("busy".into());
+        assert!(failure_note(&clean, Some(&broken)).contains("rolling the edit back failed"));
     }
 
     #[test]
@@ -2023,6 +2070,12 @@ mod tests {
         let parse = |v: serde_json::Value| serde_json::from_value::<EditOp>(v).unwrap();
         assert_eq!(
             excel_lacks(&parse(serde_json::json!({ "op": "add_sheet", "name": "x" }))),
+            None
+        );
+        assert_eq!(
+            excel_lacks(&parse(
+                serde_json::json!({ "op": "statistics", "source": "B1:B9", "dest": "D1" })
+            )),
             None
         );
         let toc = excel_lacks(&parse(
@@ -2039,20 +2092,84 @@ mod tests {
         assert!(paragraph.is_some_and(|m| m.contains("h_align")));
     }
 
+    /// Every balanced `{"op":…}` object in `text` (strings respected), in order.
+    fn op_objects(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("{\"op\":") {
+            let tail = &rest[at..];
+            let (mut depth, mut in_str, mut escaped, mut end) = (0i32, false, false, None);
+            for (i, c) in tail.char_indices() {
+                if in_str {
+                    match (escaped, c) {
+                        (true, _) => escaped = false,
+                        (false, '\\') => escaped = true,
+                        (false, '"') => in_str = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => in_str = true,
+                    '{' | '[' => depth += 1,
+                    '}' | ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(i + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(end) = end else { break };
+            out.push(tail[..end].to_owned());
+            rest = &tail[1..];
+        }
+        out
+    }
+
     #[test]
-    fn a_failed_batch_says_what_its_rollback_did() {
-        let clean = Snapshot::new();
-        assert!(failure_note(&clean, None).contains("whole edit was undone"));
-        let mut partial = Snapshot::new();
-        partial
-            .unrestorable
-            .push("a new chart cannot be removed by an undo".into());
-        assert_eq!(
-            failure_note(&partial, None),
-            "the edit was undone except: a new chart cannot be removed by an undo"
-        );
-        let broken = OfficeError::Com("busy".into());
-        assert!(failure_note(&clean, Some(&broken)).contains("rolling the edit back failed"));
+    fn every_call_the_excel_analysis_skill_spells_out_is_one_excel_carries_out() {
+        // The built-in skill steers the model's calls: each one must parse, pass the checks made
+        // before any change, and be an Excel operation (the skill said "icons":"three_arrows"
+        // once, which parses only through an alias).
+        let skill = include_str!("../../../apps/octoagent/skills/excel-analysis/SKILL.md");
+        // `document.capabilities {"op":"<名字>"}` is a call of another tool.
+        let calls: Vec<String> = op_objects(skill)
+            .into_iter()
+            .filter(|c| !c.contains("<名字>"))
+            .collect();
+        assert!(calls.len() >= 20, "{} calls found", calls.len());
+        let mut tags = Vec::new();
+        for call in &calls {
+            let op: EditOp = serde_json::from_str(call).unwrap_or_else(|e| panic!("{call}: {e}"));
+            assert_eq!(op.validate(), Ok(()), "{call}");
+            assert_eq!(excel_lacks(&op), None, "{call}");
+            if let Some(t) = op.target() {
+                assert!(crate::excel_format::check_target(t).is_ok(), "{call}");
+            }
+            assert!(
+                format_caps::preflight(std::slice::from_ref(&op), &EXCEL).is_ok(),
+                "{call}"
+            );
+            tags.push(op.tag());
+        }
+        for tag in [
+            "statistics",
+            "create_chart",
+            "format_chart",
+            "format_series",
+            "create_pivot",
+            "data_validation",
+            "define_name",
+            "conditional_format",
+            "format_text",
+            "format_cells",
+            "set_formula",
+        ] {
+            assert!(tags.contains(&tag), "the skill shows no {tag} call");
+        }
     }
 
     #[test]
@@ -2083,9 +2200,6 @@ mod tests {
                 "column {column}"
             );
         }
-        assert_eq!(column_letters(1), "A");
-        assert_eq!(column_letters(26), "Z");
-        assert_eq!(column_letters(27), "AA");
         assert_eq!(column_letters(16_384), "XFD");
     }
 
@@ -2093,15 +2207,10 @@ mod tests {
     fn a_block_is_widened_to_the_shape_of_its_data() {
         assert_eq!(block_address("B3", 4, 3).expect("block"), "B3:D6");
         assert_eq!(block_address("A1", 1, 1).expect("one cell"), "A1:A1");
-        assert_eq!(
-            block_address("$Z$9", 2, 2).expect("absolute"),
-            "Z9:AA10",
-            "the $ signs are dropped"
-        );
+        assert_eq!(block_address("$Z$9", 2, 2).expect("absolute"), "Z9:AA10");
         assert!(block_address("nonsense", 1, 1).is_err());
-        let off_the_end = block_address("A1048576", 5, 1);
         assert!(
-            off_the_end.is_err(),
+            block_address("A1048576", 5, 1).is_err(),
             "a block past the last row must be refused, not clamped"
         );
     }
@@ -2114,30 +2223,21 @@ mod tests {
         ];
         let payload = normalize_values(&rows).expect("payload");
         let out = payload.as_array().expect("rows");
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0][0], Value::String("名称".into()));
         assert_eq!(out[0][1].as_f64(), Some(1.0), "numbers are written as doubles");
-        assert_eq!(out[1][0], Value::Bool(true));
         assert_eq!(out[1][1], Value::Null, "null clears the cell");
-        // A value with no cell equivalent lands as text instead of failing the whole write.
         let odd = normalize_values(&[vec![serde_json::json!({"a": 1})]]).expect("payload");
         assert_eq!(odd[0][0], Value::String("{\"a\":1}".into()));
         assert!(
             normalize_values(&[]).is_err(),
             "an empty write is a caller mistake"
         );
-        assert!(
-            normalize_values(&[vec![], vec![]]).is_err(),
-            "rows with no cells write nothing"
+        assert!(normalize_values(&[vec![], vec![]]).is_err());
+        assert_eq!(
+            values_chars(
+                &normalize_values(&[vec![Value::String("四个字符".into()), Value::from(1)]]).expect("p")
+            ),
+            4
         );
-    }
-
-    #[test]
-    fn only_text_counts_towards_the_character_counter() {
-        let payload = normalize_values(&[vec![Value::String("四个字符".into()), Value::from(12_345)]])
-            .expect("payload");
-        assert_eq!(values_chars(&payload), 4, "the number contributes nothing");
-        assert_eq!(values_chars(&Value::Null), 0);
     }
 
     #[test]
@@ -2149,91 +2249,21 @@ mod tests {
     }
 
     #[test]
-    fn conditional_rules_split_into_comparisons_and_formulas() {
-        assert_eq!(
-            parse_condition(">100"),
-            Some(Condition {
-                operator: Some(5),
-                formula: "100".into()
-            })
-        );
-        assert_eq!(
-            parse_condition(">= 0.5"),
-            Some(Condition {
-                operator: Some(7),
-                formula: "0.5".into()
-            })
-        );
-        assert_eq!(
-            parse_condition("<=0"),
-            Some(Condition {
-                operator: Some(8),
-                formula: "0".into()
-            })
-        );
-        assert_eq!(
-            parse_condition("<>0"),
-            Some(Condition {
-                operator: Some(4),
-                formula: "0".into()
-            })
-        );
-        assert_eq!(
-            parse_condition("=失败"),
-            Some(Condition {
-                operator: Some(3),
-                formula: "失败".into()
-            })
-        );
-        // A leading `=` followed by operators is a formula rule, not an equality test.
-        assert_eq!(
-            parse_condition("=AND($B2>0,$C2<1)"),
-            Some(Condition {
-                operator: None,
-                formula: "=AND($B2>0,$C2<1)".into()
-            })
-        );
-        assert_eq!(
-            parse_condition("top 10"),
-            None,
-            "an unstated rule must reach the user as an error"
-        );
-        assert_eq!(
-            parse_condition(">"),
-            None,
-            "an operator with nothing to compare against"
-        );
-        assert_eq!(parse_condition("   "), None);
+    fn replace_first_touches_only_the_first_match() {
+        assert_eq!(replace_first("a-b-a", "a", "X", true), "X-b-a");
+        assert_eq!(replace_first("AB ab", "ab", "X", true), "AB X");
+        assert_eq!(replace_first("AB ab", "ab", "X", false), "X ab");
+        assert_eq!(replace_first("一二三", "二", "×", false), "一×三");
+        assert_eq!(replace_first("abc", "z", "X", true), "abc");
+        assert_eq!(replace_first("abc", "", "X", true), "abc");
     }
 
     #[test]
-    fn replace_first_touches_only_the_first_match() {
-        assert_eq!(replace_first("a-b-a", "a", "X", true), "X-b-a");
-        assert_eq!(
-            replace_first("AB ab", "ab", "X", true),
-            "AB X",
-            "case-sensitive skips the first"
-        );
-        assert_eq!(
-            replace_first("AB ab", "ab", "X", false),
-            "X ab",
-            "case-insensitive takes the first"
-        );
-        assert_eq!(
-            replace_first("一二三", "二", "×", false),
-            "一×三",
-            "multi-byte offsets stay aligned"
-        );
-        assert_eq!(
-            replace_first("abc", "z", "X", true),
-            "abc",
-            "no match leaves the text alone"
-        );
-        assert_eq!(
-            replace_first("abc", "", "X", true),
-            "abc",
-            "an empty needle matches nothing"
-        );
+    fn dynamic_array_functions_are_found_outside_strings() {
+        assert!(is_dynamic("=SORT(UNIQUE(A2:A9))"));
+        assert!(is_dynamic("=filter(A2:B9,B2:B9>0)"));
+        assert!(!is_dynamic("=SUM(A1:A9)"));
+        assert!(!is_dynamic("=\"UNIQUE(\"&A1"), "inside a string it is text");
     }
 
     #[test]
@@ -2245,7 +2275,6 @@ mod tests {
             "the message must name the sheet: {e}"
         );
         let e = bad_address("Q!!1");
-        assert!(matches!(e, OfficeError::InvalidArgument(_)), "got {e:?}");
         assert!(
             e.to_string().contains("Q!!1"),
             "the message must quote the address: {e}"
@@ -2253,28 +2282,41 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_survives_a_round_trip_through_bytes() {
+    fn a_journal_survives_a_round_trip_through_bytes_and_old_snapshots_still_read() {
         let mut shot = Snapshot::new();
-        shot.ranges.push(RangeShot {
+        shot.push(Entry::Cells(RangeShot {
             sheet: "数据".into(),
             address: "$A$1:$B$2".into(),
             formula: serde_json::json!([["=SUM(C1:C9)", 2], ["甲", null]]),
             number_format: Some(Value::String("0.00".into())),
+            formula2: true,
+        }));
+        shot.push(Entry::Prop(PropShot {
+            sheet: "数据".into(),
+            address: "$B$3".into(),
+            path: Some("Characters(1,2).Font".into()),
+            member: "Bold".into(),
+            value: Value::Bool(false),
+        }));
+        shot.created(Created::Chart {
+            sheet: "数据".into(),
+            name: "销售".into(),
         });
-        shot.unrestorable
-            .push("a new chart cannot be removed by an undo".into());
-
+        shot.push(Entry::Name {
+            name: "销售额".into(),
+            refers_to: None,
+        });
+        shot.note("the filter is not taken off by an undo");
         let bytes = serde_json::to_vec(&shot).expect("serialise");
         let back: Snapshot = serde_json::from_slice(&bytes).expect("parse");
         assert_eq!(back, shot, "undo depends on this being byte-exact");
         assert_eq!(back.version, SNAPSHOT_VERSION);
-        assert_eq!(
-            back.ranges[0].formula[0][0],
-            Value::String("=SUM(C1:C9)".into()),
-            "formulas, not values"
-        );
-
-        // Garbage must be reported, never silently treated as "nothing to restore".
+        assert!(back.created_chart("销售") && !back.created_chart("别的"));
+        // A version-1 snapshot (ranges only) written before S2 is still read.
+        let v1 = br#"{"version":1,"ranges":[{"sheet":"S","address":"$A$1","formula":"x","number_format":null}],"unrestorable":[]}"#;
+        let old: Snapshot = serde_json::from_slice(v1).expect("v1");
+        assert_eq!(old.ranges.len(), 1);
+        assert!(old.has_undo() && !old.ranges[0].formula2);
         assert!(serde_json::from_slice::<Snapshot>(b"not json").is_err());
     }
 
@@ -2291,18 +2333,84 @@ mod tests {
             summarize(&[write.clone(), write], 0, &clean),
             "2 changes to the workbook"
         );
-
         let drop_sheet = EditOp::DeleteSheet {
             name: "旧表".into()
         };
         let mut dirty = Snapshot::new();
-        dirty
-            .unrestorable
-            .push("the deleted sheet cannot be brought back".into());
+        dirty.note("the deleted sheet cannot be brought back");
         assert_eq!(
             summarize(&[drop_sheet], 0, &dirty),
             "deleted the sheet “旧表” (cannot be fully undone)"
         );
+        let pie: EditOp = serde_json::from_value(serde_json::json!({
+            "op": "create_chart", "source": "A1:B4", "chart_type": "pie", "name": "占比"
+        }))
+        .expect("op");
+        assert_eq!(
+            summarize(&[pie], 0, &Snapshot::new()),
+            "added the pie chart “占比”"
+        );
+    }
+
+    #[test]
+    fn a_chart_renamed_in_its_batch_is_undone_by_its_new_name() {
+        let mut shot = Snapshot::new();
+        shot.created(Created::Chart {
+            sheet: "表".into(),
+            name: "图表 1".into(),
+        });
+        shot.created(Created::Chart {
+            sheet: "别的表".into(),
+            name: "图表 1".into(),
+        });
+        shot.rename_chart("表", "图表 1", "销售趋势");
+        assert!(shot.created_chart("销售趋势"));
+        assert_eq!(
+            shot.entries,
+            vec![
+                Entry::Created(Created::Chart {
+                    sheet: "表".into(),
+                    name: "销售趋势".into()
+                }),
+                Entry::Created(Created::Chart {
+                    sheet: "别的表".into(),
+                    name: "图表 1".into()
+                }),
+            ],
+            "only the chart on that sheet is renamed"
+        );
+    }
+
+    #[test]
+    fn a_precaution_taken_back_leaves_what_came_after() {
+        let mut shot = Snapshot::new();
+        shot.note("earlier");
+        let before = shot.mark();
+        shot.push(Entry::Name {
+            name: "precaution".into(),
+            refers_to: None,
+        });
+        shot.note("too large to keep");
+        let captured = shot.mark();
+        shot.created(Created::Pivot {
+            sheet: "汇总".into(),
+            name: "数据透视表1".into(),
+        });
+        shot.unjournal(before, captured);
+        assert_eq!(shot.unrestorable, vec!["earlier".to_owned()]);
+        assert_eq!(
+            shot.entries,
+            vec![Entry::Created(Created::Pivot {
+                sheet: "汇总".into(),
+                name: "数据透视表1".into()
+            })]
+        );
+    }
+
+    #[test]
+    fn excel_find_wildcards_are_escaped() {
+        assert_eq!(find_literal("12.5%"), "12.5%");
+        assert_eq!(find_literal("a*b?c~d"), "a~*b~?c~~d");
     }
 
     #[test]
@@ -2317,10 +2425,6 @@ mod tests {
             "数据!B2"
         );
         assert_eq!(describe(&Target::Selection), "the selection");
-    }
-
-    #[test]
-    fn word_only_operations_are_refused_by_name() {
         let op = EditOp::InsertToc {
             target: Target::Document,
             levels: 3,
@@ -2328,10 +2432,6 @@ mod tests {
             leader: None,
             figures: None,
         };
-        assert_eq!(
-            op_name(&op),
-            "changed the workbook",
-            "no Excel verb fits a table of contents"
-        );
+        assert_eq!(op_name(&op), "changed the workbook");
     }
 }

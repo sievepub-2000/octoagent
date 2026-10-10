@@ -28,6 +28,7 @@ const X: DocKind = DocKind::Excel;
 const P: DocKind = DocKind::PowerPoint;
 const WXP: &[DocKind] = &[W, X, P];
 const WP: &[DocKind] = &[W, P];
+const WX: &[DocKind] = &[W, X];
 const WORD: &[DocKind] = &[W];
 const EXCEL: &[DocKind] = &[X];
 const PPT: &[DocKind] = &[P];
@@ -81,6 +82,11 @@ pub const OPS: &[Support] = &[
     s("create_chart", EXCEL),
     s("format_chart", EXCEL),
     s("create_pivot", EXCEL),
+    s("format_series", EXCEL),
+    s("statistics", EXCEL),
+    s("data_validation", EXCEL),
+    s("define_name", EXCEL),
+    s("delete_name", EXCEL),
     s("add_sheet", EXCEL),
     s("rename_sheet", EXCEL),
     s("delete_sheet", EXCEL),
@@ -119,6 +125,8 @@ pub const BRIEF_OPS: &[&str] = &[
     "insert_note",
     "run_macro",
     "add_macro_module",
+    "define_name",
+    "delete_name",
 ];
 
 /// Further operations shown without fields when every program's vocabulary is shown at once (no
@@ -131,6 +139,9 @@ pub const BRIEF_OPS_ALL_PROGRAMS: &[&str] = &[
     "format_chart",
     "freeze_panes",
     "auto_filter",
+    "format_series",
+    "statistics",
+    "data_validation",
     "add_animation",
     "clear_animations",
     "set_transition",
@@ -139,16 +150,43 @@ pub const BRIEF_OPS_ALL_PROGRAMS: &[&str] = &[
     "move_slide",
 ];
 
+/// Further operations shown without fields while docked to Excel (S2): its chart, validation,
+/// filter and sheet-setup vocabulary is the largest of any program; the excel-analysis skill
+/// spells these calls out, and `document.capabilities` gives their fields.
+pub const BRIEF_OPS_EXCEL: &[&str] = &[
+    "format_chart",
+    "format_series",
+    "data_validation",
+    "auto_filter",
+    "conditional_format",
+    "create_table",
+    "freeze_panes",
+    "rename_sheet",
+    "delete_sheet",
+    "find_replace",
+];
+
+/// The operations a schema for `kind` (every program when `None`) shows by name only.
+pub fn brief_ops_for(kind: Option<DocKind>) -> Vec<&'static str> {
+    let mut brief = BRIEF_OPS.to_vec();
+    match kind {
+        None => brief.extend_from_slice(BRIEF_OPS_ALL_PROGRAMS),
+        Some(DocKind::Excel) => brief.extend_from_slice(BRIEF_OPS_EXCEL),
+        Some(_) => {}
+    }
+    brief
+}
+
 /// Every `Target` kind, with the programs whose driver resolves it.
 pub const TARGETS: &[Support] = &[
     s("selection", WXP),
     s("paragraphs", WORD),
     s("document", WORD),
-    s("find", WORD),
+    s("find", WX),
     s("range", EXCEL),
     s("shape", PPT),
     s("slide", PPT),
-    s("text", WORD),
+    s("text", WX),
 ];
 
 /// Every `ReadQuery`, with the programs whose driver answers it.
@@ -163,7 +201,7 @@ pub const QUERIES: &[Support] = &[
     s("sheets", EXCEL),
     s("slide", PPT),
     s("find", WXP),
-    s("format", WORD),
+    s("format", WX),
     s("layout", WORD),
     s("styles", WORD),
 ];
@@ -194,6 +232,10 @@ pub const OP_EXAMPLES: &[(&str, &str)] = &[
     (
         "format_text",
         r#"{"op":"format_text","target":{"target":"text","in":{"target":"document"},"find":{"text":"重要","all":true}},"format":{"color":"red","bold":true,"underline":"wavy"}}"#,
+    ),
+    (
+        "format_text",
+        r#"{"op":"format_text","target":{"target":"text","in":{"target":"range","address":"B3"},"find":{"text":"合计"}},"format":{"bold":true,"color":"red"}}"#,
     ),
     (
         "format_paragraph",
@@ -306,17 +348,37 @@ pub const OP_EXAMPLES: &[(&str, &str)] = &[
         r#"{"op":"set_formula","address":"D2","formula":"=B2*C2","fill_to":"D2:D20"}"#,
     ),
     (
+        "set_formula",
+        r#"{"op":"set_formula","address":"F2","formula":"=SORT(UNIQUE(A2:A200))"}"#,
+    ),
+    (
         "format_cells",
         r##"{"op":"format_cells","address":"A1:D1","format":{"text":{"bold":true},"fill":"#DDEBF7","border":"thin","h_align":"center"}}"##,
+    ),
+    (
+        "format_cells",
+        r#"{"op":"format_cells","address":"A1:D20","format":{"borders":[{"edge":"outline","weight":"medium"},{"edge":"inside_horizontal","style":"dot","color":"gray"}],"v_align":"center","row_height_pt":20}}"#,
     ),
     (
         "sort",
         r#"{"op":"sort","address":"A1:D20","key_column":2,"descending":true}"#,
     ),
+    (
+        "sort",
+        r#"{"op":"sort","address":"A1:D200","keys":[{"column":1},{"column":4,"descending":true}]}"#,
+    ),
     ("auto_filter", r#"{"op":"auto_filter","address":"A1:D20"}"#),
+    (
+        "auto_filter",
+        r#"{"op":"auto_filter","address":"A1:D200","field":2,"filter":"values","values":["华东","华南"]}"#,
+    ),
     (
         "conditional_format",
         r#"{"op":"conditional_format","address":"C2:C20","rule":"<0"}"#,
+    ),
+    (
+        "conditional_format",
+        r##"{"op":"conditional_format","address":"C2:C20","kind":"data_bar","colors":["#5B9BD5"]}"##,
     ),
     (
         "create_table",
@@ -327,13 +389,42 @@ pub const OP_EXAMPLES: &[(&str, &str)] = &[
         r#"{"op":"create_chart","source":"A1:B7","chart_type":"pie","title":"占比","anchor":"E2"}"#,
     ),
     (
+        "create_chart",
+        r#"{"op":"create_chart","chart_type":"combo","name":"销售与增长","series":[{"name":"销售额","values":"B2:B13","x_values":"A2:A13","chart_type":"column"},{"name":"增长率","values":"C2:C13","x_values":"A2:A13","chart_type":"line_markers","axis":"secondary"}],"anchor":"E2"}"#,
+    ),
+    (
         "format_chart",
         r#"{"op":"format_chart","chart":1,"legend":"bottom","data_labels":true,"y_title":"万元"}"#,
+    ),
+    (
+        "format_chart",
+        r#"{"op":"format_chart","chart":"占比","labels":{"percent":true,"category":true,"number_format":"0.0%","position":"best_fit"}}"#,
     ),
     (
         "create_pivot",
         r#"{"op":"create_pivot","source":"A1:D200","dest_sheet":"汇总","rows":["地区"],"values":["销售额"],"aggregate":"sum"}"#,
     ),
+    (
+        "create_pivot",
+        r##"{"op":"create_pivot","source":"A1:E500","dest_sheet":"透视","rows":["地区"],"filters":["产品"],"values":[{"field":"金额","aggregate":"sum","number_format":"#,##0"},{"field":"金额","show_as":"percent_of_total","caption":"占比"}],"chart":"column"}"##,
+    ),
+    (
+        "format_series",
+        r#"{"op":"format_series","chart":"销售与增长","series":2,"marker":"circle","line_width_pt":2.25,"trendline":{"kind":"linear","show_r2":true}}"#,
+    ),
+    (
+        "statistics",
+        r#"{"op":"statistics","source":"B1:C101","dest":"F1","measures":["count","mean","median","stdev","min","max"],"bins":[60,70,80,90,100]}"#,
+    ),
+    (
+        "data_validation",
+        r#"{"op":"data_validation","address":"C2:C200","kind":"list","values":["华东","华南","华北"],"error_message":"请从列表中选择"}"#,
+    ),
+    (
+        "define_name",
+        r#"{"op":"define_name","name":"销售额","refers_to":"数据!C2:C101"}"#,
+    ),
+    ("delete_name", r#"{"op":"delete_name","name":"销售额"}"#),
     ("add_sheet", r#"{"op":"add_sheet","name":"汇总"}"#),
     (
         "rename_sheet",
@@ -397,6 +488,10 @@ pub const TARGET_EXAMPLES: &[(&str, &str)] = &[
         "text",
         r#"{"target":"text","in":{"target":"paragraphs","from":2,"to":2},"sentence":1,"chars":{"start":0,"len":3}}"#,
     ),
+    (
+        "text",
+        r#"{"target":"text","in":{"target":"range","sheet":"汇总","address":"B3"},"chars":{"start":0,"len":2}}"#,
+    ),
 ];
 
 /// Valid examples of every read query.
@@ -411,12 +506,20 @@ pub const QUERY_EXAMPLES: &[(&str, &str)] = &[
         "range",
         r#"{"query":"range","sheet":"Sheet1","address":"A1:D20"}"#,
     ),
+    (
+        "range",
+        r#"{"query":"range","address":"F1:G12","values":"formula"}"#,
+    ),
     ("sheets", r#"{"query":"sheets"}"#),
     ("slide", r#"{"query":"slide","index":2}"#),
     ("find", r#"{"query":"find","text":"预算"}"#),
     (
         "format",
         r#"{"query":"format","target":{"target":"paragraphs","from":2,"to":2}}"#,
+    ),
+    (
+        "format",
+        r#"{"query":"format","target":{"target":"range","address":"B3"}}"#,
     ),
     ("layout", r#"{"query":"layout"}"#),
     ("styles", r#"{"query":"styles"}"#),
@@ -768,8 +871,48 @@ pub fn overview(kind: Option<DocKind>) -> Value {
     });
     if kind == Some(DocKind::Excel) {
         out["cell_format"] = json!(def_properties("CellFormat"));
+        out["scripts"] = excel_scripts();
     }
     out
+}
+
+/// Excel's script routes (S2), best first: VBA needs a Trust Center setting the user must turn on
+/// themselves (read sheets says `vba_access`), so the work is done without it whenever possible.
+pub const EXCEL_SCRIPTS: &[(&str, &str, &str)] = &[
+    (
+        "the same change on many sheets, rows or files: loop over document.edit in script.run",
+        "script.run",
+        r#"{"code":"const r = oa.call('document.read', {query: {query: 'sheets'}}); for (const s of r.data.sheets) oa.call('document.edit', {label: '合计', ops: [{op: 'set_formula', sheet: s.name, address: 'E2', formula: '=SUM(B2:D2)', fill_to: 'E2:E50'}]}); print(r.data.sheets.length);"}"#,
+    ),
+    (
+        "values computed in code: read a block, compute, write the result back in one write_range",
+        "script.run",
+        r#"{"code":"const r = oa.call('document.read', {query: {query: 'range', address: 'A2:B100'}}); const rows = r.data.rows.filter(x => x[0] !== null).map(x => [x[0], x[1] * 1.13]); oa.call('document.edit', {label: '含税价', ops: [{op: 'write_range', top_left: 'D2', values: rows}]}); print(rows.length);"}"#,
+    ),
+    (
+        "one object-model property no operation has (look it up with office.describe first)",
+        "office.invoke",
+        r#"{"path":"Worksheets(\"数据\").ChartObjects(\"销售\").Chart","member":"ChartStyle","kind":"put","args":[209]}"#,
+    ),
+    (
+        "VBA only when read sheets says vba_access true (the user enabled it): add_macro_module, then run_macro",
+        "document.edit",
+        r#"{"label":"宏","ops":[{"op":"add_macro_module","module":"Report","code":"Public Function Total() As Double\nTotal = Application.WorksheetFunction.Sum(ThisWorkbook.Worksheets(1).Range(\"B:B\"))\nEnd Function"},{"op":"run_macro","name":"Report.Total"}]}"#,
+    ),
+];
+
+/// [`EXCEL_SCRIPTS`] as the overview lists them.
+fn excel_scripts() -> Value {
+    json!(
+        EXCEL_SCRIPTS
+            .iter()
+            .map(|(when, tool, example)| json!({
+                "when": when,
+                "tool": tool,
+                "example": serde_json::from_str::<Value>(example).unwrap_or(Value::Null),
+            }))
+            .collect::<Vec<_>>()
+    )
 }
 
 /// The full card of one operation: what it does, which programs have it, every field (type,
@@ -977,6 +1120,32 @@ mod tests {
     }
 
     #[test]
+    fn excel_s_script_routes_are_listed_with_examples_that_parse() {
+        let o = overview(Some(DocKind::Excel));
+        let scripts = o["scripts"].as_array().unwrap();
+        assert_eq!(scripts.len(), EXCEL_SCRIPTS.len());
+        for s in scripts {
+            assert!(s["example"].is_object(), "{s}");
+            if s["tool"] == "document.edit" {
+                for op in s["example"]["ops"].as_array().unwrap() {
+                    let op: EditOp = serde_json::from_value(op.clone()).unwrap();
+                    assert!(op.validate().is_ok(), "{op:?}");
+                }
+            }
+            if s["tool"] == "script.run" {
+                assert!(
+                    s["example"]["code"]
+                        .as_str()
+                        .unwrap()
+                        .contains("oa.call('document.edit'")
+                );
+            }
+        }
+        assert!(scripts.iter().any(|s| s["tool"] == "office.invoke"));
+        assert!(overview(Some(DocKind::Word)).get("scripts").is_none());
+    }
+
+    #[test]
     fn every_target_and_query_has_an_example_that_parses() {
         for e in TARGETS {
             let (_, text) = TARGET_EXAMPLES
@@ -1084,16 +1253,39 @@ mod tests {
         assert_eq!(ops_for(None).len(), OPS.len());
         assert!(targets_for(Some(DocKind::Word)).contains(&"text"));
         assert!(
-            !targets_for(Some(DocKind::PowerPoint)).contains(&"text")
-                && !targets_for(Some(DocKind::Excel)).contains(&"text"),
-            "PowerPoint and Excel get text targets in their stages"
+            !targets_for(Some(DocKind::PowerPoint)).contains(&"text"),
+            "PowerPoint gets text targets in its stage"
+        );
+        assert!(
+            targets_for(Some(DocKind::Excel)).contains(&"text")
+                && targets_for(Some(DocKind::Excel)).contains(&"find"),
+            "Excel resolves text and find targets (S2)"
         );
         assert!(queries_for(Some(DocKind::Word)).contains(&"format"));
-        assert!(!queries_for(Some(DocKind::Excel)).contains(&"format"));
+        assert!(queries_for(Some(DocKind::Excel)).contains(&"format"));
+        assert!(!queries_for(Some(DocKind::PowerPoint)).contains(&"format"));
         assert!(word.contains(&"heading_numbering") && !ppt.contains(&"section_setup"));
+        assert!(
+            excel.contains(&"statistics")
+                && excel.contains(&"format_series")
+                && !word.contains(&"data_validation")
+        );
         assert_eq!(
             text_fields_for(Some(DocKind::Excel)),
-            vec!["bold", "color", "font", "italic", "size", "underline"]
+            vec![
+                "bold",
+                "color",
+                "font",
+                "italic",
+                "size",
+                "size_delta",
+                "size_name",
+                "size_steps",
+                "strike",
+                "subscript",
+                "superscript",
+                "underline"
+            ]
         );
         assert!(text_fields_for(None).contains(&"highlight".to_owned()));
         assert!(paragraph_fields_for(Some(DocKind::Excel)).is_empty());
@@ -1137,7 +1329,7 @@ mod tests {
         let q = query_card("range", None).unwrap();
         assert_eq!(q["examples"][0]["address"], "A1:D20");
         let t = target_card("text", None).unwrap();
-        assert_eq!(t["programs"], json!(["word"]));
+        assert_eq!(t["programs"], json!(["word", "excel"]));
         assert!(format_card("paragraph", Some(DocKind::Word)).is_ok());
         assert!(format_card("border", None).is_err());
     }
@@ -1153,8 +1345,14 @@ mod tests {
         ] {
             let text = serde_json::to_string(&overview(kind)).unwrap();
             // Word's long-document operations and its full format vocabulary (S1) roughly doubled
-            // its overview; it is an on-demand answer, not part of every request.
-            let limit = if kind.is_some() { 6000 } else { 10_000 };
+            // its overview; it is an on-demand answer, not part of every request. Excel's statistics,
+            // series, validation and name operations (S2) took the all-programs list past 10 KB;
+            // Excel's own overview also carries its script routes (`scripts`, about 1.3 KB).
+            let limit = match kind {
+                Some(DocKind::Excel) => 7500,
+                Some(_) => 6000,
+                None => 11_000,
+            };
             println!("overview {kind:?}: {} bytes", text.len());
             assert!(text.len() <= limit, "{kind:?}: {} bytes", text.len());
         }

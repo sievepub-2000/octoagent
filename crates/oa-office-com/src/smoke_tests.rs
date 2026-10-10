@@ -82,7 +82,8 @@ fn word_typed_write_roundtrip() {
 #[ignore = "needs Microsoft Excel"]
 fn excel_value2_array_roundtrip() {
     let (read, err_cell) = on_sta(|| {
-        let app = crate::attach::application("Excel.Application").expect("excel");
+        // A hidden Excel of the test's own, never the user's (it is quit below).
+        let app = crate::attach::new_instance("Excel.Application").expect("excel");
         let wb = app
             .obj("Workbooks")
             .expect("Workbooks")
@@ -107,6 +108,7 @@ fn excel_value2_array_roundtrip() {
         e.put("Formula", Arg::Str("=1/0")).expect("formula");
         let err = e.val("Value2").expect("err value");
         let _ = wb.call("Close", &[Arg::Bool(false)]);
+        let _ = app.call("Quit", &[]);
         (back, err)
     });
     assert_eq!(read, json!([["名称", 1, 2.5], [true, "x", null]]));
@@ -706,7 +708,7 @@ fn excel_snapshot_limit_is_the_configured_one() {
 }
 
 /// Is process `pid` still running?
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     let out = std::process::Command::new("tasklist")
         .args(["/fo", "csv", "/nh", "/fi", &format!("PID eq {pid}")])
         .output()
@@ -715,7 +717,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 /// Polls until `pid` is gone or `secs` have passed; returns the seconds it took, `None` if alive.
-fn wait_exit(pid: u32, secs: u64) -> Option<u64> {
+pub(crate) fn wait_exit(pid: u32, secs: u64) -> Option<u64> {
     let t0 = std::time::Instant::now();
     while t0.elapsed().as_secs() < secs {
         if !process_alive(pid) {
@@ -729,10 +731,18 @@ fn wait_exit(pid: u32, secs: u64) -> Option<u64> {
 /// The Excel tile (2026-10-02 install test): a workbook created through the driver must not keep
 /// EXCEL.EXE alive once the user closes Excel — here through the object model from another
 /// process, as `tools/harness/office_close.ps1` does — while the driver still holds its sessions.
+///
+/// It drives the user's own (foreground, visible) Excel and closes every Excel window through
+/// `office_close.ps1`, so it runs only when `OA_TEST_VISIBLE_OFFICE=1` says that is fine; the
+/// `--ignored … excel` runs of the hidden-instance tests skip it.
 #[test]
 #[ignore = "needs Microsoft Excel"]
 fn excel_created_by_the_driver_exits_when_the_user_closes_it() {
     use oa_office::{OfficeDriver, OfficeRequest, OfficeResponse};
+    if std::env::var("OA_TEST_VISIBLE_OFFICE").as_deref() != Ok("1") {
+        println!("skipped: drives the visible Excel of the user; set OA_TEST_VISIBLE_OFFICE=1 to run it");
+        return;
+    }
     let driver = crate::ComDriver::new(15_000, false);
     let created = driver
         .submit(OfficeRequest::Create {
@@ -1307,7 +1317,7 @@ fn word_opens_rtf_odt_and_pdf_and_saves_them_in_their_format() {
 // ---------------------------------------------------------------------------
 
 /// A background driver that quits its hidden instances when dropped (also when a check panics).
-struct BgDriver(crate::ComDriver);
+pub(crate) struct BgDriver(pub(crate) crate::ComDriver);
 
 impl Drop for BgDriver {
     fn drop(&mut self) {
@@ -1315,7 +1325,7 @@ impl Drop for BgDriver {
     }
 }
 
-fn bg_ask(
+pub(crate) fn bg_ask(
     d: &crate::ComDriver,
     req: oa_office::OfficeRequest,
 ) -> Result<oa_office::OfficeResponse, oa_office::OfficeError> {
@@ -1324,7 +1334,7 @@ fn bg_ask(
 }
 
 /// One batch; a schema refusal (deserialising the ops) and a driver refusal both come back as text.
-fn bg_apply(
+pub(crate) fn bg_apply(
     d: &crate::ComDriver,
     session: oa_office::DocSession,
     ops: serde_json::Value,
@@ -1348,7 +1358,7 @@ fn bg_apply(
     }
 }
 
-fn bg_read(
+pub(crate) fn bg_read(
     d: &crate::ComDriver,
     session: oa_office::DocSession,
     query: serde_json::Value,
@@ -1360,7 +1370,7 @@ fn bg_read(
     }
 }
 
-fn bg_om(
+pub(crate) fn bg_om(
     d: &crate::ComDriver,
     session: oa_office::DocSession,
     kind: oa_office::OmCallKind,
@@ -1380,12 +1390,17 @@ fn bg_om(
     }
 }
 
-fn bg_get(d: &crate::ComDriver, s: oa_office::DocSession, path: &str, member: &str) -> serde_json::Value {
+pub(crate) fn bg_get(
+    d: &crate::ComDriver,
+    s: oa_office::DocSession,
+    path: &str,
+    member: &str,
+) -> serde_json::Value {
     bg_om(d, s, oa_office::OmCallKind::Get, path, member, Vec::new())
 }
 
 /// The members of a type-library enumeration with their values.
-fn bg_enum(d: &crate::ComDriver, s: oa_office::DocSession, name: &str) -> Vec<(String, i64)> {
+pub(crate) fn bg_enum(d: &crate::ComDriver, s: oa_office::DocSession, name: &str) -> Vec<(String, i64)> {
     match bg_ask(
         d,
         oa_office::OfficeRequest::Describe {
@@ -1402,11 +1417,11 @@ fn bg_enum(d: &crate::ComDriver, s: oa_office::DocSession, name: &str) -> Vec<(S
     }
 }
 
-fn enum_of(members: &[(String, i64)], name: &str) -> Option<i64> {
+pub(crate) fn enum_of(members: &[(String, i64)], name: &str) -> Option<i64> {
     members.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
 }
 
-fn num(v: &serde_json::Value) -> f64 {
+pub(crate) fn num(v: &serde_json::Value) -> f64 {
     v.as_f64()
         .or_else(|| v.as_bool().map(|b| if b { -1.0 } else { 0.0 }))
         .unwrap_or(f64::NAN)

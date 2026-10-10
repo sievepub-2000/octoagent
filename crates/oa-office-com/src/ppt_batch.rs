@@ -118,6 +118,11 @@ pub(crate) fn unsupported(op: &EditOp) -> Option<String> {
         | EditOp::CreateChart { .. }
         | EditOp::FormatChart { .. }
         | EditOp::CreatePivot { .. }
+        | EditOp::FormatSeries { .. }
+        | EditOp::Statistics { .. }
+        | EditOp::DataValidation { .. }
+        | EditOp::DefineName { .. }
+        | EditOp::DeleteName { .. }
         | EditOp::AddSheet { .. }
         | EditOp::RenameSheet { .. }
         | EditOp::DeleteSheet { .. }

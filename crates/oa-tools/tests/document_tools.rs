@@ -1495,9 +1495,7 @@ fn every_field_of_an_operation_the_model_is_shown_is_in_its_schema() {
                         for n in listed {
                             let n = n.as_str().unwrap();
                             assert!(
-                                oa_office::catalog::BRIEF_OPS.contains(&n)
-                                    || (app.is_none()
-                                        && oa_office::catalog::BRIEF_OPS_ALL_PROGRAMS.contains(&n)),
+                                oa_office::catalog::brief_ops_for(app.and_then(AppKind::family)).contains(&n),
                                 "{n} is listed without fields"
                             );
                         }
@@ -1777,6 +1775,28 @@ async fn open_switches_the_task_to_the_file_and_docks_to_it() {
 }
 
 #[tokio::test]
+async fn an_opendocument_spreadsheet_or_a_csv_opens_in_excel() {
+    use oa_tools::document::DocumentOpen;
+    let dir = tempfile::tempdir().expect("temp dir");
+    for (name, body) in [
+        ("预算.ods", &b"PK"[..]),
+        ("名单.csv", "姓名,分数\n张三,90\n".as_bytes()),
+    ] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, body).expect("write");
+        let mut h = Harness::empty(vec![opened(AppKind::Excel, name, vec![])]);
+        h.ctx.allowed_dirs = Arc::new(vec![dir.path().to_path_buf()]);
+        let out = ok(DocumentOpen
+            .run(&h.ctx, serde_json::json!({ "path": file.display().to_string() }))
+            .await);
+        let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+        assert_eq!(v["kind"], "excel", "{name}: {v}");
+        assert_eq!(h.seen(), vec!["open"]);
+        assert_eq!(h.ctx.doc.get().expect("attached").kind, oa_core::DocKind::Excel);
+    }
+}
+
+#[tokio::test]
 async fn open_reports_whether_the_document_is_read_only_not_whether_that_was_asked() {
     use oa_tools::document::DocumentOpen;
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1820,8 +1840,14 @@ async fn open_refuses_files_outside_the_allowed_folders_and_later_programs() {
         matches!(&e, ToolError::InvalidArgs(m) if m.contains("outside")),
         "{e:?}"
     );
+    assert!(
+        DocumentOpen
+            .check(&serde_json::json!({ "path": "D:/a/表.xlsx" }))
+            .is_ok(),
+        "Excel opens workbooks (S2)"
+    );
     let e = DocumentOpen
-        .check(&serde_json::json!({ "path": "D:/a/表.xlsx" }))
+        .check(&serde_json::json!({ "path": "D:/a/演示.pptx" }))
         .expect_err("later");
     assert!(
         matches!(&e, ToolError::InvalidArgs(m) if m.contains("later version")),

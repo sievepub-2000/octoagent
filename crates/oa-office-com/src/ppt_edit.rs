@@ -921,10 +921,16 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             "PowerPoint does not track revisions; use comments to mark up a deck".into(),
         )),
         EditOp::RunMacro { name, args } => Ok(Outcome::at(crate::macro_ops::run(s, name, args)?)),
-        EditOp::AddMacroModule { module, code } => Ok(Outcome::at(crate::macro_ops::add_module(
-            &s.document,
+        EditOp::AddMacroModule {
             module,
             code,
+            replace,
+        } => Ok(Outcome::at(crate::macro_ops::add_module(
+            &s.document,
+            s.kind,
+            module,
+            code,
+            *replace,
         )?)),
         other => Err(OfficeError::Unsupported(format!(
             "PowerPoint cannot do {}: it is not a PowerPoint operation",

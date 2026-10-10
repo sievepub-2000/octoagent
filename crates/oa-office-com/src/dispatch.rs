@@ -63,6 +63,9 @@ pub(crate) enum Arg<'a> {
     OutI32(&'a std::cell::Cell<i32>),
     /// A by-reference `String` the method writes back (OneNote `GetHierarchy`, `CreateNewPage`).
     OutStr(&'a std::cell::RefCell<windows_core::BSTR>),
+    /// A one-dimensional array (VBA `Array(…)`, 0-based): AutoFilter value lists, pivot grouping
+    /// periods. [`Arg::Json`] turns every JSON array into the two-dimensional block `Value2` takes.
+    Array1(&'a [Value]),
 }
 
 impl Arg<'_> {
@@ -77,6 +80,7 @@ impl Arg<'_> {
             Arg::Missing => OwnedVariant::missing(),
             Arg::OutI32(c) => OwnedVariant::byref_i32(c.as_ptr()),
             Arg::OutStr(c) => OwnedVariant::byref_bstr(c.as_ptr()),
+            Arg::Array1(items) => OwnedVariant::from_json_1d(items).map_err(OfficeError::InvalidArgument)?,
         })
     }
 }

@@ -71,24 +71,36 @@ pub enum ReadQuery {
     ///
     /// Word.
     Review,
-    /// Cell values or formulas of a range.
+    /// Cell values, displayed text or formulas of a range.
     ///
-    /// Excel (values are `Value2`). Example: {"query":"range","sheet":"Sheet1","address":"A1:D20"}
+    /// Excel. values: value (default: the cells' values read in one call, numbers as numbers,
+    /// dates of a date-formatted column as yyyy-mm-dd, errors as "#DIV/0!"), text (what the cells
+    /// show, e.g. "12.5%", read cell by cell, at most 2000 cells) or formula (formulas as written,
+    /// dynamic arrays without "@"; constants as they are). formulas true is the older way of
+    /// asking for formula. Example: {"query":"range","sheet":"Sheet1","address":"A1:D20"}
     Range {
         /// Sheet name; the active sheet when left out.
         sheet: Option<String>,
         /// A1 address, e.g. "A1:D20".
         address: String,
-        /// Formulas instead of values. Default false.
+        /// Formulas instead of values (same as values formula). Default false.
         #[serde(default)]
         formulas: bool,
+        /// value (default), text or formula.
+        values: Option<RangeValues>,
         /// Most cells returned (default 2000, at most 10000; 0 = the default).
         #[serde(default = "two_thousand")]
         max_cells: u32,
     },
-    /// The sheets with their used ranges.
+    /// Sheets with their tables, charts, pivots, names, validations and conditional formats.
     ///
-    /// Excel.
+    /// Excel. Per sheet: name, used_range, cells, frozen cell, tables [{name, range, style}],
+    /// charts [{name, index, type, title, series [{name, chart_type, axis, values}], left/top/
+    /// width/height pt}], pivots [{name, range, source, rows, columns, filters, values}],
+    /// validations [{range, kind}], conditional_formats [{range, kind}]; then the chart sheets,
+    /// the workbook's names [{name, refers_to}], its file format and whether it holds VBA code.
+    /// Read it to check charts and pivots after creating them, and for the names format_chart and
+    /// format_series take.
     Sheets,
     /// The texts, animations and notes of slide `index` (1-based).
     ///
@@ -119,6 +131,12 @@ pub enum ReadQuery {
     /// touched (alignment, indents in characters and points, line spacing, spacing, style,
     /// outline level). Check a change with it. Example:
     /// {"query":"format","target":{"target":"text","in":{"target":"paragraphs","from":3,"to":3},"find":{"text":"重要"}}}
+    ///
+    /// Excel: a range target lists each cell (at most 200) with its value, number_format, font
+    /// (font, size, bold, italic, underline, strike, color …), fill, h_align, v_align, wrap,
+    /// indent and merged; a cell whose text mixes formats also lists its runs (text and font
+    /// fields). A text target lists the runs of the part it selects. Example:
+    /// {"query":"format","target":{"target":"range","address":"B3"}}
     Format {
         /// What to read: any document.edit target.
         target: Target,
@@ -137,6 +155,30 @@ pub enum ReadQuery {
     /// size, bold, alignment, line spacing, first-line indent in characters, outline level and,
     /// for numbered headings, its number format.
     Styles,
+}
+
+crate::lenient_enum! {
+    /// What a range read returns for each cell.
+    pub enum RangeValues {
+        /// The value: numbers as numbers, text as text (one call for the whole block).
+        Value = "value" ["values", "raw", "value2", "值"],
+        /// The text the cell shows, formatted ("12.5%", "2026/10/1").
+        Text = "text" ["displayed", "display", "shown", "显示", "文本"],
+        /// The formula (a constant as it is).
+        Formula = "formula" ["formulas", "公式"],
+    }
+}
+
+impl RangeValues {
+    /// What a `Range` query asks for: `values` when given, else `formulas`' choice (the older
+    /// field), else plain values.
+    pub fn of(values: Option<RangeValues>, formulas: bool) -> RangeValues {
+        match (values, formulas) {
+            (Some(v), _) => v,
+            (None, true) => RangeValues::Formula,
+            (None, false) => RangeValues::Value,
+        }
+    }
 }
 
 /// Result of a read (already JSON-shaped for the model).

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod catalog;
 pub mod edit;
+pub mod excelkit;
 pub mod format_caps;
 pub mod kernel_plugin;
 pub mod ladder;
@@ -26,21 +27,25 @@ pub mod vocab;
 pub mod wordkit;
 
 pub use edit::{
-    BreakKind, CellFormat, EditOp, InsertAt, NumberLevel, ParagraphFormat, ShapeRef, Target, TextFormat,
+    BreakKind, CalculatedField, CellFormat, EdgeBorder, EditOp, InsertAt, LabelSpec, NumberLevel,
+    ParagraphFormat, PivotGroup, PivotValue, PivotValueSpec, SeriesSpec, ShapeRef, SortKey, Target,
+    TextFormat, TrendlineSpec,
 };
 pub use format_caps::FormatCaps;
 pub use ladder::{SizeName, SizeSpec};
 pub use plugin::{OfficeAppPlugin, PluginStatus, not_yet, plugin_for, plugins};
-pub use read::{ReadQuery, ReadResult};
+pub use read::{RangeValues, ReadQuery, ReadResult};
 pub use textspan::{CharSpan, FindSpan, TextSpan};
 pub use values::{
     Alignment, BorderWeight, Caps, Color, Emphasis, Highlight, LineRule, Orientation, Position, Underline,
     UnderlineStyle,
 };
 pub use vocab::{
-    Aggregate, AnimEffect, AnimTrigger, CaptionPosition, ChartType, HeaderFooterKind, LegendPosition,
-    NumberingPreset, Numerals, PageNumberStyle, RefShow, SectionStart, StyleKind, TabLeader,
-    TransitionEffect, VerticalAlign,
+    Aggregate, AlertStyle, AnimEffect, AnimTrigger, AxisGroup, BorderEdge, BorderLine, CaptionPosition,
+    ChartType, CompareOp, ConditionKind, FilterKind, GroupBy, HeaderFooterKind, IconSet, LabelPosition,
+    LegendPosition, MarkerStyle, NumberingPreset, Numerals, PageNumberStyle, PlotBy, RefShow, SectionStart,
+    ShowAs, StatMeasure, StyleKind, TabLeader, TransitionEffect, TrendlineKind, ValidationKind,
+    VerticalAlign,
 };
 
 /// Paths the [`lenient_enum!`] macro expands to, so crates using it need no direct dependency
