@@ -116,6 +116,8 @@ mod guard {
             result: Result<PathBuf, String>,
             manual: bool,
         },
+        /// Setting WeKnora up for OctoAgent finished (S8).
+        ProvisionDone(Result<oa_services::weknora::Report, String>),
     }
 
     /// State the menu reads (filled by the supervisor thread).
@@ -324,6 +326,18 @@ mod guard {
                 });
         }
 
+        /// Set WeKnora up for OctoAgent on a worker thread (it waits for both services to answer).
+        fn start_provision(&self) {
+            let (extensions, tx) = (self.paths.extensions_dir.clone(), self.tx.clone());
+            let _ = std::thread::Builder::new()
+                .name("guard-provision".into())
+                .spawn(move || {
+                    let ctx = oa_services::weknora::Ctx::under(&extensions);
+                    let result = oa_services::weknora::provision(&ctx).map_err(|e| e.to_string());
+                    let _ = tx.send(Command::ProvisionDone(result));
+                });
+        }
+
         /// Back up on a worker thread.
         fn start_backup(&self, manual: bool) {
             let (paths, keep, tx) = (
@@ -497,7 +511,14 @@ mod guard {
         // when this function returns (Drop).
         let services_root = ctx.paths.extensions_dir.join("services");
         let _ = std::fs::create_dir_all(&services_root);
+        services::prepare_all(&services_root);
         let (mut services, events, problems) = Services::start(&services_root, &ctx.paths.logs_dir);
+        // WeKnora set up for OctoAgent (S8): once both services run, and again after a failure
+        // (after 1, 5, then 30 minutes).
+        let mut provisioning = false;
+        let mut provision_failures = 0u32;
+        let mut next_provision = Instant::now();
+        let mut provision_error: Option<String> = None;
         for p in problems {
             tracing::warn!("service not used: {p}");
         }
@@ -557,6 +578,40 @@ mod guard {
                     }
                     if manual && let Some(report) = &health.report {
                         let _ = std::process::Command::new("notepad.exe").arg(report).spawn();
+                    }
+                }
+                Ok(Command::ProvisionDone(result)) => {
+                    provisioning = false;
+                    match result {
+                        Ok(report) => {
+                            provision_failures = 0;
+                            provision_error = None;
+                            tracing::info!(?report, "WeKnora is set up for OctoAgent");
+                            if (!report.created.is_empty() || report.server_json_written)
+                                && sup.pid().is_some()
+                            {
+                                ctx.send(&IpcRequest::Reload {
+                                    what: "services".to_owned(),
+                                });
+                            }
+                        }
+                        Err(why) => {
+                            provision_failures += 1;
+                            let wait = match provision_failures {
+                                1 => 60,
+                                2 => 300,
+                                _ => 1800,
+                            };
+                            next_provision = Instant::now() + Duration::from_secs(wait);
+                            tracing::warn!(%why, retry_in_s = wait, "WeKnora not set up");
+                            // Once per distinct problem.
+                            if provision_error.as_deref() != Some(why.as_str())
+                                && ctx.settings.guard.notifications
+                            {
+                                tray.notify(&oa_i18n::t("Background services"), &why, true);
+                            }
+                            provision_error = Some(why);
+                        }
                     }
                 }
                 Ok(Command::BackupDone { result, manual }) => {
@@ -742,6 +797,15 @@ mod guard {
                 last_watch = now;
                 let events = services.tick(now);
                 notify_services(&ctx, tray, events);
+                if !provisioning
+                    && now >= next_provision
+                    && needs_provision(&ctx.paths.extensions_dir, &services)
+                {
+                    provisioning = true;
+                    // Checked again in a minute at the earliest even when this run ends early.
+                    next_provision = now + Duration::from_secs(60);
+                    ctx.start_provision();
+                }
                 for what in watch.changed(&ctx.paths) {
                     if sup.pid().is_some() {
                         tracing::info!(what, "files changed on disk; asking OctoAgent to reload");
@@ -854,6 +918,24 @@ mod guard {
     }
 
     /// Tell the user about services that were restarted or given up.
+    /// Whether WeKnora still needs setting up for OctoAgent: it is installed and running (with the
+    /// embedding service), and the set-up is incomplete, failed last time, or its MCP server file
+    /// is gone.
+    fn needs_provision(extensions: &std::path::Path, services: &Services) -> bool {
+        let up = |name: &str| {
+            services
+                .states()
+                .iter()
+                .any(|(n, s)| n == name && matches!(s, services::State::Running | services::State::External))
+        };
+        if !(up("weknora") && up("embedding")) {
+            return false;
+        }
+        let ctx = oa_services::weknora::Ctx::under(extensions);
+        let state = oa_services::weknora::State::load(&ctx.state_path());
+        !state.complete() || state.last_error.is_some() || !ctx.server_json().is_file()
+    }
+
     fn notify_services(ctx: &Context, tray: &TrayHandle, events: Vec<services::Event>) {
         for e in events {
             let (text, warning) = match &e {

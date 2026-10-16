@@ -79,10 +79,137 @@ const FOLDERS: &[(&str, &str, &str)] = &[
     ("EXTSERVICESDIR", "EXTDIR", "SERVIC~1|services"),
 ];
 
+/// One file of the background services (`extensions\services\…`), installed by the `Services`
+/// feature (S8: the local knowledge base, on by default; `OA_SERVICES=0` leaves it out).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ServiceFile {
+    /// Path under `extensions\services`, with `/`: `weknora/config/config.yaml`.
+    pub(crate) rel: String,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) len: u64,
+}
+
+/// Every file under a services stage (`<stage>\weknora\…`, `<stage>\embedding\…`), sorted. Data
+/// a service made (`data\`, its `.env`) is never part of a package.
+pub(crate) fn services_from(stage: &Path) -> Result<Vec<ServiceFile>, String> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<ServiceFile>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .flatten()
+            .collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let depth = r.matches('/').count();
+            // A service's own data and secrets stay on the computer they were made on.
+            if depth == 1 && (name == "data" || name == ".env.lite" || name == "logs" || name == "ports.toml")
+            {
+                continue;
+            }
+            let path = e.path();
+            if path.is_dir() {
+                walk(&path, &r, out)?;
+            } else {
+                let len = e.metadata().map_err(|e| e.to_string())?.len();
+                out.push(ServiceFile { rel: r, path, len });
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(stage, "", &mut out)?;
+    if out.is_empty() {
+        return Err(format!("{}: no service files", stage.display()));
+    }
+    Ok(out)
+}
+
+/// A key for a table row from a path (`D_`, `C_`, `F_` + 16 hex digits of its SHA-256).
+fn path_key(prefix: &str, rel: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(rel.as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02X}")).collect();
+    format!("{prefix}{hex}")
+}
+
+/// Whether `name` is a valid 8.3 name as it is.
+fn is_short_name(name: &str) -> bool {
+    let ok = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'()-@^_`{}~".contains(c))
+    };
+    match name.split_once('.') {
+        Some((base, ext)) => {
+            !base.is_empty() && base.len() <= 8 && ext.len() <= 3 && !ext.contains('.') && ok(base) && ok(ext)
+        }
+        None => !name.is_empty() && name.len() <= 8 && ok(name),
+    }
+}
+
+/// `SHORT~N.EXT|long` (or the name alone when it is a short name), unique among `used` (one
+/// folder's short names, upper case).
+fn short_long(long: &str, used: &mut std::collections::HashSet<String>) -> String {
+    if is_short_name(long) && used.insert(long.to_ascii_uppercase()) {
+        return long.to_owned();
+    }
+    let clean = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .map(|c| c.to_ascii_uppercase())
+            .collect()
+    };
+    let (base, ext) = match long.rsplit_once('.') {
+        Some((b, e)) if !b.is_empty() => (clean(b), clean(e).chars().take(3).collect::<String>()),
+        _ => (clean(long), String::new()),
+    };
+    let base = if base.is_empty() { "F".to_owned() } else { base };
+    for n in 1..100_000u32 {
+        let tail = format!("~{n}");
+        let head: String = base.chars().take(8 - tail.len().min(7)).collect();
+        let short = if ext.is_empty() {
+            format!("{head}{tail}")
+        } else {
+            format!("{head}{tail}.{ext}")
+        };
+        if used.insert(short.clone()) {
+            return format!("{short}|{long}");
+        }
+    }
+    long.to_owned()
+}
+
+/// The cabinet of the service files (file keys `F_…`), written to `out`.
+pub(crate) fn services_cabinet(files: &[ServiceFile], out: &Path) -> std::io::Result<()> {
+    let mut builder = cab::CabinetBuilder::new();
+    {
+        let folder = builder.add_folder(cab::CompressionType::MsZip);
+        for f in files {
+            folder.add_file(path_key("F_", &f.rel));
+        }
+    }
+    let mut writer = builder.build(std::fs::File::create(out)?)?;
+    let mut next = files.iter();
+    while let Some(mut file) = writer.next_file()? {
+        if let Some(f) = next.next() {
+            std::io::copy(&mut std::fs::File::open(&f.path)?, &mut file)?;
+        }
+    }
+    writer.finish()?;
+    Ok(())
+}
+
 /// SYSTEM and Administrators: full control; Users: modify (0x1301bf), inherited by everything
 /// the program creates inside.
 const WRITABLE_SDDL: &str = "D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)";
 const CABINET: &str = "octoagent.cab";
+const SERVICES_CABINET: &str = "services.cab";
+/// msidbUpgradeAttributesMigrateFeatures: an upgrade keeps the features chosen before.
+const UPGRADE_MIGRATE_FEATURES: i32 = 1;
 const ICON: &str = "octoagent.ico";
 /// msidbComponentAttributes64bit
 const COMPONENT_64BIT: i32 = 256;
@@ -188,6 +315,7 @@ fn schemas() -> Vec<&'static str> {
         "CREATE TABLE `InstallUISequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
         "CREATE TABLE `CreateFolder` (`Directory_` CHAR(72) NOT NULL, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Directory_`, `Component_`)",
         "CREATE TABLE `MsiLockPermissionsEx` (`MsiLockPermissionsEx` CHAR(72) NOT NULL, `LockObject` CHAR(72) NOT NULL, `Table` CHAR(32) NOT NULL, `SDDLText` LONGCHAR NOT NULL, `Condition` CHAR(255) PRIMARY KEY `MsiLockPermissionsEx`)",
+        "CREATE TABLE `Condition` (`Feature_` CHAR(38) NOT NULL, `Level` SHORT NOT NULL, `Condition` CHAR(255) PRIMARY KEY `Feature_`, `Level`)",
     ]
 }
 
@@ -219,6 +347,8 @@ fn execute_sequence() -> Vec<(&'static str, Option<&'static str>, i32)> {
         ("FileCost", None, 900),
         ("CostFinalize", None, 1000),
         ("SetArpInstallLocation", None, 1010),
+        // The Services feature as it was chosen before an upgrade.
+        ("MigrateFeatureStates", None, 1200),
         ("InstallValidate", None, 1400),
         // Remove the older version first, then install this one: simplest and always correct.
         ("RemoveExistingProducts", None, 1450),
@@ -251,6 +381,7 @@ fn ui_sequence() -> Vec<(&'static str, Option<&'static str>, i32)> {
         ("CostInitialize", None, 800),
         ("FileCost", None, 900),
         ("CostFinalize", None, 1000),
+        ("MigrateFeatureStates", None, 1200),
         ("ExecuteAction", None, 1300),
     ]
 }
@@ -265,6 +396,8 @@ pub(crate) fn rows(
     programs: &[(&str, &str, &str, usize)],
     icon: &Path,
     cabinet: &Path,
+    services: &[ServiceFile],
+    services_cab: Option<&Path>,
 ) -> Result<TableRows, String> {
     let product_version = product_version(version)?;
     let product_code = product_code(version)?;
@@ -318,6 +451,7 @@ pub(crate) fn rows(
         ]);
     }
     let last_sequence = i32::try_from(programs.len()).unwrap_or(1);
+    let svc = service_tables(services, &file_version, last_sequence)?;
     let seq = |list: Vec<(&str, Option<&str>, i32)>| {
         list.into_iter()
             .map(|(a, c, n)| vec![s(a), c.map_or(Cell::Null, s), Cell::I(n)])
@@ -339,7 +473,7 @@ pub(crate) fn rows(
                 vec![s("ARPCOMMENTS"), s("AI assistant for Word, Excel and PowerPoint")],
                 vec![
                     s("SecureCustomProperties"),
-                    s("OLDERFOUND;NEWERFOUND;DPROGRAMFILES;INSTALLDIR"),
+                    s("OLDERFOUND;NEWERFOUND;DPROGRAMFILES;INSTALLDIR;OA_SERVICES"),
                 ],
             ],
         ),
@@ -361,15 +495,20 @@ pub(crate) fn rows(
                     .iter()
                     .map(|(dir, parent, name)| vec![s(dir), s(parent), s(name)]),
             )
+            .chain(svc.dirs)
             .collect(),
         ),
         (
             "Component",
-            program_components.into_iter().chain(folder_components).collect(),
+            program_components
+                .into_iter()
+                .chain(folder_components)
+                .chain(svc.components)
+                .collect(),
         ),
         (
             "Feature",
-            vec![vec![
+            std::iter::once(vec![
                 s("Complete"),
                 Cell::Null,
                 s("OctoAgent"),
@@ -378,7 +517,29 @@ pub(crate) fn rows(
                 Cell::I(1),
                 s("INSTALLDIR"),
                 Cell::I(0),
-            ]],
+            ])
+            .chain((!services.is_empty()).then(|| {
+                vec![
+                    s("Services"),
+                    Cell::Null,
+                    s("Local knowledge base"),
+                    s("WeKnora knowledge base and the bge-m3 embedding model: about 1 GB disk, about 1.1 GB memory while running"),
+                    Cell::I(2),
+                    Cell::I(1),
+                    s("EXTSERVICESDIR"),
+                    Cell::I(0),
+                ]
+            }))
+            .collect(),
+        ),
+        (
+            "Condition",
+            if services.is_empty() {
+                Vec::new()
+            } else {
+                // `msiexec … OA_SERVICES=0` (or Setup /NoServices) leaves the services out.
+                vec![vec![s("Services"), Cell::I(0), s("OA_SERVICES=\"0\"")]]
+            },
         ),
         (
             "FeatureComponents",
@@ -390,9 +551,10 @@ pub(crate) fn rows(
                         .iter()
                         .map(|(dir, _, _)| vec![s("Complete"), s(&format!("Folder_{dir}"))]),
                 )
+                .chain(svc.features)
                 .collect(),
         ),
-        ("File", files),
+        ("File", files.into_iter().chain(svc.files).collect()),
         (
             "CreateFolder",
             FOLDERS
@@ -417,14 +579,25 @@ pub(crate) fn rows(
         ),
         (
             "Media",
-            vec![vec![
+            std::iter::once(vec![
                 Cell::I(1),
                 Cell::I(last_sequence),
                 Cell::Null,
                 s(&format!("#{CABINET}")),
                 Cell::Null,
                 Cell::Null,
-            ]],
+            ])
+            .chain(services_cab.map(|_| {
+                vec![
+                    Cell::I(2),
+                    Cell::I(svc.last_sequence),
+                    Cell::Null,
+                    s(&format!("#{SERVICES_CABINET}")),
+                    Cell::Null,
+                    Cell::Null,
+                ]
+            }))
+            .collect(),
         ),
         (
             "Shortcut",
@@ -453,7 +626,7 @@ pub(crate) fn rows(
                     Cell::Null,
                     s(&product_version),
                     Cell::Null,
-                    Cell::I(0),
+                    Cell::I(UPGRADE_MIGRATE_FEATURES),
                     Cell::Null,
                     s("OLDERFOUND"),
                 ],
@@ -510,13 +683,102 @@ pub(crate) fn rows(
         ("InstallUISequence", seq(ui_sequence())),
         (
             "_Streams",
-            vec![vec![s(CABINET), Cell::File(cabinet.to_path_buf())]],
+            std::iter::once(vec![s(CABINET), Cell::File(cabinet.to_path_buf())])
+                .chain(services_cab.map(|p| vec![s(SERVICES_CABINET), Cell::File(p.to_path_buf())]))
+                .collect(),
         ),
     ])
 }
 
+/// The rows the Services feature adds.
+struct ServiceTables {
+    dirs: Vec<Vec<Cell>>,
+    components: Vec<Vec<Cell>>,
+    features: Vec<Vec<Cell>>,
+    files: Vec<Vec<Cell>>,
+    last_sequence: i32,
+}
+
+/// One component and File row per service file (Sequence after the programs' `after`), and a
+/// Directory row for every folder under `extensions\services`.
+fn service_tables(services: &[ServiceFile], file_version: &str, after: i32) -> Result<ServiceTables, String> {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    let mut keys: BTreeMap<String, String> = BTreeMap::new();
+    // Short names per folder key: folders and files of one folder share them.
+    let mut used: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut dirs = Vec::new();
+    fn dir_key(
+        rel_dir: &str,
+        keys: &mut BTreeMap<String, String>,
+        used: &mut HashMap<String, HashSet<String>>,
+        rows: &mut Vec<Vec<Cell>>,
+    ) -> String {
+        if rel_dir.is_empty() {
+            return "EXTSERVICESDIR".to_owned();
+        }
+        if let Some(k) = keys.get(rel_dir) {
+            return k.clone();
+        }
+        let (parent_rel, name) = rel_dir.rsplit_once('/').unwrap_or(("", rel_dir));
+        let parent = dir_key(parent_rel, keys, used, rows);
+        let key = path_key("D_", rel_dir);
+        let default_dir = short_long(name, used.entry(parent.clone()).or_default());
+        rows.push(vec![s(&key), s(&parent), s(&default_dir)]);
+        keys.insert(rel_dir.to_owned(), key.clone());
+        key
+    }
+    let mut components = Vec::new();
+    let mut features = Vec::new();
+    let mut files = Vec::new();
+    let mut seq = after;
+    for f in services {
+        let (rel_dir, name) = f.rel.rsplit_once('/').unwrap_or(("", f.rel.as_str()));
+        let dk = dir_key(rel_dir, &mut keys, &mut used, &mut dirs);
+        let comp = path_key("C_", &f.rel);
+        let file_key = path_key("F_", &f.rel);
+        let size = i32::try_from(f.len).map_err(|_| format!("{} is larger than 2 GB", f.rel))?;
+        let file_name = short_long(name, used.entry(dk.clone()).or_default());
+        seq += 1;
+        components.push(vec![
+            s(&comp),
+            s(&guid(stable_guid(&format!("svcfile/{}", f.rel)))),
+            s(&dk),
+            Cell::I(COMPONENT_64BIT),
+            Cell::Null,
+            s(&file_key),
+        ]);
+        features.push(vec![s("Services"), s(&comp)]);
+        files.push(vec![
+            s(&file_key),
+            s(&comp),
+            s(&file_name),
+            Cell::I(size),
+            // Versioned like the programs, so an upgrade never keeps a file it then deletes.
+            s(file_version),
+            Cell::Null,
+            Cell::I(0),
+            Cell::I(seq),
+        ]);
+    }
+    if seq > 32_767 {
+        return Err("more than 32767 files: Windows Installer's Sequence is a SHORT".into());
+    }
+    Ok(ServiceTables {
+        dirs,
+        components,
+        features,
+        files,
+        last_sequence: seq,
+    })
+}
 /// Writes the package for `programs` (the main program first) at `out`.
-pub(crate) fn build(out: &Path, version: &str, programs: &[Program<'_>], icon: &[u8]) -> Result<(), String> {
+pub(crate) fn build(
+    out: &Path,
+    version: &str,
+    programs: &[Program<'_>],
+    icon: &[u8],
+    services: &[ServiceFile],
+) -> Result<(), String> {
     let work = out.with_extension("msi-parts");
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let icon_path = work.join(ICON);
@@ -529,7 +791,22 @@ pub(crate) fn build(out: &Path, version: &str, programs: &[Program<'_>], icon: &
         .iter()
         .map(|p| (p.key, p.component, p.file_name, p.bytes.len()))
         .collect();
-    let result = write_database(out, version, &list, &icon_path, &cab_path);
+    let services_cab = if services.is_empty() {
+        None
+    } else {
+        let path = work.join(SERVICES_CABINET);
+        services_cabinet(services, &path).map_err(|e| format!("services cabinet: {e}"))?;
+        Some(path)
+    };
+    let result = write_database(
+        out,
+        version,
+        &list,
+        &icon_path,
+        &cab_path,
+        services,
+        services_cab.as_deref(),
+    );
     let _ = std::fs::remove_dir_all(&work);
     result
 }
@@ -541,12 +818,14 @@ fn write_database(
     programs: &[(&str, &str, &str, usize)],
     icon: &Path,
     cab: &Path,
+    services: &[ServiceFile],
+    services_cab: Option<&Path>,
 ) -> Result<(), String> {
     let db = win::Database::create(out)?;
     for sql in schemas() {
         db.execute(sql, &[])?;
     }
-    for (table, rows) in rows(version, programs, icon, cab)? {
+    for (table, rows) in rows(version, programs, icon, cab, services, services_cab)? {
         let names = columns_of(table);
         let list = names
             .iter()
@@ -595,6 +874,8 @@ fn write_database(
     _programs: &[(&str, &str, &str, usize)],
     _icon: &Path,
     _cab: &Path,
+    _services: &[ServiceFile],
+    _services_cab: Option<&Path>,
 ) -> Result<(), String> {
     Err("the Windows Installer package is written with msi.dll: build it on Windows".into())
 }
@@ -825,7 +1106,44 @@ mod tests {
                 500,
             ),
         ];
-        let rows = rows("0.1.8", &programs, Path::new("i.ico"), Path::new("c.cab")).unwrap_or_default();
+        let services = [
+            ServiceFile {
+                rel: "weknora/WeKnora-lite.exe".into(),
+                path: "x".into(),
+                len: 10,
+            },
+            ServiceFile {
+                rel: "weknora/config/config.yaml".into(),
+                path: "x".into(),
+                len: 5,
+            },
+            ServiceFile {
+                rel: "embedding/models/bge-m3-Q8_0.gguf".into(),
+                path: "x".into(),
+                len: 7,
+            },
+        ];
+        let rows = rows(
+            "0.1.8",
+            &programs,
+            Path::new("i.ico"),
+            Path::new("c.cab"),
+            &services,
+            Some(Path::new("s.cab")),
+        )
+        .unwrap_or_default();
+        let dirs = &rows.iter().find(|(t, _)| *t == "Directory").expect("Directory").1;
+        assert!(
+            dirs.iter()
+                .any(|r| matches!(&r[2], Cell::S(n) if n.ends_with("|weknora") || n == "weknora")),
+            "{dirs:?}"
+        );
+        let media = &rows.iter().find(|(t, _)| *t == "Media").expect("Media").1;
+        assert_eq!(media.len(), 2, "programs and services cabinets");
+        assert!(
+            matches!(media[1][1], Cell::I(5)),
+            "2 programs + 3 service files: {media:?}"
+        );
         // Programs are versioned files: without a Version an upgrade keeps the old file, which
         // removing the old product then deletes.
         let files = &rows.iter().find(|(t, _)| *t == "File").expect("File table").1;
@@ -881,9 +1199,49 @@ mod tests {
             "0.1.8",
             &[main_program(b"MZ fake program"), guard_program(b"MZ fake guard")],
             &[0, 0, 1, 0, 0, 0],
+            &fake_services(&dir),
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert!(out.metadata().map(|m| m.len()).unwrap_or(0) > 10_000);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A tiny services stage: a few files in nested folders, a long and a short name.
+    fn fake_services(dir: &Path) -> Vec<ServiceFile> {
+        let stage = dir.join("stage");
+        let _ = std::fs::create_dir_all(stage.join("weknora").join("config"));
+        let _ = std::fs::create_dir_all(stage.join("weknora").join("data"));
+        let _ = std::fs::create_dir_all(stage.join("embedding").join("models"));
+        let _ = std::fs::write(stage.join("weknora").join("WeKnora-lite.exe"), b"MZ weknora");
+        let _ = std::fs::write(stage.join("weknora").join("service.toml"), b"name = \"weknora\"");
+        let _ = std::fs::write(stage.join("weknora").join(".env.lite"), b"SECRET=1");
+        let _ = std::fs::write(stage.join("weknora").join("data").join("weknora.db"), b"db");
+        let _ = std::fs::write(stage.join("weknora").join("config").join("config.yaml"), b"a: 1");
+        let _ = std::fs::write(
+            stage.join("embedding").join("models").join("bge-m3-Q8_0.gguf"),
+            b"gguf",
+        );
+        let files = services_from(&stage).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.rel.contains("data/") || f.rel.ends_with(".env.lite")),
+            "{files:?}"
+        );
+        files
+    }
+
+    #[test]
+    fn short_names_are_unique_and_long_names_kept() {
+        let mut used = std::collections::HashSet::new();
+        assert_eq!(short_long("config", &mut used), "config");
+        let a = short_long("WeKnora-lite.exe", &mut used);
+        let b = short_long("WeKnora-full.exe", &mut used);
+        assert!(
+            a.ends_with("|WeKnora-lite.exe") && b.ends_with("|WeKnora-full.exe"),
+            "{a} {b}"
+        );
+        assert_ne!(a.split('|').next(), b.split('|').next());
+        assert!(is_short_name(a.split('|').next().unwrap_or("")), "{a}");
     }
 }

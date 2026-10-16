@@ -49,6 +49,8 @@ tokio-util.workspace = true
 toml.workspace = true
 # Extension approvals (trust.rs): digests of manifests and programs.
 sha2.workspace = true
+# The local knowledge base (WeKnora + embedding): set up from Manage.
+oa-services.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

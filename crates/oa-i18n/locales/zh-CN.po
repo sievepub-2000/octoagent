@@ -3342,3 +3342,21 @@ msgstr "等待你审核：打开开关即表示允许"
 
 msgid "Updated: {0}"
 msgstr "已更新：{0}"
+
+msgid "Setting up…"
+msgstr "正在设置…"
+
+msgid "Set up / repair"
+msgstr "设置 / 修复"
+
+msgid "Setting up the local knowledge base. While the services start this can take a few minutes."
+msgstr "正在设置本机知识库。服务启动期间可能需要几分钟。"
+
+msgid "The local knowledge base is not set up: {0}. Use Set up / repair."
+msgstr "本机知识库没有设置好：{0}。请点“设置 / 修复”。"
+
+msgid "The local knowledge base is set up: OctoAgent searches it through the weknora tools."
+msgstr "本机知识库已设置好：OctoAgent 通过 weknora 工具检索它。"
+
+msgid "The local knowledge base is not set up yet; it is set up once its services run, or now with Set up / repair."
+msgstr "本机知识库还没有设置：服务运行后会自动设置，也可以现在点“设置 / 修复”。"

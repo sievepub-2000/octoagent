@@ -659,8 +659,15 @@ export component ManageView inherits Rectangle {
                 text: I18n.tr("Programs the resident guard starts with OctoAgent and keeps running, such as a local knowledge base or embedding model. Each lives in a folder of extensions\\services with a service.toml.", I18n.rev);
                 Button {
                     icon: "refresh";
-                    text: I18n.tr("Check again", I18n.rev);
+                    text: ManageVM.services-busy ? I18n.tr("Setting up…", I18n.rev) : I18n.tr("Set up / repair", I18n.rev);
                     variant: "primary";
+                    enabled: !ManageVM.services-busy;
+                    clicked => { ManageVM.repair-services(); }
+                }
+                Button {
+                    icon: "refresh";
+                    text: I18n.tr("Check again", I18n.rev);
+                    variant: "ghost";
                     clicked => { ManageVM.refresh-services(); }
                 }
                 Button {
@@ -669,6 +676,12 @@ export component ManageView inherits Rectangle {
                     variant: "ghost";
                     clicked => { ManageVM.open-folder("services"); }
                 }
+            }
+            if ManageVM.services-status != "": Text {
+                text: ManageVM.services-status;
+                font-size: Theme.size-small;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
             }
             if ManageVM.services.length == 0: EmptyState {
                 icon: "bot";

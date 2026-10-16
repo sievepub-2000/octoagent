@@ -48,6 +48,7 @@ oa-memory = { path = "crates/oa-memory" }
 oa-browser = { path = "crates/oa-browser" }
 oa-desktop = { path = "crates/oa-desktop" }
 oa-setup = { path = "crates/oa-setup" }
+oa-services = { path = "crates/oa-services" }
 oa-m365 = { path = "crates/oa-m365" }
 
 # third party

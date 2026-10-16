@@ -58,7 +58,8 @@ fn msi_only(args: &[String]) -> Result<(), String> {
     if let Some(g) = &guard {
         programs.push(msipkg::guard_program(g));
     }
-    msipkg::build(Path::new(&out), &version, &programs, &icon)?;
+    let services = services_of(args)?;
+    msipkg::build(Path::new(&out), &version, &programs, &icon, &services)?;
     println!(
         "{out} (version {version}, ProductCode {})",
         msipkg::product_code(&version)?
@@ -158,7 +159,8 @@ fn dist(args: &[String]) -> Result<(), String> {
     if let Some(g) = &guard {
         programs.push(msipkg::guard_program(g));
     }
-    msipkg::build(&msi_path, version, &programs, &icon)?;
+    let services = services_of(args)?;
+    msipkg::build(&msi_path, version, &programs, &icon, &services)?;
     let msi_bytes = std::fs::read(&msi_path).map_err(|e| format!("{}: {e}", msi_path.display()))?;
     println!(
         "{} ({:.1} MB)",
@@ -167,4 +169,41 @@ fn dist(args: &[String]) -> Result<(), String> {
     );
     let file = out.join(format!("OctoAgent-Setup-{version}.exe"));
     write_setup(&file, &read("oa-setup")?, version, msi_name, msi_bytes)
+}
+
+/// The background services to package (S8): `--services <stage>`, `OA_SERVICES_DIR`, or
+/// `research\build\services-stage`; none with `--lite` or when no stage exists (a lite package).
+fn services_of(args: &[String]) -> Result<Vec<msipkg::ServiceFile>, String> {
+    if args.iter().any(|a| a == "--lite") {
+        println!("services: left out (--lite)");
+        return Ok(Vec::new());
+    }
+    let given = args
+        .windows(2)
+        .find(|w| w[0] == "--services")
+        .map(|w| PathBuf::from(&w[1]))
+        .or_else(|| std::env::var_os("OA_SERVICES_DIR").map(PathBuf::from));
+    let stage = match given {
+        Some(p) => p,
+        None => {
+            let default = workspace_root()
+                .join("research")
+                .join("build")
+                .join("services-stage");
+            if !default.is_dir() {
+                println!("services: no stage found (a lite package)");
+                return Ok(Vec::new());
+            }
+            default
+        }
+    };
+    let files = msipkg::services_from(&stage)?;
+    let bytes: u64 = files.iter().map(|f| f.len).sum();
+    println!(
+        "services: {} files, {:.0} MB from {}",
+        files.len(),
+        bytes as f64 / 1_048_576.0,
+        stage.display()
+    );
+    Ok(files)
 }

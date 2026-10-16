@@ -17,6 +17,8 @@ oa-core.workspace = true
 oa-i18n.workspace = true
 oa-ipc.workspace = true
 oa-telemetry.workspace = true
+# Background services: their .env on first start, WeKnora set up for OctoAgent.
+oa-services.workspace = true
 tracing.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
 serde.workspace = true

@@ -3342,3 +3342,21 @@ msgstr "確認待ち：オンにすると許可されます"
 
 msgid "Updated: {0}"
 msgstr "更新しました：{0}"
+
+msgid "Setting up…"
+msgstr "設定中…"
+
+msgid "Set up / repair"
+msgstr "設定 / 修復"
+
+msgid "Setting up the local knowledge base. While the services start this can take a few minutes."
+msgstr "ローカル知識ベースを設定しています。サービスの起動中は数分かかることがあります。"
+
+msgid "The local knowledge base is not set up: {0}. Use Set up / repair."
+msgstr "ローカル知識ベースが設定されていません：{0}。「設定 / 修復」を使ってください。"
+
+msgid "The local knowledge base is set up: OctoAgent searches it through the weknora tools."
+msgstr "ローカル知識ベースは設定済みです：OctoAgent は weknora ツールで検索します。"
+
+msgid "The local knowledge base is not set up yet; it is set up once its services run, or now with Set up / repair."
+msgstr "ローカル知識ベースはまだ設定されていません。サービスが動くと自動で設定されます。今すぐなら「設定 / 修復」を。"

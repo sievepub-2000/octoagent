@@ -4240,10 +4240,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-services"
+version = "0.1.15"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "oa-setup"
 version = "0.1.15"
 dependencies = [
  "oa-config",
+ "oa-ipc",
  "tempfile",
  "windows",
  "windows-core",
@@ -4766,6 +4779,7 @@ dependencies = [
  "oa-platform",
  "oa-platform-windows",
  "oa-research",
+ "oa-services",
  "oa-store",
  "oa-telemetry",
  "oa-theme",
@@ -4795,6 +4809,7 @@ dependencies = [
  "oa-core",
  "oa-i18n",
  "oa-ipc",
+ "oa-services",
  "oa-telemetry",
  "rusqlite",
  "serde",

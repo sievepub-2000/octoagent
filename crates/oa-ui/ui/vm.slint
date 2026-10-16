@@ -346,6 +346,10 @@ export global ManageVM {
     // Background services of the resident guard (extensions\services): status, log, folder.
     in property <[PluginItem]> services;
     callback refresh-services();
+    // The local knowledge base set up for OctoAgent (S8): a status line, a busy flag, the button.
+    in property <string> services-status: "";
+    in property <bool> services-busy: false;
+    callback repair-services();
     callback open-service-log(id: string);
     in property <[AttachmentRow]> attachments;
     in property <[TemplateRow]> templates;

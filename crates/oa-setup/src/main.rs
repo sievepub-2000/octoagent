@@ -1,7 +1,7 @@
 //! `oa-setup.exe` (the installer, with the program appended by `cargo xtask dist`) and
 //! `uninstall.exe` (the same program without the payload, written into the install folder).
 //!
-//! Switches: `/S` silent, `/D=<folder>` install folder. The uninstaller copies itself to the temp
+//! Switches: `/S` silent, `/D=<folder>` install folder, `/NoServices` without the local knowledge base. The uninstaller copies itself to the temp
 //! folder and continues from there (`/stage2=<folder>`), so it can remove the install folder;
 //! either part restarts itself as administrator (`/elevated`) when the folder needs it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -39,6 +39,8 @@ mod setup {
         elevated: bool,
         uninstall: bool,
         stage2: Option<PathBuf>,
+        /// Leave the local knowledge base (WeKnora and the embedding model) out.
+        no_services: bool,
     }
 
     impl Options {
@@ -53,6 +55,8 @@ mod setup {
                     o.elevated = true;
                 } else if lower == "/uninstall" {
                     o.uninstall = true;
+                } else if lower == "/noservices" {
+                    o.no_services = true;
                 } else if lower.starts_with("/d=") {
                     o.dir = Some(value("/d="));
                 } else if lower.starts_with("/stage2=") {
@@ -63,7 +67,14 @@ mod setup {
         }
 
         fn passthrough(&self) -> String {
-            if self.silent { " /S".into() } else { String::new() }
+            let mut s = String::new();
+            if self.silent {
+                s.push_str(" /S");
+            }
+            if self.no_services {
+                s.push_str(" /NoServices");
+            }
+            s
         }
     }
 
@@ -206,6 +217,9 @@ mod setup {
         let msi = temp.join(msi_name);
         std::fs::write(&msi, &bytes).map_err(|e| format!("{}: {e}", msi.display()))?;
         let log = std::env::temp_dir().join(format!("OctoAgent-install-{version}.log"));
+        // A running OctoAgent, its guard and the services the guard runs hold their files open:
+        // ask them to quit first (the guard stops its services as it goes).
+        stop_running();
 
         let system =
             std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
@@ -226,6 +240,9 @@ mod setup {
                 !product_code.is_empty() && win::uninstall_value(&product_code, "DisplayVersion").is_some();
             if installed {
                 cmd.raw_arg("REINSTALL=ALL REINSTALLMODE=vamus");
+            }
+            if o.no_services {
+                cmd.raw_arg("OA_SERVICES=0");
             }
         }
         let status = cmd
@@ -260,6 +277,36 @@ mod setup {
             }
         }
         Ok(())
+    }
+
+    /// Ask a running OctoAgent and its guard to quit and wait (at most 20 s) until they did.
+    fn stop_running() {
+        let images = [
+            "octoagent.exe",
+            "octoagent-guard.exe",
+            "WeKnora-lite.exe",
+            "llama-server.exe",
+        ];
+        let running = |image: &str| {
+            std::process::Command::new("tasklist")
+                .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH"])
+                .output()
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .to_ascii_lowercase()
+                        .contains(&image.to_ascii_lowercase())
+                })
+                .unwrap_or(false)
+        };
+        if !images[..2].iter().any(|i| running(i)) {
+            return;
+        }
+        let _ = oa_ipc::send(&oa_ipc::guard_app_id("OctoAgent"), &oa_ipc::IpcRequest::Quit);
+        let _ = oa_ipc::send("OctoAgent", &oa_ipc::IpcRequest::Quit);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline && images[..2].iter().any(|i| running(i)) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     }
 
     /// Removes an installation made by the old setup program: exactly the files its record

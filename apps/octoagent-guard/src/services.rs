@@ -142,6 +142,37 @@ fn read_service(dir: &Path, folder: &str) -> Result<Option<ServiceSpec>, String>
 
 /// The enabled services under `root` in start order (`after` first, then by name), and the
 /// folders that could not be used and why.
+/// Before the services start: every service whose manifest names an environment file gets it
+/// made from its template when missing (a freshly installed WeKnora has none and would never
+/// start). Values already there are never changed.
+pub(crate) fn prepare_all(root: &Path) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    for e in rd.flatten() {
+        let dir = e.path();
+        let Ok(text) = std::fs::read_to_string(dir.join("service.toml")) else {
+            continue;
+        };
+        let Ok(manifest) = text.parse::<toml::Table>() else {
+            continue;
+        };
+        let Some(env_file) = manifest.get("env_file").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        if env_file.contains(['/', '\\', ':']) || env_file.contains("..") {
+            continue;
+        }
+        match oa_services::envfile::ensure(&dir, env_file) {
+            Ok(oa_services::envfile::Outcome::Created) => {
+                tracing::info!(service = %dir.display(), env_file, "environment file made from its template");
+            }
+            Ok(oa_services::envfile::Outcome::Merged(keys)) => {
+                tracing::info!(service = %dir.display(), ?keys, "environment file completed from a newer template");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(service = %dir.display(), "environment file not made: {e}"),
+        }
+    }
+}
 pub(crate) fn services_in(root: &Path) -> (Vec<ServiceSpec>, Vec<String>) {
     let mut found = Vec::new();
     let mut problems = Vec::new();
@@ -396,7 +427,6 @@ impl Services {
     }
 
     /// Name and state of each service.
-    #[cfg(test)]
     pub(crate) fn states(&self) -> Vec<(String, State)> {
         self.managed
             .iter()

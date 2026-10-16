@@ -781,6 +781,8 @@ fn free_file_name(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 
 /// File work finished on a worker thread.
 enum Bg {
+    /// Setting up the local knowledge base finished (Manage → Background services).
+    ServicesSetUp(Result<oa_services::weknora::Report, String>),
     Attached(Result<crate::attachments::Attachment, String>),
     Template(Result<String, String>),
     McpTested(String, Result<usize, String>),
@@ -2925,6 +2927,9 @@ impl Controller {
         let this = Rc::clone(self);
         vm.on_refresh_services(move || this.check_services());
         let this = Rc::clone(self);
+        vm.on_repair_services(move || this.repair_services());
+        self.show_services_status();
+        let this = Rc::clone(self);
         vm.on_open_service_log(move |id| {
             let log = this
                 .services
@@ -3059,6 +3064,16 @@ impl Controller {
                 Bg::ServicesChecked(answers) => {
                     *self.service_answers.borrow_mut() = Some(answers);
                     self.show_services();
+                }
+                Bg::ServicesSetUp(result) => {
+                    if let Some(app) = self.window.upgrade() {
+                        app.global::<ManageVM>().set_services_busy(false);
+                    }
+                    if let Err(e) = &result {
+                        tracing::warn!("local knowledge base not set up: {e}");
+                    }
+                    self.services_set_up();
+                    self.check_services();
                 }
                 Bg::McpTested(id, result) => {
                     let status = match result {
@@ -4500,6 +4515,106 @@ impl Controller {
             st.dirty = true;
         }
         self.save_settings_now();
+        self.refresh_extensions();
+        self.reload_agent();
+    }
+
+    /// Set the local knowledge base up for OctoAgent now (the guard also does it on its own once
+    /// the services run): on a worker thread, which waits for the services to answer.
+    fn repair_services(self: &Rc<Self>) {
+        if let Some(app) = self.window.upgrade() {
+            let vm = app.global::<ManageVM>();
+            vm.set_services_busy(true);
+            vm.set_services_status(
+                self.i18n
+                    .tr("Setting up the local knowledge base. While the services start this can take a few minutes.")
+                    .into(),
+            );
+        }
+        let (extensions, tx) = (self.paths.extensions_dir.clone(), self.bg_tx.clone());
+        std::thread::spawn(move || {
+            let mut ctx = oa_services::weknora::Ctx::under(&extensions);
+            ctx.wait = std::time::Duration::from_secs(300);
+            let result = oa_services::weknora::provision(&ctx).map_err(|e| e.to_string());
+            let _ = tx.send(Bg::ServicesSetUp(result));
+        });
+    }
+
+    /// The set-up's state on the services page.
+    fn show_services_status(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let ctx = oa_services::weknora::Ctx::under(&self.paths.extensions_dir);
+        if !ctx.service_dir.join("service.toml").is_file() {
+            app.global::<ManageVM>().set_services_status(SharedString::new());
+            return;
+        }
+        let state = oa_services::weknora::State::load(&ctx.state_path());
+        let text = match (&state.last_error, state.complete()) {
+            (Some(e), _) => tr1(&self.i18n, "The local knowledge base is not set up: {0}. Use Set up / repair.", e),
+            (None, true) => self.i18n.tr("The local knowledge base is set up: OctoAgent searches it through the weknora tools."),
+            (None, false) => self
+                .i18n
+                .tr("The local knowledge base is not set up yet; it is set up once its services run, or now with Set up / repair."),
+        };
+        app.global::<ManageVM>().set_services_status(text.into());
+    }
+
+    /// After a set-up (here or by the guard): WeKnora's MCP server is ours, and OctoAgent's own
+    /// knowledge base embeds with the local model unless the user chose another.
+    fn services_set_up(self: &Rc<Self>) {
+        let ctx = oa_services::weknora::Ctx::under(&self.paths.extensions_dir);
+        let state = oa_services::weknora::State::load(&ctx.state_path());
+        self.show_services_status();
+        if !state.complete() {
+            return;
+        }
+        // The server file the set-up wrote names the endpoint it made: approve exactly that.
+        let server = std::fs::read_to_string(ctx.server_json()).unwrap_or_default();
+        if let Some(ep) = &state.endpoint
+            && server.contains(&format!("/mcp/{}", ep.id))
+        {
+            self.ext.trust.approve("mcp", &self.paths.mcp_dir.join("weknora"));
+        }
+        let changed = {
+            let mut st = self.state.borrow_mut();
+            let s = &mut st.settings;
+            let mut changed = false;
+            if !s
+                .llm
+                .profiles
+                .iter()
+                .any(|p| p.id == oa_services::LOCAL_EMBED_PROFILE)
+            {
+                s.llm.profiles.push(oa_core::settings::LlmProfile {
+                    id: oa_services::LOCAL_EMBED_PROFILE.into(),
+                    name: "本机向量模型 · bge-m3".into(),
+                    provider: oa_core::settings::ProviderKind::OpenAiCompatible,
+                    base_url: oa_services::EMBED_URL.into(),
+                    model: oa_services::EMBED_MODEL.into(),
+                    context_tokens: 8192,
+                    max_output_tokens: 1,
+                    temperature: 0.0,
+                    supports_tools: false,
+                    supports_vision: false,
+                    timeout_s: 60,
+                    preset: String::new(),
+                    thinking: oa_core::settings::ThinkingSetting::Off,
+                    key_from: String::new(),
+                });
+                changed = true;
+            }
+            if s.kb.embedding_profile.is_none() {
+                s.kb.embedding_profile = Some(oa_services::LOCAL_EMBED_PROFILE.into());
+                changed = true;
+            }
+            if changed {
+                st.dirty = true;
+            }
+            changed
+        };
+        if changed {
+            self.save_settings_now();
+        }
         self.refresh_extensions();
         self.reload_agent();
     }
@@ -6096,6 +6211,8 @@ impl Controller {
                 self.refresh_extensions();
                 self.reload_agent();
             }
+            // The guard set the local knowledge base up.
+            "services" => self.services_set_up(),
             _ => {}
         }
     }

@@ -1,0 +1,22 @@
+[package]
+name = "oa-services"
+description = "OctoAgent's local background services (WeKnora, embedding): first-run environment files, a loopback HTTP client and idempotent WeKnora provisioning, shared by the guard and the app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# Secrets for WeKnora's .env (UUID v4 is a CSPRNG source), hashed into keys of the right length.
+uuid.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
