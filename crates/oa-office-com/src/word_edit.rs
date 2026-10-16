@@ -168,6 +168,15 @@ fn preflight(s: &Session, op: &EditOp) -> Result<(), OfficeError> {
     for format in op.text_formats() {
         word_format::check_word_text(format)?;
     }
+    let slide_only = oa_office::pptkit::slide_only_fields(op);
+    if !slide_only.is_empty() {
+        return Err(OfficeError::InvalidArgument(format!(
+            "{} in Word takes no {} (that places it on a PowerPoint slide); leave {} out",
+            op.tag(),
+            slide_only.join(", "),
+            if slide_only.len() == 1 { "it" } else { "them" }
+        )));
+    }
     match op {
         EditOp::PageSetup {
             paper: Some(paper), ..
@@ -427,6 +436,7 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, out: &mut Collected) -> Res
             rows,
             header,
             style,
+            ..
         } => {
             out.changes
                 .push(insert_table(s, target, *at, rows, *header, style.as_deref())?);
@@ -437,6 +447,7 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, out: &mut Collected) -> Res
             at,
             path,
             width_pt,
+            ..
         } => {
             out.changes.push(insert_image(s, target, *at, path, *width_pt)?);
             Ok(Outcome::at(describe(target)))
@@ -491,6 +502,7 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>, out: &mut Collected) -> Res
             orientation,
             paper,
             margins_cm,
+            ..
         } => {
             let set = word_layout::SectionSettings {
                 section: None,

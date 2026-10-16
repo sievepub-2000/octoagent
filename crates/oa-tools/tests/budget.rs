@@ -45,6 +45,25 @@ fn the_document_tool_schemas_stay_within_the_prompt_budget() {
                 .join(" + ")
         );
         println!("{line}");
+        if total > budget {
+            // Where the bytes are: the largest definitions and operations of document.edit.
+            let edit = DocumentEdit.schema_for(app);
+            let mut parts: Vec<(String, usize)> = Vec::new();
+            if let Some(defs) = edit.get("$defs").and_then(|d| d.as_object()) {
+                for (name, d) in defs {
+                    if name == "EditOp" {
+                        for v in d["oneOf"].as_array().into_iter().flatten() {
+                            let op = v["properties"]["op"]["const"].as_str().unwrap_or("(brief)");
+                            parts.push((format!("op {op}"), serde_json::to_string(v).unwrap().len()));
+                        }
+                    } else {
+                        parts.push((format!("def {name}"), serde_json::to_string(d).unwrap().len()));
+                    }
+                }
+            }
+            parts.sort_by_key(|p| std::cmp::Reverse(p.1));
+            println!("  largest: {:?}", &parts[..parts.len().min(14)]);
+        }
         report.push((line, total <= budget));
     }
     let over: Vec<&String> = report.iter().filter(|(_, ok)| !ok).map(|(l, _)| l).collect();

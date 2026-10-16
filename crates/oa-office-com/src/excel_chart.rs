@@ -468,6 +468,12 @@ pub(crate) fn chart_of(s: &Session, sheet: Option<&str>, chart: &ShapeRef) -> Re
         objects.call("Item", &[arg]).ok()?.object("Item").ok()
     };
     let found = match chart {
+        ShapeRef::Id { id } => {
+            return Err(OfficeError::InvalidArgument(format!(
+                "{{\"id\": {id}}} names a PowerPoint shape; give an Excel chart by number or name{}",
+                chart_list(&objects)
+            )));
+        }
         ShapeRef::Index(n) => {
             if *n < 1 || i64::from(*n) > count {
                 return Err(OfficeError::InvalidArgument(format!(
@@ -523,7 +529,7 @@ pub(crate) fn chart_of(s: &Session, sheet: Option<&str>, chart: &ShapeRef) -> Re
         "no chart called “{}” on {sheet_name}{}",
         match chart {
             ShapeRef::Name(n) => n.clone(),
-            ShapeRef::Index(n) => n.to_string(),
+            ShapeRef::Index(n) | ShapeRef::Id { id: n } => n.to_string(),
         },
         chart_list(&objects)
     )))
@@ -579,12 +585,13 @@ fn series_of(chart: &Dispatch, which: &ShapeRef) -> Result<Dispatch, OfficeError
             .and_then(|n| n.checked_sub(1))
             .and_then(|i| all.get(i)),
         ShapeRef::Name(name) => names.iter().position(|n| n == name).and_then(|i| all.get(i)),
+        ShapeRef::Id { .. } => None,
     };
     found.cloned().ok_or_else(|| {
         OfficeError::InvalidArgument(format!(
             "this chart has no series {}; its series: {}",
             match which {
-                ShapeRef::Index(n) => n.to_string(),
+                ShapeRef::Index(n) | ShapeRef::Id { id: n } => n.to_string(),
                 ShapeRef::Name(n) => format!("“{n}”"),
             },
             if names.is_empty() {

@@ -24,15 +24,19 @@ use std::collections::HashSet;
 
 use oa_office::format_caps::{self, POWERPOINT};
 use oa_office::{
-    Alignment, AnimEffect, AnimTrigger, Color, EditOp, EditReport, InsertAt, OfficeError, Orientation,
-    ParagraphFormat, Position, ShapeRef, Target, TextFormat, TransitionEffect, UnderlineStyle, UndoToken,
-    textspan,
+    Alignment, AnimEffect, Color, EditOp, EditReport, InsertAt, OfficeError, Orientation, ParagraphFormat,
+    Position, ShapeRef, Target, TextFormat, UnderlineStyle, UndoToken, textspan,
 };
 
 use crate::dispatch::{Arg, Dispatch};
 use crate::ppt::tri_state;
 use crate::ppt_batch::{self, Revert};
 use crate::session::{ApplyCtx, Session};
+
+mod anim;
+mod draw;
+
+pub(crate) use anim::effect_id;
 
 /// `MsoTriState`: PowerPoint's true is -1, not 1.
 const MSO_TRUE: i32 = -1;
@@ -328,6 +332,7 @@ fn preflight(s: &Session, ops: &[EditOp]) -> Result<(), OfficeError> {
                 EditOp::ClearAnimations {
                     slide,
                     shape: Some(shape),
+                    ..
                 } if settled(*slide) => {
                     shape_on(&slide_at(s, *slide)?, shape)?;
                 }
@@ -771,10 +776,48 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
                 format!("notes of slide {slide}"),
             ))
         }
-        EditOp::ApplyDesign { theme_path, font } => {
+        EditOp::ApplyDesign {
+            theme_path,
+            font,
+            theme_colors,
+            heading_font,
+            body_font,
+        } => {
             apply_design(s, theme_path.as_deref(), font.as_deref())?;
+            draw::theme(
+                s,
+                theme_colors.as_ref(),
+                heading_font.as_deref(),
+                body_font.as_deref(),
+            )?;
             Ok(Outcome::at("the whole deck"))
         }
+        EditOp::SetBackground {
+            slides,
+            all,
+            color,
+            gradient,
+            picture,
+            transparency_pct,
+            follow_master,
+        } => draw::set_background(
+            s,
+            &draw::BackgroundSpec {
+                slides,
+                all: *all,
+                color: *color,
+                gradient: gradient.as_ref(),
+                picture: picture.as_deref(),
+                transparency_pct: *transparency_pct,
+                follow_master: *follow_master,
+            },
+        ),
+        EditOp::MorphTo {
+            slide,
+            changes,
+            mode,
+            duration_s,
+        } => anim::morph_to(s, *slide, changes, *mode, *duration_s),
 
         // ---- shapes ----
         EditOp::AddTextBox {
@@ -785,12 +828,22 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             width_pt,
             height_pt,
             format,
+            name,
+            style,
+            text_frame,
         } => add_text_box(
             s,
             *slide,
             text,
             [*left_pt, *top_pt, *width_pt, *height_pt],
             format.as_ref(),
+            &draw::Finish {
+                name: name.as_deref(),
+                style: style.as_ref(),
+                text_frame: text_frame.as_ref(),
+                rotation_deg: None,
+                adjustments: &[],
+            },
             ctx,
         ),
         EditOp::AddShape {
@@ -801,12 +854,188 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             width_pt,
             height_pt,
             fill,
+            text,
+            name,
+            style,
+            text_frame,
+            rotation_deg,
+            adjustments,
         } => add_shape(
             s,
             *slide,
             shape,
             [*left_pt, *top_pt, *width_pt, *height_pt],
             *fill,
+            text.as_deref(),
+            &draw::Finish {
+                name: name.as_deref(),
+                style: style.as_ref(),
+                text_frame: text_frame.as_ref(),
+                rotation_deg: *rotation_deg,
+                adjustments,
+            },
+        ),
+        EditOp::FormatShape {
+            slide,
+            shape,
+            left_pt,
+            top_pt,
+            width_pt,
+            height_pt,
+            rotation_deg,
+            flip,
+            lock_aspect,
+            name,
+            visible,
+            text,
+            shape_type,
+            style,
+            text_frame,
+            adjustments,
+        } => draw::format_shape(
+            s,
+            *slide,
+            shape,
+            &draw::ShapeChange {
+                left_pt: *left_pt,
+                top_pt: *top_pt,
+                width_pt: *width_pt,
+                height_pt: *height_pt,
+                rotation_deg: *rotation_deg,
+                flip: *flip,
+                lock_aspect: *lock_aspect,
+                name: name.as_deref(),
+                visible: *visible,
+                text: text.as_deref(),
+                shape_type: shape_type.as_deref(),
+                style: style.as_ref(),
+                text_frame: text_frame.as_ref(),
+                adjustments,
+            },
+        ),
+        EditOp::AddConnector {
+            slide,
+            from,
+            to,
+            kind,
+            label,
+            style,
+            name,
+        } => draw::add_connector(
+            s,
+            *slide,
+            &draw::ConnectorSpec {
+                from,
+                to,
+                kind: *kind,
+                label: label.as_deref(),
+                style: style.as_ref(),
+                name: name.as_deref(),
+            },
+        ),
+        EditOp::DrawDiagram {
+            slide,
+            nodes,
+            edges,
+            direction,
+            area,
+            node_width_pt,
+            node_height_pt,
+            style,
+            name,
+        } => draw::draw_diagram(
+            s,
+            *slide,
+            &draw::DiagramSpec {
+                nodes,
+                edges,
+                direction: *direction,
+                area: *area,
+                node_width_pt: *node_width_pt,
+                node_height_pt: *node_height_pt,
+                style: style.as_ref(),
+                name: name.as_deref(),
+            },
+        ),
+        EditOp::ArrangeShapes {
+            slide,
+            shapes,
+            action,
+            align,
+            direction,
+            merge,
+            name,
+        } => draw::arrange(
+            s,
+            *slide,
+            &draw::ArrangeSpec {
+                shapes,
+                action: *action,
+                align: *align,
+                direction: *direction,
+                merge: *merge,
+                name: name.as_deref(),
+            },
+        ),
+        EditOp::AddFreeform {
+            slide,
+            path,
+            points_pt,
+            style,
+            name,
+        } => draw::add_freeform(
+            s,
+            *slide,
+            path.as_deref(),
+            points_pt,
+            style.as_ref(),
+            name.as_deref(),
+        ),
+        EditOp::AddSmartArt {
+            slide,
+            layout,
+            items,
+            left_pt,
+            top_pt,
+            width_pt,
+            height_pt,
+            name,
+        } => draw::add_smart_art(
+            s,
+            *slide,
+            &draw::SmartArtSpec {
+                layout,
+                items,
+                left_pt: *left_pt,
+                top_pt: *top_pt,
+                width_pt: *width_pt,
+                height_pt: *height_pt,
+                name: name.as_deref(),
+            },
+        ),
+        EditOp::AddChart {
+            slide,
+            chart_type,
+            data,
+            left_pt,
+            top_pt,
+            width_pt,
+            height_pt,
+            title,
+            name,
+        } => draw::add_chart(
+            s,
+            *slide,
+            &draw::ChartSpec {
+                chart_type: *chart_type,
+                data,
+                left_pt: *left_pt,
+                top_pt: *top_pt,
+                width_pt: *width_pt,
+                height_pt: *height_pt,
+                title: title.as_deref(),
+                name: name.as_deref(),
+            },
         ),
 
         // ---- animation & transition ----
@@ -814,17 +1043,58 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             slide,
             shape,
             effect,
+            kind,
+            direction,
             trigger,
+            trigger_shape,
             delay_s,
             duration_s,
-        } => add_animation(s, *slide, shape, *effect, *trigger, *delay_s, *duration_s),
-        EditOp::ClearAnimations { slide, shape } => clear_animations(s, *slide, shape.as_ref()),
+            by,
+            repeat,
+            until_next_click,
+            rewind,
+            amount,
+            color,
+            path_pt,
+            after,
+            after_color,
+        } => anim::add_animation(
+            s,
+            *slide,
+            shape,
+            &anim::AnimSpec {
+                effect: *effect,
+                kind: *kind,
+                direction: *direction,
+                trigger: *trigger,
+                trigger_shape: trigger_shape.as_ref(),
+                delay_s: *delay_s,
+                duration_s: *duration_s,
+                by: *by,
+                repeat: *repeat,
+                until_next_click: *until_next_click,
+                rewind: *rewind,
+                amount: *amount,
+                color: *color,
+                path_pt,
+                after: *after,
+                after_color: *after_color,
+            },
+        ),
+        EditOp::ClearAnimations {
+            slide,
+            index: Some(index),
+            ..
+        } => anim::clear_one(s, *slide, *index),
+        EditOp::ClearAnimations { slide, shape, .. } => clear_animations(s, *slide, shape.as_ref()),
+        EditOp::MoveAnimation { slide, from, to } => anim::move_animation(s, *slide, *from, *to),
         EditOp::SetTransition {
             slide,
             effect,
             duration_s,
             advance_after_s,
-        } => set_transition(s, *slide, *effect, *duration_s, *advance_after_s),
+            ..
+        } => anim::set_transition(s, *slide, *effect, *duration_s, *advance_after_s),
 
         // ---- text ----
         EditOp::WriteText {
@@ -875,18 +1145,55 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             rows,
             header,
             style,
+            left_pt,
+            top_pt,
+            width_pt,
+            height_pt,
+            col_widths_pt,
+            merges,
+            cell_fills,
+            name,
             ..
         } => {
-            insert_table(s, target, rows, *header, style.as_deref())?;
+            let shape = insert_table(s, target, rows, *header, style.as_deref())?;
+            draw::table_layout(
+                &shape,
+                &draw::TableLayout {
+                    left_pt: *left_pt,
+                    top_pt: *top_pt,
+                    width_pt: *width_pt,
+                    height_pt: *height_pt,
+                    col_widths_pt,
+                    merges,
+                    cell_fills,
+                    name: name.as_deref(),
+                },
+            )?;
             Ok(Outcome::at(describe(target)))
         }
         EditOp::InsertImage {
             target,
             path,
             width_pt,
+            height_pt,
+            left_pt,
+            top_pt,
+            crop_pt,
+            name,
             ..
         } => {
-            insert_image(s, target, path, *width_pt)?;
+            let picture = insert_image(s, target, path, *width_pt)?;
+            draw::picture_layout(
+                &picture,
+                &draw::PictureLayout {
+                    left_pt: *left_pt,
+                    top_pt: *top_pt,
+                    width_pt: height_pt.and(*width_pt),
+                    height_pt: *height_pt,
+                    crop_pt: *crop_pt,
+                },
+                name.as_deref(),
+            )?;
             Ok(Outcome::at(describe(target)))
         }
         EditOp::HeaderFooter {
@@ -899,9 +1206,16 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             Ok(Outcome::at("footer / slide numbers"))
         }
         EditOp::PageSetup {
-            orientation, paper, ..
+            orientation,
+            paper,
+            width_pt,
+            height_pt,
+            ..
         } => {
             page_setup(s, *orientation, paper.as_deref())?;
+            if let (Some(w), Some(h)) = (width_pt, height_pt) {
+                draw::slide_size_pt(s, *w, *h)?;
+            }
             Ok(Outcome::at("slide size"))
         }
         EditOp::Comment { target, text } => {
@@ -992,6 +1306,8 @@ fn shape_on(slide: &Dispatch, shape: &ShapeRef) -> Result<Dispatch, OfficeError>
             .call("Item", &[Arg::Str(name)])
             .and_then(|o| o.object("Item"))
             .map_err(|_| OfficeError::InvalidArgument(format!("no shape called “{name}” on this slide"))),
+        ShapeRef::Id { id } => shape_by_id(slide, i64::from(*id))
+            .map_err(|_| OfficeError::InvalidArgument(format!("no shape with id {id} on this slide"))),
     }
 }
 
@@ -1670,6 +1986,7 @@ fn add_text_box(
     text: &str,
     geometry: [f32; 4],
     format: Option<&TextFormat>,
+    extra: &draw::Finish<'_>,
     ctx: &ApplyCtx<'_>,
 ) -> Result<Outcome, OfficeError> {
     let [left, top, width, height] = geometry;
@@ -1693,6 +2010,7 @@ fn add_text_box(
     if let Some(format) = format {
         format_text(&range, format)?;
     }
+    draw::finish(&shape, extra)?;
     Ok(Outcome::written(
         typed.chars,
         typed.cancelled,
@@ -1708,6 +2026,8 @@ fn add_shape(
     shape: &str,
     geometry: [f32; 4],
     fill: Option<Color>,
+    text: Option<&str>,
+    extra: &draw::Finish<'_>,
 ) -> Result<Outcome, OfficeError> {
     let [left, top, width, height] = geometry;
     let kind = known_shape(shape)?;
@@ -1753,6 +2073,18 @@ fn add_shape(
             }
         }
     }
+    if let Some(t) = text {
+        if !tri_state(&drawn, "HasTextFrame") {
+            return Err(OfficeError::InvalidArgument(format!(
+                "a {shape} cannot hold text"
+            )));
+        }
+        drawn
+            .obj("TextFrame")?
+            .obj("TextRange")?
+            .put("Text", Arg::Str(&ppt_text(t)))?;
+    }
+    draw::finish(&drawn, extra)?;
     Ok(Outcome::at(format!("slide {slide}")))
 }
 
@@ -1780,35 +2112,10 @@ enum ShapeKind {
 /// Deliberately a small, documented set: an `MsoAutoShapeType` guessed wrong draws a silently wrong
 /// picture, so an unknown name is refused (see [`add_shape`]) rather than approximated.
 fn shape_kind(shape: &str) -> Option<ShapeKind> {
-    // Spaces, hyphens and underscores are the same ("rounded rectangle" = "rounded_rectangle").
-    let code = match oa_office::values::normalize_name(shape).as_str() {
-        "line" | "straight_line" => return Some(ShapeKind::Line),
-        "rectangle" | "rect" | "box" | "square" => 1,
-        "parallelogram" => 2,
-        "trapezoid" => 3,
-        "diamond" | "rhombus" => 4,
-        "rounded_rectangle" | "round_rectangle" | "rounded_rect" => 5,
-        "octagon" => 6,
-        "triangle" | "isosceles_triangle" => 7,
-        "right_triangle" => 8,
-        "oval" | "ellipse" | "circle" => 9,
-        "hexagon" => 10,
-        "cross" | "plus" => 11,
-        "pentagon" | "regular_pentagon" => 12,
-        "cylinder" | "can" => 13,
-        "cube" => 14,
-        "arrow" | "right_arrow" => 33,
-        "left_arrow" => 34,
-        "up_arrow" => 35,
-        "down_arrow" => 36,
-        "left_right_arrow" | "double_arrow" => 37,
-        "chevron" => 52,
-        "star" | "5_point_star" | "five_point_star" => 92,
-        "flowchart_process" | "process" => 61,
-        "flowchart_decision" | "decision" => 63,
-        _ => return None,
-    };
-    Some(ShapeKind::Auto(code))
+    match oa_office::values::normalize_name(shape).as_str() {
+        "line" | "straight_line" => Some(ShapeKind::Line),
+        _ => draw::autoshape(shape).map(ShapeKind::Auto),
+    }
 }
 
 /// `Shapes.AddTable(NumRows, NumColumns, Left, Top, Width, Height)`, then fill the cells.
@@ -1818,7 +2125,7 @@ fn insert_table(
     rows: &[Vec<String>],
     header: bool,
     style: Option<&str>,
-) -> Result<(), OfficeError> {
+) -> Result<Dispatch, OfficeError> {
     if rows.is_empty() {
         return Err(OfficeError::InvalidArgument(
             "a table needs at least one row".into(),
@@ -1872,11 +2179,16 @@ fn insert_table(
         // produce, so a name simply does not match anything and is left to fail quietly.
         let _ = table.call("ApplyStyle", &[Arg::Str(style)]);
     }
-    Ok(())
+    Ok(shape)
 }
 
 /// `Shapes.AddPicture(FileName, LinkToFile, SaveWithDocument, Left, Top)`.
-fn insert_image(s: &Session, target: &Target, path: &str, width_pt: Option<f32>) -> Result<(), OfficeError> {
+fn insert_image(
+    s: &Session,
+    target: &Target,
+    path: &str,
+    width_pt: Option<f32>,
+) -> Result<Dispatch, OfficeError> {
     let slide = slide_of(s, target)?;
     let (slide_width, slide_height) = slide_size(s);
     let picture = slide
@@ -1901,7 +2213,7 @@ fn insert_image(s: &Session, target: &Target, path: &str, width_pt: Option<f32>)
         // Re-centre: the placement above assumed a full-width picture.
         let _ = picture.put("Left", Arg::F64((slide_width - f64::from(width)) / 2.0));
     }
-    Ok(())
+    Ok(picture)
 }
 
 /// The slide a target names, for operations that live on a slide rather than a shape.
@@ -2111,51 +2423,6 @@ fn comment(s: &Session, target: &Target, text: &str) -> Result<(), OfficeError> 
 // Animation & transition
 // ---------------------------------------------------------------------------
 
-/// `MsoAnimEffect` of an entrance effect.
-///
-/// Deliberately a small, checked set (`oa_office::AnimEffect`): an effect id guessed wrong
-/// animates something else entirely, so an unknown name is refused when the call is read.
-fn effect_id(effect: AnimEffect) -> i32 {
-    match effect {
-        AnimEffect::Appear => 1,
-        AnimEffect::FlyIn => 2,
-        AnimEffect::Fade => 10,
-        AnimEffect::Split => 16,
-        AnimEffect::Wheel => 21,
-        AnimEffect::Wipe => 22,
-        AnimEffect::Zoom => 23,
-        AnimEffect::Bounce => 26,
-        AnimEffect::FloatIn => 30,
-        AnimEffect::GrowTurn => 31,
-    }
-}
-
-/// `MsoAnimTriggerType` of a trigger; the default is `on_click`.
-fn trigger_id(trigger: Option<AnimTrigger>) -> i32 {
-    match trigger.unwrap_or(AnimTrigger::OnClick) {
-        AnimTrigger::OnClick => 1,
-        AnimTrigger::WithPrevious => 2,
-        AnimTrigger::AfterPrevious => 3,
-    }
-}
-
-/// `PpEntryEffect` of a transition.
-///
-/// Morph (平滑) is not part of this enum and is therefore not offered.
-fn entry_effect_id(effect: TransitionEffect) -> i32 {
-    match effect {
-        TransitionEffect::None => 0,
-        TransitionEffect::Cut => 257,
-        TransitionEffect::Fade => 1793,
-        TransitionEffect::FadeSmoothly => 3849,
-        TransitionEffect::Push => 3853,
-        TransitionEffect::Wipe => 2817,
-        TransitionEffect::Split => 3585,
-        TransitionEffect::Reveal => 3894,
-        TransitionEffect::Cover => 1281,
-    }
-}
-
 /// The effect name behind a `MsoAnimEffect` id (the inverse of [`effect_id`]), as the reader
 /// shows it and the writer accepts it.
 pub(crate) fn effect_name(id: i64) -> Option<&'static str> {
@@ -2172,65 +2439,6 @@ pub(crate) fn trigger_name(id: i64) -> &'static str {
         3 => "after_previous",
         _ => "on_click",
     }
-}
-
-/// `Slide.TimeLine.MainSequence.AddEffect(Shape, effectId, msoAnimateLevelNone, trigger)`, then
-/// the timing knobs. `duration_s` is seconds, which is what `Timing.Duration` already means.
-fn add_animation(
-    s: &Session,
-    slide: u32,
-    shape: &ShapeRef,
-    effect: AnimEffect,
-    trigger: Option<AnimTrigger>,
-    delay_s: Option<f32>,
-    duration_s: Option<f32>,
-) -> Result<Outcome, OfficeError> {
-    let id = effect_id(effect);
-    let trigger = trigger_id(trigger);
-    if let Some(d) = delay_s {
-        if d < 0.0 || d > 60.0 {
-            return Err(OfficeError::InvalidArgument(format!(
-                "delay_s must be between 0 and 60 seconds, got {d}"
-            )));
-        }
-    }
-    if let Some(d) = duration_s {
-        if d <= 0.0 || d > 60.0 {
-            return Err(OfficeError::InvalidArgument(format!(
-                "duration_s must be between 0 and 60 seconds, got {d}"
-            )));
-        }
-    }
-    let slide_obj = slide_at(s, slide)?;
-    let shape_obj = shape_on(&slide_obj, shape)?;
-    let effect_obj = slide_obj
-        .obj("TimeLine")?
-        .obj("MainSequence")?
-        .call(
-            "AddEffect",
-            &[
-                Arg::Obj(&shape_obj),
-                Arg::I32(id),
-                // msoAnimateLevelNone: animate the shape itself, not its text levels.
-                Arg::I32(0),
-                Arg::I32(trigger),
-            ],
-        )?
-        .object("AddEffect")?;
-    let timing = effect_obj.obj("Timing")?;
-    if let Some(delay) = delay_s {
-        timing.put("TriggerDelayTime", Arg::F64(f64::from(delay)))?;
-    }
-    if let Some(duration) = duration_s {
-        timing.put("Duration", Arg::F64(f64::from(duration)))?;
-    }
-    Ok(Outcome::at(format!(
-        "{effect} animation on {}",
-        describe(&Target::Shape {
-            slide,
-            shape: shape.clone()
-        })
-    )))
 }
 
 /// Remove animations: every effect of the slide's main sequence, or only those of one shape.
@@ -2277,46 +2485,6 @@ fn clear_animations(s: &Session, slide: u32, shape: Option<&ShapeRef>) -> Result
     }))
 }
 
-/// `Slide.SlideShowTransition`: entry effect, duration and auto-advance.
-fn set_transition(
-    s: &Session,
-    slide: u32,
-    effect: TransitionEffect,
-    duration_s: Option<f32>,
-    advance_after_s: Option<f32>,
-) -> Result<Outcome, OfficeError> {
-    let id = entry_effect_id(effect);
-    if let Some(a) = advance_after_s {
-        if a <= 0.0 || a > 3600.0 {
-            return Err(OfficeError::InvalidArgument(format!(
-                "advance_after_s must be between 0 and 3600 seconds, got {a}"
-            )));
-        }
-    }
-    // Checked before the first change, so a bad duration leaves the transition as it was.
-    if let Some(duration) = duration_s
-        && (duration <= 0.0 || duration > 60.0)
-    {
-        return Err(OfficeError::InvalidArgument(format!(
-            "duration_s must be between 0 and 60 seconds, got {duration}"
-        )));
-    }
-    let transition = slide_at(s, slide)?.obj("SlideShowTransition")?;
-    transition.put("EntryEffect", Arg::I32(id))?;
-    if let Some(duration) = duration_s {
-        transition.put("Duration", Arg::F64(f64::from(duration)))?;
-    }
-    match advance_after_s {
-        // Auto-advance: `AdvanceOnTime` is the switch, `AdvanceTime` the wait in seconds.
-        Some(after) => {
-            transition.put("AdvanceOnTime", Arg::I32(MSO_TRUE))?;
-            transition.put("AdvanceTime", Arg::F64(f64::from(after)))?;
-        }
-        None => transition.put("AdvanceOnTime", Arg::I32(MSO_FALSE))?,
-    }
-    Ok(Outcome::at(format!("transition of slide {slide}")))
-}
-
 /// Reveal a target in the window (the step card's "locate" button).
 ///
 /// The slide an operation worked on (1-based); a new slide is the one just added.
@@ -2335,7 +2503,18 @@ fn ppt_op_slide(s: &Session, op: &EditOp) -> Option<i64> {
         | EditOp::SetNotes { slide, .. }
         | EditOp::AddAnimation { slide, .. }
         | EditOp::ClearAnimations { slide, .. }
-        | EditOp::SetTransition { slide, .. } => Some(i64::from(*slide)),
+        | EditOp::FormatShape { slide, .. }
+        | EditOp::AddConnector { slide, .. }
+        | EditOp::DrawDiagram { slide, .. }
+        | EditOp::ArrangeShapes { slide, .. }
+        | EditOp::AddFreeform { slide, .. }
+        | EditOp::AddSmartArt { slide, .. }
+        | EditOp::AddChart { slide, .. }
+        | EditOp::MoveAnimation { slide, .. }
+        | EditOp::SetTransition {
+            slide: Some(slide), ..
+        } => Some(i64::from(*slide)),
+        EditOp::MorphTo { slide, .. } => Some(i64::from(*slide) + 1),
         EditOp::DuplicateSlide { index } => Some(i64::from(*index) + 1),
         EditOp::WriteText {
             target: Target::Shape { slide, .. },
@@ -2436,7 +2615,9 @@ fn op_name(op: &EditOp) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::anim::{entry_effect_id, trigger_id};
     use super::*;
+    use oa_office::{AnimTrigger, TransitionEffect};
 
     #[test]
     fn layout_names_map_to_powerpoint_constants() {
@@ -2657,10 +2838,8 @@ mod tests {
             to: Position::End,
         };
         assert_eq!(summarize(&[to_end], 0), "moved slide 2 to the end");
-        let design = EditOp::ApplyDesign {
-            theme_path: None,
-            font: Some("Noto Sans".into()),
-        };
+        let design: EditOp =
+            serde_json::from_value(serde_json::json!({"op": "apply_design", "font": "Noto Sans"})).unwrap();
         assert_eq!(
             summarize(&[design], 0),
             "applied a design",
@@ -2674,6 +2853,7 @@ mod tests {
 
     #[test]
     fn one_based_indices_never_reach_com_as_zero() {
+        let _ = ShapeRef::Index(1);
         // PowerPoint collections are 1-based; a 0 would be an error rather than "the first one".
         assert_eq!(idx(0), 1);
         assert_eq!(idx(1), 1);
@@ -2737,8 +2917,9 @@ mod tests {
         assert_eq!(id("split"), Ok(3585));
         assert_eq!(id("reveal"), Ok(3894));
         assert_eq!(id("cover"), Ok(1281));
-        let e = id("morph").unwrap_err();
-        assert!(e.contains("morph"), "{e}");
+        assert_eq!(id("morph"), Ok(3954));
+        let e = id("wobble").unwrap_err();
+        assert!(e.contains("wobble"), "{e}");
         for want in TransitionEffect::ALL {
             assert!(e.contains(want.as_str()), "{e} should list {want}");
         }
@@ -2767,33 +2948,27 @@ mod tests {
 
     #[test]
     fn animation_ops_round_trip_through_serde() {
-        let add = EditOp::AddAnimation {
-            slide: 2,
-            shape: ShapeRef::Name("标题 1".into()),
-            effect: AnimEffect::FlyIn,
-            trigger: Some(AnimTrigger::AfterPrevious),
-            delay_s: Some(0.5),
-            duration_s: Some(1.5),
-        };
+        let add: EditOp = serde_json::from_value(serde_json::json!({
+            "op": "add_animation", "slide": 2, "shape": "标题 1", "effect": "fly_in",
+            "trigger": "after_previous", "delay_s": 0.5, "duration_s": 1.5
+        }))
+        .unwrap();
         let json = serde_json::to_string(&add).unwrap();
         assert!(json.contains("\"op\":\"add_animation\""), "{json}");
         assert!(json.contains("\"effect\":\"fly_in\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), add);
 
-        let clear = EditOp::ClearAnimations {
-            slide: 3,
-            shape: Some(ShapeRef::Index(1)),
-        };
+        let clear: EditOp =
+            serde_json::from_value(serde_json::json!({"op": "clear_animations", "slide": 3, "shape": 1}))
+                .unwrap();
         let json = serde_json::to_string(&clear).unwrap();
         assert!(json.contains("\"op\":\"clear_animations\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), clear);
 
-        let transition = EditOp::SetTransition {
-            slide: 1,
-            effect: TransitionEffect::Fade,
-            duration_s: None,
-            advance_after_s: Some(5.0),
-        };
+        let transition: EditOp = serde_json::from_value(serde_json::json!({
+            "op": "set_transition", "slide": 1, "effect": "fade", "advance_after_s": 5.0
+        }))
+        .unwrap();
         let json = serde_json::to_string(&transition).unwrap();
         assert!(json.contains("\"op\":\"set_transition\""), "{json}");
         assert_eq!(serde_json::from_str::<EditOp>(&json).unwrap(), transition);
@@ -2813,7 +2988,8 @@ mod tests {
             clear,
             EditOp::ClearAnimations {
                 slide: 2,
-                shape: None
+                shape: None,
+                index: None
             }
         );
     }

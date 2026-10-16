@@ -19,6 +19,7 @@ pub mod kernel_plugin;
 pub mod ladder;
 pub mod pace;
 pub mod plugin;
+pub mod pptkit;
 pub mod read;
 pub mod strict;
 pub mod textspan;
@@ -34,6 +35,10 @@ pub use edit::{
 pub use format_caps::FormatCaps;
 pub use ladder::{SizeName, SizeSpec};
 pub use plugin::{OfficeAppPlugin, PluginStatus, not_yet, plugin_for, plugins};
+pub use pptkit::{
+    CellFill, DiagramEdge, DiagramNode, GlowSpec, Gradient, GradientStop, MorphChange, ShadowSpec,
+    ShapeStyle, SmartArtItem, TextFrameSpec, ThemeColors,
+};
 pub use read::{RangeValues, ReadQuery, ReadResult};
 pub use textspan::{CharSpan, FindSpan, TextSpan};
 pub use values::{
@@ -41,11 +46,13 @@ pub use values::{
     UnderlineStyle,
 };
 pub use vocab::{
-    Aggregate, AlertStyle, AnimEffect, AnimTrigger, AxisGroup, BorderEdge, BorderLine, CaptionPosition,
-    ChartType, CompareOp, ConditionKind, FilterKind, GroupBy, HeaderFooterKind, IconSet, LabelPosition,
-    LegendPosition, MarkerStyle, NumberingPreset, Numerals, PageNumberStyle, PlotBy, RefShow, SectionStart,
-    ShowAs, StatMeasure, StyleKind, TabLeader, TransitionEffect, TrendlineKind, ValidationKind,
-    VerticalAlign,
+    AfterEffect, Aggregate, AlertStyle, AlignTo, AnimBy, AnimClass, AnimDirection, AnimEffect, AnimKind,
+    AnimTrigger, ArrangeAction, ArrowHead, AutoFit, AxisGroup, Bevel, BorderEdge, BorderLine,
+    CaptionPosition, ChartType, CompareOp, ConditionKind, ConnectorKind, DashStyle, FilterKind, Flip,
+    FlowDirection, GradientKind, GroupBy, HeaderFooterKind, IconSet, LabelPosition, LegendPosition,
+    MarkerStyle, Material, MergeMode, MorphMode, NumberingPreset, Numerals, PageNumberStyle, PlotBy, RefShow,
+    SectionStart, ShowAs, StatMeasure, StyleKind, TabLeader, TextOrientation, TransitionEffect,
+    TrendlineKind, ValidationKind, VerticalAlign,
 };
 
 /// Paths the [`lenient_enum!`] macro expands to, so crates using it need no direct dependency
@@ -54,6 +61,8 @@ pub use vocab::{
 pub use schemars as __schemars;
 #[doc(hidden)]
 pub use serde as __serde;
+#[doc(hidden)]
+pub use serde_json as __serde_json;
 
 /// Opaque handle of an attached document (index into the driver's session table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

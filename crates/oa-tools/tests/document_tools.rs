@@ -1514,9 +1514,30 @@ fn every_field_of_an_operation_the_model_is_shown_is_in_its_schema() {
                         .as_array()
                         .and_then(|all| all.iter().find(|o| o["properties"][tag]["const"] == name))
                         .unwrap_or_else(|| panic!("{name} is not in the full schema"));
+                    // Where a table or picture goes on a slide, and slide sizes in points, are
+                    // PowerPoint's own: other programs' schemas leave those fields out (S3).
+                    let mut expected = property_names(original);
+                    if app != Some(AppKind::PowerPoint)
+                        && ["insert_table", "insert_image", "page_setup"].contains(&name)
+                    {
+                        let ppt_only = [
+                            "left_pt",
+                            "top_pt",
+                            "height_pt",
+                            "col_widths_pt",
+                            "merges",
+                            "cell_fills",
+                            "name",
+                            "crop_pt",
+                            "width_pt",
+                        ];
+                        expected.retain(|f| {
+                            !(ppt_only.contains(&f.as_str()) && !(name == "insert_image" && f == "width_pt"))
+                        });
+                    }
                     assert_eq!(
                         property_names(variant),
-                        property_names(original),
+                        expected,
                         "{} {app:?}: the fields of {def} {name}",
                         tool.name()
                     );

@@ -102,6 +102,16 @@ pub const OPS: &[Support] = &[
     s("add_animation", PPT),
     s("clear_animations", PPT),
     s("set_transition", PPT),
+    s("format_shape", PPT),
+    s("add_connector", PPT),
+    s("draw_diagram", PPT),
+    s("arrange_shapes", PPT),
+    s("add_freeform", PPT),
+    s("add_smart_art", PPT),
+    s("add_chart", PPT),
+    s("set_background", PPT),
+    s("morph_to", PPT),
+    s("move_animation", PPT),
     s("run_macro", WXP),
     s("add_macro_module", WXP),
 ];
@@ -166,12 +176,42 @@ pub const BRIEF_OPS_EXCEL: &[&str] = &[
     "find_replace",
 ];
 
+/// Further operations shown without fields while docked to PowerPoint (S3): its diagram, chart,
+/// SmartArt, background and Morph vocabulary is used a few times per deck, following the
+/// ppt-animation and ppt-design skills; `document.capabilities` gives their fields.
+pub const BRIEF_OPS_PPT: &[&str] = &[
+    "add_connector",
+    "draw_diagram",
+    "arrange_shapes",
+    "add_freeform",
+    "add_smart_art",
+    "add_chart",
+    "set_background",
+    "morph_to",
+    "move_animation",
+    "apply_design",
+    "set_notes",
+    "move_slide",
+    "find_replace",
+    "set_transition",
+    "clear_animations",
+];
+
 /// The operations a schema for `kind` (every program when `None`) shows by name only.
 pub fn brief_ops_for(kind: Option<DocKind>) -> Vec<&'static str> {
     let mut brief = BRIEF_OPS.to_vec();
     match kind {
-        None => brief.extend_from_slice(BRIEF_OPS_ALL_PROGRAMS),
+        None => {
+            brief.extend_from_slice(BRIEF_OPS_ALL_PROGRAMS);
+            brief.extend(
+                BRIEF_OPS_PPT
+                    .iter()
+                    .filter(|o| !BRIEF_OPS_ALL_PROGRAMS.contains(o) && **o != "find_replace"),
+            );
+            brief.extend(["format_shape", "duplicate_slide", "add_shape", "add_text_box"]);
+        }
         Some(DocKind::Excel) => brief.extend_from_slice(BRIEF_OPS_EXCEL),
+        Some(DocKind::PowerPoint) => brief.extend_from_slice(BRIEF_OPS_PPT),
         Some(_) => {}
     }
     brief
@@ -457,6 +497,46 @@ pub const OP_EXAMPLES: &[(&str, &str)] = &[
         r#"{"op":"add_animation","slide":2,"shape":"Title 1","effect":"fly_in","trigger":"after_previous"}"#,
     ),
     ("clear_animations", r#"{"op":"clear_animations","slide":2}"#),
+    (
+        "format_shape",
+        r##"{"op":"format_shape","slide":2,"shape":"卡片","left_pt":80,"rotation_deg":-5,"style":{"gradient":{"stops":[{"color":"#5B9BD5","position_pct":0},{"color":"#1F4E79","position_pct":100}],"angle_deg":90},"shadow":{"blur_pt":8,"offset_y_pt":4,"transparency_pct":60}}}"##,
+    ),
+    (
+        "add_connector",
+        r##"{"op":"add_connector","slide":2,"from":"开始","to":"审批","kind":"elbow","style":{"arrow_end":"triangle"}}"##,
+    ),
+    (
+        "draw_diagram",
+        r##"{"op":"draw_diagram","slide":2,"direction":"right","nodes":[{"key":"a","text":"提交"},{"key":"b","text":"审批","shape":"flowchart_decision"},{"key":"c","text":"归档"}],"edges":[{"from":"a","to":"b"},{"from":"b","to":"c","label":"通过"},{"from":"b","to":"a","label":"退回"}]}"##,
+    ),
+    (
+        "arrange_shapes",
+        r##"{"op":"arrange_shapes","slide":1,"shapes":["A","B","C"],"action":"distribute","direction":"horizontal"}"##,
+    ),
+    (
+        "add_freeform",
+        r##"{"op":"add_freeform","slide":1,"path":"M 100 300 C 200 100 400 100 500 300 Z","style":{"fill":"#F4B183"},"name":"山"}"##,
+    ),
+    (
+        "add_smart_art",
+        r##"{"op":"add_smart_art","slide":3,"layout":"hierarchy","items":["总经理",{"text":"市场部","level":2},{"text":"研发部","level":2}]}"##,
+    ),
+    (
+        "add_chart",
+        r##"{"op":"add_chart","slide":4,"chart_type":"pie","title":"市场份额","data":[["","占比"],["A",40],["B",35],["C",25]]}"##,
+    ),
+    (
+        "set_background",
+        r##"{"op":"set_background","all":true,"gradient":{"stops":[{"color":"#0F2027","position_pct":0},{"color":"#2C5364","position_pct":100}],"angle_deg":90}}"##,
+    ),
+    (
+        "morph_to",
+        r##"{"op":"morph_to","slide":2,"changes":[{"shape":"圆","left_pt":600,"width_pt":200,"height_pt":200,"style":{"fill":"orange"}}],"duration_s":1.5}"##,
+    ),
+    (
+        "move_animation",
+        r#"{"op":"move_animation","slide":2,"from":3,"to":1}"#,
+    ),
     (
         "set_transition",
         r#"{"op":"set_transition","slide":2,"effect":"fade","duration_s":0.7}"#,
@@ -1348,10 +1428,12 @@ mod tests {
             // its overview; it is an on-demand answer, not part of every request. Excel's statistics,
             // series, validation and name operations (S2) took the all-programs list past 10 KB;
             // Excel's own overview also carries its script routes (`scripts`, about 1.3 KB).
+            // PowerPoint's shapes, diagrams, charts, SmartArt, backgrounds and Morph (S3) add
+            // ten operations to the all-programs list.
             let limit = match kind {
                 Some(DocKind::Excel) => 7500,
                 Some(_) => 6000,
-                None => 11_000,
+                None => 12_500,
             };
             println!("overview {kind:?}: {} bytes", text.len());
             assert!(text.len() <= limit, "{kind:?}: {} bytes", text.len());

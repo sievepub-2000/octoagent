@@ -205,6 +205,12 @@ impl Dispatch {
             .map(|_| ())
     }
 
+    /// Property put of an indexed property (`Adjustments.Item(2) = 0.3`): the index arguments, then
+    /// the value last.
+    pub(crate) fn put_with(&self, name: &str, args: &[Arg<'_>]) -> Result<(), OfficeError> {
+        self.invoke(name, DISPATCH_PROPERTYPUT, args, true).map(|_| ())
+    }
+
     /// Method call.
     pub(crate) fn call(&self, name: &str, args: &[Arg<'_>]) -> Result<Out, OfficeError> {
         self.invoke(

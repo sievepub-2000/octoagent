@@ -128,6 +128,19 @@ const EDIT_OPS: &[&str] = &[
     r##"{"op":"define_name","name":"销售额","refers_to":"数据!C2:C101"}"##,
     r##"{"op":"delete_name","name":"销售额"}"##,
     r##"{"op":"format_text","target":{"target":"text","in":{"target":"range","address":"B3"},"find":{"text":"合计"}},"format":{"bold":true,"color":"red"}}"##,
+    // PowerPoint (S3): the shapes the ppt-animation skill and the tool examples teach.
+    r##"{"op":"format_shape","slide":2,"shape":"卡片","left_pt":80,"rotation_deg":-5,"style":{"gradient":{"stops":[{"color":"#5B9BD5","position_pct":0},{"color":"#1F4E79","position_pct":100}],"angle_deg":90},"shadow":{"blur_pt":8,"offset_y_pt":4}}}"##,
+    r##"{"op":"add_connector","slide":2,"from":"开始","to":{"id":5},"kind":"elbow","style":{"arrow_end":"triangle"}}"##,
+    r##"{"op":"draw_diagram","slide":2,"direction":"right","nodes":[{"key":"a","text":"提交"},{"key":"b","shape":"flowchart_decision"}],"edges":[{"from":"a","to":"b","label":"是"}]}"##,
+    r##"{"op":"arrange_shapes","slide":1,"shapes":["A","B"],"action":"group","name":"组"}"##,
+    r##"{"op":"add_freeform","slide":1,"points_pt":[[100,100],[200,100],[150,180]],"style":{"fill":"orange"}}"##,
+    r##"{"op":"add_smart_art","slide":3,"layout":"process","items":["调研","设计","上线"]}"##,
+    r##"{"op":"add_chart","slide":4,"chart_type":"column","data":[["","2025","2026"],["华东",120,150],["华南",90,110]]}"##,
+    r##"{"op":"set_background","slides":[2],"color":"#102030"}"##,
+    r##"{"op":"morph_to","slide":2,"changes":[{"shape":"Circle","left_pt":600,"width_pt":200,"height_pt":200}]}"##,
+    r##"{"op":"move_animation","slide":2,"from":3,"to":1}"##,
+    r##"{"op":"set_transition","all":true,"effect":"morph","duration_s":1.2}"##,
+    r##"{"op":"add_animation","slide":2,"shape":"答案","effect":"appear","trigger":"on_shape_click","trigger_shape":"问题"}"##,
 ];
 
 /// Queries as they were written before.

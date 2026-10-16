@@ -76,6 +76,8 @@ mod excel_smoke_tests;
 // Independent real-Excel check of stage S2 (ignored by default; hidden private instances only).
 #[cfg(all(test, windows))]
 mod excel_verify_tests;
+#[cfg(all(test, windows))]
+mod ppt_smoke_tests;
 #[cfg(windows)]
 mod word;
 #[cfg(windows)]

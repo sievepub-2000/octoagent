@@ -1990,7 +1990,7 @@ fn summarize(ops: &[EditOp], chars: u64, shots: &Snapshot) -> String {
                 None => format!("added a {chart_type} chart"),
             },
             EditOp::FormatChart { chart, .. } | EditOp::FormatSeries { chart, .. } => match chart {
-                ShapeRef::Index(n) => format!("formatted chart {n}"),
+                ShapeRef::Index(n) | ShapeRef::Id { id: n } => format!("formatted chart {n}"),
                 ShapeRef::Name(name) => format!("formatted chart “{name}”"),
             },
             EditOp::CreateTable { address, .. } => format!("turned {address} into a table"),

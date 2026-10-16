@@ -311,7 +311,7 @@ pub fn validate(op: &EditOp) -> Result<(), String> {
         EditOp::FreezePanes { cell, .. } if cell.trim().is_empty() => {
             Err("freeze_panes cell is empty; give the first cell that scrolls, e.g. B2".into())
         }
-        _ => Ok(()),
+        _ => crate::pptkit::validate(op),
     }
 }
 

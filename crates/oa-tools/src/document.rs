@@ -1733,6 +1733,33 @@ fn schema_for_app(full: &serde_json::Value, app: Option<oa_core::AppKind>) -> se
         // Excel's vocabulary is the largest: fields whose names say what they are go without.
         drop_descriptions_named(&mut s, EXCEL_FIELDS_UNDESCRIBED);
     }
+    if kind == Some(DocKind::PowerPoint) {
+        // PowerPoint's shapes (S3): the look and the text frame of a shape spell themselves out
+        // in their field names, and the animation and transition lists show the common names
+        // (every name is accepted; document.capabilities lists them all).
+        drop_descriptions_named(&mut s, PPT_FIELDS_UNDESCRIBED);
+        common_only(
+            &mut s,
+            "AnimEffect",
+            oa_office::AnimEffect::COMMON.iter().map(|e| e.as_str()),
+        );
+        common_only(
+            &mut s,
+            "TransitionEffect",
+            oa_office::TransitionEffect::COMMON.iter().map(|e| e.as_str()),
+        );
+    }
+    if kind != Some(DocKind::Excel) {
+        // A shape's look as one line of field names (S3): the full ShapeStyle with its shadow,
+        // glow and gradient parts is several KB; arguments are still checked against all of it.
+        compact_style(&mut s);
+    }
+    if kind != Some(DocKind::PowerPoint) {
+        // Fields only PowerPoint reads (a table's or a picture's place on a slide, slide sizes).
+        for op in ["insert_table", "insert_image", "page_setup"] {
+            drop_variant_fields(&mut s, op, PPT_ONLY_FIELDS);
+        }
+    }
     // "Arguments of `document.edit`" says nothing the tool's description does not.
     if let Some(root) = s.as_object_mut() {
         root.remove("description");
@@ -1825,6 +1852,121 @@ fn brief_variants(schema: &mut serde_json::Value, pointer: &str, tag: &str, name
         "required": [tag],
         "type": "object",
     }));
+}
+
+/// Fields of `insert_table`, `insert_image` and `page_setup` only PowerPoint reads.
+const PPT_ONLY_FIELDS: &[&str] = &[
+    "left_pt",
+    "top_pt",
+    "height_pt",
+    "col_widths_pt",
+    "merges",
+    "cell_fills",
+    "name",
+    "crop_pt",
+    "width_pt",
+];
+
+/// Fields of the PowerPoint schema shown without a description (S3): their names say what they
+/// are; `document.capabilities` has every description.
+const PPT_FIELDS_UNDESCRIBED: &[&str] = &[
+    "fill",
+    "gradient",
+    "picture",
+    "no_fill",
+    "fill_transparency_pct",
+    "line",
+    "line_width_pt",
+    "dash",
+    "no_line",
+    "line_transparency_pct",
+    "arrow_begin",
+    "arrow_end",
+    "shadow",
+    "glow",
+    "soft_edge_pt",
+    "bevel",
+    "bevel_width_pt",
+    "bevel_height_pt",
+    "depth_pt",
+    "depth_color",
+    "material",
+    "margins_pt",
+    "autofit",
+    "orientation",
+    "wrap",
+    "columns",
+    "left_pt",
+    "top_pt",
+    "width_pt",
+    "height_pt",
+    "rotation_deg",
+    "name",
+    "visible",
+    "lock_aspect",
+    "delay_s",
+    "duration_s",
+    "repeat",
+    "rewind",
+    "until_next_click",
+    "after_color",
+    "color",
+    "style",
+    "text_frame",
+    "format",
+    "text",
+    "slide",
+    "flip",
+];
+
+/// Show only `common` names of the string enum `$defs/<def>`, saying the rest exist.
+fn common_only<'a>(schema: &mut serde_json::Value, def: &str, common: impl Iterator<Item = &'a str>) {
+    let Some(d) = schema.pointer_mut(&format!("/$defs/{def}")) else {
+        return;
+    };
+    let names: Vec<serde_json::Value> = common.map(serde_json::Value::from).collect();
+    d["enum"] = serde_json::Value::Array(names);
+    d["description"] = serde_json::Value::from(
+        "Common names; PowerPoint has many more (document.capabilities lists every one)",
+    );
+}
+
+/// Replace the `ShapeStyle` definition by one object whose description names its fields.
+fn compact_style(schema: &mut serde_json::Value) {
+    let Some(d) = schema.pointer_mut("/$defs/ShapeStyle") else {
+        return;
+    };
+    *d = serde_json::json!({
+        "type": "object",
+        "description": "Only what is given changes: fill (colour) | gradient {stops:[{color,position_pct,transparency_pct}],angle_deg,kind} | picture (path) | no_fill; fill_transparency_pct; line, line_width_pt, dash, no_line, line_transparency_pct, arrow_begin, arrow_end (triangle, open, stealth, diamond, oval); shadow {visible,color,blur_pt,offset_x_pt,offset_y_pt,transparency_pct,inner}; glow {color,radius_pt,transparency_pct}; soft_edge_pt; reflection 0-9; bevel (circle, slope, angle, soft_round, convex, art_deco …), bevel_width_pt, bevel_height_pt, depth_pt, depth_color, rotation_3d_deg [x,y,z], material (matte, plastic, metal, soft_metal, flat, clear …)"
+    });
+    oa_agent::args::prune_defs(schema);
+}
+/// Remove `fields` from the properties of the `document.edit` operation `op`.
+fn drop_variant_fields(schema: &mut serde_json::Value, op: &str, fields: &[&str]) {
+    let Some(variants) = schema
+        .pointer_mut("/$defs/EditOp/oneOf")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for v in variants {
+        if v.pointer("/properties/op/const")
+            .and_then(serde_json::Value::as_str)
+            != Some(op)
+        {
+            continue;
+        }
+        // insert_image's width_pt is Word's too.
+        let keep_width = op == "insert_image";
+        if let Some(props) = v.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
+            for f in fields {
+                if !(keep_width && *f == "width_pt") {
+                    props.remove(*f);
+                }
+            }
+        }
+    }
 }
 
 /// Character-format fields whose description the per-program schema keeps.

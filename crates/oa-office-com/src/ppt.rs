@@ -469,16 +469,99 @@ fn slide(s: &Session, index: u32) -> Result<ReadResult, OfficeError> {
         .call("Item", &[Arg::I32(i32::try_from(index).unwrap_or(1))])?
         .object("Item")?;
     let texts = slide_texts(&slide);
+    let shapes = slide_shapes(&slide);
     let animations = slide_animations(&slide);
     let notes = slide
         .obj("NotesPage")
         .ok()
         .map(|page| slide_texts(&page).join("\n"))
         .unwrap_or_default();
+    let transition = slide.obj("SlideShowTransition").ok().map(|t| {
+        serde_json::json!({
+            "effect_id": t.int("EntryEffect").unwrap_or(0),
+            "duration_s": t.val("Duration").ok().and_then(|v| v.as_f64()),
+        })
+    });
     Ok(ReadResult {
-        data: serde_json::json!({ "index": index, "texts": texts, "animations": animations, "notes": notes }),
+        data: serde_json::json!({
+            "index": index, "texts": texts, "shapes": shapes, "animations": animations,
+            "transition": transition, "notes": notes
+        }),
         truncated: false,
     })
+}
+
+/// `MsoShapeType` as a word the agent can read.
+fn shape_type_name(code: i64) -> &'static str {
+    match code {
+        1 => "autoshape",
+        2 => "callout",
+        3 => "chart",
+        5 => "freeform",
+        6 => "group",
+        9 => "line",
+        11 | 13 => "picture",
+        14 => "placeholder",
+        15 => "word_art",
+        16 => "media",
+        17 => "text_box",
+        19 => "table",
+        24 => "smart_art",
+        28 | 29 => "graphic",
+        _ => "other",
+    }
+}
+
+/// Every shape of a slide, in z-order: its position (what shape numbers mean), id, name, kind,
+/// geometry in points, rotation and text — what format_shape, add_connector and morph_to refer to.
+fn slide_shapes(slide: &Dispatch) -> Vec<serde_json::Value> {
+    let Ok(shapes) = slide.obj("Shapes") else {
+        return Vec::new();
+    };
+    let count = shapes.int("Count").unwrap_or(0);
+    let num = |sh: &Dispatch, p: &str| {
+        sh.val(p)
+            .ok()
+            .and_then(|v| v.as_f64())
+            .map(|x| (x * 10.0).round() / 10.0)
+    };
+    (1..=count)
+        .filter_map(|i| {
+            let sh = shapes
+                .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+                .and_then(|o| o.object("Item"))
+                .ok()?;
+            let text = tri_state(&sh, "HasTextFrame")
+                .then(|| {
+                    sh.obj("TextFrame")
+                        .and_then(|t| t.obj("TextRange"))
+                        .and_then(|r| r.string("Text"))
+                        .ok()
+                })
+                .flatten()
+                .map(|t| t.chars().take(200).collect::<String>().replace('\r', "\n"));
+            let mut row = serde_json::json!({
+                "shape": i,
+                "id": sh.int("Id").unwrap_or(0),
+                "name": sh.string("Name").unwrap_or_default(),
+                "type": shape_type_name(sh.int("Type").unwrap_or(0)),
+                "left_pt": num(&sh, "Left"),
+                "top_pt": num(&sh, "Top"),
+                "width_pt": num(&sh, "Width"),
+                "height_pt": num(&sh, "Height"),
+            });
+            if let Some(r) = num(&sh, "Rotation").filter(|r| *r != 0.0) {
+                row["rotation_deg"] = r.into();
+            }
+            if let Some(t) = text.filter(|t| !t.is_empty()) {
+                row["text"] = t.into();
+            }
+            if !tri_state(&sh, "Visible") {
+                row["visible"] = false.into();
+            }
+            Some(row)
+        })
+        .collect()
 }
 
 /// Every animation of a slide, in sequence order: `{ shape, effect, trigger }`.
@@ -500,18 +583,21 @@ fn slide_animations(slide: &Dispatch) -> Vec<serde_json::Value> {
         else {
             continue;
         };
-        // `Effect.Type` is the MsoAnimEffect id; effect_name maps it back to the agent's vocabulary.
-        let effect_id = effect.int("Type").unwrap_or(-1);
+        // `Effect.EffectType` is the MsoAnimEffect id; effect_name maps it back to the agent's
+        // vocabulary. (`Effect.Type` does not exist: it read every effect as unknown until S3.)
+        let effect_id = effect.int("EffectType").unwrap_or(-1);
         let trigger = effect.int("TriggerType").unwrap_or(1);
         let shape = effect
             .obj("Shape")
             .and_then(|sh| sh.string("Name"))
             .unwrap_or_default();
         out.push(serde_json::json!({
+            "index": i,
             "shape": shape,
             "effect": crate::ppt_edit::effect_name(effect_id),
             "effect_id": effect_id,
             "trigger": crate::ppt_edit::trigger_name(trigger),
+            "exit": effect.int("Exit").map(|x| x != 0).unwrap_or(false),
         }));
     }
     out

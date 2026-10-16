@@ -204,10 +204,11 @@ impl Target {
     }
 }
 
-/// A shape: its 1-based position on the slide or its name ("Title 1").
+/// A shape: its 1-based position on the slide, its name ("Title 1") or {"id": n}.
 ///
 /// The position is the one `document.read` lists the slide's shapes in; names such as
-/// "Rectangle 5" are PowerPoint's own.
+/// "Rectangle 5" are PowerPoint's own; the id (`Shape.Id`, listed by the slide read) never
+/// changes while shapes are added or removed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum ShapeRef {
@@ -215,6 +216,11 @@ pub enum ShapeRef {
     Index(u32),
     /// Shape name.
     Name(String),
+    /// PowerPoint's shape id.
+    Id {
+        /// `Shape.Id`, as the slide read lists it.
+        id: u32,
+    },
 }
 
 /// Where new text goes: replace the target, before/after it (own paragraphs), start/end of it.
@@ -1023,6 +1029,30 @@ pub enum EditOp {
         ///
         /// Word: e.g. "Table Grid", the default; PowerPoint: a style GUID.
         style: Option<String>,
+        /// PowerPoint: distance from the slide's left edge, pt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_pt: Option<f32>,
+        /// PowerPoint: distance from the slide's top edge, pt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_pt: Option<f32>,
+        /// PowerPoint: width of the table, pt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_pt: Option<f32>,
+        /// PowerPoint: height of the table, pt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_pt: Option<f32>,
+        /// PowerPoint: width of each column, pt (one per column).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        col_widths_pt: Vec<f32>,
+        /// PowerPoint: merged cells, each [first row, first column, last row, last column].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        merges: Vec<[u32; 4]>,
+        /// PowerPoint: cell fills, each {row, col, color}.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cell_fills: Vec<crate::pptkit::CellFill>,
+        /// PowerPoint: a name for the new table shape.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Insert a picture file (png, jpg, gif, bmp, tif, emf, wmf, svg).
     ///
@@ -1036,6 +1066,21 @@ pub enum EditOp {
         path: String,
         /// Width in points (height keeps the picture's proportions).
         width_pt: Option<f32>,
+        /// PowerPoint: height in points (with width_pt: both, the picture is stretched).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_pt: Option<f32>,
+        /// PowerPoint: distance from the slide's left edge, pt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_pt: Option<f32>,
+        /// PowerPoint: distance from the slide's top edge, pt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_pt: Option<f32>,
+        /// PowerPoint: crop [left, top, right, bottom] in points of the picture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crop_pt: Option<[f32; 4]>,
+        /// PowerPoint: a name for the new picture shape.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// A page, column or section break after the target (at before: before it).
     ///
@@ -1089,6 +1134,12 @@ pub enum EditOp {
         paper: Option<String>,
         /// Word margins in centimetres, in the order [top, right, bottom, left].
         margins_cm: Option<[f32; 4]>,
+        /// PowerPoint: slide width in points (with height_pt; 72-4032), e.g. a poster.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_pt: Option<f32>,
+        /// PowerPoint: slide height in points (with width_pt).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_pt: Option<f32>,
     },
     /// Table of contents (or of figures) before `target`; an existing one is updated.
     ///
@@ -1789,10 +1840,20 @@ pub enum EditOp {
         height_pt: f32,
         /// Character formatting of the text.
         format: Option<TextFormat>,
+        /// A name for the new shape (later calls can refer to it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Look of the box: fill, outline, shadow, 3-D.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<crate::pptkit::ShapeStyle>,
+        /// Margins, autofit, anchor, direction, columns of its text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_frame: Option<crate::pptkit::TextFrameSpec>,
     },
     /// Draw a shape; pt from the slide's top-left.
     ///
-    /// PowerPoint.
+    /// PowerPoint. Any AutoShape by name (see shape), with its look (style), text, rotation and
+    /// adjustment handles.
     AddShape {
         /// Slide number, 1-based.
         #[schemars(range(min = 1))]
@@ -1802,7 +1863,8 @@ pub enum EditOp {
         /// Shapes: rectangle, rounded_rectangle, oval (circle), diamond, triangle, right_triangle,
         /// parallelogram, trapezoid, pentagon, hexagon, octagon, cross, cylinder, cube, arrow,
         /// left_arrow, up_arrow, down_arrow, left_right_arrow, chevron, star, flowchart_process,
-        /// flowchart_decision, line (the box's diagonal).
+        /// flowchart_decision, line (the box's diagonal), heart, cloud, sun, moon, donut, wave,
+        /// callouts, ribbons, explosion_1 … and every other AutoShape by its name.
         shape: String,
         /// Distance from the left edge, points.
         left_pt: f32,
@@ -1814,6 +1876,241 @@ pub enum EditOp {
         height_pt: f32,
         /// Fill colour (a line's colour).
         fill: Option<Color>,
+        /// Text inside the shape.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// A name for the new shape (later calls can refer to it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Look: fill, gradient, outline, shadow, glow, 3-D.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<crate::pptkit::ShapeStyle>,
+        /// Margins, autofit, anchor, direction, columns of its text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_frame: Option<crate::pptkit::TextFrameSpec>,
+        /// Rotation clockwise, degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation_deg: Option<f32>,
+        /// Adjustment handles of the shape (e.g. a rounded rectangle's corner, 0-1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        adjustments: Vec<f32>,
+    },
+    /// Change a shape: move, resize, rotate, flip, restyle, rename, retext, hide, change its type.
+    ///
+    /// PowerPoint. Only what is given changes. Example: {"op":"format_shape","slide":2,"shape":"卡片","left_pt":80,"rotation_deg":-5,"style":{"gradient":{"stops":[{"color":"#5B9BD5","position_pct":0},{"color":"#1F4E79","position_pct":100}],"angle_deg":90},"shadow":{"blur_pt":8,"offset_y_pt":4}}}
+    FormatShape {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// The shape: position, name or {"id": n}.
+        shape: ShapeRef,
+        /// New distance from the left edge, pt.
+        left_pt: Option<f32>,
+        /// New distance from the top edge, pt.
+        top_pt: Option<f32>,
+        /// New width, pt.
+        width_pt: Option<f32>,
+        /// New height, pt.
+        height_pt: Option<f32>,
+        /// New rotation clockwise, degrees.
+        rotation_deg: Option<f32>,
+        /// Mirror the shape: horizontal or vertical.
+        flip: Option<crate::vocab::Flip>,
+        /// Keep the proportions when resized.
+        lock_aspect: Option<bool>,
+        /// New name.
+        name: Option<String>,
+        /// Show (true) or hide (false) the shape.
+        visible: Option<bool>,
+        /// New text of the shape.
+        text: Option<String>,
+        /// Turn it into another AutoShape (keeps size, text and look).
+        shape_type: Option<String>,
+        /// New look.
+        style: Option<crate::pptkit::ShapeStyle>,
+        /// Text frame: margins, autofit, anchor, direction, columns.
+        text_frame: Option<crate::pptkit::TextFrameSpec>,
+        /// Adjustment handles.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        adjustments: Vec<f32>,
+    },
+    /// Connect two shapes with a connector that stays glued when they move.
+    ///
+    /// PowerPoint. Example: {"op":"add_connector","slide":2,"from":"开始","to":"审批","kind":"elbow","style":{"arrow_end":"triangle"}}
+    AddConnector {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// Shape it starts at.
+        from: ShapeRef,
+        /// Shape it ends at.
+        to: ShapeRef,
+        /// elbow (default), straight or curved.
+        kind: Option<crate::vocab::ConnectorKind>,
+        /// Text next to the connector.
+        label: Option<String>,
+        /// Look of the line (line, line_width_pt, dash, arrow_begin, arrow_end).
+        style: Option<crate::pptkit::ShapeStyle>,
+        /// A name for the connector.
+        name: Option<String>,
+    },
+    /// Draw a whole diagram in one call: nodes and the connectors between them, laid out in layers.
+    ///
+    /// PowerPoint. Back edges (loops) are drawn but do not push the layout. Example: {"op":"draw_diagram","slide":2,"direction":"right","nodes":[{"key":"a","text":"提交"},{"key":"b","text":"审批","shape":"flowchart_decision"},{"key":"c","text":"归档"}],"edges":[{"from":"a","to":"b"},{"from":"b","to":"c","label":"通过"},{"from":"b","to":"a","label":"退回"}]}
+    DrawDiagram {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// The nodes (at most 100).
+        nodes: Vec<crate::pptkit::DiagramNode>,
+        /// The connectors.
+        #[serde(default)]
+        edges: Vec<crate::pptkit::DiagramEdge>,
+        /// down (default, top to bottom) or right (left to right).
+        direction: Option<crate::vocab::FlowDirection>,
+        /// Area to lay it out in, [left, top, width, height] pt (default: the slide below the title).
+        area: Option<[f32; 4]>,
+        /// Width of each node, pt.
+        node_width_pt: Option<f32>,
+        /// Height of each node, pt.
+        node_height_pt: Option<f32>,
+        /// Look of every node (each node's own style comes over it).
+        style: Option<crate::pptkit::ShapeStyle>,
+        /// Group the diagram under this name.
+        name: Option<String>,
+    },
+    /// Group, ungroup, align, distribute, merge shapes or change their stacking order.
+    ///
+    /// PowerPoint. Example: {"op":"arrange_shapes","slide":1,"shapes":["A","B","C"],"action":"distribute","direction":"horizontal"}
+    ArrangeShapes {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// The shapes.
+        shapes: Vec<ShapeRef>,
+        /// group, ungroup, align, distribute, merge, bring_to_front, send_to_back, bring_forward, send_backward.
+        action: crate::vocab::ArrangeAction,
+        /// With align: left, center, right, top, middle or bottom.
+        align: Option<crate::vocab::AlignTo>,
+        /// With distribute: horizontal (right) or vertical (down).
+        direction: Option<crate::vocab::FlowDirection>,
+        /// With merge: union, combine, intersect, subtract or fragment.
+        merge: Option<crate::vocab::MergeMode>,
+        /// Name of the new group or merged shape.
+        name: Option<String>,
+    },
+    /// Draw a freeform shape from an SVG-like path or a polygon.
+    ///
+    /// PowerPoint. path: "M x y L x y C x1 y1 x2 y2 x y Z" in pt from the slide's top-left; or
+    /// points_pt [[x, y], …] for a closed polygon.
+    AddFreeform {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// The path: M, L, C and Z with absolute pt coordinates.
+        path: Option<String>,
+        /// Or the corners of a polygon, [[x, y], …] pt.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        points_pt: Vec<[f32; 2]>,
+        /// Look of the shape.
+        style: Option<crate::pptkit::ShapeStyle>,
+        /// A name for the shape.
+        name: Option<String>,
+    },
+    /// Add a SmartArt graphic (process, cycle, hierarchy, org chart …) with its items.
+    ///
+    /// PowerPoint. items: texts, or {text, level} for levels under the item before.
+    AddSmartArt {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// list, process, cycle, hierarchy, org_chart, venn, pyramid, radial, matrix, relationship,
+        /// chevron, timeline, funnel, gear, target — or a layout's own name.
+        layout: String,
+        /// The items, top-level texts or {text, level}.
+        items: Vec<crate::pptkit::SmartArtItem>,
+        /// Distance from the left edge, pt.
+        left_pt: Option<f32>,
+        /// Distance from the top edge, pt.
+        top_pt: Option<f32>,
+        /// Width, pt.
+        width_pt: Option<f32>,
+        /// Height, pt.
+        height_pt: Option<f32>,
+        /// A name for the graphic.
+        name: Option<String>,
+    },
+    /// Add a native PowerPoint chart from a table of data.
+    ///
+    /// PowerPoint. data: a header row (first cell empty, then the series names) and one row per
+    /// category. Example: {"op":"add_chart","slide":4,"chart_type":"pie","data":[["","占比"],["A",40],["B",35],["C",25]]}
+    AddChart {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// column, bar, line, pie, doughnut, area, scatter, radar …
+        chart_type: crate::vocab::ChartType,
+        /// The data, header row first.
+        data: Vec<Vec<serde_json::Value>>,
+        /// Distance from the left edge, pt.
+        left_pt: Option<f32>,
+        /// Distance from the top edge, pt.
+        top_pt: Option<f32>,
+        /// Width, pt.
+        width_pt: Option<f32>,
+        /// Height, pt.
+        height_pt: Option<f32>,
+        /// Chart title.
+        title: Option<String>,
+        /// A name for the chart shape.
+        name: Option<String>,
+    },
+    /// Background of some slides or all: a colour, a gradient, a picture, or the master's again.
+    ///
+    /// PowerPoint.
+    SetBackground {
+        /// The slides, 1-based.
+        #[serde(default)]
+        slides: Vec<u32>,
+        /// Every slide.
+        #[serde(default)]
+        all: bool,
+        /// A solid colour.
+        color: Option<Color>,
+        /// A gradient.
+        gradient: Option<crate::pptkit::Gradient>,
+        /// A picture (absolute path).
+        picture: Option<String>,
+        /// Transparency of the colour or picture, 0-100.
+        transparency_pct: Option<f32>,
+        /// true: take the slide master's background again.
+        follow_master: Option<bool>,
+    },
+    /// Make a Morph step: copy the slide, change shapes on the copy, and glide to it with Morph.
+    ///
+    /// PowerPoint. The copy follows the slide. Example: {"op":"morph_to","slide":2,"changes":[{"shape":"圆","left_pt":600,"width_pt":200,"height_pt":200,"style":{"fill":"orange"}}],"duration_s":1.5}
+    MorphTo {
+        /// The slide to start from, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// What changes on the copy.
+        changes: Vec<crate::pptkit::MorphChange>,
+        /// objects (default), words or characters.
+        mode: Option<crate::vocab::MorphMode>,
+        /// Duration of the Morph, seconds.
+        duration_s: Option<f32>,
+    },
+    /// Move an animation within the slide's sequence (1-based, as the slide read lists them).
+    ///
+    /// PowerPoint.
+    MoveAnimation {
+        /// Slide number, 1-based.
+        #[schemars(range(min = 1))]
+        slide: u32,
+        /// Position of the animation now.
+        from: u32,
+        /// Its new position.
+        to: u32,
     },
     /// Replace a slide's speaker notes.
     ///
@@ -1851,34 +2148,70 @@ pub enum EditOp {
         #[schemars(range(min = 1))]
         index: u32,
     },
-    /// Apply a theme or template file and/or one font to the whole deck.
+    /// Apply a theme or template file, theme colours and/or fonts to the whole deck.
     ///
-    /// PowerPoint.
+    /// PowerPoint. font sets every text; heading_font / body_font set the theme fonts.
     ApplyDesign {
         /// Absolute path of a .thmx theme or .potx template.
         theme_path: Option<String>,
         /// Font for every text style and every shape.
         font: Option<String>,
+        /// Theme colours to change (accent1 … accent6, dark1, light1 …).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme_colors: Option<crate::pptkit::ThemeColors>,
+        /// Theme font of the headings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heading_font: Option<String>,
+        /// Theme font of the body text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_font: Option<String>,
     },
-    /// Animate a shape (entrance effect) when the slide is shown.
+    /// Animate a shape: entrance, emphasis, exit or motion path, with its timing and trigger.
     ///
-    /// PowerPoint. Example: {"op":"add_animation","slide":2,"shape":"Title 1","effect":"fly_in","trigger":"after_previous"}
+    /// PowerPoint. Example: {"op":"add_animation","slide":2,"shape":"Title 1","effect":"fly_in","direction":"left","trigger":"after_previous"}
     AddAnimation {
         /// Slide number, 1-based.
         #[schemars(range(min = 1))]
         slide: u32,
-        /// The shape: 1-based position or name.
+        /// The shape: 1-based position, name or {"id": n}.
         shape: ShapeRef,
-        /// Entrance effect.
+        /// The effect: fade, fly_in, zoom, wipe … (entrance / exit), spin, pulse, grow_shrink … (emphasis), path_* or custom_path.
         effect: AnimEffect,
+        /// entrance (default for entrance effects), exit, emphasis or path.
+        kind: Option<crate::vocab::AnimKind>,
+        /// Direction of fly_in, wipe, float_in …
+        direction: Option<crate::vocab::AnimDirection>,
         /// When it starts (default on_click).
         trigger: Option<AnimTrigger>,
+        /// With trigger on_shape_click: the shape that is clicked.
+        trigger_shape: Option<ShapeRef>,
         /// Delay before it starts, seconds, 0-60.
         delay_s: Option<f32>,
         /// How long it runs, seconds, more than 0 and at most 60.
         duration_s: Option<f32>,
+        /// Text and charts built up by paragraph, word, letter, series or category.
+        by: Option<crate::vocab::AnimBy>,
+        /// Repeat this many times.
+        repeat: Option<f32>,
+        /// Repeat until the next click.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        until_next_click: bool,
+        /// Return to the start when done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rewind: bool,
+        /// spin: degrees; grow_shrink / change_font_size / transparency: percent.
+        amount: Option<f32>,
+        /// Colour of the colour emphasis effects.
+        color: Option<Color>,
+        /// custom_path: the points the shape travels through, [[x, y], …] pt from where it is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path_pt: Vec<[f32; 2]>,
+        /// After the animation: dim (to after_color), hide or hide_on_click.
+        after: Option<crate::vocab::AfterEffect>,
+        /// With after dim: the colour.
+        after_color: Option<Color>,
     },
-    /// Remove every animation of a slide (or of one shape).
+    /// Remove the animations of a slide (all, one shape's, or the one at index).
     ///
     /// PowerPoint.
     ClearAnimations {
@@ -1887,14 +2220,20 @@ pub enum EditOp {
         slide: u32,
         /// Only this shape's animations.
         shape: Option<ShapeRef>,
+        /// Only the animation at this position (1-based, as the slide read lists them).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
     },
-    /// Slide transition.
+    /// Slide transition of one slide or all (morph glides shapes between two slides).
     ///
     /// PowerPoint.
     SetTransition {
-        /// Slide number, 1-based.
+        /// Slide number, 1-based (or all true).
         #[schemars(range(min = 1))]
-        slide: u32,
+        slide: Option<u32>,
+        /// Every slide.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
         /// Transition effect.
         effect: TransitionEffect,
         /// Duration, seconds, more than 0 and at most 60.
@@ -2051,6 +2390,16 @@ impl EditOp {
             Self::AddAnimation { .. } => "add_animation",
             Self::ClearAnimations { .. } => "clear_animations",
             Self::SetTransition { .. } => "set_transition",
+            Self::FormatShape { .. } => "format_shape",
+            Self::AddConnector { .. } => "add_connector",
+            Self::DrawDiagram { .. } => "draw_diagram",
+            Self::ArrangeShapes { .. } => "arrange_shapes",
+            Self::AddFreeform { .. } => "add_freeform",
+            Self::AddSmartArt { .. } => "add_smart_art",
+            Self::AddChart { .. } => "add_chart",
+            Self::SetBackground { .. } => "set_background",
+            Self::MorphTo { .. } => "morph_to",
+            Self::MoveAnimation { .. } => "move_animation",
             Self::RunMacro { .. } => "run_macro",
             Self::AddMacroModule { .. } => "add_macro_module",
         }
@@ -2632,7 +2981,7 @@ mod tests {
     fn every_variant_and_field_is_documented_in_the_schema() {
         let schema = serde_json::to_value(schemars::schema_for!(EditOp)).unwrap();
         let variants = schema["oneOf"].as_array().unwrap();
-        assert_eq!(variants.len(), 56);
+        assert_eq!(variants.len(), 66);
         for v in variants {
             let tag = v["properties"]["op"]["const"].as_str().unwrap();
             assert!(

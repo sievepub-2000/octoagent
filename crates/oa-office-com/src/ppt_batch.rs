@@ -33,7 +33,17 @@ pub(crate) fn slide_refs(op: &EditOp) -> Vec<u32> {
         | EditOp::SetNotes { slide, .. }
         | EditOp::AddAnimation { slide, .. }
         | EditOp::ClearAnimations { slide, .. }
-        | EditOp::SetTransition { slide, .. } => vec![*slide],
+        | EditOp::FormatShape { slide, .. }
+        | EditOp::AddConnector { slide, .. }
+        | EditOp::DrawDiagram { slide, .. }
+        | EditOp::ArrangeShapes { slide, .. }
+        | EditOp::AddFreeform { slide, .. }
+        | EditOp::AddSmartArt { slide, .. }
+        | EditOp::AddChart { slide, .. }
+        | EditOp::MorphTo { slide, .. }
+        | EditOp::MoveAnimation { slide, .. } => vec![*slide],
+        EditOp::SetTransition { slide, .. } => slide.iter().copied().collect(),
+        EditOp::SetBackground { slides, .. } => slides.clone(),
         EditOp::DeleteSlide { index } | EditOp::DuplicateSlide { index } => vec![*index],
         EditOp::MoveSlide { from, .. } => vec![*from],
         EditOp::WriteText { target, .. }
@@ -51,13 +61,23 @@ pub(crate) fn slide_refs(op: &EditOp) -> Vec<u32> {
 
 /// Whether the operation adds slides to the deck.
 pub(crate) fn adds_slides(op: &EditOp) -> bool {
-    matches!(op, EditOp::AddSlide { .. } | EditOp::DuplicateSlide { .. })
+    matches!(
+        op,
+        EditOp::AddSlide { .. } | EditOp::DuplicateSlide { .. } | EditOp::MorphTo { .. }
+    )
 }
 
 /// The slide an operation adds shapes to (`None` when it adds none or works on the selection).
 pub(crate) fn adds_shapes_to(op: &EditOp) -> Option<u32> {
     match op {
-        EditOp::AddTextBox { slide, .. } | EditOp::AddShape { slide, .. } => Some(*slide),
+        EditOp::AddTextBox { slide, .. }
+        | EditOp::AddShape { slide, .. }
+        | EditOp::AddConnector { slide, .. }
+        | EditOp::DrawDiagram { slide, .. }
+        | EditOp::AddFreeform { slide, .. }
+        | EditOp::AddSmartArt { slide, .. }
+        | EditOp::AddChart { slide, .. }
+        | EditOp::ArrangeShapes { slide, .. } => Some(*slide),
         EditOp::InsertTable { target, .. } | EditOp::InsertImage { target, .. } => target_slide(target),
         _ => None,
     }
@@ -236,12 +256,16 @@ pub(crate) enum Revert {
 
 pub(crate) fn revert_kind(op: &EditOp) -> Revert {
     match op {
-        EditOp::AddSlide { .. } | EditOp::DuplicateSlide { .. } => Revert::NewSlides,
+        EditOp::AddSlide { .. } | EditOp::DuplicateSlide { .. } | EditOp::MorphTo { .. } => Revert::NewSlides,
         EditOp::MoveSlide { from, .. } => Revert::SlidePosition(*from),
         EditOp::DeleteSlide { .. } | EditOp::Delete { .. } => Revert::Deferred,
-        EditOp::AddTextBox { slide, .. } | EditOp::AddShape { slide, .. } => {
-            Revert::NewShapes(Target::Slide { index: *slide })
-        }
+        EditOp::AddTextBox { slide, .. }
+        | EditOp::AddShape { slide, .. }
+        | EditOp::AddConnector { slide, .. }
+        | EditOp::DrawDiagram { slide, .. }
+        | EditOp::AddFreeform { slide, .. }
+        | EditOp::AddSmartArt { slide, .. }
+        | EditOp::AddChart { slide, .. } => Revert::NewShapes(Target::Slide { index: *slide }),
         EditOp::InsertTable { target, .. } | EditOp::InsertImage { target, .. } => {
             Revert::NewShapes(target.clone())
         }
@@ -249,7 +273,9 @@ pub(crate) fn revert_kind(op: &EditOp) -> Revert {
         EditOp::FindReplace { find, .. } => Revert::DeckText(find.clone()),
         EditOp::SetNotes { slide, .. } => Revert::Notes(*slide),
         EditOp::AddAnimation { slide, .. } => Revert::NewEffects(*slide),
-        EditOp::SetTransition { slide, .. } => Revert::Transition(*slide),
+        EditOp::SetTransition {
+            slide: Some(slide), ..
+        } => Revert::Transition(*slide),
         EditOp::PageSetup { .. } => Revert::SlideSize,
         EditOp::Comment { target, .. } => Revert::NewComments(target.clone()),
         _ => Revert::Kept,
@@ -408,10 +434,8 @@ mod tests {
             Revert::SlidePosition(2)
         );
         assert!(matches!(revert_kind(&write(2)), Revert::ShapeText(_)));
-        let design = EditOp::ApplyDesign {
-            theme_path: None,
-            font: Some("微软雅黑".into()),
-        };
+        let design: EditOp =
+            serde_json::from_value(serde_json::json!({"op": "apply_design", "font": "微软雅黑"})).unwrap();
         assert_eq!(revert_kind(&design), Revert::Kept);
         assert!(unsupported(&EditOp::TrackChanges { on: true }).is_some());
         assert!(unsupported(&design).is_none());

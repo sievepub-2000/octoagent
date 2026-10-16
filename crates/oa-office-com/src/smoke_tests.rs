@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::dispatch::Arg;
 use crate::sta::StaWorker;
 
-fn on_sta<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn on_sta<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     let w = StaWorker::spawn("smoke".into(), 15_000).expect("spawn");
     w.run(Box::new(move |_| {
@@ -320,7 +320,7 @@ fn word_replace_all_is_counted_and_bounded() {
 /// A windowless presentation of our own. PowerPoint runs one instance per user, so this may be
 /// the user's PowerPoint: only our presentation is closed, and PowerPoint quits only when nothing
 /// else is open in it.
-struct HiddenDeck(crate::session::Session);
+pub(crate) struct HiddenDeck(pub(crate) crate::session::Session);
 
 impl std::ops::Deref for HiddenDeck {
     type Target = crate::session::Session;
@@ -345,7 +345,7 @@ impl Drop for HiddenDeck {
 }
 
 /// A windowless deck whose slides carry the titles `titles` (title-only layout).
-fn hidden_deck(titles: &[&str]) -> HiddenDeck {
+pub(crate) fn hidden_deck(titles: &[&str]) -> HiddenDeck {
     use crate::session::Adapter as _;
     let app = crate::attach::application("PowerPoint.Application").expect("powerpoint");
     let (document, window) = crate::ppt::PPT.create(&app, None, false).expect("create");
@@ -407,7 +407,7 @@ fn slide_titles(s: &crate::session::Session) -> Vec<String> {
         .collect()
 }
 
-fn apply_ppt(
+pub(crate) fn apply_ppt(
     s: &crate::session::Session,
     ops: serde_json::Value,
 ) -> Result<oa_office::EditReport, oa_office::OfficeError> {

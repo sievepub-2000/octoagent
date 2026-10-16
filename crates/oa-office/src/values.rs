@@ -146,10 +146,14 @@ macro_rules! lenient_enum {
                 concat!(module_path!(), "::", stringify!($name)).into()
             }
             fn json_schema(_: &mut $crate::__schemars::SchemaGenerator) -> $crate::__schemars::Schema {
-                $crate::__schemars::json_schema!({
-                    "type": "string",
-                    "enum": [$($canon),+]
-                })
+                // Built without `json!`: its recursive muncher hits the recursion limit on long
+                // lists (PowerPoint's 140-odd animation effects).
+                let names: ::std::vec::Vec<$crate::__serde_json::Value> =
+                    [$($canon),+].iter().map(|s| $crate::__serde_json::Value::from(*s)).collect();
+                let mut map = $crate::__serde_json::Map::new();
+                map.insert("type".into(), "string".into());
+                map.insert("enum".into(), $crate::__serde_json::Value::Array(names));
+                $crate::__schemars::Schema::from(map)
             }
         }
     };
