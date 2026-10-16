@@ -52,7 +52,8 @@ pub(crate) struct AddTaskArgs {
     /// Resource names separated by commas (created when missing): "Ann,Bob".
     #[serde(default)]
     resources: Option<String>,
-    /// Outline level: 1 = top; 2 makes it a subtask of the summary above.
+    /// Outline level: 1 = top; 2 makes it a subtask of the task above. Left out, the new task takes
+    /// the level of the task above it.
     #[serde(default)]
     outline_level: Option<u32>,
 }
@@ -77,6 +78,29 @@ pub(crate) struct UpdateTaskArgs {
     resources: Option<String>,
     #[serde(default)]
     notes: Option<String>,
+    /// Outline level: 1 = top; one more than the task above makes it that task's subtask.
+    #[serde(default)]
+    outline_level: Option<u32>,
+    /// Finish date (the duration follows), e.g. 2026-11-10.
+    #[serde(default)]
+    finish: Option<String>,
+    /// Deadline date shown as a marker; "" removes it.
+    #[serde(default)]
+    deadline: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteTaskArgs {
+    /// Task id (the row number shown in Project); the tasks below move up one.
+    id: u32,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportArgs {
+    /// Absolute path ending in .pdf or .xps.
+    path: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -139,12 +163,32 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "project.update_task",
-        description: "Change fields of one task of the active Project plan by id: name, duration, start, percent_complete, predecessors, resources, notes. Example: {\"id\":4,\"percent_complete\":50}",
+        description: "Change fields of one task of the active Project plan by id: name, duration, start, finish, deadline, percent_complete, predecessors, resources, notes, outline_level (indent / outdent). Example: {\"id\":4,\"percent_complete\":50,\"outline_level\":2}",
         schema: schema_of::<UpdateTaskArgs>,
         check: check_of::<UpdateTaskArgs>,
         risk: edit,
         title: "Updating a Project task",
         run: update_task,
+        untrusted: false,
+    },
+    Spec {
+        name: "project.delete_task",
+        description: "Delete one task of the active Project plan by id (the tasks below move up; links to it go). Example: {\"id\":5}",
+        schema: schema_of::<DeleteTaskArgs>,
+        check: check_of::<DeleteTaskArgs>,
+        risk: edit,
+        title: "Deleting a Project task",
+        run: delete_task,
+        untrusted: false,
+    },
+    Spec {
+        name: "project.export",
+        description: "Export the active Project plan to PDF or XPS (by the path's extension), as Project prints it. Example: {\"path\":\"C:\\\\Plans\\\\rollout.pdf\"}",
+        schema: schema_of::<ExportArgs>,
+        check: check_of::<ExportArgs>,
+        risk: save,
+        title: "Exporting a Project plan",
+        run: export,
         untrusted: false,
     },
     Spec {
@@ -206,6 +250,9 @@ fn task_row(t: &Dispatch, minutes_per_day: f64) -> Value {
         "resources": t.string("ResourceNames").unwrap_or_default(),
         "summary": t.boolean("Summary").unwrap_or(false),
         "milestone": t.boolean("Milestone").unwrap_or(false),
+        "critical": t.boolean("Critical").unwrap_or(false),
+        "deadline": ole_date(&t.val("Deadline").unwrap_or(Value::Null)),
+        "notes": super::cap(t.string("Notes").unwrap_or_default().trim(), 200).0,
     })
 }
 
@@ -224,7 +271,7 @@ fn new(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     Ok(Done::new(ok(&[("name", json!(name))])))
 }
 
-fn open(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn open(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: OpenArgs = args(v)?;
     let path = check_path(&a.path, &["mpp", "mpt", "xml"])?;
     // FileOpenEx(Name, ReadOnly)
@@ -241,7 +288,7 @@ fn open(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     ])))
 }
 
-fn list_tasks(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn list_tasks(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: ListArgs = args(v)?;
     let limit = count_in("limit", a.limit, 200, 1, MAX_TASKS)? as usize;
     let p = active(app)?;
@@ -337,7 +384,7 @@ fn set_task_fields(
     Ok(())
 }
 
-fn add_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn add_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: AddTaskArgs = args(v)?;
     if a.name.trim().is_empty() {
         return Err(OfficeError::InvalidArgument("name is empty".into()));
@@ -354,8 +401,8 @@ fn add_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
         a.predecessors.as_deref(),
         a.resources.as_deref(),
     )?;
-    if let Some(level) = a.outline_level.filter(|l| *l >= 1) {
-        t.put("OutlineLevel", Arg::I32(i32::try_from(level).unwrap_or(1)))?;
+    if let Some(level) = a.outline_level {
+        set_outline_level(&t, level)?;
     }
     Ok(Done::new(ok(&[("task", task_row(&t, minutes_per_day(&p)))])))
 }
@@ -372,7 +419,7 @@ fn find_task(p: &Dispatch, id: u32) -> Result<Dispatch, OfficeError> {
     Err(OfficeError::InvalidArgument(format!("no task with id {id}")))
 }
 
-fn update_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn update_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: UpdateTaskArgs = args(v)?;
     let p = active(app)?;
     let t = find_task(&p, a.id)?;
@@ -397,7 +444,69 @@ fn update_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     if let Some(notes) = a.notes.as_deref() {
         t.put("Notes", Arg::Str(notes))?;
     }
+    if let Some(f) = a.finish.as_deref() {
+        t.put("Finish", Arg::Str(&check_date(f)?))?;
+    }
+    if let Some(d) = a.deadline.as_deref() {
+        if d.trim().is_empty() {
+            // Project clears a deadline when given "NA".
+            t.put("Deadline", Arg::Str("NA"))?;
+        } else {
+            t.put("Deadline", Arg::Str(&check_date(d)?))?;
+        }
+    }
+    if let Some(level) = a.outline_level {
+        set_outline_level(&t, level)?;
+    }
     Ok(Done::new(ok(&[("task", task_row(&t, minutes_per_day(&p)))])))
+}
+
+/// Indent or outdent a task to `level` one step at a time (Project refuses a jump of more than one
+/// level below the task above, and says so).
+fn set_outline_level(t: &Dispatch, level: u32) -> Result<(), OfficeError> {
+    if level == 0 {
+        return Err(OfficeError::InvalidArgument("outline_level counts from 1".into()));
+    }
+    let target = i64::from(level);
+    for _ in 0..20 {
+        let now = t.int("OutlineLevel")?;
+        if now == target {
+            return Ok(());
+        }
+        let step = if now < target {
+            "OutlineIndent"
+        } else {
+            "OutlineOutdent"
+        };
+        if t.call(step, &[]).is_err() || t.int("OutlineLevel")? == now {
+            return Err(OfficeError::InvalidArgument(format!(
+                "outline_level {level}: a task can sit at most one level below the task above it (now {now})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn delete_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: DeleteTaskArgs = args(v)?;
+    let p = active(app)?;
+    let t = find_task(&p, a.id)?;
+    let name = t.string("Name").unwrap_or_default();
+    t.call("Delete", &[])?;
+    Ok(Done::new(ok(&[
+        ("deleted", json!(name)),
+        ("tasks", json!(p.obj("Tasks")?.int("Count")?)),
+    ])))
+}
+
+pub(super) fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: ExportArgs = args(v)?;
+    let path = check_path(&a.path, &["pdf", "xps"])?;
+    active(app)?;
+    // DocumentExport(FileName, FileType): pjPDF 0, pjXPS 1.
+    let kind = i32::from(path.to_ascii_lowercase().ends_with(".xps"));
+    app.call("DocumentExport", &[Arg::Str(&path), Arg::I32(kind)])?;
+    Ok(Done::new(ok(&[("path", json!(path))])))
 }
 
 fn list_resources(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
@@ -447,7 +556,7 @@ fn add_resource(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     ])))
 }
 
-fn save_plan(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn save_plan(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: SaveArgs = args(v)?;
     let p = active(app)?;
     match a.path.as_deref() {

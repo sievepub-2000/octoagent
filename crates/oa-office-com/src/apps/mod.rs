@@ -45,6 +45,7 @@ pub(crate) mod publisher_edit;
 #[cfg(test)]
 mod publisher_live;
 pub(crate) mod visio;
+pub(crate) mod visio_more;
 
 /// A program with its own tool set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -394,6 +395,71 @@ pub(crate) fn check_path(p: &str, extensions: &[&str]) -> Result<String, OfficeE
 
 // ---- the STA host --------------------------------------------------------------------------
 
+thread_local! {
+    /// The run control of the tool running on this STA thread.
+    static CONTROL: std::cell::RefCell<Option<oa_office::RunControl>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the user cancelled the step the running tool belongs to (checked between the pieces
+/// of a long tool, such as the operations of `publisher.edit`).
+pub(crate) fn cancelled() -> bool {
+    CONTROL.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(oa_office::RunControl::is_cancelled)
+    })
+}
+
+/// A file a tool writes must lie in a folder the agent may touch (`security.allowed_dirs` and the
+/// Desktop in the foreground, the output folder in the background) — the policy the document and
+/// file tools follow. With no folders configured (tests) nothing is refused.
+fn check_write_path(ctx: &ToolContext, path: &str) -> Result<(), ToolError> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    match ctx.mode {
+        oa_agent::WorkMode::Background => {
+            roots.extend(ctx.output_dir.iter().map(|d| d.as_path().to_path_buf()))
+        }
+        oa_agent::WorkMode::Foreground => {
+            roots.extend(ctx.allowed_dirs.iter().cloned());
+            if !roots.is_empty()
+                && let Some(home) = std::env::var_os("USERPROFILE")
+            {
+                roots.push(std::path::Path::new(&home).join("Desktop"));
+            }
+        }
+    }
+    path_in_roots(&roots, path).map_err(ToolError::InvalidArgs)
+}
+
+/// Whether `path` lies inside one of `roots` (case-insensitive, no `..`); no roots allow all.
+fn path_in_roots(roots: &[std::path::PathBuf], path: &str) -> Result<(), String> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let norm = |p: &std::path::Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
+    let target = norm(std::path::Path::new(path.trim()));
+    if target.split('\\').any(|s| s == "..") {
+        return Err(format!("“{path}”: `..` is not allowed in paths"));
+    }
+    let inside = roots.iter().any(|r| {
+        let r = norm(r);
+        let r = r.trim_end_matches('\\');
+        target == r || target.starts_with(&format!("{r}\\"))
+    });
+    if inside {
+        Ok(())
+    } else {
+        Err(format!(
+            "“{path}” is outside the folders the agent may write to: {}",
+            roots
+                .iter()
+                .map(|r| r.display().to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ))
+    }
+}
+
 /// The STA thread every app tool runs on, started on first use.
 pub struct AppHost {
     worker: Mutex<Option<StaWorker>>,
@@ -456,7 +522,20 @@ impl AppHost {
         run: RunFn,
         args: Value,
     ) -> tokio::sync::oneshot::Receiver<Result<Done, OfficeError>> {
+        self.call_with(app, run, args, None)
+    }
+
+    /// [`AppHost::call`] with the step's run control: long tools ([`cancelled`]) stop between
+    /// their pieces when the user cancels.
+    fn call_with(
+        &self,
+        app: ExtApp,
+        run: RunFn,
+        args: Value,
+        control: Option<oa_office::RunControl>,
+    ) -> tokio::sync::oneshot::Receiver<Result<Done, OfficeError>> {
         self.submit(move |st| {
+            CONTROL.with(|c| *c.borrow_mut() = control);
             let first = application(st, app).and_then(|d| run(&d, &args));
             match first {
                 Err(OfficeError::Disconnected) => {
@@ -504,6 +583,7 @@ fn application(st: &mut StaState, app: ExtApp) -> Result<Dispatch, OfficeError> 
     let d = match app {
         // A private hidden instance: the user's open database is never touched.
         ExtApp::Access => crate::attach::new_instance(app.prog_id())?,
+        ExtApp::OneNote => onenote::typed(&crate::attach::application(app.prog_id())?),
         _ => crate::attach::application(app.prog_id())?,
     };
     match app {
@@ -577,11 +657,21 @@ impl Tool for AppTool {
 
     fn run<'a>(
         &'a self,
-        _ctx: &'a ToolContext,
+        ctx: &'a ToolContext,
         args: Value,
     ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
-            let rx = self.host.call(self.app, self.spec.run, args);
+            if ctx.control.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            if (self.spec.risk)(&args) == Risk::SaveFile
+                && let Some(path) = args.get("path").and_then(Value::as_str)
+            {
+                check_write_path(ctx, path)?;
+            }
+            let rx = self
+                .host
+                .call_with(self.app, self.spec.run, args, Some(ctx.control.clone()));
             let done = match tokio::time::timeout(CALL_TIMEOUT, rx).await {
                 Err(_) => {
                     return Err(ToolError::Retryable(format!(
@@ -888,6 +978,17 @@ mod tests {
             tool_error(OfficeError::Unsupported("x".into())),
             ToolError::Retryable(_)
         ));
+    }
+
+    #[test]
+    fn written_files_stay_in_the_allowed_folders() {
+        let roots = vec![std::path::PathBuf::from(r"C:\Users\me\Documents")];
+        assert!(path_in_roots(&roots, r"C:\Users\me\Documents\a.pdf").is_ok());
+        assert!(path_in_roots(&roots, r"c:/users/ME/documents/sub/a.pub").is_ok());
+        assert!(path_in_roots(&roots, r"C:\Users\me\DocumentsX\a.pdf").is_err());
+        assert!(path_in_roots(&roots, r"C:\Windows\a.pdf").is_err());
+        assert!(path_in_roots(&roots, r"C:\Users\me\Documents\..\a.pdf").is_err());
+        assert!(path_in_roots(&[], r"C:\anything.pdf").is_ok());
     }
 
     #[test]

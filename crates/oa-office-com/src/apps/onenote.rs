@@ -89,6 +89,31 @@ pub(crate) struct AppendArgs {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Replacement {
+    /// Text to find (as the page shows it).
+    find: String,
+    /// What it becomes ("" deletes it).
+    with: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditArgs {
+    /// Page id from onenote.list or onenote.search.
+    page_id: String,
+    /// New page title.
+    #[serde(default)]
+    title: Option<String>,
+    /// Replacements in order; each changes every occurrence on the page.
+    #[serde(default)]
+    replace: Vec<Replacement>,
+    /// Delete every paragraph containing this text.
+    #[serde(default)]
+    delete_paragraphs_with: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct OpenArgs {
     /// Notebook, section or page id to show in OneNote.
     id: String,
@@ -132,7 +157,8 @@ pub(crate) static SPECS: &[Spec] = &[
         risk: read,
         title: "Searching OneNote",
         run: search,
-        untrusted: false,
+        // Page titles of shared notebooks are other people's words.
+        untrusted: true,
     },
     Spec {
         name: "onenote.create_page",
@@ -152,6 +178,16 @@ pub(crate) static SPECS: &[Spec] = &[
         risk: edit,
         title: "Writing to a OneNote page",
         run: append,
+        untrusted: false,
+    },
+    Spec {
+        name: "onenote.edit_page",
+        description: "Change an existing OneNote page in place: a new title, find-and-replace of text (every occurrence), and deleting paragraphs that contain some text; the rest of the page and its formatting stay. Example: {\"page_id\":\"{page id}\",\"title\":\"周会 10-17\",\"replace\":[{\"find\":\"待定\",\"with\":\"已确认\"}]}",
+        schema: schema_of::<EditArgs>,
+        check: check_of::<EditArgs>,
+        risk: edit,
+        title: "Editing a OneNote page",
+        run: edit_page,
         untrusted: false,
     },
     Spec {
@@ -178,7 +214,12 @@ pub(crate) static SPECS: &[Spec] = &[
 
 /// Calls `method` with a string out-parameter inserted at position `at` and returns what the
 /// program wrote there.
-fn out_str(app: &Dispatch, method: &str, args: Vec<Arg<'_>>, at: usize) -> Result<String, OfficeError> {
+pub(super) fn out_str(
+    app: &Dispatch,
+    method: &str,
+    args: Vec<Arg<'_>>,
+    at: usize,
+) -> Result<String, OfficeError> {
     let cell = RefCell::new(BSTR::new());
     {
         let mut a = args;
@@ -340,7 +381,7 @@ pub(crate) fn page_text(xml: &str) -> Result<(String, Vec<String>), OfficeError>
     Ok((title, paragraphs))
 }
 
-fn read_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn read_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: PageArgs = args(v)?;
     // GetPageContent(pageId, out xml, piBasic = 0, xsSchema)
     let xml = out_str(
@@ -445,7 +486,7 @@ fn new_page(app: &Dispatch, section: &str) -> Result<String, OfficeError> {
     out_str(app, "CreateNewPage", vec![Arg::Str(section), Arg::I32(0)], 1)
 }
 
-fn create_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn create_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: CreateArgs = args(v)?;
     let section = match a.section_id.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(s) => s.to_owned(),
@@ -462,7 +503,7 @@ fn create_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     ])))
 }
 
-fn append(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn append(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: AppendArgs = args(v)?;
     if a.text.trim().is_empty() {
         return Err(OfficeError::InvalidArgument("text is empty".into()));
@@ -477,7 +518,7 @@ fn open(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     Ok(Done::new(ok(&[])))
 }
 
-fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: ExportArgs = args(v)?;
     let path = check_path(&a.path, &["pdf", "docx", "xps", "mht", "mhtml"])?;
     let lower = path.to_ascii_lowercase();
@@ -496,6 +537,219 @@ fn export(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
         &[Arg::Str(&a.id), Arg::Str(&path), Arg::I32(format), Arg::Str("")],
     )?;
     Ok(Done::new(ok(&[("path", json!(path))])))
+}
+
+fn page_xml(app: &Dispatch, page_id: &str) -> Result<String, OfficeError> {
+    // GetPageContent(pageId, out xml, piBasic = 0, xsSchema)
+    out_str(
+        app,
+        "GetPageContent",
+        vec![Arg::Str(page_id), Arg::I32(0), Arg::I32(XS_2013)],
+        1,
+    )
+}
+
+/// What `edit_page` changed.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct PageEdit {
+    pub(crate) xml: String,
+    pub(crate) replaced: usize,
+    pub(crate) deleted: usize,
+    pub(crate) retitled: bool,
+}
+
+/// The page XML with the edits applied: every `one:T` run whose text holds a `find` gets it
+/// replaced (inside its markup when the run is one plain piece of text, as plain text otherwise),
+/// OEs whose text holds `delete_with` go, and the title becomes `title`. Text is spliced into the
+/// original XML, so ids, styles and everything else on the page stay as they are.
+pub(crate) fn edit_xml(
+    xml: &str,
+    title: Option<&str>,
+    replace: &[(String, String)],
+    delete_with: Option<&str>,
+) -> Result<PageEdit, OfficeError> {
+    let doc =
+        roxmltree::Document::parse(xml).map_err(|e| OfficeError::Com(format!("OneNote page XML: {e}")))?;
+    let is = |n: &roxmltree::Node<'_, '_>, name: &str| {
+        n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS)
+    };
+    let root = doc.root_element();
+    let in_title = |n: &roxmltree::Node<'_, '_>| n.ancestors().any(|a| is(&a, "Title"));
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut out = PageEdit::default();
+    // Paragraphs to delete: whole OEs outside the title.
+    let mut deleted_ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    if let Some(d) = delete_with.filter(|d| !d.is_empty()) {
+        for oe in root.descendants().filter(|n| is(n, "OE") && !in_title(n)) {
+            let own: String = oe
+                .children()
+                .filter(|n| is(n, "T"))
+                .map(|n| plain(n.text().unwrap_or_default()))
+                .collect();
+            if own.contains(d) && !deleted_ranges.iter().any(|r| r.contains(&oe.range().start)) {
+                deleted_ranges.push(oe.range());
+                edits.push((oe.range(), String::new()));
+                out.deleted += 1;
+            }
+        }
+    }
+    let mut first_title = true;
+    for t in root.descendants().filter(|n| is(n, "T")) {
+        let r = t.range();
+        if deleted_ranges.iter().any(|d| d.contains(&r.start)) {
+            continue;
+        }
+        let fragment = t.text().unwrap_or_default();
+        let source = &xml[r.clone()];
+        let open_end = source.find('>').map_or(0, |i| i + 1);
+        if source[..open_end].ends_with("/>") {
+            continue;
+        }
+        let open = &source[..open_end];
+        let new_fragment = if in_title(&t) && title.is_some() {
+            let new = if first_title {
+                escape_text(title.unwrap_or_default())
+            } else {
+                String::new()
+            };
+            first_title = false;
+            out.retitled = true;
+            Some(new)
+        } else {
+            let mut text = plain(fragment);
+            let mut frag = fragment.to_owned();
+            let mut hit = false;
+            for (find, with) in replace {
+                if find.is_empty() || !text.contains(find.as_str()) {
+                    continue;
+                }
+                let count = text.matches(find.as_str()).count();
+                out.replaced += count;
+                hit = true;
+                text = text.replace(find.as_str(), with);
+                let (ef, ew) = (escape_text(find), escape_text(with));
+                frag = if frag.matches(&ef).count() == count {
+                    frag.replace(&ef, &ew)
+                } else {
+                    escape_text(&text)
+                };
+            }
+            hit.then_some(frag)
+        };
+        if let Some(f) = new_fragment {
+            edits.push((r, format!("{open}<![CDATA[{f}]]></one:T>")));
+        }
+    }
+    if title.is_some() && !out.retitled {
+        return Err(OfficeError::InvalidArgument(
+            "this page has no title to change".into(),
+        ));
+    }
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut s = xml.to_owned();
+    for (r, with) in edits {
+        s.replace_range(r, &with);
+    }
+    out.xml = s;
+    Ok(out)
+}
+
+/// Text as a `one:T` fragment: HTML-escaped (`>` too, so it can never end the CDATA).
+fn escape_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub(super) fn edit_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: EditArgs = args(v)?;
+    if a.title.is_none() && a.replace.is_empty() && a.delete_paragraphs_with.is_none() {
+        return Err(OfficeError::InvalidArgument(
+            "give title, replace or delete_paragraphs_with".into(),
+        ));
+    }
+    if a.replace.iter().any(|r| r.find.is_empty()) {
+        return Err(OfficeError::InvalidArgument(
+            "a replacement's find is empty".into(),
+        ));
+    }
+    let xml = page_xml(app, &a.page_id)?;
+    let pairs: Vec<(String, String)> = a
+        .replace
+        .iter()
+        .map(|r| (r.find.clone(), r.with.clone()))
+        .collect();
+    let edit = edit_xml(
+        &xml,
+        a.title.as_deref(),
+        &pairs,
+        a.delete_paragraphs_with.as_deref(),
+    )?;
+    if edit.replaced == 0 && edit.deleted == 0 && !edit.retitled {
+        return Err(OfficeError::InvalidArgument(
+            "nothing on the page matched; onenote.read_page shows its text".into(),
+        ));
+    }
+    update(app, &edit.xml)?;
+    Ok(Done::new(ok(&[
+        ("replaced", json!(edit.replaced)),
+        ("deleted_paragraphs", json!(edit.deleted)),
+        ("retitled", json!(edit.retitled)),
+    ])))
+}
+
+/// OneNote's `IApplication` and its type library.
+const IAPPLICATION: windows_core::GUID =
+    windows_core::GUID::from_u128(0x452ac71a_b655_4967_a208_a4cc39dd7949);
+const TYPELIB: &str = "{0EA692EE-BB50-4E3C-AEF0-356D91732725}";
+
+/// A string value under HKEY_CLASSES_ROOT.
+fn classes_root_string(subkey: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
+    let key = windows_core::HSTRING::from(subkey);
+    let mut buf = vec![0u16; 1024];
+    let mut size = u32::try_from(buf.len() * 2).unwrap_or(0);
+    // SAFETY: `buf` holds `size` bytes and outlives the call; the strings are NUL-terminated.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            windows_core::PCWSTR(key.as_ptr()),
+            windows_core::PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.is_empty())
+}
+
+/// Where OneNote's type library is: the registered path (64- or 32-bit entry), else the usual
+/// Click-to-Run place.
+fn typelib_path() -> Option<String> {
+    for version in ["1.1", "1.0"] {
+        for platform in ["win64", "win32"] {
+            if let Some(p) = classes_root_string(&format!("TypeLib\\{TYPELIB}\\{version}\\0\\{platform}")) {
+                return Some(p);
+            }
+        }
+    }
+    let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let exe = format!(r"{program_files}\Microsoft Office\root\Office16\ONENOTE.EXE");
+    std::path::Path::new(&exe).is_file().then(|| format!("{exe}\\3"))
+}
+
+/// OneNote's `Application`, called through its type library: with 64-bit Office the library is
+/// often registered for Win32 only, and then OneNote's own `IDispatch` refuses every call
+/// (TYPE_E_LIBNOTREGISTERED, seen on Office 2021 here). Falls back to the plain object.
+pub(crate) fn typed(app: &Dispatch) -> Dispatch {
+    typelib_path()
+        .and_then(|path| app.typed(&path, IAPPLICATION).ok())
+        .unwrap_or_else(|| app.clone())
 }
 
 /// A new page in Quick Notes, shown in OneNote (tile).
@@ -573,6 +827,35 @@ mod tests {
         let (title, paragraphs) = page_text(&xml).unwrap_or_default();
         assert_eq!(title, "a < b");
         assert_eq!(paragraphs, ["x ]]> y", "& z"]);
+    }
+
+    #[test]
+    fn page_edits_splice_text_and_keep_the_rest() {
+        let xml = r#"<?xml version="1.0"?><one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="{P}" name="T">
+<one:Title><one:OE objectID="t1"><one:T><![CDATA[旧标题]]></one:T></one:OE></one:Title>
+<one:Outline objectID="o1"><one:OEChildren>
+<one:OE objectID="a"><one:T lang="zh-CN"><![CDATA[方案<span style='font-weight:bold'>待定</span>，下周待定]]></one:T></one:OE>
+<one:OE objectID="b"><one:T><![CDATA[删掉这一段 A&amp;B]]></one:T></one:OE>
+<one:OE objectID="c"><one:T><![CDATA[保留 待定]]></one:T></one:OE>
+</one:OEChildren></one:Outline></one:Page>"#;
+        let e = edit_xml(
+            xml,
+            Some("新 <标题>"),
+            &[("待定".into(), "已确认".into())],
+            Some("删掉"),
+        )
+        .expect("edit");
+        assert_eq!((e.replaced, e.deleted, e.retitled), (3, 1, true));
+        let (title, paragraphs) = page_text(&e.xml).expect("parse");
+        assert_eq!(title, "新 <标题>");
+        assert_eq!(paragraphs, ["方案已确认，下周已确认", "保留 已确认"]);
+        assert!(
+            e.xml.contains("objectID=\"c\"") && e.xml.contains("lang=\"zh-CN\""),
+            "ids and attributes stay"
+        );
+        assert!(!e.xml.contains("objectID=\"b\""), "the paragraph went");
+        let none = edit_xml(xml, None, &[("不存在".into(), "x".into())], None).expect("edit");
+        assert_eq!(none.replaced, 0);
     }
 
     #[test]

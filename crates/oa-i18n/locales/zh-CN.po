@@ -3259,3 +3259,27 @@ msgstr "已做平滑切换"
 
 msgid "Moved an animation"
 msgstr "已调整动画顺序"
+
+msgid "Deleting a Project task"
+msgstr "删除 Project 任务"
+
+msgid "Exporting a Project plan"
+msgstr "导出 Project 计划"
+
+msgid "Formatting Visio text"
+msgstr "设置 Visio 文字格式"
+
+msgid "Reading a Visio shape"
+msgstr "读取 Visio 形状"
+
+msgid "Writing Visio shape data"
+msgstr "写入 Visio 形状数据"
+
+msgid "Styling a Visio shape"
+msgstr "设置 Visio 形状样式"
+
+msgid "Editing a OneNote page"
+msgstr "编辑 OneNote 页面"
+
+msgid "Changing an Outlook draft"
+msgstr "修改 Outlook 草稿"

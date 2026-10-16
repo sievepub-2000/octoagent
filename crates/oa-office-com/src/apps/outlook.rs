@@ -89,6 +89,49 @@ pub(crate) struct DraftArgs {
     /// With reply_to_entry_id: reply to everyone.
     #[serde(default)]
     reply_all: bool,
+    /// Blind copies, separated by ';'.
+    #[serde(default)]
+    bcc: Option<String>,
+    /// Absolute paths of files to attach.
+    #[serde(default)]
+    attachments: Vec<String>,
+    /// low, normal or high.
+    #[serde(default)]
+    importance: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateDraftArgs {
+    /// Entry id of the draft (from outlook.draft_mail or outlook.list_mail of Drafts).
+    entry_id: String,
+    /// New recipients, separated by ';'.
+    #[serde(default)]
+    to: Option<String>,
+    /// New copies, separated by ';'.
+    #[serde(default)]
+    cc: Option<String>,
+    /// New blind copies, separated by ';'.
+    #[serde(default)]
+    bcc: Option<String>,
+    /// New subject.
+    #[serde(default)]
+    subject: Option<String>,
+    /// New plain-text body (replaces the old one).
+    #[serde(default)]
+    body: Option<String>,
+    /// Text added at the end of the body.
+    #[serde(default)]
+    append: Option<String>,
+    /// Absolute paths of files to attach.
+    #[serde(default)]
+    attach: Vec<String>,
+    /// File names of attachments to remove.
+    #[serde(default)]
+    remove_attachments: Vec<String>,
+    /// low, normal or high.
+    #[serde(default)]
+    importance: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -180,6 +223,16 @@ pub(crate) static SPECS: &[Spec] = &[
         risk: edit,
         title: "Writing an Outlook draft",
         run: draft_mail,
+        untrusted: false,
+    },
+    Spec {
+        name: "outlook.update_draft",
+        description: "Change an Outlook draft that is not sent yet: recipients, subject, body (replace or append), attachments (add or remove by name), importance; it is saved and shown again. Example: {\"entry_id\":\"…\",\"append\":\"附件是最新版本。\",\"attach\":[\"C:\\\\Users\\\\me\\\\Documents\\\\report.pdf\"]}",
+        schema: schema_of::<UpdateDraftArgs>,
+        check: check_of::<UpdateDraftArgs>,
+        risk: edit,
+        title: "Changing an Outlook draft",
+        run: update_draft,
         untrusted: false,
     },
     Spec {
@@ -389,6 +442,13 @@ fn draft_mail(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
             m
         }
     };
+    if let Some(bcc) = a.bcc.as_deref().filter(|c| !c.trim().is_empty()) {
+        mail.put("BCC", Arg::Str(bcc))?;
+    }
+    if let Some(i) = a.importance.as_deref() {
+        mail.put("Importance", Arg::I32(importance(i)?))?;
+    }
+    attach_files(&mail, &a.attachments)?;
     mail.call("Save", &[])?;
     // Show it (not modal) so the user sees exactly what would go out.
     let _ = mail.call("Display", &[Arg::Bool(false)]);
@@ -593,6 +653,121 @@ pub(crate) fn create_blank(app: &Dispatch) -> Result<String, OfficeError> {
     Ok("new message".into())
 }
 
+/// `OlImportance` of a name.
+fn importance(name: &str) -> Result<i32, OfficeError> {
+    match oa_office::values::normalize_name(name).as_str() {
+        "low" | "低" => Ok(0),
+        "normal" | "普通" => Ok(1),
+        "high" | "高" | "重要" => Ok(2),
+        _ => Err(OfficeError::InvalidArgument(format!(
+            "importance “{name}”: low, normal or high"
+        ))),
+    }
+}
+
+/// Attach files, refusing any that is not an existing file at an absolute path.
+fn attach_files(mail: &Dispatch, paths: &[String]) -> Result<(), OfficeError> {
+    for p in paths {
+        let path = super::check_path(p, &[])?;
+        if !std::path::Path::new(&path).is_file() {
+            return Err(OfficeError::InvalidArgument(format!("no file at {path}")));
+        }
+    }
+    let list = mail.obj("Attachments")?;
+    for p in paths {
+        list.call("Add", &[Arg::Str(p.trim())])?;
+    }
+    Ok(())
+}
+
+fn update_draft(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+    let a: UpdateDraftArgs = args(v)?;
+    if a.body.is_some() && a.append.is_some() {
+        return Err(OfficeError::InvalidArgument(
+            "give body (replace) or append, not both".into(),
+        ));
+    }
+    let nothing = a.to.is_none()
+        && a.cc.is_none()
+        && a.bcc.is_none()
+        && a.subject.is_none()
+        && a.body.is_none()
+        && a.append.is_none()
+        && a.attach.is_empty()
+        && a.remove_attachments.is_empty()
+        && a.importance.is_none();
+    if nothing {
+        return Err(OfficeError::InvalidArgument(
+            "give at least one field to change".into(),
+        ));
+    }
+    let mail = namespace(app)?
+        .call("GetItemFromID", &[Arg::Str(&a.entry_id)])
+        .map_err(|_| OfficeError::InvalidArgument(format!("no Outlook item with entry_id {}", a.entry_id)))?
+        .object("GetItemFromID")?;
+    if mail.int("Class").unwrap_or(0) != OL_CLASS_MAIL || mail.boolean("Sent").unwrap_or(false) {
+        return Err(OfficeError::InvalidArgument(
+            "that item is not an unsent message draft".into(),
+        ));
+    }
+    for (prop, value) in [
+        ("To", &a.to),
+        ("CC", &a.cc),
+        ("BCC", &a.bcc),
+        ("Subject", &a.subject),
+        ("Body", &a.body),
+    ] {
+        if let Some(v) = value {
+            mail.put(prop, Arg::Str(v))?;
+        }
+    }
+    if let Some(more) = &a.append {
+        let body = mail.string("Body").unwrap_or_default();
+        mail.put("Body", Arg::Str(&format!("{}\r\n{more}", body.trim_end())))?;
+    }
+    if let Some(i) = a.importance.as_deref() {
+        mail.put("Importance", Arg::I32(importance(i)?))?;
+    }
+    if !a.remove_attachments.is_empty() {
+        let list = mail.obj("Attachments")?;
+        for name in &a.remove_attachments {
+            let mut found = false;
+            for i in (1..=list.int("Count")?).rev() {
+                let item = list
+                    .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])?
+                    .object("Attachment")?;
+                if item
+                    .string("FileName")
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(name)
+                {
+                    item.call("Delete", &[])?;
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(OfficeError::InvalidArgument(format!(
+                    "the draft has no attachment named {name}"
+                )));
+            }
+        }
+    }
+    attach_files(&mail, &a.attach)?;
+    mail.call("Save", &[])?;
+    let _ = mail.call("Display", &[Arg::Bool(false)]);
+    let list = mail.obj("Attachments")?;
+    let names: Vec<String> = (1..=list.int("Count").unwrap_or(0))
+        .filter_map(|i| list.call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))]).ok())
+        .filter_map(|o| o.object("Attachment").ok())
+        .map(|a| a.string("FileName").unwrap_or_default())
+        .collect();
+    Ok(Done::new(ok(&[
+        ("entry_id", json!(mail.string("EntryID").unwrap_or_default())),
+        ("to", json!(mail.string("To").unwrap_or_default())),
+        ("subject", json!(mail.string("Subject").unwrap_or_default())),
+        ("attachments", json!(names)),
+    ])))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,5 +810,18 @@ mod tests {
         let t = today();
         assert_eq!(t.len(), 16);
         assert!(check_date(&t).is_ok(), "{t}");
+    }
+
+    #[test]
+    fn importance_names_and_draft_changes_are_checked() {
+        assert_eq!(importance("High").ok(), Some(2));
+        assert_eq!(importance("低").ok(), Some(0));
+        assert!(importance("urgent").is_err());
+        let a: UpdateDraftArgs = args(&json!({"entry_id": "x", "append": "p.s."})).expect("parse");
+        assert_eq!(a.append.as_deref(), Some("p.s."));
+        assert!(
+            args::<UpdateDraftArgs>(&json!({"entry_id": "x", "attachments": []})).is_err(),
+            "attach, not attachments"
+        );
     }
 }

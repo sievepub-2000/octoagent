@@ -69,6 +69,14 @@ pub(crate) fn run(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let mut results = Vec::new();
     let mut failure = None;
     for (i, op) in a.ops.iter().enumerate() {
+        if super::cancelled() {
+            failure = Some((
+                i,
+                op.name(),
+                OfficeError::InvalidArgument("cancelled by the user".into()),
+            ));
+            break;
+        }
         match apply(&doc, op) {
             Ok(r) => results.push(r),
             Err(e) => {
@@ -939,6 +947,9 @@ fn flow(
     let mut page_no = i64::from(start);
     let mut added = 0i64;
     while current.obj("TextFrame")?.int("Overflowing").unwrap_or(0) == i64::from(MSO_TRUE) {
+        if super::cancelled() {
+            return Err(OfficeError::InvalidArgument("cancelled by the user".into()));
+        }
         if added >= i64::from(oa_office::pubkit::MAX_NEW_PAGES) {
             return Err(OfficeError::InvalidArgument(format!(
                 "the text still overflows after {added} new pages; make the frame larger or the text shorter"

@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "oa-office-com"
 description = "OctoAgent Windows Office driver: STA workers, message filter, IDispatch layer, Word/Excel/PowerPoint/WPS adapters"
 version.workspace = true
@@ -32,6 +32,7 @@ windows = { workspace = true, features = [
     "Win32_Media_Audio",            # IMessageFilter lives here in windows-rs 0.62
     "Win32_System_Com",
     "Win32_System_Ole",
+    "Win32_System_Registry",          # OneNote's type library path
     "Win32_System_SystemInformation", # GetLocalTime (Outlook calendar default range)
     "Win32_System_Variant",
     "Win32_System_Threading",

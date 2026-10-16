@@ -3259,3 +3259,27 @@ msgstr "모핑 전환을 만듦"
 
 msgid "Moved an animation"
 msgstr "애니메이션 순서를 바꿈"
+
+msgid "Deleting a Project task"
+msgstr "Project 작업 삭제"
+
+msgid "Exporting a Project plan"
+msgstr "Project 계획 내보내기"
+
+msgid "Formatting Visio text"
+msgstr "Visio 텍스트 서식 지정"
+
+msgid "Reading a Visio shape"
+msgstr "Visio 도형 읽기"
+
+msgid "Writing Visio shape data"
+msgstr "Visio 도형 데이터 쓰기"
+
+msgid "Styling a Visio shape"
+msgstr "Visio 도형 스타일 지정"
+
+msgid "Editing a OneNote page"
+msgstr "OneNote 페이지 편집"
+
+msgid "Changing an Outlook draft"
+msgstr "Outlook 임시 보관 메일 수정"

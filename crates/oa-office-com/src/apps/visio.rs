@@ -350,6 +350,46 @@ pub(crate) static SPECS: &[Spec] = &[
         run: save_doc,
         untrusted: false,
     },
+    Spec {
+        name: "visio.format_text",
+        description: "Format part of a Visio shape's text — characters by start/length or found text — or all of it: font, East Asian font, size, bold, italic, underline, colour, alignment; the rest keeps its look. Example: {\"id\":3,\"find\":\"审批\",\"bold\":true,\"color\":\"#C00000\"}",
+        schema: schema_of::<super::visio_more::FormatTextArgs>,
+        check: check_of::<super::visio_more::FormatTextArgs>,
+        risk: edit,
+        title: "Formatting Visio text",
+        run: super::visio_more::format_text,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.read_shape",
+        description: "Read one Visio shape back: text with its formatted runs, position and size (inches), angle, fill, line, shape data and what it connects to. Example: {\"id\":3}",
+        schema: schema_of::<super::visio_more::ShapeArgs>,
+        check: check_of::<super::visio_more::ShapeArgs>,
+        risk: read,
+        title: "Reading a Visio shape",
+        run: super::visio_more::read_shape,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.set_data",
+        description: "Write shape data (Visio's custom properties) of a shape: {label: value} rows are added or changed. Example: {\"id\":3,\"data\":{\"负责人\":\"张三\",\"截止\":\"2026-11-30\"}}",
+        schema: schema_of::<super::visio_more::DataArgs>,
+        check: check_of::<super::visio_more::DataArgs>,
+        risk: edit,
+        title: "Writing Visio shape data",
+        run: super::visio_more::set_data,
+        untrusted: false,
+    },
+    Spec {
+        name: "visio.style_shape",
+        description: "Finer look of a Visio shape: rotation, dashed line, arrowheads, fill transparency, shadow, font, italic and underline of all its text. Example: {\"id\":5,\"line_dash\":\"dash\",\"arrow_end\":\"triangle\",\"shadow\":true}",
+        schema: schema_of::<super::visio_more::StyleArgs>,
+        check: check_of::<super::visio_more::StyleArgs>,
+        risk: edit,
+        title: "Styling a Visio shape",
+        run: super::visio_more::style_shape,
+        untrusted: false,
+    },
 ];
 
 fn active_doc(app: &Dispatch) -> Result<Dispatch, OfficeError> {
@@ -358,7 +398,7 @@ fn active_doc(app: &Dispatch) -> Result<Dispatch, OfficeError> {
     })
 }
 
-fn page(app: &Dispatch, n: Option<u32>) -> Result<Dispatch, OfficeError> {
+pub(super) fn page(app: &Dispatch, n: Option<u32>) -> Result<Dispatch, OfficeError> {
     match n {
         None => app.obj("ActivePage").or_else(|_| {
             let doc = active_doc(app)?;
@@ -380,7 +420,7 @@ fn page(app: &Dispatch, n: Option<u32>) -> Result<Dispatch, OfficeError> {
 }
 
 /// `Shape.CellsU(name).ResultIU` (inches).
-fn cell_inches(shape: &Dispatch, name: &str) -> Value {
+pub(super) fn cell_inches(shape: &Dispatch, name: &str) -> Value {
     shape
         .get("CellsU", &[Arg::Str(name)])
         .and_then(|c| c.object(name))
@@ -392,14 +432,14 @@ fn cell_inches(shape: &Dispatch, name: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn set_formula(shape: &Dispatch, cell: &str, formula: &str) -> Result<(), OfficeError> {
+pub(super) fn set_formula(shape: &Dispatch, cell: &str, formula: &str) -> Result<(), OfficeError> {
     shape
         .get("CellsU", &[Arg::Str(cell)])?
         .object(cell)?
         .put("FormulaU", Arg::Str(formula))
 }
 
-fn shape_by_id(page: &Dispatch, id: i64) -> Result<Dispatch, OfficeError> {
+pub(super) fn shape_by_id(page: &Dispatch, id: i64) -> Result<Dispatch, OfficeError> {
     page.obj("Shapes")?
         .call("ItemFromID", &[Arg::I32(i32::try_from(id).unwrap_or(0))])
         .map_err(|_| OfficeError::InvalidArgument(format!("no shape with id {id} on this page")))?
@@ -407,7 +447,7 @@ fn shape_by_id(page: &Dispatch, id: i64) -> Result<Dispatch, OfficeError> {
 }
 
 /// Runs `f` inside one Visio undo scope, committing it only when `f` succeeds.
-fn undo_scope<T>(
+pub(super) fn undo_scope<T>(
     app: &Dispatch,
     label: &str,
     f: impl FnOnce() -> Result<T, OfficeError>,
@@ -546,7 +586,7 @@ pub(super) fn add_shape(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> 
     ])))
 }
 
-fn connect(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
+pub(super) fn connect(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: ConnectArgs = args(v)?;
     if a.from_id == a.to_id {
         return Err(OfficeError::InvalidArgument(

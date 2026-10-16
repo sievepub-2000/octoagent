@@ -339,3 +339,200 @@ fn visio_draws_a_diagram_formats_and_exports_it() {
     assert!(dir.path().join("flow.png").is_file(), "PNG exported");
     assert!(dir.path().join("flow.vsdx").is_file(), "drawing saved");
 }
+
+/// Processes of `image` running now.
+fn process_count(image: &str) -> usize {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).matches(image).count())
+        .unwrap_or(0)
+}
+
+#[test]
+#[ignore = "needs Microsoft Project installed"]
+fn project_plans_indents_deletes_exports_saves_and_reopens() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temp dir: {e}"));
+    let mpp = dir.path().join("plan.mpp").display().to_string();
+    let pdf = dir.path().join("plan.pdf").display().to_string();
+    let before = process_count("WINPROJ.EXE");
+    let host = AppHost::new(60_000);
+    let result = host
+        .submit(move |_st| {
+            use super::project as p;
+            let app = crate::attach::new_instance("MSProject.Application")?;
+            let _ = app.put("DisplayAlerts", crate::dispatch::Arg::Bool(false));
+            let outcome = (|| {
+                app.obj("Projects")?.call("Add", &[crate::dispatch::Arg::Bool(false)])?;
+                p::add_task(&app, &json!({"name": "设计", "duration": "3d", "start": "2026-11-02"}))?;
+                p::add_task(&app, &json!({"name": "开发", "duration": "5d", "predecessors": "1"}))?;
+                p::add_task(&app, &json!({"name": "接口", "duration": "2d", "outline_level": 2}))?;
+                p::add_task(&app, &json!({"name": "临时", "duration": "1d", "outline_level": 1}))?;
+                p::add_task(&app, &json!({"name": "上线", "duration": "0d", "predecessors": "2", "outline_level": 1}))?;
+                let bad_level = p::update_task(&app, &json!({"id": 4, "outline_level": 4})).is_err();
+                p::update_task(&app, &json!({"id": 3, "percent_complete": 50, "deadline": "2026-11-20", "notes": "先做登录接口"}))?;
+                p::delete_task(&app, &json!({"id": 4}))?;
+                p::export(&app, &json!({"path": pdf}))?;
+                p::save_plan(&app, &json!({"path": mpp}))?;
+                let first = p::list_tasks(&app, &json!({}))?.content;
+                app.call("FileCloseEx", &[crate::dispatch::Arg::I32(0)])?;
+                p::open(&app, &json!({"path": mpp}))?;
+                let reopened = p::list_tasks(&app, &json!({}))?.content;
+                let _ = app.call("FileCloseEx", &[crate::dispatch::Arg::I32(0)]);
+                Ok::<_, oa_office::OfficeError>((first, reopened, bad_level))
+            })();
+            let _ = app.call("Quit", &[crate::dispatch::Arg::I32(0)]);
+            outcome
+        })
+        .blocking_recv()
+        .unwrap_or(Err(oa_office::OfficeError::Disconnected));
+    drop(host);
+    let (first, reopened, bad_level) = result.unwrap_or_else(|e| panic!("project: {e}"));
+    assert!(bad_level, "a jump of two outline levels is refused");
+    assert_eq!(first, reopened, "the saved plan reads back the same");
+    let tasks = reopened["tasks"].as_array().cloned().unwrap_or_default();
+    let names: Vec<&str> = tasks.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["设计", "开发", "接口", "上线"], "{reopened}");
+    assert_eq!(tasks[1]["summary"], true, "开发 holds 接口: {reopened}");
+    assert_eq!(tasks[2]["level"], 2, "{reopened}");
+    assert_eq!(tasks[2]["percent_complete"], 50, "{reopened}");
+    assert_eq!(tasks[2]["notes"], "先做登录接口", "{reopened}");
+    assert!(
+        tasks[2]["deadline"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("2026-11-20")),
+        "{reopened}"
+    );
+    assert_eq!(tasks[3]["milestone"], true, "{reopened}");
+    assert_eq!(
+        tasks[3]["predecessors"], "2",
+        "the link follows the deleted row: {reopened}"
+    );
+    assert!(
+        std::fs::metadata(dir.path().join("plan.pdf")).is_ok_and(|m| m.len() > 1000),
+        "PDF"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while process_count("WINPROJ.EXE") > before && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert!(process_count("WINPROJ.EXE") <= before, "Project exited");
+}
+
+#[test]
+#[ignore = "needs Microsoft Visio installed"]
+fn visio_formats_part_of_a_text_writes_data_and_reads_the_shape_back() {
+    use crate::dispatch::Arg;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temp dir: {e}"));
+    let vsdx = dir.path().join("fine.vsdx").display().to_string();
+    let before = process_count("VISIO.EXE");
+    let host = AppHost::new(60_000);
+    let result = host
+        .submit(move |_st| {
+            let app = crate::attach::new_instance("Visio.InvisibleApp")?;
+            let outcome = (|| {
+                use super::visio as v;
+                use super::visio_more as m;
+                app.obj("Documents")?.call("Add", &[Arg::Str("")])?;
+                let a = v::add_shape(&app, &json!({"text": "提交审批申请", "x": 3, "y": 6, "width": 2.5, "height": 1}))?;
+                let b = v::add_shape(&app, &json!({"text": "Done", "x": 3, "y": 3}))?;
+                let (ida, idb) = (a.content["id"].as_i64().unwrap_or(0), b.content["id"].as_i64().unwrap_or(0));
+                m::format_text(&app, &json!({"id": ida, "find": "审批", "bold": true, "color": "#C00000", "size": 16}))?;
+                m::format_text(&app, &json!({"id": ida, "start": 1, "length": 2, "italic": true, "font_east_asian": "黑体"}))?;
+                m::set_data(&app, &json!({"id": ida, "data": {"负责人": "张三", "Due date": "2026-11-30"}}))?;
+                m::set_data(&app, &json!({"id": ida, "data": {"负责人": "李四"}}))?;
+                let connector = v::connect(&app, &json!({"from_id": ida, "to_id": idb}))?.content["connector_id"].as_i64().unwrap_or(0);
+                m::style_shape(&app, &json!({"id": connector, "line_dash": "dash", "arrow_end": "triangle"}))?;
+                m::style_shape(&app, &json!({"id": idb, "angle_deg": 15, "shadow": true, "fill_transparency_pct": 30, "underline": true}))?;
+                let bad = m::format_text(&app, &json!({"id": ida, "find": "不存在", "bold": true})).is_err();
+                v::save_doc(&app, &json!({"path": vsdx}))?;
+                if let Ok(doc) = app.obj("ActiveDocument") {
+                    let _ = doc.call("Close", &[]);
+                }
+                app.obj("Documents")?.call("Open", &[Arg::Str(&vsdx)])?;
+                let ra = m::read_shape(&app, &json!({"id": ida}))?.content;
+                let rb = m::read_shape(&app, &json!({"id": idb}))?.content;
+                let rc = m::read_shape(&app, &json!({"id": connector}))?.content;
+                Ok::<_, oa_office::OfficeError>((ra, rb, rc, bad))
+            })();
+            if let Ok(doc) = app.obj("ActiveDocument") {
+                let _ = doc.put("Saved", Arg::Bool(true));
+                let _ = doc.call("Close", &[]);
+            }
+            let _ = app.call("Quit", &[]);
+            outcome
+        })
+        .blocking_recv()
+        .unwrap_or(Err(oa_office::OfficeError::Disconnected));
+    drop(host);
+    let (ra, rb, rc, bad) = result.unwrap_or_else(|e| panic!("visio: {e}"));
+    assert!(bad, "text that is not there is refused");
+    let runs = ra["text_runs"].as_array().cloned().unwrap_or_default();
+    let run = |t: &str| {
+        runs.iter()
+            .find(|r| r["text"] == t)
+            .cloned()
+            .unwrap_or_else(|| panic!("no run {t}: {ra}"))
+    };
+    assert_eq!(run("审批")["bold"], true, "{ra}");
+    assert_eq!(run("审批")["color"], "RGB(192,0,0)", "{ra}");
+    assert_eq!(run("提交")["italic"], true, "{ra}");
+    assert_eq!(run("提交")["bold"], false, "the rest keeps its look: {ra}");
+    assert_eq!(run("申请")["bold"], false, "{ra}");
+    assert_eq!(ra["data"]["负责人"], "李四", "changed in place: {ra}");
+    assert_eq!(ra["data"]["Due date"], "2026-11-30", "{ra}");
+    assert!(rb["angle"].as_str().is_some_and(|a| a.contains("15")), "{rb}");
+    assert_eq!(rb["text_runs"][0]["underline"], true, "{rb}");
+    assert_eq!(rc["line_pattern"], "2", "{rc}");
+    assert_eq!(rc["connects"].as_array().map(Vec::len), Some(2), "{rc}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while process_count("VISIO.EXE") > before && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert!(process_count("VISIO.EXE") <= before, "Visio exited");
+}
+
+#[test]
+#[ignore = "needs OneNote (desktop) installed; opens a throw-away notebook in a temp folder"]
+fn onenote_creates_edits_reads_and_exports_a_page_in_a_temp_notebook() {
+    use crate::dispatch::Arg;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temp dir: {e}"));
+    let folder = dir.path().join("OctoAgent测试本").display().to_string();
+    let pdf = dir.path().join("page.pdf").display().to_string();
+    let host = AppHost::new(60_000);
+    let result = host
+        .submit(move |_st| {
+            use super::onenote as o;
+            // OneNote has one instance per user: this works in it, inside a notebook of its own.
+            let app = o::typed(&crate::attach::application("OneNote.Application")?);
+            // OpenHierarchy(path, relativeTo, out id, cftNotebook 1 / cftSection 3)
+            let notebook = o::out_str(&app, "OpenHierarchy", vec![Arg::Str(&folder), Arg::Str(""), Arg::I32(1)], 2)?;
+            let outcome = (|| {
+                let section = o::out_str(&app, "OpenHierarchy", vec![Arg::Str("测试分区.one"), Arg::Str(&notebook), Arg::I32(3)], 2)?;
+                let made = o::create_page(&app, &json!({"section_id": section, "title": "周会 草稿", "text": "议题一：预算待定\n议题二：人员待定\n临时：删掉这一段", "show": false}))?;
+                let page = made.content["page_id"].as_str().unwrap_or_default().to_owned();
+                o::append(&app, &json!({"page_id": page, "text": "结论：下周再议"}))?;
+                let edited = o::edit_page(&app, &json!({"page_id": page, "title": "周会 10-17",
+                    "replace": [{"find": "待定", "with": "已确认"}], "delete_paragraphs_with": "删掉"}))?;
+                let missing = o::edit_page(&app, &json!({"page_id": page, "replace": [{"find": "不存在的字", "with": "x"}]})).is_err();
+                let read = o::read_page(&app, &json!({"page_id": page}))?;
+                o::export(&app, &json!({"id": page, "path": pdf}))?;
+                Ok::<_, oa_office::OfficeError>((edited.content, read.content, missing))
+            })();
+            let _ = app.call("CloseNotebook", &[Arg::Str(&notebook)]);
+            outcome
+        })
+        .blocking_recv()
+        .unwrap_or(Err(oa_office::OfficeError::Disconnected));
+    drop(host);
+    let (edited, read, missing) = result.unwrap_or_else(|e| panic!("onenote: {e}"));
+    assert_eq!(edited["replaced"], 2, "{edited}");
+    assert_eq!(edited["deleted_paragraphs"], 1, "{edited}");
+    assert!(missing, "text that is not there is refused");
+    assert_eq!(read["title"], "周会 10-17", "{read}");
+    assert_eq!(
+        read["text"], "议题一：预算已确认\n议题二：人员已确认\n结论：下周再议",
+        "{read}"
+    );
+    assert!(dir.path().join("page.pdf").is_file(), "PDF exported");
+}

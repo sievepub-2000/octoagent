@@ -7,7 +7,7 @@ use oa_office::OfficeError;
 use serde_json::Value;
 use windows::Win32::System::Com::{
     DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPATCH_PROPERTYPUTREF,
-    DISPPARAMS, EXCEPINFO, IDispatch,
+    DISPPARAMS, EXCEPINFO, IDispatch, ITypeInfo,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows_core::{GUID, HSTRING, PCWSTR};
@@ -25,6 +25,15 @@ const LCID: u32 = 0x0400;
 pub(crate) struct Dispatch {
     inner: IDispatch,
     ids: std::rc::Rc<RefCell<HashMap<String, i32>>>,
+    /// Calls through the type library instead of the object's own `IDispatch` (see
+    /// [`Dispatch::typed`]).
+    typed: Option<std::rc::Rc<Typed>>,
+}
+
+/// An interface and its type information, for [`Dispatch::typed`].
+struct Typed {
+    info: ITypeInfo,
+    iface: windows_core::IUnknown,
 }
 
 /// A value returned from Office: plain data or another object.
@@ -90,7 +99,42 @@ impl Dispatch {
         Self {
             inner,
             ids: std::rc::Rc::default(),
+            typed: None,
         }
+    }
+
+    /// The same object, called through `ITypeInfo::Invoke` on its dual interface `iid` with the
+    /// type library loaded from `tlb` (a file, or `exe\n` for a resource). For programs whose own
+    /// `IDispatch` cannot find their type library — OneNote in 64-bit Office registers it for
+    /// Win32 only, so every late-bound call fails with TYPE_E_LIBNOTREGISTERED.
+    pub(crate) fn typed(&self, tlb: &str, iid: GUID) -> Result<Self, OfficeError> {
+        use windows::Win32::System::Ole::{LoadTypeLibEx, REGKIND_NONE};
+        use windows_core::Interface;
+        let wide = HSTRING::from(tlb);
+        // SAFETY: `wide` is a valid NUL-terminated path for the duration of the call.
+        let lib = unsafe { LoadTypeLibEx(PCWSTR(wide.as_ptr()), REGKIND_NONE) }
+            .map_err(|e| OfficeError::Com(format!("cannot load the type library {tlb}: {e}")))?;
+        let com = |e: windows_core::Error| OfficeError::Com(format!("type library {tlb}: {e}"));
+        // SAFETY: plain COM calls on a live type library.
+        let info = unsafe {
+            let dispatch_side = lib.GetTypeInfoOfGuid(&iid).map_err(com)?;
+            // A dual interface: index -1 is its vtable side, which ITypeInfo::Invoke needs.
+            match dispatch_side.GetRefTypeOfImplType(u32::MAX) {
+                Ok(href) => dispatch_side.GetRefTypeInfo(href).map_err(com)?,
+                Err(_) => dispatch_side,
+            }
+        };
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `raw` receives an AddRef'ed interface pointer on success, owned by `from_raw`.
+        let iface = unsafe {
+            self.inner.query(&iid, &mut raw).ok().map_err(com)?;
+            windows_core::IUnknown::from_raw(raw)
+        };
+        Ok(Self {
+            inner: self.inner.clone(),
+            ids: std::rc::Rc::default(),
+            typed: Some(std::rc::Rc::new(Typed { info, iface })),
+        })
     }
 
     pub(crate) fn raw(&self) -> &IDispatch {
@@ -105,10 +149,14 @@ impl Dispatch {
         let wide = HSTRING::from(name);
         let names = [PCWSTR(wide.as_ptr())];
         let mut id = 0i32;
-        // SAFETY: `names` holds one valid NUL-terminated wide string that outlives the call; `id` receives one DISPID.
-        unsafe {
-            self.inner
-                .GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, LCID, &mut id)
+        match &self.typed {
+            // SAFETY: `names` holds one valid NUL-terminated wide string that outlives the call; `id` receives one MEMBERID.
+            Some(t) => unsafe { t.info.GetIDsOfNames(names.as_ptr(), 1, &mut id) },
+            // SAFETY: `names` holds one valid NUL-terminated wide string that outlives the call; `id` receives one DISPID.
+            None => unsafe {
+                self.inner
+                    .GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, LCID, &mut id)
+            },
         }
         .map_err(|e| classify(e.code().0, name, None))?;
         self.ids.borrow_mut().insert(key, id);
@@ -147,19 +195,35 @@ impl Dispatch {
             result = OwnedVariant::default();
             let mut excep = EXCEPINFO::default();
             let mut arg_err = 0u32;
-            // SAFETY: `params` points at `vars` (OwnedVariant is repr(transparent) over VARIANT) and at
-            // `put_id`, all alive for the duration of the call; out-params point at locals we own.
-            let hr = unsafe {
-                self.inner.Invoke(
-                    id,
-                    &GUID::zeroed(),
-                    LCID,
-                    flags,
-                    &params,
-                    Some(std::ptr::from_mut(&mut result.0)),
-                    Some(std::ptr::from_mut(&mut excep)),
-                    Some(std::ptr::from_mut(&mut arg_err)),
-                )
+            let hr = match &self.typed {
+                // SAFETY: as for the plain call below; `iface` is the interface the type information
+                // describes, alive while `self` is.
+                Some(t) => unsafe {
+                    t.info.Invoke(
+                        windows_core::Interface::as_raw(&t.iface),
+                        id,
+                        flags,
+                        std::ptr::from_ref(&params).cast_mut(),
+                        std::ptr::from_mut(&mut result.0),
+                        std::ptr::from_mut(&mut excep),
+                        std::ptr::from_mut(&mut arg_err),
+                    )
+                },
+                // SAFETY: `params` points at `vars` (OwnedVariant is repr(transparent) over VARIANT)
+                // and at `put_id`, all alive for the duration of the call; out-params point at
+                // locals we own.
+                None => unsafe {
+                    self.inner.Invoke(
+                        id,
+                        &GUID::zeroed(),
+                        LCID,
+                        flags,
+                        &params,
+                        Some(std::ptr::from_mut(&mut result.0)),
+                        Some(std::ptr::from_mut(&mut excep)),
+                        Some(std::ptr::from_mut(&mut arg_err)),
+                    )
+                },
             };
             let Err(e) = hr else { break };
             let code = e.code().0;
