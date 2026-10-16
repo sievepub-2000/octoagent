@@ -74,6 +74,9 @@ mod guard {
     const WORKER_EVERY: Duration = Duration::from_secs(30 * 60);
     /// OctoAgent idle this long before the worker starts.
     const WORKER_IDLE: Duration = Duration::from_secs(120);
+    /// The daily health check waits this long after the guard starts: WeKnora and the embedding
+    /// service take a while to answer, and a check right away reported them as problems.
+    const HEALTH_SETTLE: Duration = Duration::from_secs(180);
     /// A pass of the supervisor loop takes about `TICK`; one this long means the computer slept.
     const SUSPEND_GAP: Duration = Duration::from_secs(15);
 
@@ -500,6 +503,7 @@ mod guard {
         let mut status = String::new();
         let mut low_memory_warned: Option<Instant> = None;
         let mut state = GuardState::load(&ctx.paths);
+        let started = Instant::now();
         let mut last_jobs = Instant::now() - JOBS_EVERY;
         let mut watch = upkeep::Watch::default();
         let mut last_watch = Instant::now();
@@ -856,6 +860,7 @@ mod guard {
                 if !main.busy {
                     if ctx.settings.guard.health_check_daily
                         && !health_running
+                        && now.duration_since(started) >= HEALTH_SETTLE
                         && today_secs.saturating_sub(state.last_health) >= DAY
                     {
                         health_running = true;
@@ -917,7 +922,6 @@ mod guard {
         }
     }
 
-    /// Tell the user about services that were restarted or given up.
     /// Whether WeKnora still needs setting up for OctoAgent: it is installed and running (with the
     /// embedding service), and the set-up is incomplete, failed last time, or its MCP server file
     /// is gone.
@@ -936,6 +940,7 @@ mod guard {
         !state.complete() || state.last_error.is_some() || !ctx.server_json().is_file()
     }
 
+    /// Tell the user about services that were restarted or given up.
     fn notify_services(ctx: &Context, tray: &TrayHandle, events: Vec<services::Event>) {
         for e in events {
             let (text, warning) = match &e {

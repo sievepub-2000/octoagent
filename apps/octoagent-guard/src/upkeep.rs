@@ -784,7 +784,6 @@ pub(crate) fn due<'a>(
 
 // ── watching the editable folders ──────────────────────────────────────────────────────────────
 
-/// Newest modification time under `dir` (three levels deep).
 /// Newest modification time under `dir` (three levels deep), leaving out the top-level folders
 /// named in `skip`.
 fn newest(dir: &Path, skip: &[&str]) -> Option<SystemTime> {
