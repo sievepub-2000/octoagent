@@ -3880,6 +3880,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "oa-core",
+ "oa-i18n",
  "oa-llm",
  "oa-office",
  "pa-agent",
