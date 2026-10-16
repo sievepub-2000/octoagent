@@ -13,8 +13,9 @@ use std::time::Duration;
 use oa_llm::{ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream};
 use tokio_util::sync::CancellationToken;
 
-use crate::context::{History, PromptInputs, system_prompt};
+use crate::context::{History, PromptInputs, SystemPrompt};
 use crate::guard::{GuardConfig, Guards, turn_signature};
+use crate::pinned::{ABANDONED_HEADING, Attempt, AttemptKind, AttemptLedger, Pinned, PinnedState, Recorder};
 use crate::policy::{ApprovalPolicy, Decision, decide};
 use crate::registry::ToolRegistry;
 use crate::{AgentEvent, FinishReason, ToolContext, ToolError};
@@ -23,9 +24,17 @@ use crate::{AgentEvent, FinishReason, ToolContext, ToolError};
 pub static COMPACT: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
     name: "agent/compact",
     about: "长对话压缩成摘要 / summarising the older part of a long conversation",
-    default: "You compress an editing session. Keep goals, changes made and where, \
-key facts with provenance; mark unsourced numbers (unverified); ≤ 400 words; \
-same language as the conversation.",
+    default: "You compress the older part of an editing session so the work can go on without it. Write in the conversation's language, at most 450 words (about 800 Chinese characters), under these five headings, each kept exactly as written here in English:
+## Requests
+What the user asked for that still matters and any refinement of the conversation goal (the goal itself is kept separately).
+## Done
+Every change made, with where (document, heading or paragraph, sheet and range, slide) and how (tool or method).
+## Facts
+Names, numbers and decisions with their source; mark numbers that have no source (unverified).
+## Tried and abandoned
+Each approach that was tried and given up, one line each: \"- what was tried → why it failed or was dropped\" (the error, the user's refusal or undo, a wrong result). Keep every item of an earlier summary's \"Tried and abandoned\" section that still applies. Write \"- none\" if nothing was abandoned.
+## Next
+What remains to be done.",
 };
 
 /// The last, tool-less turn when the step limit is reached (`prompts\agent\wrap_up.md`).
@@ -60,6 +69,10 @@ pub struct AgentConfig {
     pub max_output_tokens: Option<u32>,
     /// (name, one-line description) skills offered in the prompt.
     pub skills: Vec<(String, String)>,
+    /// Offer `task.set_goal` / `task.update_goal` (the chat conversation; not batch sub-agents).
+    pub goal_tools: bool,
+    /// How long a summary of older messages may take before the mechanical digest is used.
+    pub summary_deadline: Duration,
 }
 
 impl Default for AgentConfig {
@@ -75,6 +88,8 @@ impl Default for AgentConfig {
             temperature: None,
             max_output_tokens: None,
             skills: Vec::new(),
+            goal_tools: true,
+            summary_deadline: Duration::from_secs(60),
         }
     }
 }
@@ -127,19 +142,33 @@ pub struct AgentRunResult {
     pub steps: u32,
 }
 
+/// A compaction that happened: how many leading messages the summary stands for, and the summary.
+struct Compacted {
+    cut: usize,
+    summary: String,
+    model_written: bool,
+}
+
+/// Whether `m` is the user half of a summary pair.
+fn is_summary(m: &ChatMessage) -> bool {
+    matches!(m, ChatMessage::User(parts)
+        if matches!(parts.first(), Some(ContentPart::Text(t)) if t.starts_with("[Summary of earlier conversation]")))
+}
+
 /// Compact the history when it exceeds the budget (§10.7).
 ///
 /// First stale tool outputs are trimmed; if still over budget, everything older than the recent
 /// window — but never the current task, which starts at `task_start` — is replaced by a summary
-/// (model-written, 30 s deadline, no tools; mechanical digest on failure). Returns how many leading
-/// messages the summary replaced, and the summary, when it did.
+/// (model-written within `cfg.summary_deadline`, no tools; mechanical digest on failure). The
+/// summary always ends with the "Tried and abandoned" section ([`with_abandoned`]).
 async fn compact_history<M: ChatModel>(
     history: &mut History,
     task_start: usize,
     cfg: &AgentConfig,
     model: &Arc<M>,
     cancel: &CancellationToken,
-) -> Option<(usize, String)> {
+    pinned: &PinnedState,
+) -> Option<Compacted> {
     if history.size_bytes() <= cfg.context_budget_bytes {
         return None;
     }
@@ -149,41 +178,81 @@ async fn compact_history<M: ChatModel>(
     }
     // None: only the current task is left; it cannot be summarized away.
     let cut = history.compaction_point(cfg.keep_recent_bytes, task_start)?;
+    // Only the previous summary pair would go: summarizing it again gains nothing.
+    if cut <= 2 && history.messages.first().is_some_and(is_summary) {
+        return None;
+    }
     let digest = history.digest_before(cut);
-    let req = summary_request(&history.messages[..cut]);
-    let summary = match tokio::time::timeout(
-        Duration::from_secs(30),
+    let req = summary_request(&history.messages[..cut], pinned);
+    let (summary, model_written) = match tokio::time::timeout(
+        cfg.summary_deadline,
         collect_stream(model.stream(req, cancel.child_token()).await, cancel),
     )
     .await
     {
-        Ok(Ok(resp)) if !resp.text.trim().is_empty() => resp.text,
-        Ok(Ok(_)) => digest,
+        Ok(Ok(resp)) if !resp.text.trim().is_empty() => (resp.text, true),
+        Ok(Ok(_)) => (digest, false),
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "summary model failed; using mechanical digest");
-            digest
+            (digest, false)
         }
         Err(_) => {
             tracing::warn!("summary model timed out; using mechanical digest");
-            digest
+            (digest, false)
         }
     };
+    let summary = with_abandoned(summary, &pinned.abandoned);
     history.replace_before(cut, &summary);
-    Some((cut, summary))
+    tracing::info!(cut, bytes = summary.len(), model_written, "history compacted");
+    Some(Compacted {
+        cut,
+        summary,
+        model_written,
+    })
 }
 
-/// The model request that summarizes `older` with the compaction prompt.
-fn summary_request(older: &[ChatMessage]) -> ChatRequest {
+/// A summary that lacks the "Tried and abandoned" section gets it from the ledger (or "- none"),
+/// so the section survives an edited compaction prompt, a small model and the mechanical digest.
+#[must_use]
+pub fn with_abandoned(summary: String, ledger: &AttemptLedger) -> String {
+    if summary
+        .lines()
+        .any(|l| l.trim_start().starts_with(ABANDONED_HEADING))
+    {
+        return summary;
+    }
+    let body = if ledger.is_empty() {
+        "- none".to_owned()
+    } else {
+        ledger.render(crate::pinned::LEDGER_RENDER_BYTES)
+    };
+    format!("{}\n\n{ABANDONED_HEADING}\n{body}", summary.trim_end())
+}
+
+/// The model request that summarizes `older` with the compaction prompt, told about the goal
+/// (kept separately) and the failures OctoAgent recorded.
+fn summary_request(older: &[ChatMessage], pinned: &PinnedState) -> ChatRequest {
     let mut messages = vec![ChatMessage::System(oa_core::prompts::text(&COMPACT).into_owned())];
     messages.extend(older.iter().cloned());
-    messages.push(ChatMessage::User(vec![ContentPart::Text(
-        "Summarize the conversation above as instructed.".to_string(),
-    )]));
+    let mut ask =
+        "Summarize the conversation above as instructed. Keep the five headings exactly as written in the instructions."
+            .to_string();
+    if let Some(goal) = &pinned.goal {
+        let objective: String = goal.objective.chars().take(300).collect();
+        ask.push_str(&format!(
+            "\nThe conversation goal is kept separately (do not restate it): {objective}"
+        ));
+    }
+    if !pinned.abandoned.is_empty() {
+        ask.push_str("\nFailures OctoAgent recorded (put the ones that still matter under \"## Tried and abandoned\"):\n");
+        ask.push_str(&pinned.abandoned.render(1500));
+    }
+    messages.push(ChatMessage::User(vec![ContentPart::Text(ask)]));
     ChatRequest {
         messages,
         tools: Vec::new(),
         temperature: Some(0.0),
-        max_tokens: Some(1024),
+        max_tokens: Some(1536),
     }
 }
 
@@ -198,6 +267,7 @@ pub async fn summarize_conversation<M: ChatModel>(
     messages: &[ChatMessage],
     cfg: &AgentConfig,
     model: &Arc<M>,
+    pinned: &PinnedState,
     cancel: &CancellationToken,
 ) -> Option<(usize, String)> {
     let mut history = History {
@@ -211,7 +281,7 @@ pub async fn summarize_conversation<M: ChatModel>(
         return None;
     }
     let cut = history.compaction_point(cfg.keep_recent_bytes, history.messages.len())?;
-    let req = summary_request(&history.messages[..cut]);
+    let req = summary_request(&history.messages[..cut], pinned);
     // In the background: no user is waiting, a slow local model gets its time.
     match tokio::time::timeout(
         Duration::from_secs(180),
@@ -220,7 +290,7 @@ pub async fn summarize_conversation<M: ChatModel>(
     .await
     {
         Ok(Ok(resp)) if !resp.text.trim().is_empty() && resp.stop != Some(oa_llm::StopReason::MaxTokens) => {
-            Some((cut, resp.text))
+            Some((cut, with_abandoned(resp.text, &pinned.abandoned)))
         }
         Ok(Ok(_)) => None,
         Ok(Err(e)) => {
@@ -431,6 +501,47 @@ pub struct Conversation {
     history: History,
     cfg: AgentConfig,
     steering: Steering,
+    /// The goal and the abandoned approaches (kept by the host across resets).
+    pinned: Pinned,
+    /// Tasks run in this conversation (numbers the ledger entries).
+    tasks: u32,
+    /// The pinned generation of the task running now.
+    generation: u64,
+}
+
+/// The system prompt of a running task, with the pinned state as it is now: rendered again only
+/// when what it shows changed (the goal) or after a compaction, so the provider's prefix cache
+/// keeps working through progress notes and new ledger entries.
+struct LivePrompt {
+    base: SystemPrompt,
+    pinned: Pinned,
+    epoch: std::sync::atomic::AtomicU64,
+    cache: std::sync::Mutex<Option<(u64, u64, String)>>,
+}
+
+impl LivePrompt {
+    fn current(&self) -> String {
+        let key = (
+            self.pinned.revision(),
+            self.epoch.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((r, e, text)) = cache.as_ref()
+            && (*r, *e) == key
+        {
+            return text.clone();
+        }
+        let text = self.base.render(&self.pinned.snapshot());
+        *cache = Some((key.0, key.1, text.clone()));
+        text
+    }
+
+    fn bump_epoch(&self) {
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// The compaction of the running task's transcript, kept so every turn applies the same one
@@ -454,6 +565,8 @@ pub(crate) struct Gate {
     scope_base: String,
     /// Tools offered in this task (a script may not reach past them).
     offered: std::collections::HashSet<&'static str>,
+    /// Denied calls go into the conversation's ledger.
+    recorder: Option<Recorder>,
 }
 
 impl Gate {
@@ -541,6 +654,9 @@ impl Gate {
                 // A dropped request (`cancel_all`) counts as a denial, as the broker documents.
                 Ok(oa_core::bus::ApprovalDecision::Deny) | Err(_) => {
                     crate::oplog::record(name, &title, risk, &args.to_string(), "denied", "", "");
+                    if let Some(r) = &self.recorder {
+                        r.denied(name, args);
+                    }
                     return Err(
                         "The user denied this action. Do not retry it; adjust the plan or ask the user."
                             .into(),
@@ -573,6 +689,8 @@ struct TaskState {
     wrap_up: bool,
     /// Identity of the assistant turn whose calls are being checked (to see a new turn).
     turn: Option<(i64, String)>,
+    /// The calls of that turn (name, arguments), for the ledger when a guard stops the task.
+    last_calls: Vec<(String, String)>,
 }
 
 impl Conversation {
@@ -584,11 +702,50 @@ impl Conversation {
     /// New conversation reading typed-ahead messages from `steering` (the host keeps one queue
     /// across conversation resets).
     pub fn with_steering(cfg: AgentConfig, steering: Steering) -> Self {
+        Self::with_shared(cfg, steering, Pinned::default())
+    }
+
+    /// New conversation sharing the host's steering queue and pinned state.
+    pub fn with_shared(cfg: AgentConfig, steering: Steering, pinned: Pinned) -> Self {
         Self {
             history: History::new(),
             cfg,
             steering,
+            pinned,
+            tasks: 0,
+            generation: 0,
         }
+    }
+
+    /// The goal and abandoned approaches of this conversation (a handle; keep a clone).
+    pub fn pinned(&self) -> Pinned {
+        self.pinned.clone()
+    }
+
+    /// The user said the last answer was wrong: it goes into the ledger as rejected.
+    pub fn note_rejected(&self, feedback: &str) {
+        let Some(answer) = self.history.messages.iter().rev().find_map(|m| match m {
+            ChatMessage::Assistant { text, tool_calls }
+                if tool_calls.is_empty() && !text.trim().is_empty() =>
+            {
+                Some(text.trim().lines().next().unwrap_or_default().to_owned())
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        let answer: String = answer.chars().take(120).collect();
+        let feedback: String = feedback.trim().chars().take(160).collect();
+        self.pinned.record(
+            self.pinned.generation(),
+            Attempt::new(
+                AttemptKind::Rejected,
+                None,
+                &format!("the previous result: {answer}"),
+                &format!("the user said: {feedback}"),
+                self.tasks,
+            ),
+        );
     }
 
     /// Restore a persisted transcript; only applies to an empty history and
@@ -651,16 +808,29 @@ impl Conversation {
         let prompt = ChatMessage::User(parts);
         self.history.messages.push(prompt.clone());
 
-        let system = system_prompt(&PromptInputs {
-            today: &input.today,
-            year: input.year,
-            reply_language: &cfg.reply_language,
-            app: input.app,
-            doc_label: input.doc_label.as_deref(),
-            doc_summary: input.doc_summary.as_deref(),
-            skills: &cfg.skills,
-            extra: cfg.extra_prompt.as_deref(),
+        self.tasks += 1;
+        self.generation = self.pinned.generation();
+        let recorder = Recorder {
+            pinned: self.pinned.clone(),
+            generation: self.generation,
+            task: self.tasks,
+        };
+        let live = Arc::new(LivePrompt {
+            base: SystemPrompt::build(&PromptInputs {
+                today: &input.today,
+                year: input.year,
+                reply_language: &cfg.reply_language,
+                app: input.app,
+                doc_label: input.doc_label.as_deref(),
+                doc_summary: input.doc_summary.as_deref(),
+                skills: &cfg.skills,
+                extra: cfg.extra_prompt.as_deref(),
+            }),
+            pinned: self.pinned.clone(),
+            epoch: std::sync::atomic::AtomicU64::new(0),
+            cache: std::sync::Mutex::new(None),
         });
+        let system = live.current();
 
         // The stop button aborts the loop and asks a running Office write to stop at its next beat.
         let abort = pa_agent::abort::AbortController::new();
@@ -674,12 +844,15 @@ impl Conversation {
             })
         };
 
+        let tainted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let run = Arc::new(crate::pa_bridge::ToolRun {
             ctx: deps.tool_ctx.clone(),
             events: events.clone(),
             plans: std::sync::Mutex::new(std::collections::HashMap::new()),
             steps: std::sync::atomic::AtomicU32::new(0),
             output_max: cfg.tool_output_max,
+            recorder: Some(recorder.clone()),
+            tainted: Arc::clone(&tainted),
         });
         let tools: Vec<Arc<dyn pa_agent::types::AgentTool>> = deps
             .registry
@@ -704,6 +877,7 @@ impl Conversation {
             tripped: None,
             wrap_up: false,
             turn: None,
+            last_calls: Vec::new(),
         }));
 
         let stats = crate::pa_bridge::StreamStats::default();
@@ -723,6 +897,10 @@ impl Conversation {
             let mut names = deps.registry.names(input.app);
             if !names.is_empty() {
                 names.push(crate::script::SCRIPT_TOOL);
+                if cfg.goal_tools {
+                    names.push(crate::goal_tool::SET_GOAL_TOOL);
+                    names.push(crate::goal_tool::UPDATE_GOAL_TOOL);
+                }
             }
             let (state, names) = (Arc::clone(&state), names.join(", "));
             loop_cfg.unknown_tool_message = Some(Arc::new(move |call: &pa_agent::types::ToolCall| {
@@ -752,6 +930,7 @@ impl Conversation {
                 .iter()
                 .map(|t| t.name())
                 .collect(),
+            recorder: Some(recorder.clone()),
         });
         {
             let (state, gate, run) = (Arc::clone(&state), Arc::clone(&gate), Arc::clone(&run));
@@ -799,14 +978,23 @@ impl Conversation {
                                 .iter()
                                 .map(|c| (c.name.clone(), crate::pa_bridge::args_text(&c.arguments)))
                                 .collect();
-                            if let Some(trip) = st.guards.on_turn_start(&turn_signature(&text, &calls)) {
+                            let tripped = st.guards.on_turn_start(&turn_signature(&text, &calls));
+                            st.last_calls = calls;
+                            if let Some(trip) = tripped {
                                 st.tripped = Some(trip);
                                 return block("Not run: the task was stopped by a safety guard.");
                             }
                         }
                     }
-                    // `script.run` is not a registry tool: its calls pass the gate one by one.
-                    if call.tool_call.name == crate::script::SCRIPT_TOOL {
+                    // `script.run` and the goal tools are not registry tools: no gate (a script's
+                    // calls pass it one by one), no step.
+                    if [
+                        crate::script::SCRIPT_TOOL,
+                        crate::goal_tool::SET_GOAL_TOOL,
+                        crate::goal_tool::UPDATE_GOAL_TOOL,
+                    ]
+                    .contains(&call.tool_call.name.as_str())
+                    {
                         lock_state(&state).guards.on_known_tool();
                         return Ok(None);
                     }
@@ -885,14 +1073,16 @@ impl Conversation {
                 cancel.clone(),
                 cfg.clone(),
             );
-            let pa_model = pa_model.clone();
+            let (pa_model, live, events) = (pa_model.clone(), Arc::clone(&live), events.clone());
             loop_cfg.transform_context = Some(Arc::new(move |messages: Vec<AgentMessage>, _signal| {
-                let (compaction, model, cancel, cfg, pa_model) = (
+                let (compaction, model, cancel, cfg, pa_model, live, events) = (
                     Arc::clone(&compaction),
                     Arc::clone(&model),
                     cancel.clone(),
                     cfg.clone(),
                     pa_model.clone(),
+                    Arc::clone(&live),
+                    events.clone(),
                 );
                 Box::pin(async move {
                     let chat: Vec<ChatMessage> = messages
@@ -909,9 +1099,20 @@ impl Conversation {
                         history.replace_before(c.cut, &c.summary);
                         start = start - c.cut + 2;
                     }
-                    if let Some((cut_now, summary)) =
-                        compact_history(&mut history, start, &cfg, &model, &cancel).await
+                    let pinned = live.pinned.snapshot();
+                    if let Some(Compacted {
+                        cut: cut_now,
+                        summary,
+                        model_written,
+                    }) = compact_history(&mut history, start, &cfg, &model, &cancel, &pinned).await
                     {
+                        // The prefix changed anyway: the system prompt now shows this task's dead
+                        // ends too.
+                        live.bump_epoch();
+                        let _ = events.send(AgentEvent::Compacted {
+                            summary: summary.clone(),
+                            model_written,
+                        });
                         // Recorded against the original transcript (where an earlier summary pair
                         // stood for its first `cut` messages), so the next turns apply it without
                         // asking the model again.
@@ -976,6 +1177,22 @@ impl Conversation {
                 Arc::clone(&gate),
                 Arc::clone(&run),
             )));
+            if cfg.goal_tools {
+                let goal_ctx = Arc::new(crate::goal_tool::GoalCtx {
+                    pinned: self.pinned.clone(),
+                    generation: self.generation,
+                    task: self.tasks,
+                    events: events.clone(),
+                    broker: Arc::clone(&deps.broker),
+                    tainted: Arc::clone(&tainted),
+                    calls: std::sync::atomic::AtomicU32::new(0),
+                });
+                tools.extend(crate::goal_tool::tools(&goal_ctx));
+            }
+        }
+        {
+            let live = Arc::clone(&live);
+            loop_cfg.get_system_prompt = Some(Arc::new(move || live.current()));
         }
         let prior = crate::pa_bridge::to_agent_messages(&self.history.messages[..task_start], &pa_model);
         let prompts = crate::pa_bridge::to_agent_messages(std::slice::from_ref(&prompt), &pa_model);
@@ -1045,9 +1262,9 @@ impl Conversation {
         {
             self.history.replace_before(c.cut, &c.summary);
         }
-        let (tripped, wrap_up) = {
+        let (tripped, wrap_up, last_calls) = {
             let st = lock_state(&state);
-            (st.tripped.clone(), st.wrap_up)
+            (st.tripped.clone(), st.wrap_up, st.last_calls.clone())
         };
         let note = if cancel.is_cancelled() {
             stopped_note
@@ -1062,11 +1279,12 @@ impl Conversation {
             return self.finish_cancelled(deps, &events, task_start, steps);
         }
         if let Some(trip) = tripped {
+            recorder.guard(&guard_message(&trip), &last_calls);
             return self.finish_tripped(&events, &trip, steps);
         }
         if wrap_up {
             return self
-                .wrap_up(&system, deps, &cfg, &cancel, &events, task_start, steps)
+                .wrap_up(&live.current(), deps, &cfg, &cancel, &events, task_start, steps)
                 .await;
         }
         let text = match self.history.messages.last() {
@@ -1146,6 +1364,7 @@ impl Conversation {
                 tool_calls: Vec::new(),
             }),
         }
+        self.flush_pinned(events);
         let _ = events.send(AgentEvent::Finished {
             ok: true,
             text: text.clone(),
@@ -1220,6 +1439,7 @@ impl Conversation {
             self.history.messages.truncate(task_start);
         }
         deps.tool_ctx.control.cancel();
+        self.flush_pinned(events);
         let _ = events.send(AgentEvent::Finished {
             ok: false,
             text: String::new(),
@@ -1240,6 +1460,7 @@ impl Conversation {
         steps: u32,
     ) -> AgentRunResult {
         let text = guard_message(trip);
+        self.flush_pinned(events);
         let _ = events.send(AgentEvent::Finished {
             ok: false,
             text: text.clone(),
@@ -1265,6 +1486,7 @@ impl Conversation {
         tracing::error!(error = %why, "model request failed");
         self.history.messages.truncate(task_start);
         let text = format!("Model error: {why}");
+        self.flush_pinned(events);
         let _ = events.send(AgentEvent::Finished {
             ok: false,
             text: text.clone(),
@@ -1275,6 +1497,17 @@ impl Conversation {
             text,
             reason: FinishReason::Error,
             steps,
+        }
+    }
+}
+
+impl Conversation {
+    /// The pinned state changed during the task: tell the host once, before the task ends.
+    fn flush_pinned(&self, events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>) {
+        if self.cfg.goal_tools
+            && let Some(state) = self.pinned.take_dirty(self.generation)
+        {
+            let _ = events.send(AgentEvent::PinnedChanged(state));
         }
     }
 }

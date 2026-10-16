@@ -595,6 +595,38 @@ struct State {
 
 /// Owns the services and wires the view-model globals of one panel.
 /// Translate a message with one `{0}` placeholder.
+/// What the user did to the goal.
+enum GoalChange {
+    Set(String),
+    Clear,
+    Status(oa_agent::pinned::GoalStatus),
+}
+
+/// `/goal` typed in the composer.
+#[derive(Debug, PartialEq, Eq)]
+enum GoalCommand {
+    /// `/goal`: open the editor.
+    Edit,
+    Clear,
+    Done,
+    Set(String),
+}
+
+fn parse_goal_command(text: &str) -> Option<GoalCommand> {
+    let t = text.trim();
+    let rest = t.strip_prefix("/goal")?;
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let rest = rest.trim();
+    Some(match rest {
+        "" => GoalCommand::Edit,
+        "clear" | "清除" | "取消" => GoalCommand::Clear,
+        "done" | "完成" | "achieved" => GoalCommand::Done,
+        goal => GoalCommand::Set(goal.to_owned()),
+    })
+}
+
 fn tr1(i18n: &Arc<I18n>, msgid: &str, a0: &str) -> String {
     use oa_ui::i18n::Translator as _;
     oa_ui::i18n::format(&Tr(Arc::clone(i18n)).tr(msgid), &[("0", a0)])
@@ -713,6 +745,8 @@ pub struct Controller {
     queued: RefCell<std::collections::VecDeque<String>>,
     /// The journal of the task being continued after a restart (`--resume`).
     resume_from: RefCell<Option<crate::journal::TaskJournal>>,
+    /// The goal objective the goal bar shows (to tell when the agent set a new one).
+    shown_goal: RefCell<Option<String>>,
     /// When the agent was last restarted for new extensions (the guard's report of the same
     /// change on disk is then not acted on again).
     last_reload: std::cell::Cell<Option<std::time::Instant>>,
@@ -847,6 +881,7 @@ impl Controller {
             service_answers: RefCell::new(None),
             queued: RefCell::new(std::collections::VecDeque::new()),
             resume_from: RefCell::new(None),
+            shown_goal: RefCell::new(None),
             last_reload: std::cell::Cell::new(None),
         })
     }
@@ -2052,6 +2087,21 @@ impl Controller {
         let this = Rc::clone(self);
         app.global::<ChatVM>()
             .on_resume_paused(move || this.write_action("resume"));
+        // The goal bar (S6).
+        let this = Rc::clone(self);
+        app.global::<ChatVM>()
+            .on_goal_save(move |text| this.change_goal(GoalChange::Set(text.to_string())));
+        let this = Rc::clone(self);
+        app.global::<ChatVM>()
+            .on_goal_clear(move || this.change_goal(GoalChange::Clear));
+        let this = Rc::clone(self);
+        app.global::<ChatVM>().on_goal_achieved(move || {
+            this.change_goal(GoalChange::Status(oa_agent::pinned::GoalStatus::Achieved));
+        });
+        let this = Rc::clone(self);
+        app.global::<ChatVM>().on_goal_reopen(move || {
+            this.change_goal(GoalChange::Status(oa_agent::pinned::GoalStatus::Working));
+        });
 
         // Agent messages arrive from worker threads; 30 ms keeps streaming text smooth.
         let this = Rc::clone(self);
@@ -2078,6 +2128,22 @@ impl Controller {
     fn send_message(self: &Rc<Self>, text: &str) {
         let text = text.trim().to_owned();
         if text.is_empty() {
+            return;
+        }
+        // `/goal …`: the conversation goal (S6), before any plugin command of the same name.
+        if let Some(cmd) = parse_goal_command(&text) {
+            match cmd {
+                GoalCommand::Edit => {
+                    if let Some(app) = self.window.upgrade() {
+                        app.global::<ChatVM>().set_goal_editing(true);
+                    }
+                }
+                GoalCommand::Clear => self.change_goal(GoalChange::Clear),
+                GoalCommand::Done => {
+                    self.change_goal(GoalChange::Status(oa_agent::pinned::GoalStatus::Achieved))
+                }
+                GoalCommand::Set(goal) => self.change_goal(GoalChange::Set(goal)),
+            }
             return;
         }
         // `/refine`: draft skills from what was learned (they wait in the memory page).
@@ -2266,16 +2332,19 @@ impl Controller {
         if let Some(task) = agent.send(model, cfg, input) {
             // The journal the guard's restart continues from (D4); a resumed task keeps its
             // original instruction, finished steps and count.
+            let session = self.log.borrow().current().map(|id| id.to_string());
             let journal = match self.resume_from.borrow_mut().take() {
                 Some(previous) => crate::journal::TaskJournal {
                     doc_label,
                     window,
+                    session: session.or(previous.session.clone()),
                     ..previous
                 },
                 None => crate::journal::TaskJournal {
                     text: text.to_owned(),
                     doc_label,
                     window,
+                    session,
                     ..crate::journal::TaskJournal::default()
                 },
             };
@@ -2338,6 +2407,8 @@ impl Controller {
                             );
                             if ok {
                                 crate::journal::step(&self.journal_path(), &summary);
+                            } else {
+                                crate::journal::failed(&self.journal_path(), &summary);
                             }
                             let undoable =
                                 ok && undo.as_ref().is_some_and(|u| *u != oa_office::UndoToken::None);
@@ -2420,6 +2491,27 @@ impl Controller {
                                 g.notify(&headline, &format!("{title}\n{detail}"));
                             }
                             Some(Event::TaskFinished { task, ok })
+                        }
+                        oa_agent::AgentEvent::PinnedChanged(state) => {
+                            // A state of a conversation that was closed meanwhile is old news.
+                            if state.generation == agent.pinned_generation() {
+                                self.log.borrow_mut().save_pinned(&state);
+                                if let Some(goal) = state.goal.as_ref().filter(|g| {
+                                    g.source == oa_agent::pinned::GoalSource::Agent
+                                        && self.shown_goal.borrow().as_deref() != Some(g.objective.as_str())
+                                }) {
+                                    let note =
+                                        tr1(&self.i18n, "The agent set the goal: {0}", &goal.objective);
+                                    self.chat.borrow_mut().push_system(&note, "", "");
+                                    self.log.borrow_mut().system(&note);
+                                }
+                                self.show_goal(&state);
+                            }
+                            None
+                        }
+                        oa_agent::AgentEvent::Compacted { summary, .. } => {
+                            self.chat.borrow_mut().push_compacted(&summary, &tr);
+                            None
                         }
                         oa_agent::AgentEvent::Reasoning(text) => Some(Event::ReasoningDelta { task, text }),
                         oa_agent::AgentEvent::AnswerRestarted => Some(Event::AnswerRestarted { task }),
@@ -2566,6 +2658,7 @@ impl Controller {
         if let Some(agent) = self.agent.borrow().as_ref() {
             agent.reset();
         }
+        self.show_goal(&oa_agent::pinned::PinnedState::default());
         self.chat.borrow_mut().clear();
         self.undo_tokens.borrow_mut().clear();
         self.log.borrow_mut().start_new();
@@ -2620,13 +2713,64 @@ impl Controller {
         self.undo_tokens.borrow_mut().clear();
         self.attachments.borrow_mut().clear();
         self.refresh_attachments();
+        let state = self.log.borrow().pinned(sid);
         if let Some(agent) = self.agent.borrow().as_ref() {
-            agent.load_conversation(self.log.borrow().agent_view(sid, &rows));
+            agent.load_conversation(self.log.borrow().agent_view(sid, &rows), state.clone());
         }
+        self.show_goal(&state);
         if let Some(app) = self.window.upgrade() {
             app.global::<Nav>().invoke_go(SharedString::from("chat"));
         }
         self.refresh_history();
+    }
+
+    /// The goal bar shows `state` (no goal: the bar goes).
+    fn show_goal(&self, state: &oa_agent::pinned::PinnedState) {
+        *self.shown_goal.borrow_mut() = state.goal.as_ref().map(|g| g.objective.clone());
+        if let Some(app) = self.window.upgrade() {
+            let vm = app.global::<ChatVM>();
+            vm.set_goal(crate::bridge::chat::goal_view(state));
+            vm.set_goal_draft(
+                state
+                    .goal
+                    .as_ref()
+                    .map(oa_agent::pinned::TaskGoal::editor_text)
+                    .unwrap_or_default()
+                    .into(),
+            );
+        }
+    }
+
+    /// The user set, cleared or changed the status of the goal (goal bar, `/goal`).
+    fn change_goal(self: &Rc<Self>, change: GoalChange) {
+        let agent_ref = self.agent.borrow();
+        let Some(agent) = agent_ref.as_ref() else { return };
+        let state = match change {
+            GoalChange::Set(text) => match oa_agent::pinned::TaskGoal::parse_user_text(&text) {
+                Ok(goal) => {
+                    let note = tr1(&self.i18n, "Goal set: {0}", &goal.objective);
+                    let state = agent.set_goal(Some(goal));
+                    self.chat.borrow_mut().push_system(&note, "", "");
+                    self.log.borrow_mut().system(&note);
+                    Some(state)
+                }
+                Err(e) => {
+                    self.toast("error", &e);
+                    None
+                }
+            },
+            GoalChange::Clear => Some(agent.set_goal(None)),
+            GoalChange::Status(s) => agent.set_goal_status(s),
+        };
+        drop(agent_ref);
+        if let Some(app) = self.window.upgrade() {
+            app.global::<ChatVM>().set_goal_editing(false);
+        }
+        if let Some(state) = state {
+            self.log.borrow_mut().save_pinned(&state);
+            self.show_goal(&state);
+            self.refresh_history();
+        }
     }
 
     /// Deleting is permanent (the rows leave the database), so it is confirmed first.
@@ -4250,7 +4394,9 @@ impl Controller {
         let current = self.log.borrow().current();
         let rows = current.and_then(|id| self.log.borrow_mut().load(id).map(|rows| (id, rows)));
         if let (Some((id, rows)), Some(agent)) = (rows, self.agent.borrow().as_ref()) {
-            agent.load_conversation(self.log.borrow().agent_view(id, &rows));
+            let state = self.log.borrow().pinned(id);
+            agent.load_conversation(self.log.borrow().agent_view(id, &rows), state.clone());
+            self.show_goal(&state);
         }
         if let Some(target) = self.docked_target() {
             if let Some(agent) = self.agent.borrow().as_ref() {
@@ -5126,6 +5272,22 @@ impl Controller {
             if let (Some(agent), Some(token)) = (self.agent.borrow().as_ref(), token) {
                 agent.undo(token);
                 self.chat.borrow_mut().set_status(id, "undone");
+                // What the step did is a dead end now (S6).
+                let (title, tool) = self
+                    .chat
+                    .borrow()
+                    .item(id)
+                    .map(|it| {
+                        (
+                            it.title.to_string(),
+                            it.detail.lines().next().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .unwrap_or_default();
+                let tool = tool.split_whitespace().next().unwrap_or_default().to_owned();
+                let state = agent.note_undone(&title, &tool);
+                self.log.borrow_mut().save_pinned(&state);
+                self.show_goal(&state);
             }
             return;
         }
@@ -5510,12 +5672,18 @@ impl Controller {
             return;
         }
         crate::journal::write(&path, &journal);
+        // The conversation it belongs to comes back (chat, agent context, goal), so the resumed
+        // run's text and steps are saved with it.
+        if let Some(sid) = journal.session.clone() {
+            self.open_session(&sid);
+        }
         let note = tr1(
             &self.i18n,
             "OctoAgent was restarted during a task and continues it: {0}",
             &what,
         );
         self.chat.borrow_mut().push_system(&note, "", "");
+        self.log.borrow_mut().system(&note);
         tracing::info!(
             attempt = journal.attempts,
             "continuing the task interrupted by a restart"
@@ -6407,5 +6575,23 @@ fn open_path(path: &std::path::Path) {
     let cmd = std::process::Command::new("open").arg(path).spawn();
     if let Err(e) = cmd {
         tracing::warn!("could not open {}: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod goal_command_tests {
+    use super::{GoalCommand, parse_goal_command};
+
+    #[test]
+    fn goal_commands_are_read_and_others_are_left_alone() {
+        assert_eq!(parse_goal_command("/goal"), Some(GoalCommand::Edit));
+        assert_eq!(parse_goal_command(" /goal clear "), Some(GoalCommand::Clear));
+        assert_eq!(parse_goal_command("/goal 完成"), Some(GoalCommand::Done));
+        assert_eq!(
+            parse_goal_command("/goal 写一本书\n- 10 章"),
+            Some(GoalCommand::Set("写一本书\n- 10 章".into()))
+        );
+        assert_eq!(parse_goal_command("/goalkeeper"), None);
+        assert_eq!(parse_goal_command("goal 写书"), None);
     }
 }

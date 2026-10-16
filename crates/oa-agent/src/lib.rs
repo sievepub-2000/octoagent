@@ -13,9 +13,11 @@ mod coerce;
 pub mod context;
 pub mod contract;
 pub mod engine;
+pub mod goal_tool;
 pub mod guard;
 mod oplog;
 mod pa_bridge;
+pub mod pinned;
 pub mod policy;
 pub mod registry;
 pub mod script;
@@ -197,6 +199,10 @@ pub trait HostServices: Send + Sync {
             path.display()
         ))
     }
+    /// The goal of the conversation the work is done for (batch jobs give it to their sub-agents).
+    fn conversation_goal(&self) -> Option<String> {
+        None
+    }
 }
 
 /// A callable tool (§10.4).
@@ -296,6 +302,14 @@ pub enum AgentEvent {
         prompt_tokens: u32,
         completion_tokens: u32,
         ttft_ms: Option<u64>,
+    },
+    /// The conversation's goal or its abandoned approaches changed (save it, show it).
+    PinnedChanged(pinned::PinnedState),
+    /// Older messages were replaced by a summary.
+    Compacted {
+        summary: String,
+        /// Written by the model (false: the mechanical digest).
+        model_written: bool,
     },
 }
 

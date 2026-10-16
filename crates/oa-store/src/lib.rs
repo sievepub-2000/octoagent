@@ -338,6 +338,42 @@ impl Store {
         }))
     }
 
+    /// Keep the pinned state of a conversation (S6): its goal and abandoned approaches, as JSON.
+    pub fn put_state(
+        &self,
+        id: SessionId,
+        goal_json: Option<&str>,
+        abandoned_json: &str,
+    ) -> Result<(), StoreError> {
+        if self.get_session(id)?.is_none() {
+            return Err(StoreError::NotFound);
+        }
+        self.conn.execute(
+            "INSERT INTO session_state (session_id, goal_json, abandoned_json, updated_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session_id) DO UPDATE SET goal_json = ?2, abandoned_json = ?3, updated_at = ?4",
+            params![id.to_string(), goal_json, abandoned_json, now_unix()],
+        )?;
+        Ok(())
+    }
+
+    /// The pinned state of a conversation, if one was kept.
+    pub fn get_state(&self, id: SessionId) -> Result<Option<SessionStateRow>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT goal_json, abandoned_json, updated_at FROM session_state WHERE session_id = ?1",
+                params![id.to_string()],
+                |r| {
+                    Ok(SessionStateRow {
+                        goal_json: r.get(0)?,
+                        abandoned_json: r.get(1)?,
+                        updated_at: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     fn touch_session(&self, id: SessionId) -> Result<(), StoreError> {
         let n = self.conn.execute(
             "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
@@ -656,6 +692,7 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM snapshots;
              DELETE FROM session_summaries;
+             DELETE FROM session_state;
              DELETE FROM tool_calls;
              DELETE FROM messages;
              DELETE FROM approvals;
@@ -668,6 +705,13 @@ impl Store {
     }
 }
 
+/// The pinned state of one conversation, as stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionStateRow {
+    pub goal_json: Option<String>,
+    pub abandoned_json: String,
+    pub updated_at: i64,
+}
 /// Escape `%`, `_` and `\` for a `LIKE … ESCAPE '\'` pattern.
 fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

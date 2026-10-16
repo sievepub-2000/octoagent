@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use oa_core::bus::{Event, StepStatus};
 use oa_core::{StepId, TaskId};
 use oa_ui::i18n::Translator;
-use oa_ui::{ChatItem, MdBlock};
+use oa_ui::{ChatItem, GoalView, MdBlock};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
 /// Markdown → blocks function (provided by `oa_ui::markdown`).
@@ -299,6 +299,22 @@ impl ChatModel {
             text: text.into(),
             error_code: error_code.into(),
             error_hint: hint.into(),
+            time: time_label().into(),
+            ..Default::default()
+        });
+    }
+
+    /// Older messages were summarized: a closed row the user can open to read what was kept
+    /// (including "Tried and abandoned").
+    pub fn push_compacted(&mut self, summary: &str, t: &dyn Translator) {
+        self.close_bubble();
+        self.bubble_seq += 1;
+        self.push(ChatItem {
+            id: format!("compacted-{}", self.bubble_seq).into(),
+            kind: "thinking".into(),
+            title: t.tr("Earlier messages summarized").into(),
+            status: "done".into(),
+            text: summary.into(),
             time: time_label().into(),
             ..Default::default()
         });
@@ -599,6 +615,32 @@ fn localized_or(translated: String, msgid: &str, fallback: &str) -> String {
 }
 
 /// Row id of a step card.
+/// The goal bar's view of the conversation's pinned state (no goal: an empty text hides the bar).
+pub fn goal_view(state: &oa_agent::pinned::PinnedState) -> GoalView {
+    let Some(goal) = &state.goal else {
+        return GoalView::default();
+    };
+    let abandoned: Vec<String> = state
+        .abandoned
+        .entries()
+        .iter()
+        .rev()
+        .map(|a| format!("{} → {}", a.approach, a.reason))
+        .collect();
+    GoalView {
+        text: goal.objective.clone().into(),
+        criteria: strings(&goal.done_when),
+        status: goal.status.as_str().into(),
+        source: match goal.source {
+            oa_agent::pinned::GoalSource::User => "user",
+            oa_agent::pinned::GoalSource::Agent => "agent",
+        }
+        .into(),
+        progress: goal.progress.clone().into(),
+        abandoned: strings(&abandoned),
+    }
+}
+
 pub fn step_id(step: StepId) -> String {
     format!("step-{step}")
 }

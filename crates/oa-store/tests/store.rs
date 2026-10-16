@@ -23,7 +23,7 @@ fn session(store: &Store, title: &str) -> SessionId {
 #[test]
 fn migration_sets_schema_version() {
     let s = store();
-    assert_eq!(s.schema_version().expect("version"), 2);
+    assert_eq!(s.schema_version().expect("version"), 3);
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn open_file_and_reopen_keeps_data() {
     let msgs = s.list_messages(id).expect("messages");
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].content, "第一条");
-    assert_eq!(s.schema_version().expect("version"), 2);
+    assert_eq!(s.schema_version().expect("version"), 3);
 }
 
 #[test]
@@ -354,4 +354,31 @@ fn a_conversation_summary_is_kept_replaced_and_deleted_with_it() {
         None,
         "goes with its conversation"
     );
+}
+
+#[test]
+fn session_state_round_trips_replaces_cascades_and_clears() {
+    let s = Store::open_in_memory().expect("open");
+    let a = s.create_session("a", None, None, None).expect("a");
+    assert!(s.get_state(a.id).expect("get").is_none());
+    s.put_state(a.id, Some(r#"{"objective":"书"}"#), "[]")
+        .expect("put");
+    s.put_state(a.id, None, r#"[{"kind":"denied"}]"#)
+        .expect("replace");
+    let row = s.get_state(a.id).expect("get").expect("row");
+    assert_eq!(row.goal_json, None);
+    assert_eq!(row.abandoned_json, r#"[{"kind":"denied"}]"#);
+    s.delete_session(a.id).expect("delete");
+    assert!(
+        s.get_state(a.id).expect("get").is_none(),
+        "cascades with the session"
+    );
+    let b = s.create_session("b", None, None, None).expect("b");
+    s.put_state(b.id, Some("{}"), "[]").expect("put");
+    s.clear_all().expect("clear");
+    assert!(s.get_state(b.id).expect("get").is_none());
+    assert!(matches!(
+        s.put_state(b.id, None, "[]"),
+        Err(oa_store::StoreError::NotFound)
+    ));
 }

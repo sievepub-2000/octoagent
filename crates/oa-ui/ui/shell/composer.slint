@@ -130,6 +130,14 @@ export component Composer inherits Rectangle {
                             clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
                         }
                     }
+                    if ChatVM.goal.text == "" && !ChatVM.goal-editing: VerticalLayout {
+                        alignment: center;
+                        Chip {
+                            text: I18n.tr("Goal", I18n.rev);
+                            icon: "pin";
+                            clicked => { ChatVM.goal-editing = true; }
+                        }
+                    }
                     VerticalLayout {
                         alignment: center;
                         mode := Chip {

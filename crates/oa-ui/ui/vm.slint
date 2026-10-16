@@ -5,7 +5,7 @@
 // Menus of all kinds go through `MenuVM` (Rust fills entries, UI renders one popup).
 
 import {
-    ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
+    GoalView, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView, MdBlock,
     SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem, ManageEntry,
 } from "types.slint";
@@ -163,6 +163,14 @@ export global ChatVM {
     callback link-clicked(item-id: string, link: string);          // "kb:页面名" / "doc:…" / http(s)
     callback load-earlier();
     callback resume-paused();
+    // The conversation goal pinned above the chat (S6).
+    in property <GoalView> goal;
+    in-out property <bool> goal-editing: false;
+    in property <string> goal-draft;               // the editor's text: the goal, then "- " lines
+    callback goal-save(text: string);
+    callback goal-clear();
+    callback goal-achieved();
+    callback goal-reopen();
 }
 
 // E · composer.

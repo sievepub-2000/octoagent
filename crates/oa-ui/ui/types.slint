@@ -42,6 +42,16 @@ export struct ChatItem {
 
 export struct Suggestion { text: string }
 
+// The conversation goal pinned above the chat (S6).
+export struct GoalView {
+    text: string,          // the objective ("" = no goal)
+    criteria: [string],    // "done when" items
+    status: string,        // "working" | "achieved" | "blocked"
+    source: string,        // "user" | "agent"
+    progress: string,      // the last progress note
+    abandoned: [string],   // "what → why", newest first
+}
+
 export struct Attachment { id: string, name: string, kind: string /* "file" | "image" | "selection" | "doc" | "kb" | "session" | "template" */ }
 // Manage → attachments: files of this conversation (sent with the next message, or already sent).
 export struct AttachmentRow { id: string, name: string, kind: string /* "image" | "doc" */, detail: string, sent: bool }

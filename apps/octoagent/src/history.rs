@@ -30,6 +30,8 @@ pub struct ConversationLog {
     current: Option<SessionId>,
     agent_text: String,
     steps: HashMap<String, (String, String)>,
+    /// A goal set before the conversation's first message: written once the conversation exists.
+    pending_pinned: Option<oa_agent::pinned::PinnedState>,
 }
 
 impl ConversationLog {
@@ -45,6 +47,7 @@ impl ConversationLog {
             current: None,
             agent_text: String::new(),
             steps: HashMap::new(),
+            pending_pinned: None,
         }
     }
 
@@ -55,6 +58,7 @@ impl ConversationLog {
             current: None,
             agent_text: String::new(),
             steps: HashMap::new(),
+            pending_pinned: None,
         }
     }
 
@@ -88,8 +92,34 @@ impl ConversationLog {
                     Err(e) => tracing::warn!(error = %e, "creating a conversation failed"),
                 }
             }
+            if let Some(state) = self.pending_pinned.take() {
+                self.save_pinned(&state);
+            }
         }
         self.append(Role::User, text, None);
+    }
+
+    /// Keep the conversation's goal and abandoned approaches with it (kept until the
+    /// conversation exists when it has no message yet).
+    pub fn save_pinned(&mut self, state: &oa_agent::pinned::PinnedState) {
+        let (Some(store), Some(id)) = (self.store.as_ref(), self.current) else {
+            self.pending_pinned = Some(state.clone());
+            return;
+        };
+        if let Err(e) = store.put_state(id, state.goal_json().as_deref(), &state.abandoned_json()) {
+            tracing::warn!(error = %e, "saving the conversation goal failed");
+        }
+    }
+
+    /// The goal and abandoned approaches kept with conversation `id` (empty when none).
+    pub fn pinned(&self, id: SessionId) -> oa_agent::pinned::PinnedState {
+        self.store
+            .as_ref()
+            .and_then(|s| s.get_state(id).ok().flatten())
+            .map(|row| {
+                oa_agent::pinned::PinnedState::from_json(row.goal_json.as_deref(), &row.abandoned_json)
+            })
+            .unwrap_or_default()
     }
 
     /// Streaming agent text.
@@ -147,6 +177,7 @@ impl ConversationLog {
     pub fn start_new(&mut self) {
         self.task_finished();
         self.current = None;
+        self.pending_pinned = None;
     }
 
     /// Saved conversations, most recent first.
@@ -191,6 +222,7 @@ impl ConversationLog {
         let rows = self.store.as_ref()?.list_messages(id).ok()?;
         self.task_finished();
         self.current = Some(id);
+        self.pending_pinned = None;
         Some(rows)
     }
 
@@ -376,5 +408,31 @@ mod tests {
         assert_eq!(title_of("\n  你好  \n世界"), "你好");
         let long = "字".repeat(60);
         assert_eq!(title_of(&long).chars().count(), TITLE_CHARS + 1);
+    }
+
+    #[test]
+    fn a_goal_set_before_the_first_message_starts_with_the_conversation() {
+        let mut log = ConversationLog::in_memory();
+        let state = oa_agent::pinned::PinnedState {
+            goal: Some(oa_agent::pinned::TaskGoal::by_user("写一本书", vec![]).expect("goal")),
+            ..Default::default()
+        };
+        log.save_pinned(&state);
+        assert!(log.current().is_none(), "no conversation yet");
+        log.user("第一句", None, None);
+        let id = log.current().expect("conversation");
+        assert_eq!(
+            log.pinned(id).goal.map(|g| g.objective).as_deref(),
+            Some("写一本书")
+        );
+        log.start_new();
+        log.user("另一个对话", None, None);
+        let other = log.current().expect("second");
+        assert!(
+            log.pinned(other).goal.is_none(),
+            "each conversation keeps its own"
+        );
+        assert!(log.delete(id) || !log.delete(id));
+        assert!(log.pinned(id).goal.is_none(), "deleted with it");
     }
 }

@@ -552,6 +552,10 @@ pub(crate) struct ToolRun {
     pub(crate) plans: Mutex<HashMap<String, StepPlan>>,
     pub(crate) steps: std::sync::atomic::AtomicU32,
     pub(crate) output_max: usize,
+    /// Failures and their later successes go into the conversation's ledger.
+    pub(crate) recorder: Option<crate::pinned::Recorder>,
+    /// An untrusted tool ran in this task (a goal the model sets now asks the user first).
+    pub(crate) tainted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// One OctoAgent tool as a pa-agent tool.
@@ -708,7 +712,10 @@ pub(crate) async fn run_planned(
     });
     let mut ctx = run.ctx.clone();
     ctx.step = plan.step;
-    let result = tool.run(&ctx, params).await;
+    let result = tool.run(&ctx, params.clone()).await;
+    if tool.carries_untrusted() {
+        run.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let (ok, content, summary, undo) = match result {
         Ok(out) => {
             let content = match delivery {
@@ -746,6 +753,9 @@ pub(crate) async fn run_planned(
         Err(ToolError::Denied) => (false, "ERROR: denied by user".to_string(), String::new(), None),
     };
     run.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Some(r) = &run.recorder {
+        r.outcome(tool.as_ref(), &params, ok, &summary);
+    }
     // One line per call in the local log, arguments shortened (they may carry document text):
     // enough to see which target an edit used when a result looks wrong afterwards.
     // The operation log (D5): one record per step, in every approval mode.

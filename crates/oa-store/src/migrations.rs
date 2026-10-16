@@ -115,7 +115,18 @@ CREATE TABLE session_summaries (
 );
 "#;
 
+/// Version 3 (2026-10-17, S6): what stays pinned for a conversation however long it gets: its
+/// goal and the approaches tried and abandoned (JSON written by `oa_agent::pinned`).
+const SCHEMA_V3: &str = r#"
+CREATE TABLE session_state (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    goal_json TEXT,
+    abandoned_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+);
+"#;
+
 /// All migrations, oldest first.
 pub(crate) fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA_V1), M::up(SCHEMA_V2)])
+    Migrations::new(vec![M::up(SCHEMA_V1), M::up(SCHEMA_V2), M::up(SCHEMA_V3)])
 }

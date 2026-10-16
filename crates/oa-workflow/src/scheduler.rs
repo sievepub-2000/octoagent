@@ -459,6 +459,18 @@ impl Scheduler {
             // chose full access, which a batch keeps.
             cfg.policy = ApprovalPolicy::FullAuto;
         }
+        // A job is one part of the conversation's work: it sees the goal but does not change it.
+        cfg.goal_tools = false;
+        if let Some(goal) = self.deps.services.conversation_goal() {
+            let goal: String = goal.chars().take(400).collect();
+            let note = format!(
+                "Context: this batch serves the user's overall goal \"{goal}\". Produce only this job's file; do not work on other parts of the goal."
+            );
+            cfg.extra_prompt = Some(match cfg.extra_prompt.take() {
+                Some(extra) => format!("{extra}\n\n{note}"),
+                None => note,
+            });
+        }
         let doc = DocSlot::new(None);
         let control = RunControl::new();
         // Forward a cancel to the driver while the job runs; the forwarder ends with the job

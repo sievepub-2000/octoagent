@@ -122,6 +122,8 @@ struct UiServices {
     tx: std::sync::mpsc::Sender<UiMsg>,
     /// The window the panel is docked to while a task runs (set when the task starts).
     docked: Arc<Mutex<Option<WindowRef>>>,
+    /// The conversation's goal (batch jobs pass it to their sub-agents).
+    pinned: oa_agent::pinned::Pinned,
 }
 
 #[cfg(windows)]
@@ -164,6 +166,9 @@ impl HostServices for UiServices {
     #[cfg(windows)]
     fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
         oa_platform_windows::windows_sys::recycle(path)
+    }
+    fn conversation_goal(&self) -> Option<String> {
+        self.pinned.snapshot().goal.map(|g| g.objective)
     }
 }
 
@@ -344,6 +349,8 @@ pub struct AgentHost {
     conversation: Arc<tokio::sync::Mutex<Conversation>>,
     /// Messages typed while a task runs; they join it after its current turn (§10.3).
     steering: oa_agent::engine::Steering,
+    /// The conversation's goal and abandoned approaches (S6), kept across resets and mode switches.
+    pinned: oa_agent::pinned::Pinned,
     /// A reset / restore the UI asked for, applied by whoever takes the conversation lock next.
     conversation_change: Arc<Mutex<Option<ConversationChange>>>,
     session: SessionId,
@@ -366,6 +373,7 @@ pub struct AgentHost {
 impl AgentHost {
     pub fn new(opts: HostOptions) -> anyhow::Result<AgentHost> {
         let steering = oa_agent::engine::Steering::default();
+        let pinned = oa_agent::pinned::Pinned::default();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("oa-agent")
@@ -375,6 +383,7 @@ impl AgentHost {
         let services = Arc::new(UiServices {
             tx: tx.clone(),
             docked: Arc::new(Mutex::new(None)),
+            pinned: pinned.clone(),
         });
         let kernel = Kernel::new();
         let ctx = kernel.context();
@@ -571,11 +580,13 @@ impl AgentHost {
             grants: Arc::new(SessionGrants::new()),
             broker: Arc::new(ApprovalBroker::new()),
             doc: DocSlot::new(None),
-            conversation: Arc::new(tokio::sync::Mutex::new(Conversation::with_steering(
+            conversation: Arc::new(tokio::sync::Mutex::new(Conversation::with_shared(
                 AgentConfig::default(),
                 steering.clone(),
+                pinned.clone(),
             ))),
             steering,
+            pinned,
             conversation_change: Arc::new(Mutex::new(None)),
             session: SessionId::new(),
             services,
@@ -1029,6 +1040,10 @@ impl AgentHost {
                 // A reset or restore asked for before this task started goes first.
                 apply_change(&mut conv, &pending_change);
                 conv.set_config(cfg);
+                // "不对，太长了": the previous answer goes into the ledger as rejected.
+                if oa_memory::looks_like_correction(&request) {
+                    conv.note_rejected(&request);
+                }
                 conv.run_task(input, &deps, token, etx).await
             };
             // The sender went away with `run_task`; wait for the relay to flush every event so
@@ -1195,11 +1210,55 @@ impl AgentHost {
         });
     }
 
-    /// Continue a saved conversation: the agent's context becomes `messages` (grants forgotten).
-    pub fn load_conversation(&self, messages: Vec<oa_llm::ChatMessage>) {
+    /// Continue a saved conversation: the agent's context becomes `messages` and its pinned state
+    /// `state` (grants forgotten).
+    pub fn load_conversation(
+        &self,
+        messages: Vec<oa_llm::ChatMessage>,
+        state: oa_agent::pinned::PinnedState,
+    ) {
         self.stop();
         self.grants.clear();
+        self.pinned.replace(state);
         self.change_conversation(ConversationChange::Restore(messages));
+    }
+
+    /// The user set or cleared the conversation goal.
+    pub fn set_goal(&self, goal: Option<oa_agent::pinned::TaskGoal>) -> oa_agent::pinned::PinnedState {
+        self.pinned.set_goal(goal)
+    }
+
+    /// The user marked the goal achieved, or working again.
+    pub fn set_goal_status(
+        &self,
+        status: oa_agent::pinned::GoalStatus,
+    ) -> Option<oa_agent::pinned::PinnedState> {
+        self.pinned.set_status(status)
+    }
+
+    /// The conversation's pinned state now.
+    pub fn pinned(&self) -> oa_agent::pinned::PinnedState {
+        self.pinned.snapshot()
+    }
+
+    /// Which conversation the pinned state belongs to (a state reported for an older one is old).
+    pub fn pinned_generation(&self) -> u64 {
+        self.pinned.generation()
+    }
+
+    /// The user undid a step: what it did goes into the ledger.
+    pub fn note_undone(&self, title: &str, tool: &str) -> oa_agent::pinned::PinnedState {
+        self.pinned.record(
+            self.pinned.generation(),
+            oa_agent::pinned::Attempt::new(
+                oa_agent::pinned::AttemptKind::Undone,
+                (!tool.is_empty()).then_some(tool),
+                title,
+                "the user undid this step",
+                0,
+            ),
+        );
+        self.pinned.snapshot()
     }
 
     /// Queue `change` and apply it as soon as the conversation is free. A task that takes the
@@ -1233,6 +1292,7 @@ impl AgentHost {
     pub fn reset(&self) {
         self.stop();
         self.grants.clear();
+        self.pinned.reset();
         self.change_conversation(ConversationChange::Fresh);
     }
 }
@@ -1248,14 +1308,15 @@ enum ConversationChange {
 /// Applies the queued change, if any, to the locked conversation.
 fn apply_change(conv: &mut Conversation, pending: &Mutex<Option<ConversationChange>>) {
     let change = pending.lock().ok().and_then(|mut slot| slot.take());
-    // The typed-ahead queue belongs to the host, not to one conversation.
-    let steering = conv.steering();
+    // The typed-ahead queue and the pinned state belong to the host, not to one conversation
+    // (the host replaces the pinned state itself when it resets or restores).
+    let (steering, pinned) = (conv.steering(), conv.pinned());
     match change {
         Some(ConversationChange::Fresh) => {
-            *conv = Conversation::with_steering(AgentConfig::default(), steering)
+            *conv = Conversation::with_shared(AgentConfig::default(), steering, pinned)
         }
         Some(ConversationChange::Restore(messages)) => {
-            *conv = Conversation::with_steering(AgentConfig::default(), steering);
+            *conv = Conversation::with_shared(AgentConfig::default(), steering, pinned);
             conv.restore(messages);
         }
         None => {}

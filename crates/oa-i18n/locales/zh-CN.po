@@ -3283,3 +3283,56 @@ msgstr "编辑 OneNote 页面"
 
 msgid "Changing an Outlook draft"
 msgstr "修改 Outlook 草稿"
+
+msgid "Goal"
+msgstr "目标"
+
+msgid "set by you"
+msgstr "你设定的"
+
+msgid "set by the agent"
+msgstr "Agent 设定的"
+
+msgid "Done when"
+msgstr "完成标准"
+
+msgid "Tried and abandoned"
+msgstr "试过并放弃的做法"
+
+msgid "Mark achieved"
+msgstr "标记为已完成"
+
+msgid "Reopen goal"
+msgstr "重新打开目标"
+
+msgid "Clear goal"
+msgstr "清除目标"
+
+msgid "Edit goal"
+msgstr "编辑目标"
+
+msgid "Save goal"
+msgstr "保存目标"
+
+msgid "Goal set: {0}"
+msgstr "已设定目标：{0}"
+
+msgid "The agent set the goal: {0}"
+msgstr "Agent 设定了目标：{0}"
+
+msgid "Earlier messages summarized"
+msgstr "较早的消息已压缩为摘要"
+
+msgid "Set the conversation goal"
+msgstr "设定对话目标"
+
+
+
+msgid "Hide"
+msgstr "收起"
+
+msgid "Show"
+msgstr "展开"
+
+msgid "The goal; then one line per check, starting with - (optional)"
+msgstr "目标；完成标准每条一行，以 - 开头（可选）"

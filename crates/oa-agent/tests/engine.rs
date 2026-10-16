@@ -1902,12 +1902,21 @@ async fn a_long_saved_conversation_is_summarized_ahead_of_time() {
     };
     let msgs = long_conversation(20);
     let model = ScriptedModel::new(vec![Turn::Text(vec!["earlier: the weekly report".into()])]);
-    let (cut, summary) =
-        oa_agent::engine::summarize_conversation(&msgs, &cfg, &model, &CancellationToken::new())
-            .await
-            .expect("a summary");
+    let (cut, summary) = oa_agent::engine::summarize_conversation(
+        &msgs,
+        &cfg,
+        &model,
+        &Default::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("a summary");
     assert!(cut > 0 && cut < msgs.len(), "{cut}");
-    assert_eq!(summary, "earlier: the weekly report");
+    assert!(summary.starts_with("earlier: the weekly report"), "{summary}");
+    assert!(
+        summary.ends_with("## Tried and abandoned\n- none"),
+        "the section is always there: {summary}"
+    );
     let applied = oa_agent::engine::with_summary(msgs.clone(), cut, &summary);
     assert_eq!(applied.len(), msgs.len() - cut + 2);
     assert!(
@@ -1923,9 +1932,343 @@ async fn a_long_saved_conversation_is_summarized_ahead_of_time() {
     let quiet = ScriptedModel::new(vec![]);
     let short = long_conversation(2);
     assert!(
-        oa_agent::engine::summarize_conversation(&short, &cfg, &quiet, &CancellationToken::new())
-            .await
-            .is_none()
+        oa_agent::engine::summarize_conversation(
+            &short,
+            &cfg,
+            &quiet,
+            &Default::default(),
+            &CancellationToken::new()
+        )
+        .await
+        .is_none()
     );
     assert_eq!(quiet.requests.lock().unwrap().len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// S6: the conversation goal and the abandoned approaches
+// ---------------------------------------------------------------------------
+
+fn system_of(req: &ChatRequest) -> String {
+    match req.messages.first() {
+        Some(ChatMessage::System(s)) => s.clone(),
+        other => panic!("no system message: {other:?}"),
+    }
+}
+
+fn tool_turn(name: &str, args: serde_json::Value) -> Turn {
+    Turn::Tool {
+        name: name.into(),
+        args: args.to_string(),
+    }
+}
+
+/// Fails the first time it is called, works after that.
+struct FlakyTool {
+    calls: Mutex<u32>,
+}
+
+impl Tool for FlakyTool {
+    fn name(&self) -> &'static str {
+        "word.flaky"
+    }
+    fn description(&self) -> &'static str {
+        "flaky tool"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {"text": {"type": "string"}}})
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::WORD
+    }
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::Read
+    }
+    fn title(&self, _args: &serde_json::Value) -> String {
+        "flaky".into()
+    }
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        _args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            *c += 1;
+            *c
+        };
+        Box::pin(async move {
+            if n == 1 {
+                Err(ToolError::Retryable("busy".into()))
+            } else {
+                Ok(ToolOutput {
+                    content: "ok".into(),
+                    summary: "ok".into(),
+                    undo: None,
+                    snapshot: None,
+                })
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_user_goal_is_in_every_model_call_of_a_task() {
+    let model = ScriptedModel::new(vec![
+        tool_turn("word.write_text", serde_json::json!({"text": "a"})),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec![], false);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    h.conv.pinned().set_goal(Some(
+        oa_agent::pinned::TaskGoal::by_user("写一部12章的小说", vec!["12 章".into()]).unwrap(),
+    ));
+    let r = h.run().await;
+    assert!(r.ok);
+    let requests = h.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    for req in &requests {
+        let s = system_of(req);
+        assert!(
+            s.contains("<goal>\n写一部12章的小说\n</goal>") && s.contains("- 12 章"),
+            "{s}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failure_is_kept_as_abandoned_and_a_transient_one_is_not() {
+    let model = ScriptedModel::new(vec![
+        tool_turn("word.broken", serde_json::json!({"text": "bad"})),
+        tool_turn("word.flaky", serde_json::json!({"text": "x"})),
+        tool_turn("word.flaky", serde_json::json!({"text": "x"})),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let broken = FakeTool::new("word.broken", AppMask::WORD, Risk::Read, vec![], true);
+    let flaky: Arc<dyn Tool> = Arc::new(FlakyTool { calls: Mutex::new(0) });
+    let mut h = Harness::new(model, vec![broken, flaky], AgentConfig::default());
+    let r = h.run().await;
+    assert!(r.ok, "{r:?}");
+    let ledger = h.conv.pinned().snapshot().abandoned;
+    let entries = ledger.entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].kind, oa_agent::pinned::AttemptKind::ToolError);
+    assert_eq!(entries[0].tool.as_deref(), Some("word.broken"));
+    assert!(
+        entries[0].approach.contains("\"bad\"") && entries[0].reason == "boom",
+        "{entries:?}"
+    );
+    let events = h.drain();
+    let pinned_at = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::PinnedChanged(_)))
+        .expect("pinned changed");
+    let finished_at = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::Finished { .. }))
+        .expect("finished");
+    assert!(pinned_at < finished_at);
+}
+
+#[tokio::test]
+async fn dead_ends_of_earlier_tasks_are_in_the_next_task_prompt() {
+    let model = ScriptedModel::new(vec![
+        tool_turn("word.broken", serde_json::json!({"text": "first try"})),
+        Turn::Text(vec!["gave up".into()]),
+        Turn::Text(vec!["second".into()]),
+    ]);
+    let broken = FakeTool::new("word.broken", AppMask::WORD, Risk::Read, vec![], true);
+    let mut h = Harness::new(model, vec![broken], AgentConfig::default());
+    h.run().await;
+    let first = system_of(&h.last_request());
+    assert!(
+        !first.contains("Tried and abandoned earlier"),
+        "a running task's prompt stays put"
+    );
+    h.run().await;
+    let second = system_of(&h.last_request());
+    assert!(
+        second.contains("Tried and abandoned earlier") && second.contains("first try"),
+        "{second}"
+    );
+}
+
+#[tokio::test]
+async fn the_agent_sets_a_goal_and_the_next_call_sees_it() {
+    let model = ScriptedModel::new(vec![
+        tool_turn(
+            "task.set_goal",
+            serde_json::json!({"objective": "做一份12页的产品发布会演示", "done_when": ["12 页"]}),
+        ),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec![], false);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let r = h.run().await;
+    assert!(r.ok);
+    assert_eq!(r.steps, 0, "goal tools take no step");
+    assert_eq!(tool.call_count(), 0);
+    let goal = h.conv.pinned().snapshot().goal.expect("goal");
+    assert_eq!(goal.source, oa_agent::pinned::GoalSource::Agent);
+    let s = system_of(&h.last_request());
+    assert!(
+        s.contains("做一份12页的产品发布会演示") && s.contains("set by you"),
+        "{s}"
+    );
+    assert!(
+        h.drain()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PinnedChanged(_)))
+    );
+}
+
+#[tokio::test]
+async fn the_agent_cannot_replace_a_user_goal() {
+    let model = ScriptedModel::new(vec![
+        tool_turn("task.set_goal", serde_json::json!({"objective": "别的目标"})),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec![], false);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    h.conv.pinned().set_goal(Some(
+        oa_agent::pinned::TaskGoal::by_user("用户的目标", vec![]).unwrap(),
+    ));
+    h.run().await;
+    assert_eq!(h.conv.pinned().snapshot().goal.unwrap().objective, "用户的目标");
+    let last = h.last_request();
+    let answer = last
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            ChatMessage::Tool { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(answer.contains("the user set this goal"), "{answer}");
+}
+
+#[tokio::test]
+async fn update_goal_notes_progress_without_rewriting_the_prompt_and_records_dead_ends() {
+    let model = ScriptedModel::new(vec![
+        tool_turn(
+            "task.update_goal",
+            serde_json::json!({"status": "working", "note": "第1章完成",
+                "abandoned": [{"approach": "一次写入整章", "reason": "超时"}]}),
+        ),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec![], false);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    h.conv
+        .pinned()
+        .set_goal(Some(oa_agent::pinned::TaskGoal::by_user("写书", vec![]).unwrap()));
+    h.run().await;
+    let requests = h.requests.lock().unwrap().clone();
+    assert_eq!(
+        system_of(&requests[0]),
+        system_of(&requests[1]),
+        "the prefix cache keeps working"
+    );
+    let state = h.conv.pinned().snapshot();
+    assert_eq!(state.goal.unwrap().progress, "第1章完成");
+    assert_eq!(
+        state.abandoned.entries()[0].kind,
+        oa_agent::pinned::AttemptKind::Declared
+    );
+}
+
+#[tokio::test]
+async fn goal_tools_are_not_offered_when_switched_off() {
+    let model = ScriptedModel::new(vec![Turn::Text(vec!["ok".into()])]);
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec![], false);
+    let cfg = AgentConfig {
+        goal_tools: false,
+        ..AgentConfig::default()
+    };
+    let mut h = Harness::new(model, vec![tool], cfg);
+    h.run().await;
+    let names: Vec<String> = h.last_request().tools.iter().map(|t| t.name.clone()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("task.")), "{names:?}");
+    let model = ScriptedModel::new(vec![Turn::Text(vec!["ok".into()])]);
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec![], false);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    h.run().await;
+    let names: Vec<String> = h.last_request().tools.iter().map(|t| t.name.clone()).collect();
+    assert!(names.contains(&"task.set_goal".to_string()), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_model_summary_without_the_section_gets_the_ledger_appended() {
+    let cfg = AgentConfig {
+        context_budget_bytes: 300,
+        keep_recent_bytes: 20,
+        ..AgentConfig::default()
+    };
+    let model = ScriptedModel::new(vec![
+        Turn::Text(vec!["## Done\n- 写了第一章".into()]),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec![], false);
+    let mut h = Harness::new(model, vec![tool], cfg);
+    h.conv.restore(vec![
+        ChatMessage::User(vec![ContentPart::Text("x".repeat(400))]),
+        ChatMessage::Assistant {
+            text: "y".repeat(400),
+            tool_calls: vec![],
+        },
+    ]);
+    let pinned = h.conv.pinned();
+    pinned.record(
+        pinned.generation(),
+        oa_agent::pinned::Attempt::new(
+            oa_agent::pinned::AttemptKind::Denied,
+            Some("word.save"),
+            "word.save {}",
+            "the user denied it",
+            1,
+        ),
+    );
+    let r = h.run().await;
+    assert!(r.ok, "{r:?}");
+    let first = match &h.conv.history()[0] {
+        ChatMessage::User(parts) => format!("{parts:?}"),
+        other => panic!("{other:?}"),
+    };
+    assert!(first.contains("## Done"), "{first}");
+    assert_eq!(first.matches("## Tried and abandoned").count(), 1, "{first}");
+    assert!(first.contains("word.save {}"), "{first}");
+    let summary_req = h.requests.lock().unwrap()[0].clone();
+    let ask = format!("{:?}", summary_req.messages.last());
+    assert!(
+        ask.contains("word.save {}"),
+        "the summary request lists the ledger: {ask}"
+    );
+    assert!(h.drain().iter().any(|e| matches!(
+        e,
+        AgentEvent::Compacted {
+            model_written: true,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn a_correction_records_the_previous_answer_as_rejected() {
+    let model = ScriptedModel::new(vec![]);
+    let mut h = Harness::new(model, vec![], AgentConfig::default());
+    h.conv.restore(vec![
+        ChatMessage::User(vec![ContentPart::Text("写三段".into())]),
+        ChatMessage::Assistant {
+            text: "A: 三段\n正文".into(),
+            tool_calls: vec![],
+        },
+    ]);
+    h.conv.note_rejected("不对，太长了");
+    let entries = h.conv.pinned().snapshot().abandoned;
+    let e = &entries.entries()[0];
+    assert_eq!(e.kind, oa_agent::pinned::AttemptKind::Rejected);
+    assert!(
+        e.approach.contains("A: 三段") && e.reason.contains("太长了"),
+        "{e:?}"
+    );
 }

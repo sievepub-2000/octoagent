@@ -3283,3 +3283,56 @@ msgstr "OneNote のページを編集"
 
 msgid "Changing an Outlook draft"
 msgstr "Outlook の下書きを変更"
+
+msgid "Goal"
+msgstr "目標"
+
+msgid "set by you"
+msgstr "あなたが設定"
+
+msgid "set by the agent"
+msgstr "エージェントが設定"
+
+msgid "Done when"
+msgstr "完了条件"
+
+msgid "Tried and abandoned"
+msgstr "試して断念した方法"
+
+msgid "Mark achieved"
+msgstr "達成済みにする"
+
+msgid "Reopen goal"
+msgstr "目標を再開"
+
+msgid "Clear goal"
+msgstr "目標をクリア"
+
+msgid "Edit goal"
+msgstr "目標を編集"
+
+msgid "Save goal"
+msgstr "目標を保存"
+
+msgid "Goal set: {0}"
+msgstr "目標を設定しました：{0}"
+
+msgid "The agent set the goal: {0}"
+msgstr "エージェントが目標を設定しました：{0}"
+
+msgid "Earlier messages summarized"
+msgstr "以前のメッセージを要約しました"
+
+msgid "Set the conversation goal"
+msgstr "会話の目標を設定"
+
+
+
+msgid "Hide"
+msgstr "閉じる"
+
+msgid "Show"
+msgstr "開く"
+
+msgid "The goal; then one line per check, starting with - (optional)"
+msgstr "目標。完了条件は - で始まる行に 1 つずつ（任意）"

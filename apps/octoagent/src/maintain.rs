@@ -187,6 +187,11 @@ fn summaries_job(paths: &Paths, settings: &Settings) -> JobFuture {
                 break;
             }
             let rows = store.list_messages(session.id)?;
+            // The conversation's recorded dead ends go into the summary's "Tried and abandoned".
+            let pinned = store
+                .get_state(session.id)?
+                .map(|s| oa_agent::pinned::PinnedState::from_json(s.goal_json.as_deref(), &s.abandoned_json))
+                .unwrap_or_default();
             let messages = crate::history::agent_messages(&rows);
             let fresh = store
                 .get_summary(session.id)?
@@ -195,7 +200,7 @@ fn summaries_job(paths: &Paths, settings: &Settings) -> JobFuture {
                 continue;
             }
             if let Some((cut, summary)) =
-                oa_agent::engine::summarize_conversation(&messages, &cfg, &model, &cancel).await
+                oa_agent::engine::summarize_conversation(&messages, &cfg, &model, &pinned, &cancel).await
             {
                 store.put_summary(session.id, cut, messages.len(), &summary)?;
                 made += 1;

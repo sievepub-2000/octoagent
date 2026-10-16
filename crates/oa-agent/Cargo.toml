@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 oa-core.workspace = true
+oa-i18n.workspace = true
 oa-llm.workspace = true
 oa-office.workspace = true
 pa-agent.workspace = true

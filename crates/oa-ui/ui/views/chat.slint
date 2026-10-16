@@ -5,7 +5,7 @@ import { I18n } from "../i18n.slint";
 import { ChatItem } from "../types.slint";
 import { ChatVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Button, Card, Divider, EmptyState, IconButton, ProgressBar, Spinner, StatusDot } from "../components/basics.slint";
+import { Button, Card, Divider, EmptyState, IconButton, ProgressBar, Spinner, StatusDot, TextArea } from "../components/basics.slint";
 import { MdView } from "../components/markdown.slint";
 
 component Bubble inherits Rectangle {
@@ -316,6 +316,95 @@ component MessageRow inherits VerticalLayout {
     }
 }
 
+// The conversation goal (S6): pinned above the messages, it does not scroll away.
+component GoalBar inherits Rectangle {
+    property <bool> open: false;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: ChatVM.goal.status == "achieved" ? Theme.status-success
+        : ChatVM.goal.status == "blocked" ? Theme.status-warning : Theme.accent;
+    background: Theme.surface-card;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding-left: Theme.space-s;
+        padding-right: 4px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 2px;
+        if !ChatVM.goal-editing: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout { alignment: center; Icon { name: "pin"; color: Theme.accent; size: 13px; } }
+            Text { text: I18n.tr("Goal", I18n.rev); font-size: Theme.size-small; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
+            Text {
+                text: ChatVM.goal.source == "agent" ? I18n.tr("set by the agent", I18n.rev) : I18n.tr("set by you", I18n.rev);
+                font-size: Theme.size-caption; color: Theme.text-muted; vertical-alignment: center;
+            }
+            Text {
+                text: ChatVM.goal.text;
+                font-size: Theme.size-small; color: Theme.text-secondary;
+                vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                accessible-role: text;
+                accessible-label: I18n.tr("Goal", I18n.rev) + ": " + ChatVM.goal.text;
+            }
+            if ChatVM.goal.status == "achieved": VerticalLayout { alignment: center; Icon { name: "check"; color: Theme.status-success; size: 14px; } }
+            if ChatVM.goal.status == "blocked": VerticalLayout { alignment: center; Icon { name: "warning"; color: Theme.status-warning; size: 14px; } }
+            IconButton {
+                icon: root.open ? "chevron-down" : "chevron-right"; size: 22px; icon-size: 12px;
+                tooltip: root.open ? I18n.tr("Hide", I18n.rev) : I18n.tr("Show", I18n.rev);
+                clicked => { root.open = !root.open; }
+            }
+            IconButton {
+                icon: "keyboard"; size: 22px; icon-size: 12px;
+                tooltip: I18n.tr("Edit goal", I18n.rev);
+                clicked => { ChatVM.goal-editing = true; }
+            }
+            IconButton {
+                icon: ChatVM.goal.status == "achieved" ? "refresh" : "check"; size: 22px; icon-size: 12px;
+                tooltip: ChatVM.goal.status == "achieved" ? I18n.tr("Reopen goal", I18n.rev) : I18n.tr("Mark achieved", I18n.rev);
+                clicked => { if (ChatVM.goal.status == "achieved") { ChatVM.goal-reopen(); } else { ChatVM.goal-achieved(); } }
+            }
+            IconButton {
+                icon: "close"; size: 22px; icon-size: 12px;
+                tooltip: I18n.tr("Clear goal", I18n.rev);
+                clicked => { ChatVM.goal-clear(); }
+            }
+        }
+        if !ChatVM.goal-editing && ChatVM.goal.progress != "": Text {
+            text: ChatVM.goal.progress;
+            font-size: Theme.size-caption; color: Theme.text-muted; overflow: elide;
+        }
+        if !ChatVM.goal-editing && root.open: VerticalLayout {
+            spacing: 2px;
+            padding-bottom: 4px;
+            Text { text: ChatVM.goal.text; font-size: Theme.size-small; color: Theme.text-primary; wrap: word-wrap; }
+            if ChatVM.goal.criteria.length > 0: Text { text: I18n.tr("Done when", I18n.rev); font-size: Theme.size-caption; font-weight: 700; color: Theme.text-secondary; }
+            for c in ChatVM.goal.criteria: Text { text: "• " + c; font-size: Theme.size-caption; color: Theme.text-secondary; wrap: word-wrap; }
+            if ChatVM.goal.abandoned.length > 0: Text {
+                text: I18n.tr("Tried and abandoned", I18n.rev) + " (" + ChatVM.goal.abandoned.length + ")";
+                font-size: Theme.size-caption; font-weight: 700; color: Theme.text-secondary;
+            }
+            for a in ChatVM.goal.abandoned: Text { text: a; font-size: Theme.size-caption; color: Theme.text-muted; wrap: word-wrap; }
+        }
+        if ChatVM.goal-editing: VerticalLayout {
+            spacing: 4px;
+            padding-right: 4px;
+            padding-bottom: 2px;
+            editor := TextArea {
+                text: ChatVM.goal-draft;
+                placeholder: I18n.tr("The goal; then one line per check, starting with - (optional)", I18n.rev);
+                min-h: 56px;
+                max-h: 140px;
+            }
+            HorizontalLayout {
+                spacing: Theme.space-s;
+                alignment: end;
+                Button { text: I18n.tr("Cancel", I18n.rev); variant: "ghost"; clicked => { ChatVM.goal-editing = false; } }
+                Button { text: I18n.tr("Save goal", I18n.rev); variant: "primary"; clicked => { ChatVM.goal-save(editor.text); } }
+            }
+        }
+    }
+}
+
 export component ChatView inherits VerticalLayout {
     spacing: Theme.space-s;
 
@@ -346,6 +435,8 @@ export component ChatView inherits VerticalLayout {
             }
         }
     }
+
+    if ChatVM.goal.text != "" || ChatVM.goal-editing: GoalBar { }
 
     if ChatVM.items.length == 0: VerticalLayout {
         vertical-stretch: 1;

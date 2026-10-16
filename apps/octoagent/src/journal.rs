@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_ATTEMPTS: u32 = 3;
 /// Finished steps kept (the newest).
 const MAX_STEPS: usize = 40;
+/// Failed steps kept (the newest).
+const MAX_FAILED: usize = 20;
 
 /// The running task.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +30,11 @@ pub struct TaskJournal {
     pub steps: Vec<String>,
     /// How often it was resumed already.
     pub attempts: u32,
+    /// The saved conversation it belongs to: reopened on resume, so the chat, the agent's
+    /// context, the goal and the abandoned approaches come back.
+    pub session: Option<String>,
+    /// What failed steps tried, oldest first.
+    pub failed: Vec<String>,
 }
 
 impl TaskJournal {
@@ -39,8 +46,16 @@ impl TaskJournal {
         } else {
             self.steps.join("; ")
         };
+        let failed = if self.failed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Steps that failed before the restart (do not repeat them the same way): {}.",
+                self.failed.join("; ")
+            )
+        };
         format!(
-            "{}\n\n[OctoAgent was restarted while doing this task. Steps finished before the restart: {done}. \
+            "{}\n\n[OctoAgent was restarted while doing this task. Steps finished before the restart: {done}.{failed} \
              Read the document first to see what is already there, then continue from where it stopped; \
              do not repeat finished parts.]",
             self.text
@@ -82,6 +97,21 @@ pub fn step(path: &Path, summary: &str) {
     if j.steps.len() > MAX_STEPS {
         let cut = j.steps.len() - MAX_STEPS;
         j.steps.drain(..cut);
+    }
+    write(path, &j);
+}
+
+/// Add what a failed step tried.
+pub fn failed(path: &Path, summary: &str) {
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return;
+    }
+    let Some(mut j) = read(path) else { return };
+    j.failed.push(summary.chars().take(160).collect());
+    if j.failed.len() > MAX_FAILED {
+        let cut = j.failed.len() - MAX_FAILED;
+        j.failed.drain(..cut);
     }
     write(path, &j);
 }
@@ -128,5 +158,39 @@ mod tests {
         assert_eq!(read(&p), None);
         clear(&p);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_journal_keeps_the_session_and_failed_steps() {
+        let dir = std::env::temp_dir().join(format!("oa-journal-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let p = path(&dir);
+        write(
+            &p,
+            &TaskJournal {
+                text: "写书".into(),
+                session: Some("abc".into()),
+                ..TaskJournal::default()
+            },
+        );
+        for i in 0..25 {
+            failed(&p, &format!("失败{i}"));
+        }
+        let j = read(&p).expect("journal");
+        assert_eq!(j.session.as_deref(), Some("abc"));
+        assert_eq!(j.failed.len(), MAX_FAILED);
+        let text = j.resume_text();
+        assert!(
+            text.contains("do not repeat them the same way") && text.contains("失败24"),
+            "{text}"
+        );
+        clear(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_journal_without_the_new_fields_still_reads() {
+        let j: TaskJournal = serde_json::from_str(r#"{"text":"t","steps":["a"],"attempts":1}"#).expect("old");
+        assert_eq!((j.session, j.failed.len()), (None, 0));
     }
 }
