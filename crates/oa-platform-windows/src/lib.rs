@@ -13,6 +13,9 @@ pub mod classify;
 #[cfg(windows)]
 pub mod dialogs;
 #[cfg(windows)]
+/// Live edits in Notepad / WordPad through their own text control.
+pub mod editctl;
+#[cfg(windows)]
 pub mod frame;
 #[cfg(windows)]
 pub mod hotkey;

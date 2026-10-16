@@ -3220,3 +3220,9 @@ msgstr "PDF 열기"
 
 msgid "PDF files"
 msgstr "PDF 파일"
+
+msgid "Reading the editor"
+msgstr "편집기 내용 읽기"
+
+msgid "Writing in the editor"
+msgstr "편집기에 쓰기"

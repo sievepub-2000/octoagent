@@ -10,6 +10,10 @@
 
 pub mod model;
 
+/// Notepad / WordPad as a live text window for `editor.read` / `editor.edit`.
+#[cfg(windows)]
+pub mod editor;
+
 #[cfg(windows)]
 mod tools;
 pub use tools::VISION;

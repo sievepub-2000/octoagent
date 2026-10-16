@@ -2121,10 +2121,15 @@ impl Controller {
                 self.refresh_history();
             }
         }
-        // Editors without an object model (Notepad, WordPad) keep the keyboard channel: the text
-        // is typed into them as written. Everything else goes through the agent.
+        // Notepad, WordPad and other plain editors go through the agent too: it reads the window
+        // and types its changes there live (editor.read / editor.edit), beside the user's own
+        // edits. Other windows without an object model keep the keyboard channel: the message is
+        // typed into them as written.
         let target = self.docked_target();
-        if target.as_ref().is_some_and(|t| !t.app.has_object_model()) {
+        if target
+            .as_ref()
+            .is_some_and(|t| !t.app.has_object_model() && t.app != oa_core::AppKind::TextEditor)
+        {
             self.write_into_target(&text);
             return;
         }
@@ -2205,6 +2210,7 @@ impl Controller {
             }
         };
         cfg.skills = agent.skill_index();
+        agent.set_docked(target.cloned());
         let doc = agent.document();
         // Every task works on the document the panel is docked to *now*. When the agent still
         // holds another one (the user switched documents, or the attach is still on its way),

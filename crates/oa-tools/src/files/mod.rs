@@ -17,6 +17,7 @@
 //! Formats are told apart by extension and checked by content; nothing here starts a program.
 
 pub mod image_ops;
+pub mod live;
 pub mod pdf;
 pub mod rtf;
 pub mod text;

@@ -76,6 +76,13 @@ pub enum UndoToken {
     /// A file changed outside Office (text, Markdown, image): `backup` is the copy taken before
     /// the change; `None` when the step created the file (undo then removes it).
     FileBackup { path: String, backup: Option<String> },
+    /// Text changed live in a plain editor window (Notepad, WordPad): undo puts `before` back if
+    /// the text is still `after` (the user's own Ctrl+Z in the editor works step by step too).
+    EditorText {
+        window: u64,
+        before: String,
+        after: String,
+    },
     /// Nothing to undo (read-only step).
     None,
 }

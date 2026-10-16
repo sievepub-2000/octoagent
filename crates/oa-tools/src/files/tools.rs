@@ -344,6 +344,19 @@ pub struct TextEdit;
 
 fn text_target(ctx: &ToolContext, a: &TextEditArgs) -> Result<PathBuf, ToolError> {
     let p = crate::file_ops::resolve(ctx, &a.path)?;
+    // A file open in the editor beside the panel changes there, where the user sees it: writing
+    // it on disk underneath would be invisible, and the editor would save its old text over it.
+    if ctx.mode == WorkMode::Foreground
+        && !a.dry_run
+        && let Some(w) = ctx.services.text_window()
+        && w.title().to_lowercase().contains(&file_name(&p).to_lowercase())
+    {
+        return Err(ToolError::InvalidArgs(format!(
+            "{} is open in the editor beside the panel ({}); change it there with editor.edit so the user sees it",
+            file_name(&p),
+            w.title()
+        )));
+    }
     let kind = kind_of(&p);
     if !matches!(kind, FileKind::Text | FileKind::Markdown) {
         return Err(ToolError::InvalidArgs(match kind {
@@ -661,6 +674,217 @@ impl Tool for ImageEdit {
     }
 }
 
+// ── editor.read / editor.edit: the editor beside the panel, live ───────────────────────────
+
+/// The live editor tools, offered while the panel is docked to a plain editor (registered by the
+/// app next to `register_all`, which offers only tools for every program).
+pub fn editor_tools() -> Vec<std::sync::Arc<dyn Tool>> {
+    vec![std::sync::Arc::new(EditorRead), std::sync::Arc::new(EditorEdit)]
+}
+
+fn docked_editor(ctx: &ToolContext) -> Result<Box<dyn oa_agent::TextWindow>, ToolError> {
+    ctx.services.text_window().ok_or_else(|| {
+        ToolError::InvalidArgs(
+            "the panel is not docked to Notepad, WordPad or another plain editor; open the file with file.show first"
+                .into(),
+        )
+    })
+}
+
+fn is_markdown_title(title: &str) -> bool {
+    let t = title.to_lowercase();
+    t.contains(".md") || t.contains(".markdown")
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorReadArgs {
+    /// First line to return (from 1).
+    #[serde(default)]
+    pub from_line: Option<usize>,
+    /// Last line to return.
+    #[serde(default)]
+    pub to_line: Option<usize>,
+    /// Markdown: only the section under this heading.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// Most characters to return (default 20000, at most 60000).
+    #[serde(default)]
+    pub max_chars: Option<usize>,
+}
+
+/// `editor.read`
+pub struct EditorRead;
+
+impl Tool for EditorRead {
+    fn name(&self) -> &'static str {
+        "editor.read"
+    }
+    fn description(&self) -> &'static str {
+        "Read the text in the editor the panel is docked to (Notepad, WordPad…) as it is on screen \
+         now, with line numbers, the Markdown outline and where the user's cursor is. Read before \
+         editor.edit. Example: {\"section\":\"Budget\"}"
+    }
+    fn schema(&self) -> serde_json::Value {
+        crate::document::schema_of::<EditorReadArgs>()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<EditorReadArgs>(args)
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::OTHER
+    }
+    fn risk(&self, _args: &serde_json::Value) -> Risk {
+        Risk::Read
+    }
+    fn title(&self, _args: &serde_json::Value) -> String {
+        oa_i18n::t("Reading the editor")
+    }
+    fn untrusted(&self) -> bool {
+        true
+    }
+    fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
+        Box::pin(async move {
+            let a = crate::document::parse_args::<EditorReadArgs>(args)?;
+            let w = docked_editor(ctx)?;
+            let (title, now, sel) = tokio::task::spawn_blocking(move || {
+                let text = w.text();
+                (w.title(), text, w.selection())
+            })
+            .await
+            .map_err(|e| ToolError::Fatal(e.to_string()))?;
+            let now = now.map_err(retry)?;
+            let doc = text::decode(now.as_bytes()).map_err(retry)?;
+            let n = doc.lines.len();
+            let (from, to) = match &a.section {
+                Some(s) => {
+                    let o = text::outline(&doc.lines);
+                    let h = text::find_section(&o, s).map_err(ToolError::InvalidArgs)?;
+                    (h.line, h.end)
+                }
+                None => (a.from_line.unwrap_or(1), a.to_line.unwrap_or(n)),
+            };
+            if n > 0 && (from == 0 || from > to || to > n) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "lines {from}-{to} are outside the text, which has lines 1-{n}"
+                )));
+            }
+            let max = a.max_chars.unwrap_or(READ_DEFAULT).clamp(200, READ_MAX);
+            let (body, truncated) = doc.numbered(from, to, max);
+            // The user's cursor as a line number, so the agent knows where they are working.
+            let cursor = sel.map(|(start, end)| {
+                let line = now.chars().take(start).filter(|&c| c == '\n').count() + 1;
+                let selected: String = now
+                    .chars()
+                    .skip(start)
+                    .take(end.saturating_sub(start))
+                    .take(500)
+                    .collect();
+                serde_json::json!({"line": line, "selected": selected})
+            });
+            let mut v = serde_json::json!({
+                "editor": title, "lines": n, "from_line": from, "truncated": truncated, "text": body,
+                "user_cursor": cursor,
+                "note": "each line starts with its number and `| `; editor.edit takes these numbers"
+            });
+            if is_markdown_title(&title) {
+                v["outline"] = serde_json::to_value(text::outline(&doc.lines)).unwrap_or_default();
+            }
+            Ok(json_out(v, oa_i18n::t("Read"), None))
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorEditArgs {
+    /// The changes, applied in order and typed into the window as the user watches.
+    pub ops: Vec<text::TextOp>,
+    /// Report what would change without touching the window.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// `editor.edit`
+pub struct EditorEdit;
+
+impl Tool for EditorEdit {
+    fn name(&self) -> &'static str {
+        "editor.edit"
+    }
+    fn description(&self) -> &'static str {
+        "Change the text in the editor the panel is docked to (Notepad, WordPad…) live: the user \
+         sees it typed and can keep editing elsewhere at the same time. Same operations as \
+         text.edit (lines from editor.read, append, find/replace, Markdown sections); one undo \
+         step. Example: {\"ops\":[{\"op\":\"append\",\"text\":\"## Next steps\\n- call Ann\"}]}"
+    }
+    fn schema(&self) -> serde_json::Value {
+        crate::document::schema_of::<EditorEditArgs>()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<EditorEditArgs>(args)
+    }
+    fn apps(&self) -> AppMask {
+        AppMask::OTHER
+    }
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        if args.get("dry_run").and_then(serde_json::Value::as_bool) == Some(true) {
+            Risk::Read
+        } else {
+            Risk::EditDoc
+        }
+    }
+    fn title(&self, _args: &serde_json::Value) -> String {
+        oa_i18n::t("Writing in the editor")
+    }
+    fn run<'a>(&'a self, ctx: &'a ToolContext, args: serde_json::Value) -> ToolFuture<'a> {
+        Box::pin(async move {
+            let a = crate::document::parse_args::<EditorEditArgs>(args)?;
+            if a.ops.is_empty() {
+                return Err(ToolError::InvalidArgs("`ops` is empty".into()));
+            }
+            let w = docked_editor(ctx)?;
+            let markdown = is_markdown_title(&w.title());
+            if a.dry_run {
+                let now = tokio::task::spawn_blocking(move || w.text())
+                    .await
+                    .map_err(|e| ToolError::Fatal(e.to_string()))?
+                    .map_err(retry)?;
+                let doc = text::decode(now.as_bytes()).map_err(retry)?;
+                let (_, changes) = text::apply(&doc, &a.ops, markdown).map_err(ToolError::InvalidArgs)?;
+                return Ok(json_out(
+                    serde_json::json!({"changes": changes, "dry_run": true}),
+                    oa_i18n::t("Checked, nothing written"),
+                    None,
+                ));
+            }
+            let (mode, control, progress) =
+                (ctx.write_mode.clone(), ctx.control.clone(), ctx.progress.clone());
+            let ops = a.ops.clone();
+            let window = w.window_id();
+            let report = tokio::task::spawn_blocking(move || {
+                super::live::edit_live(w.as_ref(), &ops, markdown, &mode, &control, &progress, &|ms| {
+                    std::thread::sleep(std::time::Duration::from_millis(ms))
+                })
+            })
+            .await
+            .map_err(|e| ToolError::Fatal(e.to_string()))?
+            .map_err(ToolError::InvalidArgs)?;
+            if report.cancelled && report.typed_chars == 0 {
+                return Err(ToolError::Cancelled);
+            }
+            let undo = (report.before != report.after).then(|| oa_office::UndoToken::EditorText {
+                window,
+                before: report.before.clone(),
+                after: report.after.clone(),
+            });
+            let summary = oa_i18n::tf("{} change(s) written", &[&report.changes.len().to_string()]);
+            let v = serde_json::to_value(&report).unwrap_or_default();
+            Ok(json_out(v, summary, undo))
+        })
+    }
+}
+
 // ── file.show ──────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -688,7 +912,7 @@ impl Tool for FileShow {
     fn description(&self) -> &'static str {
         "Open a text, Markdown, RTF, PDF or picture file in front of the user in its own program \
          (Notepad, WordPad, Paint, the PDF reader) and dock the panel beside it, so they can watch \
-         and work in it. For Word / Excel / PowerPoint files use document.open. Example: \
+         and work in it; then change a text file there with editor.edit. Word / Excel / PowerPoint: document.open. Example: \
          {\"path\":\"C:\\\\Users\\\\me\\\\Desktop\\\\letter.rtf\"}"
     }
     fn schema(&self) -> serde_json::Value {

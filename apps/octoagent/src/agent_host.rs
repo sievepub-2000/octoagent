@@ -120,9 +120,19 @@ struct Running {
 /// Host services the tools may call; the UI-bound ones are forwarded to the UI thread.
 struct UiServices {
     tx: std::sync::mpsc::Sender<UiMsg>,
+    /// The window the panel is docked to while a task runs (set when the task starts).
+    docked: Arc<Mutex<Option<WindowRef>>>,
 }
 
+#[cfg(windows)]
+use oa_desktop::editor::EditorWindow;
+
 impl HostServices for UiServices {
+    #[cfg(windows)]
+    fn text_window(&self) -> Option<Box<dyn oa_agent::TextWindow>> {
+        let docked = self.docked.lock().ok()?.clone()?;
+        EditorWindow::of(&docked).map(|w| Box::new(w) as Box<dyn oa_agent::TextWindow>)
+    }
     fn ocr_png(&self, png: &[u8]) -> Result<String, String> {
         #[cfg(windows)]
         {
@@ -362,7 +372,10 @@ impl AgentHost {
             .enable_all()
             .build()?;
         let (tx, rx) = std::sync::mpsc::channel();
-        let services = Arc::new(UiServices { tx: tx.clone() });
+        let services = Arc::new(UiServices {
+            tx: tx.clone(),
+            docked: Arc::new(Mutex::new(None)),
+        });
         let kernel = Kernel::new();
         let ctx = kernel.context();
         // Plugins that run background work (memory's distillation) spawn it on this runtime.
@@ -494,6 +507,17 @@ impl AgentHost {
         #[cfg(windows)]
         if opts.desktop {
             ctx.plugin(oa_desktop::DesktopPlugin)?;
+        }
+        // Notepad / WordPad beside the panel: read and change their text live (offered while the
+        // panel is docked to a program without an object model).
+        #[cfg(windows)]
+        {
+            skill_index.push((
+                "editor".into(),
+                "Notepad / WordPad beside the panel - read it with editor.read, change it live with editor.edit (the user watches and may type too)"
+                    .into(),
+            ));
+            ctx.plugin(tools_plugin("editor", oa_tools::files::tools::editor_tools()))?;
         }
         if let Some(model) = opts.model {
             // A model the client cannot be built from leaves the plugin failed: no batches then,
@@ -1081,6 +1105,14 @@ impl AgentHost {
         }
     }
 
+    /// The window the panel is docked to for the task about to start (the live editor tools work
+    /// on it).
+    pub fn set_docked(&self, window: Option<WindowRef>) {
+        if let Ok(mut slot) = self.services.docked.lock() {
+            *slot = window;
+        }
+    }
+
     /// Stop the running task (the Stop button).
     pub fn stop(&self) {
         if let Some(r) = self.running.borrow().as_ref() {
@@ -1100,10 +1132,48 @@ impl AgentHost {
         // A file changed outside Office (text.edit, image.edit, pdf.edit): put its backup back; a
         // file the step created goes to the Recycle Bin.
         if matches!(token, UndoToken::FileBackup { .. }) {
-            let services = UiServices { tx: tx.clone() };
-            if let Err(e) = oa_tools::files::restore(&token, |p| services.recycle(p)) {
+            if let Err(e) = oa_tools::files::restore(&token, |p| self.services.recycle(p)) {
                 let _ = tx.send(UiMsg::Notice(e));
             }
+            return;
+        }
+        // Text typed into Notepad / WordPad: put the text back, unless the user changed it since.
+        if let UndoToken::EditorText {
+            window,
+            before,
+            after,
+        } = &token
+        {
+            #[cfg(windows)]
+            {
+                let docked = self.services.docked.lock().ok().and_then(|d| d.clone());
+                let note = match docked
+                    .filter(|d| d.id.0 == *window)
+                    .as_ref()
+                    .and_then(EditorWindow::of)
+                {
+                    None => {
+                        Some("the editor of that step is not docked any more; use Ctrl+Z in it".to_owned())
+                    }
+                    Some(w) => match oa_agent::TextWindow::text(&w) {
+                        Ok(now) if now == *after => {
+                            let end = now.chars().count();
+                            oa_agent::TextWindow::select(&w, 0, end)
+                                .and_then(|()| oa_agent::TextWindow::replace_selection(&w, before))
+                                .err()
+                        }
+                        Ok(_) => {
+                            Some("the text was changed after this step; use Ctrl+Z in the editor".to_owned())
+                        }
+                        Err(e) => Some(e),
+                    },
+                };
+                if let Some(n) = note {
+                    let _ = tx.send(UiMsg::Notice(n));
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = (window, before, after);
             return;
         }
         let Some(office) = self.office() else { return };

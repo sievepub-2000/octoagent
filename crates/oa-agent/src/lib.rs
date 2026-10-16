@@ -153,8 +153,30 @@ pub struct ToolContext {
     pub services: Arc<dyn HostServices>,
 }
 
+/// A plain editor window in front of the user (Notepad, WordPad…) whose text tools change live,
+/// where the user sees it and can keep editing too. Offsets count characters of [`TextWindow::text`]
+/// (`\n` line breaks).
+pub trait TextWindow: Send {
+    /// The window, for undo.
+    fn window_id(&self) -> u64;
+    /// Its title ("notes.md - Notepad").
+    fn title(&self) -> String;
+    /// The whole text, with `\n` line breaks.
+    fn text(&self) -> Result<String, String>;
+    /// The user's selection (start, end), when the editor can tell.
+    fn selection(&self) -> Option<(usize, usize)>;
+    fn select(&self, start: usize, end: usize) -> Result<(), String>;
+    /// Replace the selection with `text`: one step of the editor's own undo.
+    fn replace_selection(&self, text: &str) -> Result<(), String>;
+    fn scroll_to_caret(&self);
+}
+
 /// Non-Office host capabilities tools can call (implemented by the app).
 pub trait HostServices: Send + Sync {
+    /// The plain editor the panel is docked to (Notepad, WordPad…), if any.
+    fn text_window(&self) -> Option<Box<dyn TextWindow>> {
+        None
+    }
     /// OCR of a PNG image; returns plain text with line breaks.
     fn ocr_png(&self, png: &[u8]) -> Result<String, String>;
     /// Clipboard text, if any.

@@ -747,7 +747,8 @@ mod driver {
                                 return rx;
                             }
                             // Restored by the app from its backup, never by Office.
-                            oa_office::UndoToken::FileBackup { .. } => {
+                            oa_office::UndoToken::FileBackup { .. }
+                            | oa_office::UndoToken::EditorText { .. } => {
                                 let _ = tx.send(Err(OfficeError::Unsupported(
                                     "a file step is undone from its backup, not by Office".into(),
                                 )));

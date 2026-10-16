@@ -27,6 +27,8 @@ zip.workspace = true
 encoding_rs.workspace = true
 pdf-extract.workspace = true
 image.workspace = true
+# Live edits in Notepad / WordPad are typed at the agent's pace (files/live.rs).
+oa-typing.workspace = true
 # MCP servers reached over HTTP (Streamable HTTP transport).
 reqwest.workspace = true
 

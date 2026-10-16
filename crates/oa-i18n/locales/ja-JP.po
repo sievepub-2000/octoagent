@@ -3220,3 +3220,9 @@ msgstr "PDF を開く"
 
 msgid "PDF files"
 msgstr "PDF ファイル"
+
+msgid "Reading the editor"
+msgstr "エディターの内容を読み込み"
+
+msgid "Writing in the editor"
+msgstr "エディターに書き込み"
