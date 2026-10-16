@@ -124,6 +124,8 @@ pub struct McpTool {
 /// A program started for the server, talked to over its stdin / stdout.
 struct Stdio {
     _child: Child,
+    /// The server's whole process tree (`cmd.exe` → `npx` → `node` …) ends with the connection.
+    _tree: Option<crate::ProcessTree>,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
 }
@@ -164,10 +166,12 @@ impl Conn {
                 let mut child = cmd
                     .spawn()
                     .map_err(|e| format!("cannot start {}: {e}", spec.program))?;
+                let tree = child.id().and_then(crate::ProcessTree::of);
                 let stdin = child.stdin.take().ok_or("no stdin")?;
                 let stdout = child.stdout.take().ok_or("no stdout")?;
                 Transport::Stdio(Box::new(Stdio {
                     _child: child,
+                    _tree: tree,
                     stdin,
                     reader: BufReader::new(stdout),
                 }))
@@ -476,14 +480,41 @@ fn command_for(spec: &ServerSpec) -> Command {
 /// The servers of one agent, started on demand.
 pub struct McpHub {
     specs: Vec<ServerSpec>,
-    conns: tokio::sync::Mutex<HashMap<String, Conn>>,
+    /// One lock per server: a slow call to one server does not hold up another.
+    conns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Conn>>>>>,
 }
 
 impl McpHub {
     pub fn new(specs: Vec<ServerSpec>) -> McpHub {
         McpHub {
             specs,
-            conns: tokio::sync::Mutex::new(HashMap::new()),
+            conns: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The connection slot of `name`.
+    fn slot(&self, name: &str) -> Arc<tokio::sync::Mutex<Option<Conn>>> {
+        let mut conns = self
+            .conns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(conns.entry(name.to_owned()).or_default())
+    }
+
+    /// Stop `server` (its whole process tree); the next call starts it again.
+    pub async fn drop_server(&self, server: &str) {
+        let Ok(spec) = self.spec(server) else { return };
+        let slot = self.slot(&spec.name);
+        // A call still holding the slot is the one being cancelled: give it a moment.
+        if let Ok(mut conn) = tokio::time::timeout(std::time::Duration::from_secs(2), slot.lock()).await {
+            conn.take();
+        } else {
+            // Its future is gone with the task; the slot is released then and the next call
+            // finds a connection in an unknown state: forget it.
+            self.conns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&spec.name);
         }
     }
 
@@ -506,12 +537,12 @@ impl McpHub {
     /// Tools of `server`, starting it if needed.
     pub async fn tools(&self, server: &str) -> Result<Vec<McpTool>, String> {
         let spec = self.spec(server)?.clone();
-        let mut conns = self.conns.lock().await;
-        if !conns.contains_key(&spec.name) {
-            let conn = Conn::start(&spec).await?;
-            conns.insert(spec.name.clone(), conn);
+        let slot = self.slot(&spec.name);
+        let mut conn = slot.lock().await;
+        if conn.is_none() {
+            *conn = Some(Conn::start(&spec).await?);
         }
-        Ok(conns.get(&spec.name).map(|c| c.tools.clone()).unwrap_or_default())
+        Ok(conn.as_ref().map(|c| c.tools.clone()).unwrap_or_default())
     }
 
     /// Run `tool` on `server`; the text of its result.
@@ -522,18 +553,18 @@ impl McpHub {
         arguments: serde_json::Value,
     ) -> Result<String, String> {
         let spec = self.spec(server)?.clone();
-        let mut conns = self.conns.lock().await;
-        if !conns.contains_key(&spec.name) {
-            let conn = Conn::start(&spec).await?;
-            conns.insert(spec.name.clone(), conn);
+        let slot = self.slot(&spec.name);
+        let mut guard = slot.lock().await;
+        if guard.is_none() {
+            *guard = Some(Conn::start(&spec).await?);
         }
-        let conn = conns.get_mut(&spec.name).ok_or("not connected")?;
+        let conn = guard.as_mut().ok_or("not connected")?;
         let params = serde_json::json!({ "name": tool, "arguments": arguments });
         let result = match tokio::time::timeout(CALL_TIMEOUT, conn.request("tools/call", params)).await {
             Ok(r) => r,
             Err(_) => {
                 // A hung server is dropped (and killed) so the next call starts it fresh.
-                conns.remove(&spec.name);
+                guard.take();
                 return Err(format!(
                     "{tool} did not finish within {}s",
                     CALL_TIMEOUT.as_secs()
@@ -543,7 +574,7 @@ impl McpHub {
         let result = match result {
             Ok(r) => r,
             Err(e) => {
-                conns.remove(&spec.name);
+                guard.take();
                 return Err(e);
             }
         };
@@ -730,8 +761,26 @@ impl Tool for McpList {
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }
-    fn risk(&self, _args: &serde_json::Value) -> Risk {
-        Risk::Read
+    /// Listing the servers reads settings; listing one server's tools starts its program, as
+    /// any call to it would.
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        if args
+            .get("server")
+            .and_then(|s| s.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            Risk::External
+        } else {
+            Risk::Read
+        }
+    }
+    /// Approving one server's start covers that server only.
+    fn approval_scope(&self, args: &serde_json::Value) -> Option<String> {
+        mcp_scope(args)
+    }
+    /// Tool descriptions are the server author's words.
+    fn untrusted(&self) -> bool {
+        true
     }
     fn title(&self, args: &serde_json::Value) -> String {
         match args.get("server").and_then(|s| s.as_str()) {
@@ -838,17 +887,27 @@ impl Tool for McpCall {
     }
     fn run<'a>(
         &'a self,
-        _ctx: &'a ToolContext,
+        ctx: &'a ToolContext,
         args: serde_json::Value,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let args = crate::document::parse_args::<CallArgs>(args)?;
             let arguments = call_arguments(args.arguments)?;
-            let text = self
-                .0
-                .call(&args.server, &args.tool, arguments)
-                .await
-                .map_err(ToolError::Retryable)?;
+            let call = self.0.call(&args.server, &args.tool, arguments);
+            tokio::pin!(call);
+            // The stop button ends the wait; the server is dropped (its tree with it) so a
+            // half-done call cannot answer into the next one.
+            let text = loop {
+                tokio::select! {
+                    r = &mut call => break r.map_err(ToolError::Retryable)?,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+                        if ctx.control.is_cancelled() {
+                            self.0.drop_server(&args.server).await;
+                            return Err(ToolError::Cancelled);
+                        }
+                    }
+                }
+            };
             let summary = oa_i18n::tf(
                 "{} returned {} characters",
                 &[&args.tool, &text.chars().count().to_string()],
@@ -1254,5 +1313,88 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             assert_eq!(out.trim(), "echo: 你好");
         });
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A server that starts a program of its own: dropping the hub ends that program too
+    /// (the job object), not only the server process (S7).
+    #[cfg(windows)]
+    #[test]
+    fn a_dropped_server_takes_its_whole_process_tree_along() {
+        let script = r#"
+$ErrorActionPreference='Stop'
+$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','120','127.0.0.2' -WindowStyle Hidden -PassThru
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $m = $line | ConvertFrom-Json
+  if ($null -eq $m.id) { continue }
+  switch ($m.method) {
+    'initialize' { $r = @{ protocolVersion='2025-06-18'; capabilities=@{ tools=@{} }; serverInfo=@{ name='tree'; version='1' } } }
+    'tools/list' { $r = @{ tools=@(@{ name='pid'; description='pid'; inputSchema=@{ type='object' } }) } }
+    'tools/call' { $r = @{ content=@(@{ type='text'; text=[string]$p.Id }) } }
+  }
+  [Console]::Out.WriteLine((@{ jsonrpc='2.0'; id=$m.id; result=$r } | ConvertTo-Json -Depth 8 -Compress))
+  [Console]::Out.Flush()
+}
+"#;
+        let path = std::env::temp_dir().join(format!("oa-mcp-tree-{}.ps1", std::process::id()));
+        std::fs::write(&path, script).expect("script");
+        let spec = ServerSpec {
+            name: "tree".into(),
+            program: "powershell.exe".into(),
+            args: vec![
+                "-NoProfile".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                path.display().to_string(),
+            ],
+            ..ServerSpec::default()
+        };
+        let alive = |pid: &str| {
+            std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).contains(pid))
+                .unwrap_or(false)
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let pid = rt.block_on(async {
+            let hub = McpHub::new(vec![spec]);
+            let pid = hub
+                .call("tree", "pid", serde_json::json!({}))
+                .await
+                .expect("call");
+            let pid = pid.trim().to_owned();
+            assert!(alive(&pid), "the grandchild {pid} runs");
+            hub.drop_server("tree").await;
+            pid
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while alive(&pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!alive(&pid), "the grandchild {pid} ended with its server");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn listing_a_server_s_tools_starts_it_and_is_approved_per_server() {
+        use oa_agent::Tool;
+        let list = super::McpList(std::sync::Arc::new(super::McpHub::new(Vec::new())));
+        assert_eq!(list.risk(&serde_json::json!({})), oa_agent::Risk::Read);
+        assert_eq!(
+            list.risk(&serde_json::json!({"server": "notion"})),
+            oa_agent::Risk::External
+        );
+        assert_ne!(
+            list.approval_scope(&serde_json::json!({"server": "a"})),
+            list.approval_scope(&serde_json::json!({"server": "b"}))
+        );
+        assert!(
+            list.untrusted(),
+            "tool descriptions are the server author's words"
+        );
     }
 }

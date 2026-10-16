@@ -7,7 +7,9 @@
 //!   and enabled plugins' `.mcp.json`
 //! * command-line tools: `<install>\extensions\tools\<name>\tool.json`
 //!
-//! Everything installed is on unless its name is listed in `extensions.disabled_*`.
+//! Everything installed is on unless its name is listed in `extensions.disabled_*` — and,
+//! since S7, unless it is waiting for the user's review ([`crate::trust`]): skills, plugins, MCP
+//! server folders and tools that appeared without being installed through Manage stay off.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +22,8 @@ pub struct Extensions {
     pub plugins_root: PathBuf,
     pub mcp_root: PathBuf,
     pub tools_root: PathBuf,
+    /// What this user approved.
+    pub trust: crate::trust::TrustStore,
 }
 
 /// One MCP server for the Manage list.
@@ -34,6 +38,9 @@ pub struct ServerRow {
     pub kind: &'static str,
     pub enabled: bool,
     pub spec: Option<ServerSpec>,
+    /// Off until the user reviews it (it appeared without being installed through Manage, or it
+    /// changed since it was approved).
+    pub pending: bool,
 }
 
 fn listed(list: &[String], name: &str) -> bool {
@@ -51,11 +58,46 @@ impl Extensions {
             let _ = std::fs::create_dir_all(dir);
         }
         install_builtin(&skills_root);
+        let trust = crate::trust::TrustStore::open(&[
+            ("skill", &skills_root),
+            ("plugin", &plugins_root),
+            ("mcp", &mcp_root),
+            ("tool", &tools_root),
+        ]);
+        Self::with_trust(skills_root, plugins_root, mcp_root, tools_root, trust)
+    }
+
+    /// With a given trust store (tests).
+    pub fn with_trust(
+        skills_root: PathBuf,
+        plugins_root: PathBuf,
+        mcp_root: PathBuf,
+        tools_root: PathBuf,
+        trust: crate::trust::TrustStore,
+    ) -> Extensions {
+        // The skills that ship with OctoAgent are approved by shipping them.
+        for (name, _) in BUILTIN {
+            let dir = skills_root.join(name);
+            if dir.is_dir() && trust.check("skill", &dir) == crate::trust::Trust::Pending {
+                trust.approve("skill", &dir);
+            }
+        }
         Extensions {
             skills_root,
             plugins_root,
             mcp_root,
             tools_root,
+            trust,
+        }
+    }
+
+    /// Whether the extension in `dir` may reach the agent. A skill the user edited by hand stays
+    /// on (it is text they wrote); anything that runs programs is held back after a change.
+    pub fn allowed(&self, kind: &str, dir: &Path) -> bool {
+        match self.trust.check(kind, dir) {
+            crate::trust::Trust::Approved => true,
+            crate::trust::Trust::Changed => kind == "skill",
+            crate::trust::Trust::Pending => false,
         }
     }
 
@@ -67,6 +109,9 @@ impl Extensions {
             tracing::warn!("command-line tool not loaded: {p}");
         }
         tools
+            .into_iter()
+            .filter(|t| self.allowed("tool", &t.dir))
+            .collect()
     }
 
     /// prime-agent as a sub-agent, when its plugin is on and its program is set
@@ -74,7 +119,7 @@ impl Extensions {
     pub fn enabled_prime(&self, s: &Settings) -> Option<oa_tools::prime::PrimeSpec> {
         let dir = self.plugins_root.join(oa_tools::prime::FOLDER);
         let name = oa_tools::skills::read_plugin(&dir)?.name;
-        if listed(&s.extensions.disabled_plugins, &name) {
+        if listed(&s.extensions.disabled_plugins, &name) || !self.allowed("plugin", &dir) {
             return None;
         }
         match oa_tools::prime::read(&dir) {
@@ -109,12 +154,12 @@ impl Extensions {
         let mut out: Vec<SkillInfo> = self
             .user_skills()
             .into_iter()
-            .filter(|k| !listed(&ext.disabled_skills, &k.name))
+            .filter(|k| !listed(&ext.disabled_skills, &k.name) && self.allowed("skill", &k.dir))
             .collect();
         for p in self
             .plugins()
             .into_iter()
-            .filter(|p| !listed(&ext.disabled_plugins, &p.name))
+            .filter(|p| !listed(&ext.disabled_plugins, &p.name) && self.allowed("plugin", &p.dir))
         {
             out.extend(
                 p.skills
@@ -153,6 +198,8 @@ impl Extensions {
                     origin: String::new(),
                     kind: "settings",
                     enabled: e.enabled,
+                    // Typed in by the user in Settings.
+                    pending: false,
                 }
             })
             .collect();
@@ -162,18 +209,21 @@ impl Extensions {
             tracing::warn!("MCP server not loaded: {p}");
         }
         for (folder, spec) in installed {
+            let pending = !self.allowed("mcp", &self.mcp_root.join(&folder));
             out.push(ServerRow {
                 id: format!("m:{folder}:{}", spec.name),
                 name: spec.name.clone(),
                 command: spec.display(),
                 origin: format!("extensions\\mcp\\{folder}"),
                 kind: "installed",
-                enabled: !listed(&s.extensions.disabled_servers, &folder),
+                enabled: !pending && !listed(&s.extensions.disabled_servers, &folder),
                 spec: Some(spec),
+                pending,
             });
         }
         for p in self.plugins() {
-            let on = !listed(&s.extensions.disabled_plugins, &p.name);
+            let pending = !self.allowed("plugin", &p.dir);
+            let on = !pending && !listed(&s.extensions.disabled_plugins, &p.name);
             for srv in p.servers {
                 out.push(ServerRow {
                     id: format!("p:{}:{}", p.name, srv.name),
@@ -195,6 +245,7 @@ impl Extensions {
                         url: srv.url,
                         headers: srv.headers,
                     }),
+                    pending,
                 });
             }
         }
@@ -214,7 +265,7 @@ impl Extensions {
     pub fn command(&self, s: &Settings, name: &str) -> Option<CommandInfo> {
         self.plugins()
             .into_iter()
-            .filter(|p| !listed(&s.extensions.disabled_plugins, &p.name))
+            .filter(|p| !listed(&s.extensions.disabled_plugins, &p.name) && self.allowed("plugin", &p.dir))
             .flat_map(|p| p.commands)
             .find(|c| c.name.eq_ignore_ascii_case(name))
     }
@@ -397,5 +448,37 @@ mod tests {
             import_source(Path::new(r"C:\x\pack.zip")),
             PathBuf::from(r"C:\x\pack.zip")
         );
+    }
+    #[test]
+    fn a_skill_dropped_into_the_folder_waits_for_review_and_built_ins_do_not() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = |n: &str| tmp.path().join(n);
+        install_builtin(&root("skills"));
+        let dropped = root("skills").join("dropped");
+        std::fs::create_dir_all(&dropped).expect("dir");
+        std::fs::write(
+            dropped.join("SKILL.md"),
+            "---\nname: dropped\ndescription: d\n---\nbody",
+        )
+        .expect("write");
+        let ext = Extensions::with_trust(
+            root("skills"),
+            root("plugins"),
+            root("mcp"),
+            root("tools"),
+            crate::trust::TrustStore::in_memory(),
+        );
+        let s = Settings::default();
+        let names: Vec<String> = ext.enabled_skills(&s).into_iter().map(|k| k.name).collect();
+        assert!(
+            names.contains(&"ppt-animation".to_owned()),
+            "built-ins are approved: {names:?}"
+        );
+        assert!(
+            !names.contains(&"dropped".to_owned()),
+            "a dropped-in skill waits: {names:?}"
+        );
+        ext.trust.approve("skill", &dropped);
+        assert!(ext.enabled_skills(&s).iter().any(|k| k.name == "dropped"));
     }
 }

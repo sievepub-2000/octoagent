@@ -40,3 +40,5 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 oa-office-com.workspace = true
+# MCP servers and command-line tools run in a job: their whole process tree ends with them.
+oa-platform-windows.workspace = true

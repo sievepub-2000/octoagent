@@ -3336,3 +3336,9 @@ msgstr "펼치기"
 
 msgid "The goal; then one line per check, starting with - (optional)"
 msgstr "목표, 그다음 완료 조건을 - 로 시작하는 줄에 하나씩(선택)"
+
+msgid "Waiting for your review: switch it on to allow it"
+msgstr "검토 대기 중: 켜면 허용됩니다"
+
+msgid "Updated: {0}"
+msgstr "업데이트됨: {0}"

@@ -3865,6 +3865,8 @@ impl Controller {
                 if let Err(e) = memory.settle_skill_proposal(id, oa_memory::ProposalStatus::Accepted) {
                     tracing::warn!(error = %e, "marking the skill draft accepted");
                 }
+                // The user accepted the draft: that is the approval.
+                self.ext.trust.approve("skill", &dir);
                 tracing::info!(dir = %dir.display(), "drafted skill added");
                 tr1(
                     &self.i18n,
@@ -4248,11 +4250,21 @@ impl Controller {
                     .source
                     .strip_prefix("plugin:")
                     .is_some_and(|p| off(&ext.disabled_plugins, p));
+                let pending = s.source == "user" && !self.ext.allowed("skill", &s.dir);
                 oa_ui::SkillItem {
                     id: s.name.clone().into(),
-                    enabled: !off(&ext.disabled_skills, &s.name) && !plugin_off,
+                    enabled: !off(&ext.disabled_skills, &s.name) && !plugin_off && !pending,
                     name: s.name.into(),
-                    description: s.description.into(),
+                    description: if pending {
+                        format!(
+                            "{} · {}",
+                            self.i18n.tr("Waiting for your review: switch it on to allow it"),
+                            s.description
+                        )
+                        .into()
+                    } else {
+                        s.description.into()
+                    },
                     source: if s.source == "user" {
                         "user".into()
                     } else {
@@ -4268,7 +4280,13 @@ impl Controller {
             .servers(&settings)
             .into_iter()
             .map(|r| oa_ui::McpItem {
-                status: status.get(&r.id).cloned().unwrap_or_default().into(),
+                status: if r.pending {
+                    self.i18n
+                        .tr("Waiting for your review: switch it on to allow it")
+                        .into()
+                } else {
+                    status.get(&r.id).cloned().unwrap_or_default().into()
+                },
                 id: r.id.into(),
                 name: r.name.into(),
                 command: r.command.into(),
@@ -4280,7 +4298,17 @@ impl Controller {
         let plugin_rows: Vec<oa_ui::PluginItem> = plugins
             .into_iter()
             .map(|p| oa_ui::PluginItem {
-                enabled: !off(&ext.disabled_plugins, &p.name),
+                enabled: !off(&ext.disabled_plugins, &p.name) && self.ext.allowed("plugin", &p.dir),
+                description: if self.ext.allowed("plugin", &p.dir) {
+                    p.description.clone().into()
+                } else {
+                    format!(
+                        "{} · {}",
+                        self.i18n.tr("Waiting for your review: switch it on to allow it"),
+                        p.description
+                    )
+                    .into()
+                },
                 detail: format!(
                     "{}{} · {} {} · {} {} · {} {}",
                     if p.version.is_empty() {
@@ -4299,7 +4327,6 @@ impl Controller {
                 .into(),
                 id: p.name.clone().into(),
                 name: p.name.into(),
-                description: p.description.into(),
             })
             .collect();
         let vm = app.global::<ManageVM>();
@@ -4316,12 +4343,22 @@ impl Controller {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let allowed = self.ext.allowed("tool", &t.dir);
                 oa_ui::PluginItem {
-                    enabled: !off(&ext.disabled_tools, &folder),
+                    enabled: !off(&ext.disabled_tools, &folder) && allowed,
                     detail: format!("{} · {} s", t.program.display(), t.timeout.as_secs()).into(),
                     id: folder.into(),
                     name: t.name.into(),
-                    description: t.description.into(),
+                    description: if allowed {
+                        t.description.into()
+                    } else {
+                        format!(
+                            "{} · {}",
+                            self.i18n.tr("Waiting for your review: switch it on to allow it"),
+                            t.description
+                        )
+                        .into()
+                    },
                 }
             })
             .collect();
@@ -4415,6 +4452,18 @@ impl Controller {
 
     /// Switch an installed MCP server folder, tool folder or rules file on or off.
     fn set_extension_off(self: &Rc<Self>, kind: ExtKind, name: &str, off: bool) {
+        // Switching one on is the user's approval of it as it is now (S7).
+        if !off && !name.contains(['/', '\\', ':']) {
+            match kind {
+                ExtKind::Mcp if self.paths.mcp_dir.join(name).is_dir() => {
+                    self.ext.trust.approve("mcp", &self.paths.mcp_dir.join(name));
+                }
+                ExtKind::Tool if self.paths.tools_dir.join(name).is_dir() => {
+                    self.ext.trust.approve("tool", &self.paths.tools_dir.join(name));
+                }
+                _ => {}
+            }
+        }
         {
             let mut st = self.state.borrow_mut();
             let ext = &mut st.settings.extensions;
@@ -4597,47 +4646,77 @@ impl Controller {
             return;
         };
         let src = crate::extensions::import_source(&picked);
-        let dir = match oa_tools::skills::install(&src, &root) {
-            Ok(dir) => dir,
-            Err(e) => {
-                self.chat.borrow_mut().push_system(&e, "", "");
-                return;
-            }
-        };
-        let folder = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let problem = match kind {
-            ExtKind::Mcp => {
-                let (found, problems) = oa_tools::mcp::servers_in(&root, &[]);
+        // The folder keeps the name of what the user picked (a zip, a folder); installing the
+        // same again updates it.
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "extension".into());
+        let is_mcp = kind == ExtKind::Mcp;
+        let check = |staged: &std::path::Path| -> Result<String, String> {
+            let parent = staged.parent().ok_or("no folder")?;
+            let folder = staged
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let problem = if is_mcp {
+                let (found, problems) = oa_tools::mcp::servers_in(parent, &[]);
                 (!found.iter().any(|(f, _)| *f == folder)).then(|| {
                     problems
                         .into_iter()
                         .find(|p| p.contains(&folder))
                         .unwrap_or_default()
                 })
-            }
-            _ => {
-                let (found, problems) = oa_tools::cli::tools_in(&root, &[]);
-                (!found.iter().any(|t| t.dir == dir)).then(|| {
+            } else {
+                let (found, problems) = oa_tools::cli::tools_in(parent, &[]);
+                (!found.iter().any(|t| t.dir == staged)).then(|| {
                     problems
                         .into_iter()
                         .find(|p| p.contains(&folder))
                         .unwrap_or_default()
                 })
+            };
+            match problem {
+                Some(why) => Err(tr1(&self.i18n, "Nothing usable was found in it: {0}", &why)),
+                None => Ok(stem.clone()),
             }
         };
-        if let Some(why) = problem {
-            #[cfg(windows)]
-            let _ = oa_platform_windows::windows_sys::recycle(&dir);
-            let note = tr1(&self.i18n, "Nothing usable was found in it: {0}", &why);
-            self.chat.borrow_mut().push_system(&note, "", "");
-            return;
-        }
-        tracing::info!(dir = %dir.display(), "extension installed");
+        let installed = match oa_tools::install::install(&src, &root, check) {
+            Ok(i) => i,
+            Err(e) => {
+                self.chat.borrow_mut().push_system(&e, "", "");
+                return;
+            }
+        };
+        self.finish_install(if is_mcp { "mcp" } else { "tool" }, &installed);
+        tracing::info!(dir = %installed.dir.display(), updated = installed.replaced.is_some(), "extension installed");
         self.refresh_extensions();
         self.reload_agent();
+    }
+
+    /// An install went through: the user approved it by installing it, and the version it
+    /// replaced goes to the Recycle Bin.
+    fn finish_install(&self, kind: &str, installed: &oa_tools::install::Installed) {
+        self.ext.trust.approve(kind, &installed.dir);
+        if let Some(old) = &installed.replaced {
+            #[cfg(windows)]
+            let gone = oa_platform_windows::windows_sys::recycle(old);
+            #[cfg(not(windows))]
+            let gone: Result<(), String> = std::fs::remove_dir_all(old).map_err(|e| e.to_string());
+            if let Err(e) = gone {
+                tracing::warn!(dir = %old.display(), "the replaced version was not removed: {e}");
+            }
+            let note = tr1(
+                &self.i18n,
+                "Updated: {0}",
+                &installed
+                    .dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
     }
 
     /// Install a hook rules file (checked first) into extensions\hooks.
@@ -4739,6 +4818,12 @@ impl Controller {
         if let Err(e) = gone {
             self.chat.borrow_mut().push_system(&e, "", "");
         }
+        match kind {
+            ExtKind::Mcp => self.ext.trust.forget("mcp", &path),
+            ExtKind::Tool => self.ext.trust.forget("tool", &path),
+            ExtKind::Hook => {}
+        }
+        // Off-list entries of something gone are left-overs: remove them.
         self.set_extension_off(kind, name, false);
     }
 
@@ -4768,25 +4853,23 @@ impl Controller {
         } else {
             self.ext.plugins_root.clone()
         };
-        match oa_tools::skills::install(&src, &root) {
-            Ok(dir) => {
-                let ok = if skill {
-                    oa_tools::skills::read_skill(&dir, "user").is_some()
-                } else {
-                    oa_tools::skills::read_plugin(&dir).is_some()
-                };
-                if !ok {
-                    #[cfg(windows)]
-                    let _ = oa_platform_windows::windows_sys::recycle(&dir);
-                    let note = if skill {
-                        self.i18n.tr("No SKILL.md was found in it.")
-                    } else {
-                        self.i18n.tr("No plugin was found in it.")
-                    };
-                    self.chat.borrow_mut().push_system(&note, "", "");
-                    return;
-                }
-                tracing::info!(dir = %dir.display(), "extension imported");
+        let missing = if skill {
+            self.i18n.tr("No SKILL.md was found in it.")
+        } else {
+            self.i18n.tr("No plugin was found in it.")
+        };
+        let check = |staged: &std::path::Path| -> Result<String, String> {
+            let name = if skill {
+                oa_tools::skills::read_skill(staged, "user").map(|s| s.name)
+            } else {
+                oa_tools::skills::read_plugin(staged).map(|p| p.name)
+            };
+            name.ok_or_else(|| missing.clone())
+        };
+        match oa_tools::install::install(&src, &root, check) {
+            Ok(installed) => {
+                self.finish_install(if skill { "skill" } else { "plugin" }, &installed);
+                tracing::info!(dir = %installed.dir.display(), updated = installed.replaced.is_some(), "extension imported");
             }
             Err(e) => {
                 self.chat.borrow_mut().push_system(&e, "", "");
@@ -4798,6 +4881,16 @@ impl Controller {
     }
 
     fn set_disabled(self: &Rc<Self>, name: &str, disabled: bool, skill: bool) {
+        // Switching one on is the user's approval of it as it is now (S7).
+        if !disabled {
+            if skill {
+                if let Some(s) = self.ext.user_skills().into_iter().find(|s| s.name == name) {
+                    self.ext.trust.approve("skill", &s.dir);
+                }
+            } else if let Some(p) = self.ext.plugins().into_iter().find(|p| p.name == name) {
+                self.ext.trust.approve("plugin", &p.dir);
+            }
+        }
         {
             let mut st = self.state.borrow_mut();
             let list = if skill {
@@ -4860,7 +4953,23 @@ impl Controller {
         let gone: Result<(), String> = std::fs::remove_dir_all(&dir).map_err(|e| e.to_string());
         if let Err(e) = gone {
             self.chat.borrow_mut().push_system(&e, "", "");
+            return;
         }
+        self.ext
+            .trust
+            .forget(if skill { "skill" } else { "plugin" }, &dir);
+        // Nothing of it stays behind in the off-lists either.
+        {
+            let mut st = self.state.borrow_mut();
+            let list = if skill {
+                &mut st.settings.extensions.disabled_skills
+            } else {
+                &mut st.settings.extensions.disabled_plugins
+            };
+            list.retain(|n| !n.eq_ignore_ascii_case(name));
+            st.dirty = true;
+        }
+        self.save_settings_now();
         self.refresh_extensions();
         self.reload_agent();
     }

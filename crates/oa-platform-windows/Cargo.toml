@@ -23,6 +23,8 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",       # GetFileVersionInfoW (program version on dock, design 11.7)
     "Win32_System_SystemInformation", # IMAGE_FILE_MACHINE_* for bitness
     "Win32_System_Com",
+    "Win32_Security",                  # CreateJobObjectW's attributes
+    "Win32_System_JobObjects",         # child process trees end with their owner
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",

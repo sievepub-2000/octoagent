@@ -3336,3 +3336,9 @@ msgstr "展开"
 
 msgid "The goal; then one line per check, starting with - (optional)"
 msgstr "目标；完成标准每条一行，以 - 开头（可选）"
+
+msgid "Waiting for your review: switch it on to allow it"
+msgstr "等待你审核：打开开关即表示允许"
+
+msgid "Updated: {0}"
+msgstr "已更新：{0}"

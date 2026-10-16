@@ -25,6 +25,9 @@ pub mod input;
 /// Which document programs are installed (tile availability, app tools).
 pub mod installed;
 #[cfg(windows)]
+/// Child process trees that end with their owner.
+pub mod job;
+#[cfg(windows)]
 pub mod ocr;
 #[cfg(windows)]
 pub mod screenclip;

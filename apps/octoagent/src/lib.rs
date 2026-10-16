@@ -24,6 +24,7 @@ pub mod model_watch;
 pub mod reading;
 pub mod startup;
 pub mod templates;
+pub mod trust;
 pub mod writer;
 
 pub use startup::run;

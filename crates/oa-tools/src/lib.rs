@@ -17,6 +17,7 @@ pub mod document;
 pub mod file;
 pub mod file_ops;
 pub mod files;
+pub mod install;
 pub mod invoke;
 pub mod mcp;
 pub mod plugin;
@@ -25,3 +26,26 @@ pub mod skills;
 pub mod verify;
 
 pub use document::register_all;
+
+/// A child process's whole tree, ended when this is dropped (a Job Object on Windows; nothing
+/// elsewhere, where `kill_on_drop` of the direct child is what there is).
+pub(crate) struct ProcessTree {
+    #[cfg(windows)]
+    _job: oa_platform_windows::job::KillOnCloseJob,
+}
+
+impl ProcessTree {
+    /// The tree of process `pid` (`None` when the system refused a job).
+    #[allow(clippy::unnecessary_wraps)] // `None` on Windows when the job is refused
+    pub(crate) fn of(pid: u32) -> Option<ProcessTree> {
+        #[cfg(windows)]
+        {
+            oa_platform_windows::job::KillOnCloseJob::for_pid(pid).map(|job| ProcessTree { _job: job })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pid;
+            Some(ProcessTree {})
+        }
+    }
+}

@@ -224,6 +224,8 @@ pub async fn run(spec: &CliSpec, arguments: &serde_json::Value) -> Result<(i32, 
     let child = cmd
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", spec.program.display()))?;
+    // Ends with this call, whatever the tool started (a timeout drops it).
+    let _tree = child.id().and_then(crate::ProcessTree::of);
     let output = tokio::time::timeout(spec.timeout, child.wait_with_output())
         .await
         .map_err(|_| {

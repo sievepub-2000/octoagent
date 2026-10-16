@@ -3336,3 +3336,9 @@ msgstr "開く"
 
 msgid "The goal; then one line per check, starting with - (optional)"
 msgstr "目標。完了条件は - で始まる行に 1 つずつ（任意）"
+
+msgid "Waiting for your review: switch it on to allow it"
+msgstr "確認待ち：オンにすると許可されます"
+
+msgid "Updated: {0}"
+msgstr "更新しました：{0}"
