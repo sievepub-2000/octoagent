@@ -201,7 +201,10 @@ async fn compact_history<M: ChatModel>(
             (digest, false)
         }
     };
-    let summary = with_abandoned(summary, &pinned.abandoned);
+    let summary = with_skills(
+        with_abandoned(summary, &pinned.abandoned),
+        &history.messages[..cut],
+    );
     history.replace_before(cut, &summary);
     tracing::info!(cut, bytes = summary.len(), model_written, "history compacted");
     Some(Compacted {
@@ -227,6 +230,61 @@ pub fn with_abandoned(summary: String, ledger: &AttemptLedger) -> String {
         ledger.render(crate::pinned::LEDGER_RENDER_BYTES)
     };
     format!("{}\n\n{ABANDONED_HEADING}\n{body}", summary.trim_end())
+}
+
+/// Heading of the summary section naming the skills loaded before the cut.
+pub const SKILLS_HEADING: &str = "## Skills in use";
+const SKILLS_LINE: &str = "- load again with skill.load before relying on them: ";
+
+/// Skills loaded with `skill.load` in `older` (also those an earlier summary named): their
+/// instructions go with the cut, so the summary names them and the model loads them again
+/// instead of working from a vague memory of them.
+fn loaded_skills(older: &[ChatMessage]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |n: &str| {
+        let n = n.trim();
+        if !n.is_empty() && !names.iter().any(|x| x == n) {
+            names.push(n.to_owned());
+        }
+    };
+    for m in older {
+        match m {
+            ChatMessage::Assistant { tool_calls, .. } => {
+                for c in tool_calls.iter().filter(|c| c.name == "skill.load") {
+                    if let Some(n) = crate::pa_bridge::args_value(&c.arguments)
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                    {
+                        add(n);
+                    }
+                }
+            }
+            ChatMessage::User(parts) => {
+                for p in parts {
+                    if let ContentPart::Text(t) = p {
+                        for l in t.lines().filter_map(|l| l.strip_prefix(SKILLS_LINE)) {
+                            l.split(", ").for_each(&mut add);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// `summary` with the [`SKILLS_HEADING`] section when skills were loaded before the cut.
+fn with_skills(summary: String, older: &[ChatMessage]) -> String {
+    let names = loaded_skills(older);
+    if names.is_empty() {
+        return summary;
+    }
+    format!(
+        "{}\n\n{SKILLS_HEADING}\n{SKILLS_LINE}{}",
+        summary.trim_end(),
+        names.join(", ")
+    )
 }
 
 /// The model request that summarizes `older` with the compaction prompt, told about the goal
@@ -290,7 +348,13 @@ pub async fn summarize_conversation<M: ChatModel>(
     .await
     {
         Ok(Ok(resp)) if !resp.text.trim().is_empty() && resp.stop != Some(oa_llm::StopReason::MaxTokens) => {
-            Some((cut, with_abandoned(resp.text, &pinned.abandoned)))
+            Some((
+                cut,
+                with_skills(
+                    with_abandoned(resp.text, &pinned.abandoned),
+                    &history.messages[..cut],
+                ),
+            ))
         }
         Ok(Ok(_)) => None,
         Ok(Err(e)) => {
@@ -1523,6 +1587,48 @@ fn guard_message(trip: &crate::guard::GuardTrip) -> String {
         G::StepLimit => "Stopped: the tool-step limit for this task was reached.",
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod skills_in_summary_tests {
+    use super::*;
+
+    #[test]
+    fn loaded_skills_survive_compaction_and_later_summaries() {
+        let call = |name: &str| ChatMessage::Assistant {
+            text: String::new(),
+            tool_calls: vec![oa_llm::ToolCall {
+                id: "c".into(),
+                name: "skill.load".into(),
+                arguments: format!("{{\"name\":\"{name}\"}}"),
+            }],
+        };
+        let older = vec![
+            call("ppt-design"),
+            call("ppt-design"),
+            call("chinese-plain-writing"),
+        ];
+        let first = with_skills("## Task\nslides".into(), &older);
+        assert!(
+            first.ends_with(&format!(
+                "{SKILLS_HEADING}\n{SKILLS_LINE}ppt-design, chinese-plain-writing"
+            )),
+            "{first}"
+        );
+        // A later compaction keeps the names the first summary carried.
+        let again = with_skills(
+            "s2".into(),
+            &[
+                ChatMessage::User(vec![ContentPart::Text(first)]),
+                call("poster-design"),
+            ],
+        );
+        assert!(
+            again.ends_with("ppt-design, chinese-plain-writing, poster-design"),
+            "{again}"
+        );
+        assert_eq!(with_skills("plain".into(), &[]), "plain");
+    }
 }
 
 #[cfg(test)]

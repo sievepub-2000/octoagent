@@ -30,6 +30,9 @@ pub struct SkillInfo {
     pub dir: PathBuf,
     /// "user" or "plugin:<plugin name>".
     pub source: String,
+    /// Programs the skill is for (front matter `apps: publisher, powerpoint`, lower case, as in
+    /// `AppKind` names); empty means any. The index lists the others by name only.
+    pub apps: Vec<String>,
 }
 
 /// A slash command from a plugin.
@@ -150,6 +153,14 @@ pub fn read_skill(dir: &Path, source: &str) -> Option<SkillInfo> {
                 .take(200)
                 .collect()
         });
+    let apps = field(&fields, "apps")
+        .map(|v| {
+            v.split(|c: char| c == ',' || c.is_whitespace())
+                .map(|a| a.trim_matches(['[', ']', '"']).to_ascii_lowercase())
+                .filter(|a| !a.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let license = field(&fields, "license").map(str::to_owned).or_else(|| {
         ["LICENSE", "LICENSE.txt", "LICENSE.md"]
             .iter()
@@ -170,6 +181,7 @@ pub fn read_skill(dir: &Path, source: &str) -> Option<SkillInfo> {
         license,
         dir: dir.to_path_buf(),
         source: source.to_owned(),
+        apps,
     })
 }
 

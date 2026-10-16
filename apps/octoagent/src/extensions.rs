@@ -297,30 +297,33 @@ const BUILTIN: &[(&str, &str)] = &[
 ];
 const BUILTIN_MARKER: &str = ".octoagent-builtin";
 
-/// Put each built-in skill into the skills folder once. The marker lists what was installed, so
-/// a built-in the user deleted stays deleted and one they edited is never overwritten.
+/// Bring the built-in skills up to date (`oa_core::defaults::sync`): a new version replaces a
+/// skill the user never edited, an edited one is left alone, and a deleted one stays deleted
+/// until its text changes.
 fn install_builtin(root: &Path) {
+    // Versions before the sync record wrote a list of names once: carry it over, so a
+    // built-in deleted then stays deleted and one still as shipped follows new versions.
     let marker = root.join(BUILTIN_MARKER);
-    let done = std::fs::read_to_string(&marker).unwrap_or_default();
-    let mut installed: Vec<&str> = done.lines().collect();
-    let mut changed = false;
-    for (name, body) in BUILTIN {
-        if installed.contains(name) {
-            continue;
+    if let Ok(done) = std::fs::read_to_string(&marker) {
+        for name in done.lines().map(str::trim).filter(|n| !n.is_empty()) {
+            let Some((_, body)) = BUILTIN.iter().find(|(n, _)| *n == name) else {
+                continue;
+            };
+            let rel = format!("{name}/SKILL.md");
+            let on_disk = std::fs::read_to_string(root.join(name).join("SKILL.md")).ok();
+            // An edited (or older) text is the user's: no record, so sync keeps it.
+            if on_disk.as_deref().is_none_or(|t| t == *body) {
+                let _ = oa_core::defaults::adopt(root, &rel, body);
+            }
         }
-        let dir = root.join(name);
-        if !dir.join("SKILL.md").exists()
-            && std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(dir.join("SKILL.md"), body))
-                .is_err()
-        {
-            continue;
-        }
-        installed.push(name);
-        changed = true;
+        let _ = std::fs::remove_file(&marker);
     }
-    if changed {
-        let _ = std::fs::write(&marker, installed.join("\n"));
+    let files: Vec<(String, String)> = BUILTIN
+        .iter()
+        .map(|(name, body)| (format!("{name}/SKILL.md"), (*body).to_owned()))
+        .collect();
+    if let Err(e) = oa_core::defaults::sync(root, &files) {
+        tracing::warn!("built-in skills: {e}");
     }
 }
 
@@ -432,6 +435,41 @@ mod tests {
         install_builtin(&root);
         assert!(!root.join("ppt-design").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_old_install_list_is_carried_over() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path();
+        let write = |name: &str, text: &str| {
+            std::fs::create_dir_all(root.join(name)).expect("dir");
+            std::fs::write(root.join(name).join("SKILL.md"), text).expect("write");
+        };
+        let body = |name: &str| BUILTIN.iter().find(|(n, _)| *n == name).expect("b").1;
+        // An older version installed three, the user deleted one and edited one.
+        write("excel-analysis", body("excel-analysis"));
+        write("word-long-document", "mine");
+        std::fs::write(
+            root.join(BUILTIN_MARKER),
+            "excel-analysis\nword-long-document\nppt-design",
+        )
+        .expect("marker");
+        install_builtin(root);
+        assert!(!root.join(BUILTIN_MARKER).exists());
+        assert!(!root.join("ppt-design").exists(), "deleted stays deleted");
+        assert_eq!(
+            std::fs::read_to_string(root.join("word-long-document").join("SKILL.md")).expect("w"),
+            "mine"
+        );
+        // Built-ins the old list did not have yet are added.
+        assert!(root.join("poster-design").join("SKILL.md").is_file());
+        // A file still as shipped follows the next version.
+        let next = vec![(
+            "excel-analysis/SKILL.md".to_owned(),
+            format!("{}\nnew", body("excel-analysis")),
+        )];
+        let r = oa_core::defaults::sync(root, &next).expect("sync");
+        assert_eq!(r.written.len(), 1);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 ---
 name: ppt-design
 description: 制作 PowerPoint 演示的设计流程：内容分析、每页一个观点、版式与视觉层级、图表与动画克制使用。做任何幻灯片时使用。
+apps: powerpoint, wpspresentation
 license: OctoAgent (built-in)
 ---
 

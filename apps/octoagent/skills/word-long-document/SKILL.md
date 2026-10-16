@@ -1,6 +1,7 @@
 ---
 name: word-long-document
 description: Word 长文档排版（论文、报告、书稿）：样式、标题编号、分节与页码、题注与交叉引用、脚注、目录、更新域、保存/导出；以及"把第3段增大一号""把某几个字标红加粗"这类精细格式；打开和保存 RTF/ODT/PDF。用 Word 写 3 页以上的正式文档或改格式时使用。
+apps: word, wpswriter
 license: OctoAgent (built-in)
 ---
 

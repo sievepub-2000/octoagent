@@ -331,6 +331,8 @@ fn tools_plugin(name: &'static str, tools: Vec<Arc<dyn Tool>>) -> impl oa_kernel
 pub struct AgentHost {
     /// (name, one line) of the skills and MCP servers offered to the model.
     skill_index: Vec<(String, String)>,
+    /// Skill name → the programs it is for (only skills that name some).
+    skill_apps: Vec<(String, Vec<String>)>,
     rt: tokio::runtime::Runtime,
     kernel: Kernel,
     hub: Arc<ToolHub>,
@@ -402,6 +404,12 @@ impl AgentHost {
             .skills
             .iter()
             .map(|s| (s.name.clone(), s.description.chars().take(160).collect()))
+            .collect();
+        let skill_apps: Vec<(String, Vec<String>)> = opts
+            .skills
+            .iter()
+            .filter(|s| !s.apps.is_empty())
+            .map(|s| (s.name.clone(), s.apps.clone()))
             .collect();
         if !opts.skills.is_empty() {
             ctx.plugin(tools_plugin(
@@ -566,6 +574,7 @@ impl AgentHost {
 
         let host = AgentHost {
             skill_index,
+            skill_apps,
             rt,
             kernel,
             hub,
@@ -1284,8 +1293,10 @@ impl AgentHost {
         self.registry().iter().map(|t| t.name()).collect()
     }
 
-    pub fn skill_index(&self) -> Vec<(String, String)> {
-        self.skill_index.clone()
+    /// The index for a task on `app` (the docked program): skills made for other programs are
+    /// named on one line only, so the prompt carries what fits and the rest stays reachable.
+    pub fn skill_index(&self, app: Option<oa_core::AppKind>) -> Vec<(String, String)> {
+        index_for(&self.skill_index, &self.skill_apps, app)
     }
 
     /// Start over: a new conversation, grants forgotten.
@@ -1295,6 +1306,36 @@ impl AgentHost {
         self.pinned.reset();
         self.change_conversation(ConversationChange::Fresh);
     }
+}
+
+/// See [`AgentHost::skill_index`]. With no program docked every skill is listed in full.
+fn index_for(
+    index: &[(String, String)],
+    apps: &[(String, Vec<String>)],
+    app: Option<oa_core::AppKind>,
+) -> Vec<(String, String)> {
+    let Some(app) = app else {
+        return index.to_vec();
+    };
+    let key = format!("{app:?}").to_ascii_lowercase();
+    let mut out = Vec::with_capacity(index.len());
+    let mut elsewhere = Vec::new();
+    for (name, desc) in index {
+        match apps.iter().find(|(n, _)| n == name) {
+            Some((_, for_apps)) if !for_apps.contains(&key) => elsewhere.push(name.as_str()),
+            _ => out.push((name.clone(), desc.clone())),
+        }
+    }
+    if !elsewhere.is_empty() {
+        out.push((
+            "skills for other programs".into(),
+            format!(
+                "{} (load one by name with skill.load when the task needs that program)",
+                elsewhere.join(", ")
+            ),
+        ));
+    }
+    out
 }
 
 /// What [`AgentHost::change_conversation`] queued.
@@ -1828,6 +1869,23 @@ mod token_store_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_for_other_programs_are_named_on_one_line() {
+        let index: Vec<(String, String)> = ["poster-design", "ppt-design", "long-article"]
+            .iter()
+            .map(|n| ((*n).to_owned(), format!("{n} text")))
+            .collect();
+        let apps = vec![
+            ("poster-design".to_owned(), vec!["publisher".to_owned()]),
+            ("ppt-design".to_owned(), vec!["powerpoint".to_owned()]),
+        ];
+        assert_eq!(index_for(&index, &apps, None), index);
+        let ppt = index_for(&index, &apps, Some(oa_core::AppKind::PowerPoint));
+        let names: Vec<&str> = ppt.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ppt-design", "long-article", "skills for other programs"]);
+        assert!(ppt[2].1.starts_with("poster-design ("), "{}", ppt[2].1);
+    }
 
     #[test]
     fn an_untrusted_tool_s_error_text_stays_inside_the_envelope() {

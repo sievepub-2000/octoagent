@@ -1,6 +1,7 @@
 ---
 name: book-production
 description: 用 Publisher 排一本书：封面、目录、每章另起一页、正文跨页自动排下去、页码从第一章算起、封底。小说、诗集、作品集、手册都适用；写完正文后一次排好，再导出 PDF。
+apps: publisher
 license: OctoAgent (built-in)
 ---
 

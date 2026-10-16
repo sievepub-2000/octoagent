@@ -22,6 +22,26 @@ fn hash(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
+/// Record `rel` as written with `content`, unless the record already has it: for files an
+/// older version put there without a record. A later [`sync`] then treats a file still equal to
+/// `content` as unedited, and a missing one as deleted on purpose.
+pub fn adopt(dir: &Path, rel: &str, content: &str) -> std::io::Result<()> {
+    let record_path = dir.join(RECORD);
+    let mut text = std::fs::read_to_string(&record_path).unwrap_or_default();
+    if text
+        .lines()
+        .any(|l| l.split_once('\t').is_some_and(|(p, _)| p == rel))
+    {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!("{rel}\t{}\n", hash(content.as_bytes())));
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(&record_path, text)
+}
+
 /// What happened to each file in one [`sync`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {

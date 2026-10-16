@@ -2277,7 +2277,7 @@ impl Controller {
                 return;
             }
         };
-        cfg.skills = agent.skill_index();
+        cfg.skills = agent.skill_index(target.map(|t| t.app));
         agent.set_docked(target.cloned());
         let doc = agent.document();
         // Every task works on the document the panel is docked to *now*. When the agent still

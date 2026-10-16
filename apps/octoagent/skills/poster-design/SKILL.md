@@ -1,6 +1,7 @@
 ---
 name: poster-design
 description: 用 Publisher 做海报：折纸风格、电影海报、展览和活动海报。从页面尺寸、背景、主视觉、标题字到信息区，一次 publisher.edit 画完，用户在 Publisher 窗口里看着它成形。做海报、宣传单、封面时使用。
+apps: publisher
 license: OctoAgent (built-in)
 ---
 

@@ -1,6 +1,7 @@
 ---
 name: excel-analysis
 description: Excel 数据分析与报表：描述统计（均值、中位数、标准差、分位数、频数分布）、饼图/条形图/折线图/组合图与次坐标轴、数据透视表、排序筛选、数据验证、名称、条件格式、动态数组公式；"把B3里的'合计'两个字加粗标红"这类单元格内精细格式；不开 VBA 时用 script.run 和 office.invoke 做脚本；打开和保存 xlsx/xls/csv/ods。用 Excel 做统计、图表或改表格格式时使用。
+apps: excel, wpssheets
 license: OctoAgent (built-in)
 ---
 

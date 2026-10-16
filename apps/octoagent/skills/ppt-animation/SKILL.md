@@ -1,6 +1,7 @@
 ---
 name: ppt-animation
 description: PowerPoint 的形状、图示、图表、动画与平滑切换：画有质感的形状、连线和整张流程图，做原生图表和 SmartArt，编排进入/强调/退出/路径动画，用 Morph 做平滑过渡。做复杂图形、动态演示时使用。
+apps: powerpoint, wpspresentation
 license: OctoAgent (built-in)
 ---
 
