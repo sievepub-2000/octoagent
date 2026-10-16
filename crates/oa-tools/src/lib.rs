@@ -11,6 +11,7 @@
 
 pub mod capabilities;
 pub mod cli;
+pub mod cli_anything;
 pub mod describe;
 pub mod document;
 pub mod file;
