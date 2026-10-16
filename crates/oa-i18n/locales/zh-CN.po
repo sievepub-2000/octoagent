@@ -2873,6 +2873,9 @@ msgstr "读取 Publisher 形状"
 msgid "Changing Publisher text"
 msgstr "修改 Publisher 文字"
 
+msgid "Editing a Publisher publication"
+msgstr "编辑 Publisher 出版物"
+
 msgid "Formatting Publisher text"
 msgstr "设置 Publisher 文字格式"
 

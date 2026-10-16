@@ -34,7 +34,7 @@ use crate::ppt_batch::{self, Revert};
 use crate::session::{ApplyCtx, Session};
 
 mod anim;
-mod draw;
+pub(crate) mod draw;
 pub(crate) mod text;
 
 pub(crate) use anim::effect_id;

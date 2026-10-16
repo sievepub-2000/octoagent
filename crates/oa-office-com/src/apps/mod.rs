@@ -41,6 +41,9 @@ pub(crate) mod onenote;
 pub(crate) mod outlook;
 pub(crate) mod project;
 pub(crate) mod publisher;
+pub(crate) mod publisher_edit;
+#[cfg(test)]
+mod publisher_live;
 pub(crate) mod visio;
 
 /// A program with its own tool set.

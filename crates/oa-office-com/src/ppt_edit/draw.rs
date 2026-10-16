@@ -246,7 +246,7 @@ const AUTOSHAPE_ALIASES: &[(&str, &str)] = &[
 ];
 
 /// The `MsoAutoShapeType` of a shape name (spaces, hyphens and case do not matter).
-pub(super) fn autoshape(name: &str) -> Option<i32> {
+pub(crate) fn autoshape(name: &str) -> Option<i32> {
     let key = oa_office::values::normalize_name(name);
     let key = AUTOSHAPE_ALIASES
         .iter()
@@ -260,7 +260,7 @@ fn autoshape_names() -> String {
     oa_office::vocab::SHAPE_NAMES.to_owned()
 }
 
-pub(super) fn known_autoshape(name: &str) -> Result<i32, OfficeError> {
+pub(crate) fn known_autoshape(name: &str) -> Result<i32, OfficeError> {
     autoshape(name).ok_or_else(|| {
         OfficeError::InvalidArgument(format!(
             "“{name}” is not a shape PowerPoint knows by that name; use {}",
@@ -344,6 +344,56 @@ fn material_code(m: Material) -> i32 {
     }
 }
 
+/// A colour as CMYK, 0-255 each (the naive conversion; Publisher maps it back through its colour
+/// profile, so the result is close to, not exactly, the RGB colour).
+fn cmyk(c: Color) -> [i32; 4] {
+    let (r, g, b) = c.rgb();
+    let max = r.max(g).max(b);
+    let k = 255 - i32::from(max);
+    if max == 0 {
+        return [0, 0, 0, 255];
+    }
+    let part = |v: u8| ((i32::from(max) - i32::from(v)) * 255) / i32::from(max);
+    [part(r), part(g), part(b), k]
+}
+
+/// How a program's `FillFormat` takes gradients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gradients {
+    /// `GradientStops` and `GradientAngle` (PowerPoint).
+    Stops,
+    /// Two colours (`ForeColor`, `BackColor`) and a direction style only (Publisher).
+    TwoColors,
+}
+
+/// A two-colour gradient (Publisher): the direction is the nearest `MsoGradientStyle`.
+pub(crate) fn two_color_gradient(fill: &Dispatch, g: &Gradient) -> Result<(), OfficeError> {
+    if g.stops.len() != 2 || g.stops.iter().any(|s| s.transparency_pct.is_some()) {
+        return Err(OfficeError::InvalidArgument(
+            "Publisher's gradients have exactly two colours and no transparency per stop; give two stops"
+                .into(),
+        ));
+    }
+    // `MsoGradientStyle`: horizontal bands 1 (top to bottom), vertical 2 (left to right), diagonal
+    // up 3, diagonal down 4, from corner 5, from title 6, from centre 7.
+    let style = match g.kind.unwrap_or(GradientKind::Linear) {
+        GradientKind::Rectangular => 5,
+        GradientKind::Path => 6,
+        GradientKind::Radial => 7,
+        GradientKind::Linear => match g.angle_deg.unwrap_or(90.0).rem_euclid(180.0).round() as i32 {
+            23..=67 => 4,
+            68..=112 => 1,
+            113..=157 => 3,
+            _ => 2,
+        },
+    };
+    fill.put("Visible", Arg::I32(MSO_TRUE))?;
+    fill.call("TwoColorGradient", &[Arg::I32(style), Arg::I32(1)])?;
+    fill.obj("ForeColor")?.put("RGB", rgb(g.stops[0].color))?;
+    fill.obj("BackColor")?.put("RGB", rgb(g.stops[1].color))?;
+    Ok(())
+}
+
 /// A gradient on a `FillFormat` (a shape's or a background's): the kind, its stops, its angle.
 fn gradient_fill(fill: &Dispatch, g: &Gradient) -> Result<(), OfficeError> {
     // `MsoGradientStyle`: horizontal 1 (then the angle), from corner 5, from title 6, from centre 7.
@@ -387,6 +437,15 @@ fn gradient_fill(fill: &Dispatch, g: &Gradient) -> Result<(), OfficeError> {
 
 /// Apply a [`ShapeStyle`] to a shape (or a connector, a line): only what is given changes.
 pub(super) fn apply_style(shape: &Dispatch, st: &ShapeStyle) -> Result<(), OfficeError> {
+    apply_style_with(shape, st, Gradients::Stops)
+}
+
+/// [`apply_style`] for a program whose gradients are [`Gradients::TwoColors`] (Publisher).
+pub(crate) fn apply_style_with(
+    shape: &Dispatch,
+    st: &ShapeStyle,
+    gradients: Gradients,
+) -> Result<(), OfficeError> {
     if st.fill.is_some()
         || st.gradient.is_some()
         || st.picture.is_some()
@@ -400,7 +459,10 @@ pub(super) fn apply_style(shape: &Dispatch, st: &ShapeStyle) -> Result<(), Offic
             fill.obj("ForeColor")?.put("RGB", rgb(c))?;
         }
         if let Some(g) = &st.gradient {
-            gradient_fill(&fill, g)?;
+            match gradients {
+                Gradients::Stops => gradient_fill(&fill, g)?,
+                Gradients::TwoColors => two_color_gradient(&fill, g)?,
+            }
         }
         if let Some(p) = &st.picture {
             fill.put("Visible", Arg::I32(MSO_TRUE))?;
@@ -476,7 +538,15 @@ pub(super) fn apply_style(shape: &Dispatch, st: &ShapeStyle) -> Result<(), Offic
         glow.put("Radius", pt(g.radius_pt))?;
         if g.radius_pt > 0.0 {
             if let Some(c) = g.color {
-                glow.obj("Color")?.put("RGB", rgb(c))?;
+                let color = glow.obj("Color")?;
+                if color.put("RGB", rgb(c)).is_err() {
+                    // Publisher refuses RGB (and scheme colours) on a shape's glow with
+                    // E_ACCESSDENIED but takes the same colour as CMYK.
+                    let [cy, m, y, k] = cmyk(c);
+                    color
+                        .obj("CMYK")?
+                        .call("SetCMYK", &[Arg::I32(cy), Arg::I32(m), Arg::I32(y), Arg::I32(k)])?;
+                }
             }
             if let Some(t) = g.transparency_pct {
                 glow.put("Transparency", fraction(t))?;

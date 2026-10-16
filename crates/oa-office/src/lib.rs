@@ -20,6 +20,7 @@ pub mod ladder;
 pub mod pace;
 pub mod plugin;
 pub mod pptkit;
+pub mod pubkit;
 pub mod read;
 pub mod strict;
 pub mod textspan;

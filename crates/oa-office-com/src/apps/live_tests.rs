@@ -165,7 +165,7 @@ fn publisher_lists_formats_arranges_and_deletes_shapes() {
                     &app,
                     &json!({"shape": name, "left": 100, "top": 120, "width": 360}),
                 )?;
-                let bad_color = p::format_text(&app, &json!({"shape": name, "color": "red"}));
+                let bad_color = p::format_text(&app, &json!({"shape": name, "color": "#12345"}));
                 let listed = p::list_shapes(&app, &json!({"page": 1}))?;
                 let second = listed.content["shapes"][1]["shape"]
                     .as_str()
@@ -217,7 +217,7 @@ fn publisher_lists_formats_arranges_and_deletes_shapes() {
         "{read}"
     );
     assert_eq!(read["rgb"], 0x0000_00C0, "red C0 in the low byte: {read}");
-    assert_eq!(read["align"], 2, "centred: {read}");
+    assert_eq!(read["align"], 1, "centred (pbParagraphAlignmentCenter): {read}");
     assert_eq!(read["left"].as_f64(), Some(100.0), "{read}");
     assert_eq!(read["width"].as_f64(), Some(360.0), "{read}");
     assert!(refused, "a bad colour is refused");

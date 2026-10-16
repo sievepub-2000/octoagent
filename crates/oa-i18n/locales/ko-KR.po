@@ -2873,6 +2873,9 @@ msgstr "Publisher 도형 읽기"
 msgid "Changing Publisher text"
 msgstr "Publisher 텍스트 변경"
 
+msgid "Editing a Publisher publication"
+msgstr "Publisher 출판물 편집"
+
 msgid "Formatting Publisher text"
 msgstr "Publisher 텍스트 서식 지정"
 

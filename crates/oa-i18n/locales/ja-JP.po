@@ -2873,6 +2873,9 @@ msgstr "Publisher の図形を読み取り"
 msgid "Changing Publisher text"
 msgstr "Publisher の文字を変更"
 
+msgid "Editing a Publisher publication"
+msgstr "Publisher の出版物を編集"
+
 msgid "Formatting Publisher text"
 msgstr "Publisher の文字を書式設定"
 

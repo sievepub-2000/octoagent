@@ -241,6 +241,16 @@ pub(crate) static SPECS: &[Spec] = &[
         untrusted: false,
     },
     Spec {
+        name: "publisher.edit",
+        description: "Many changes to the active Publisher publication in one call and one undo step (all undone if one fails): page_setup, add_pages, delete_pages, background, add_shape, add_text_box, add_freeform, word_art, picture, format_text, set_text, format_shape, flow_text, page_numbers, ignore_master, book (cover to back cover). Pages from 1; pt from the page's top-left. See skills poster-design, book-production. Example: {\"ops\":[{\"op\":\"page_setup\",\"paper\":\"a3\"},{\"op\":\"add_text_box\",\"page\":1,\"text\":\"夜航\",\"left_pt\":60,\"top_pt\":120,\"width_pt\":720,\"height_pt\":160,\"text_style\":{\"size_pt\":120}}]}",
+        schema: schema_of::<super::publisher_edit::EditArgs>,
+        check: super::publisher_edit::check,
+        risk: edit,
+        title: "Editing a Publisher publication",
+        run: super::publisher_edit::run,
+        untrusted: false,
+    },
+    Spec {
         name: "publisher.list_shapes",
         description: "List every shape on a page of the active Publisher publication — text boxes, pictures, autoshapes: name, kind, position and size in points, and the start of its text. Example: {\"page\":1}",
         schema: schema_of::<ShapesArgs>,
@@ -312,7 +322,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
 ];
 
-fn active(app: &Dispatch) -> Result<Dispatch, OfficeError> {
+pub(super) fn active(app: &Dispatch) -> Result<Dispatch, OfficeError> {
     app.obj("ActiveDocument").map_err(|_| {
         OfficeError::InvalidArgument(
             "no Publisher publication is open; call publisher.new or publisher.open first".into(),
@@ -326,7 +336,7 @@ fn show(doc: &Dispatch) {
     }
 }
 
-fn page(doc: &Dispatch, n: Option<u32>) -> Result<Dispatch, OfficeError> {
+pub(super) fn page(doc: &Dispatch, n: Option<u32>) -> Result<Dispatch, OfficeError> {
     let pages = doc.obj("Pages")?;
     let count = pages.int("Count")?;
     let n = i64::from(n.unwrap_or(1));
@@ -501,7 +511,7 @@ pub(super) fn add_page(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
 
 /// The page a new page goes after: `"end"` (or nothing) is the last page; a number past the end
 /// still means the end, as it did before `"end"` existed, with a warning; 0 is refused.
-fn page_after(after: Option<Position>, count: i64) -> Result<(i64, Option<String>), OfficeError> {
+pub(super) fn page_after(after: Option<Position>, count: i64) -> Result<(i64, Option<String>), OfficeError> {
     let last = count.max(1);
     match after {
         None | Some(Position::End) => Ok((last, None)),
@@ -563,18 +573,20 @@ pub(crate) fn create_blank(app: &Dispatch) -> Result<String, OfficeError> {
     Ok(doc.string("Name").unwrap_or_default())
 }
 
-/// `PbParagraphAlignmentType` of an alignment (distribute was refused by the format check).
-fn alignment(align: Alignment) -> i32 {
+/// `PbParagraphAlignmentType` of an alignment (from MSPUB.TLB: left 0, center 1, right 2,
+/// distribute 4, justified 6). Until 2026-10-17 this was off by one — "center" right-aligned.
+pub(super) fn alignment(align: Alignment) -> i32 {
     match align {
-        Alignment::Left => 1,
-        Alignment::Center => 2,
-        Alignment::Right => 3,
-        Alignment::Justify | Alignment::Distribute => 4,
+        Alignment::Left => 0,
+        Alignment::Center => 1,
+        Alignment::Right => 2,
+        Alignment::Distribute => 4,
+        Alignment::Justify => 6,
     }
 }
 
 /// The shape named `name` on page `n` (1 = first).
-fn shape_named(doc: &Dispatch, n: Option<u32>, name: &str) -> Result<Dispatch, OfficeError> {
+pub(super) fn shape_named(doc: &Dispatch, n: Option<u32>, name: &str) -> Result<Dispatch, OfficeError> {
     let page = page(doc, n)?;
     page.obj("Shapes")?
         .call("Item", &[Arg::Str(name)])
@@ -630,13 +642,17 @@ pub(super) fn list_shapes(app: &Dispatch, v: &Value) -> Result<Done, OfficeError
             String::new()
         };
         let (text, _) = cap(text.trim(), 120);
-        // PbShapeType: 13 picture, 17 text frame, 1 autoshape, 6 group, 19 table.
+        // PbShapeType (MSPUB.TLB): 1 autoshape, 5 freeform, 6 group, 9 line, 13 picture,
+        // 15 WordArt, 17 text frame, 18 table.
         let kind = match shape.int("Type").unwrap_or(0) {
-            13 => "picture",
+            13 | 11 => "picture",
             17 => "text box",
             1 => "autoshape",
+            5 => "freeform",
             6 => "group",
-            19 => "table",
+            9 => "line",
+            15 => "word art",
+            18 => "table",
             _ if has_text => "text box",
             _ => "other",
         };
@@ -797,7 +813,7 @@ mod tests {
         }))
         .expect("parse");
         assert_eq!(a.color.map(Color::hex).as_deref(), Some("#C00000"));
-        assert_eq!(a.align.map(alignment), Some(2));
+        assert_eq!(a.align.map(alignment), Some(1), "pbParagraphAlignmentCenter");
         assert!(args::<FormatTextArgs>(&json!({ "shape": "x", "align": "middle" })).is_err());
         assert!(
             format_caps::check_size(1200.0, &PUBLISHER).is_err(),

@@ -230,9 +230,14 @@ const BUILTIN: &[(&str, &str)] = &[
         "excel-analysis",
         include_str!("../skills/excel-analysis/SKILL.md"),
     ),
+    (
+        "book-production",
+        include_str!("../skills/book-production/SKILL.md"),
+    ),
     ("long-article", include_str!("../skills/long-article/SKILL.md")),
     ("ppt-animation", include_str!("../skills/ppt-animation/SKILL.md")),
     ("ppt-design", include_str!("../skills/ppt-design/SKILL.md")),
+    ("poster-design", include_str!("../skills/poster-design/SKILL.md")),
     ("use-template", include_str!("../skills/use-template/SKILL.md")),
     (
         "word-long-document",

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use oa_office::OfficeError;
 use serde_json::Value;
 use windows::Win32::System::Com::{
-    DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO,
-    IDispatch,
+    DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPATCH_PROPERTYPUTREF,
+    DISPPARAMS, EXCEPINFO, IDispatch,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows_core::{GUID, HSTRING, PCWSTR};
@@ -209,6 +209,13 @@ impl Dispatch {
     /// the value last.
     pub(crate) fn put_with(&self, name: &str, args: &[Arg<'_>]) -> Result<(), OfficeError> {
         self.invoke(name, DISPATCH_PROPERTYPUT, args, true).map(|_| ())
+    }
+
+    /// Property put by reference: an object assigned to an object property (VBA `Set x.P = obj`,
+    /// e.g. Publisher's `NextLinkedTextFrame`).
+    pub(crate) fn put_ref(&self, name: &str, value: &Dispatch) -> Result<(), OfficeError> {
+        self.invoke(name, DISPATCH_PROPERTYPUTREF, &[Arg::Obj(value)], true)
+            .map(|_| ())
     }
 
     /// Method call.
