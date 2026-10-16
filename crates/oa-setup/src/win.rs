@@ -120,6 +120,39 @@ pub fn run_elevated(exe: &Path, args: &str) -> bool {
     r.0 as isize > 32
 }
 
+/// Runs `exe` with `args` as administrator (the UAC prompt) and waits for it: its exit code, or
+/// `None` when the prompt was refused or the program could not start.
+pub fn run_elevated_wait(exe: &Path, args: &str) -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let verb = HSTRING::from("runas");
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(args);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` and the strings it points to live until the call returns; the process
+    // handle it gives back is waited on, read and closed here.
+    unsafe {
+        ShellExecuteExW(&mut info).ok()?;
+        if info.hProcess.is_invalid() {
+            return None;
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 0u32;
+        let read = GetExitCodeProcess(info.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(info.hProcess);
+        read.then_some(code)
+    }
+}
+
 /// Starts a program normally (the installed OctoAgent at the end).
 pub fn run(exe: &Path) {
     let _ = std::process::Command::new(exe).spawn();

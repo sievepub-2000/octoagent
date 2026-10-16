@@ -208,6 +208,21 @@ mod setup {
             }
             remove_legacy(&old);
         }
+        // The package installs for all users. With its window, Windows Installer asks for
+        // administrator rights itself; a silent install cannot ask and fails with 1625. Ask here
+        // and wait, so a script calling `/S` gets the real result.
+        if o.silent && !o.elevated && !win::is_admin() {
+            let dir = o
+                .dir
+                .as_ref()
+                .map(|d| format!(" /D=\"{}\"", d.display()))
+                .unwrap_or_default();
+            return match win::run_elevated_wait(me, &format!("/elevated{dir}{}", o.passthrough())) {
+                Some(0) => Ok(()),
+                Some(code) => Err(format!("安装未完成（退出代码 {code}）。")),
+                None => Err("为所有用户安装 OctoAgent 需要管理员权限。".into()),
+            };
+        }
         let bytes = payload::read_entry(archive, msi_name).ok_or("the setup program's package is damaged")?;
         let product_code = payload::read_entry(archive, payload::PRODUCT_CODE_ENTRY)
             .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
