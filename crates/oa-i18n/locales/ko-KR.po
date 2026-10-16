@@ -3226,3 +3226,33 @@ msgstr "편집기 내용 읽기"
 
 msgid "Writing in the editor"
 msgstr "편집기에 쓰기"
+
+msgid "Changed a shape"
+msgstr "도형을 변경함"
+
+msgid "Connected two shapes"
+msgstr "두 도형을 연결함"
+
+msgid "Drew a diagram"
+msgstr "다이어그램을 그림"
+
+msgid "Arranged shapes"
+msgstr "도형을 정렬함"
+
+msgid "Drew a freeform"
+msgstr "자유형을 그림"
+
+msgid "Added a SmartArt graphic"
+msgstr "SmartArt를 추가함"
+
+msgid "Added a chart"
+msgstr "차트를 추가함"
+
+msgid "Set the background"
+msgstr "배경을 설정함"
+
+msgid "Made a Morph step"
+msgstr "모핑 전환을 만듦"
+
+msgid "Moved an animation"
+msgstr "애니메이션 순서를 바꿈"

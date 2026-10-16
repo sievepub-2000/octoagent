@@ -45,8 +45,6 @@ const ALL_ALIGNMENTS: &[Alignment] = &[
     Alignment::Distribute,
 ];
 
-const ON_OFF: &[UnderlineStyle] = &[UnderlineStyle::None, UnderlineStyle::Single];
-
 /// Every underline style (Word's `WdUnderline` has all of them).
 const ALL_UNDERLINES: &[UnderlineStyle] = UnderlineStyle::ALL;
 
@@ -159,12 +157,33 @@ pub const EXCEL: FormatCaps = FormatCaps {
 /// PowerPoint (and WPS Presentation): `TextRange.Font`, `TextRange.ParagraphFormat`.
 pub const POWERPOINT: FormatCaps = FormatCaps {
     program: "PowerPoint",
-    text: &["font", "size", "bold", "italic", "underline", "color"],
+    // S3: `TextRange.Font` and, for underline styles, strikethrough, caps and spacing,
+    // `TextRange2.Font` over the same characters; any part of a shape's text (text targets).
+    text: &[
+        "font",
+        "latin_font",
+        "east_asian_font",
+        "size",
+        "size_name",
+        "size_steps",
+        "size_delta",
+        "bold",
+        "italic",
+        "underline",
+        "underline_color",
+        "strike",
+        "double_strike",
+        "superscript",
+        "subscript",
+        "caps",
+        "spacing_pt",
+        "color",
+    ],
     paragraph: &["alignment", "line_spacing", "space_before_pt", "space_after_pt"],
-    underline_styles: ON_OFF,
+    underline_styles: ALL_UNDERLINES,
     alignments: ALL_ALIGNMENTS,
     size_pt: (1.0, 4000.0),
-    size_step_pt: None,
+    size_step_pt: Some(0.5),
     hints: &[
         ("highlight", "PowerPoint cannot highlight text; use a shape fill"),
         (
@@ -176,7 +195,7 @@ pub const POWERPOINT: FormatCaps = FormatCaps {
             "PowerPoint indents by outline level; paragraph indents arrive in a later version",
         ),
     ],
-    text_targets: false,
+    text_targets: true,
 };
 
 /// Publisher (`publisher.format_text`): `TextRange.Font`, `ParagraphFormat.Alignment`.
@@ -431,7 +450,11 @@ mod tests {
         let steps = text(serde_json::json!({ "size_steps": 1 }));
         assert!(check_text(&steps, &WORD).is_ok(), "Word has size_steps (S1)");
         assert!(check_text(&steps, &EXCEL).is_ok(), "Excel has size_steps (S2)");
-        for caps in [&POWERPOINT, &PUBLISHER, &VISIO] {
+        assert!(
+            check_text(&steps, &POWERPOINT).is_ok(),
+            "PowerPoint has size_steps (S3)"
+        );
+        for caps in [&PUBLISHER, &VISIO] {
             assert!(
                 check_text(&steps, caps).is_err(),
                 "{} has no size_steps yet",
@@ -443,8 +466,12 @@ mod tests {
             ..TextFormat::default()
         };
         assert!(check_text(&double, &WORD).is_ok(), "Word has every underline");
-        let m = check_text(&double, &POWERPOINT).unwrap_err().to_string();
-        assert!(m.contains("underline \"double\""), "{m}");
+        assert!(
+            check_text(&double, &POWERPOINT).is_ok(),
+            "PowerPoint has underline styles (S3)"
+        );
+        let m = check_text(&double, &EXCEL).map_err(|e| e.to_string());
+        assert!(m.is_ok(), "Excel has double underlines: {m:?}");
         let highlight = TextFormat {
             highlight: Some(Highlight::DarkBlue),
             ..TextFormat::default()
@@ -554,9 +581,12 @@ mod tests {
             "format": { "bold": true }
         }]))
         .unwrap();
-        let e = preflight(&text_target, &POWERPOINT).unwrap_err();
+        assert!(
+            preflight(&text_target, &POWERPOINT).is_ok(),
+            "PowerPoint resolves text targets inside shapes (S3)"
+        );
+        let e = preflight(&text_target, &PUBLISHER).unwrap_err();
         assert!(matches!(e, OfficeError::Unsupported(_)));
-        assert!(e.to_string().contains("later version"), "{e}");
         assert!(
             preflight(&text_target, &WORD).is_ok(),
             "Word resolves text targets (S1)"
@@ -565,7 +595,7 @@ mod tests {
             preflight(&text_target, &EXCEL).is_ok(),
             "Excel resolves text targets inside cells (S2)"
         );
-        const { assert!(WORD.text_targets && !POWERPOINT.text_targets && EXCEL.text_targets) };
+        const { assert!(WORD.text_targets && POWERPOINT.text_targets && EXCEL.text_targets) };
         let fine: Vec<EditOp> = vec![EditOp::Delete {
             target: Target::Selection,
         }];

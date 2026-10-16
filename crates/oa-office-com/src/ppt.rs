@@ -88,6 +88,55 @@ impl Adapter for PptAdapter {
         Ok((presentation, window))
     }
 
+    /// `Presentations.Open(FileName, ReadOnly, Untitled, WithWindow)`: .pptx, .pptm, .ppt, .potx,
+    /// .ppsx and OpenDocument .odp (S3). A deck PowerPoint already has open is used as it is.
+    /// Background opens it without a window, like `create`.
+    fn open_file(
+        &self,
+        application: &Dispatch,
+        path: &str,
+        read_only: bool,
+        visible: bool,
+    ) -> Result<(Dispatch, Dispatch), OfficeError> {
+        let presentations = application.obj("Presentations")?;
+        let mut found = None;
+        for i in 1..=presentations.int("Count").unwrap_or(0) {
+            if let Ok(p) = presentations
+                .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(1))])
+                .and_then(|o| o.object("Item"))
+                && p.string("FullName")
+                    .is_ok_and(|full| full.eq_ignore_ascii_case(path))
+            {
+                found = Some(p);
+                break;
+            }
+        }
+        let presentation = match found {
+            Some(p) => p,
+            None => presentations
+                .call(
+                    "Open",
+                    &[
+                        Arg::Str(path),
+                        Arg::I32(if read_only { -1 } else { 0 }),
+                        Arg::I32(0),
+                        Arg::I32(if visible { -1 } else { 0 }),
+                    ],
+                )
+                .map_err(|e| e.with_note(&format!("opening {path}")))?
+                .object("Open")?,
+        };
+        match presentation
+            .obj("Windows")
+            .and_then(|w| w.call("Item", &[Arg::I32(1)]))
+            .and_then(|o| o.object("Item"))
+        {
+            Ok(window) if visible => Ok((presentation, window)),
+            // Windowless: the presentation is its own placeholder window (see `create`).
+            _ => Ok((presentation.clone(), presentation)),
+        }
+    }
+
     fn info(&self, s: &Session) -> Result<DocInfo, OfficeError> {
         let show = &s.document;
         let path = show.string("Path").unwrap_or_default();
@@ -115,7 +164,10 @@ impl Adapter for PptAdapter {
                 match_case,
                 max_hits,
             } => find(s, text, *match_case, *max_hits),
-            ReadQuery::Format { .. } => Err(oa_office::textspan::format_read_not_yet("PowerPoint")),
+            ReadQuery::Format { target } => {
+                let (data, truncated) = crate::ppt_edit::text::read_format(s, target)?;
+                Ok(ReadResult { data, truncated })
+            }
             _ => Err(todo_op("read of this query")),
         }
     }

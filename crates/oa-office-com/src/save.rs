@@ -238,6 +238,9 @@ pub const WORD_OPENS: &[&str] = &[
 /// The extensions `document.open` hands to Excel (S2).
 pub const EXCEL_OPENS: &[&str] = &["xlsx", "xlsm", "xls", "xlsb", "xltx", "csv", "ods"];
 
+/// The extensions document.open gives to PowerPoint (S3).
+pub const PPT_OPENS: &[&str] = &["pptx", "pptm", "ppt", "potx", "ppsx", "odp"];
+
 /// `SaveAs2(FileName, FileFormat[, …, Encoding])`: plain text gets UTF-8, everything else its
 /// format alone. Word's alerts are off for the call: a format with fewer features than Word's own
 /// (RTF, ODT, .doc) may otherwise stop to ask whether to keep it.
@@ -688,6 +691,15 @@ fn excel_save_as(s: &Session, path: &str, format: i32) -> Result<(), OfficeError
         .map(drop)
 }
 
+/// `ppSaveAsOpenDocumentPresentation`.
+const PP_SAVE_AS_ODP: i32 = 35;
+
+/// Why a deck is never written as OpenDocument by automation: PowerPoint 2021 (16.0.14334) itself
+/// crashes in ucrtbase.dll (0xc0000005) on `SaveAs`/`SaveCopyAs` with that format, with a window
+/// or without, alerts on or off (measured 2026-10-17) — and a crash takes the user's other open
+/// decks with it. Opening an .odp and saving it as .pptx works.
+pub(crate) const ODP_REFUSAL: &str = "PowerPoint crashes when a program asks it to write an OpenDocument presentation (.odp), taking every open deck with it, so OctoAgent does not ask it to; save this deck as .pptx instead (document.save as)";
+
 /// `PpSaveAsFileType` for an extension (learn.microsoft.com/office/vba/api/powerpoint.ppsaveasfiletype).
 pub(crate) fn ppt_format_for(path: &str) -> i32 {
     let ext = Path::new(path)
@@ -699,6 +711,7 @@ pub(crate) fn ppt_format_for(path: &str) -> i32 {
         "pptm" => 25, // ppSaveAsOpenXMLPresentationMacroEnabled
         "ppsx" => 28, // ppSaveAsOpenXMLShow
         "potx" => 26, // ppSaveAsOpenXMLTemplate
+        "odp" => PP_SAVE_AS_ODP,
         "pdf" => PP_SAVE_AS_PDF,
         _ => 24, // ppSaveAsOpenXMLPresentation (.pptx)
     }
@@ -776,6 +789,16 @@ pub(crate) fn excel(s: &Session, target: &SaveTarget) -> Result<SaveReport, Offi
 
 /// Save a PowerPoint presentation.
 pub(crate) fn powerpoint(s: &Session, target: &SaveTarget) -> Result<(), OfficeError> {
+    let writes_odp = match target {
+        SaveTarget::SaveAs { path } => ppt_format_for(path) == PP_SAVE_AS_ODP,
+        SaveTarget::Save => {
+            ppt_format_for(&s.document.string("FullName").unwrap_or_default()) == PP_SAVE_AS_ODP
+        }
+        SaveTarget::ExportPdf { .. } => false,
+    };
+    if writes_odp {
+        return Err(OfficeError::Unsupported(ODP_REFUSAL.into()));
+    }
     match target {
         SaveTarget::Save => save_in_place(&s.document, s.kind, "Save"),
         SaveTarget::SaveAs { path } => s

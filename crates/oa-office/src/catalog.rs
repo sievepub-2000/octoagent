@@ -195,6 +195,8 @@ pub const BRIEF_OPS_PPT: &[&str] = &[
     "find_replace",
     "set_transition",
     "clear_animations",
+    "insert_table",
+    "insert_image",
 ];
 
 /// The operations a schema for `kind` (every program when `None`) shows by name only.
@@ -226,7 +228,7 @@ pub const TARGETS: &[Support] = &[
     s("range", EXCEL),
     s("shape", PPT),
     s("slide", PPT),
-    s("text", WX),
+    s("text", WXP),
 ];
 
 /// Every `ReadQuery`, with the programs whose driver answers it.
@@ -241,7 +243,7 @@ pub const QUERIES: &[Support] = &[
     s("sheets", EXCEL),
     s("slide", PPT),
     s("find", WXP),
-    s("format", WX),
+    s("format", WXP),
     s("layout", WORD),
     s("styles", WORD),
 ];
@@ -1333,8 +1335,8 @@ mod tests {
         assert_eq!(ops_for(None).len(), OPS.len());
         assert!(targets_for(Some(DocKind::Word)).contains(&"text"));
         assert!(
-            !targets_for(Some(DocKind::PowerPoint)).contains(&"text"),
-            "PowerPoint gets text targets in its stage"
+            targets_for(Some(DocKind::PowerPoint)).contains(&"text"),
+            "PowerPoint resolves text targets inside shapes (S3)"
         );
         assert!(
             targets_for(Some(DocKind::Excel)).contains(&"text")
@@ -1343,7 +1345,7 @@ mod tests {
         );
         assert!(queries_for(Some(DocKind::Word)).contains(&"format"));
         assert!(queries_for(Some(DocKind::Excel)).contains(&"format"));
-        assert!(!queries_for(Some(DocKind::PowerPoint)).contains(&"format"));
+        assert!(queries_for(Some(DocKind::PowerPoint)).contains(&"format"));
         assert!(word.contains(&"heading_numbering") && !ppt.contains(&"section_setup"));
         assert!(
             excel.contains(&"statistics")
@@ -1409,7 +1411,7 @@ mod tests {
         let q = query_card("range", None).unwrap();
         assert_eq!(q["examples"][0]["address"], "A1:D20");
         let t = target_card("text", None).unwrap();
-        assert_eq!(t["programs"], json!(["word", "excel"]));
+        assert_eq!(t["programs"], json!(["word", "excel", "powerpoint"]));
         assert!(format_card("paragraph", Some(DocKind::Word)).is_ok());
         assert!(format_card("border", None).is_err());
     }

@@ -2189,7 +2189,8 @@ pub enum EditOp {
         delay_s: Option<f32>,
         /// How long it runs, seconds, more than 0 and at most 60.
         duration_s: Option<f32>,
-        /// Text and charts built up by paragraph, word, letter, series or category.
+        /// Text built up by paragraph, word or letter (a chart by series or category is refused:
+        /// PowerPoint does not let a program ask for it).
         by: Option<crate::vocab::AnimBy>,
         /// Repeat this many times.
         repeat: Option<f32>,

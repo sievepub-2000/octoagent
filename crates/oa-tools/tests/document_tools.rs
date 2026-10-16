@@ -1893,12 +1893,11 @@ async fn open_refuses_files_outside_the_allowed_folders_and_later_programs() {
             .is_ok(),
         "Excel opens workbooks (S2)"
     );
-    let e = DocumentOpen
-        .check(&serde_json::json!({ "path": "D:/a/演示.pptx" }))
-        .expect_err("later");
     assert!(
-        matches!(&e, ToolError::InvalidArgs(m) if m.contains("later version")),
-        "{e:?}"
+        DocumentOpen
+            .check(&serde_json::json!({ "path": "D:/a/演示.pptx" }))
+            .is_ok(),
+        "PowerPoint opens decks (S3)"
     );
     let e = DocumentOpen
         .check(&serde_json::json!({ "path": "D:/a/b.exe" }))

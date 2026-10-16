@@ -113,6 +113,17 @@ pub(super) fn add_animation(
         effect_id(a.effect)
     };
     let level = build_level(a.by);
+    // A chart built up by series or category: PowerPoint's object model refuses every way to ask
+    // for it with a chart made by `AddChart2` (`AddEffect` with a chart level, and
+    // `ConvertToBuildLevel` afterwards, both answer "Invalid request", measured 2026-10-17).
+    if matches!(
+        a.by,
+        Some(AnimBy::Series | AnimBy::Category | AnimBy::SeriesElement | AnimBy::CategoryElement)
+    ) {
+        return Err(OfficeError::Unsupported(
+            "PowerPoint does not let a program build a chart up by series or category; animate the chart as a whole, or give each series its own chart and animate those one after the other".into(),
+        ));
+    }
     let effect = match (a.trigger, a.trigger_shape) {
         (Some(AnimTrigger::OnShapeClick), Some(trigger)) => {
             let clicked = shape_on(&slide_obj, trigger)?;

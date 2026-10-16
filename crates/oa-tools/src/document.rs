@@ -675,6 +675,16 @@ fn op_done_label(tag: &str) -> String {
         "add_animation" => oa_i18n::t("Added an animation"),
         "clear_animations" => oa_i18n::t("Cleared animations"),
         "set_transition" => oa_i18n::t("Set a transition"),
+        "format_shape" => oa_i18n::t("Changed a shape"),
+        "add_connector" => oa_i18n::t("Connected two shapes"),
+        "draw_diagram" => oa_i18n::t("Drew a diagram"),
+        "arrange_shapes" => oa_i18n::t("Arranged shapes"),
+        "add_freeform" => oa_i18n::t("Drew a freeform"),
+        "add_smart_art" => oa_i18n::t("Added a SmartArt graphic"),
+        "add_chart" => oa_i18n::t("Added a chart"),
+        "set_background" => oa_i18n::t("Set the background"),
+        "morph_to" => oa_i18n::t("Made a Morph step"),
+        "move_animation" => oa_i18n::t("Moved an animation"),
         "run_macro" => oa_i18n::t("Ran a macro"),
         "add_macro_module" => oa_i18n::t("Added a VBA module"),
         _ => oa_i18n::t("Edited the document"),
@@ -1229,15 +1239,17 @@ pub const WORD_OPEN_EXTENSIONS: &[&str] = &[
 /// same; a test compares them).
 pub const EXCEL_OPEN_EXTENSIONS: &[&str] = &["xlsx", "xlsm", "xls", "xlsb", "xltx", "csv", "ods"];
 
-/// Presentation extensions, refused until their stage (S3) adds opening.
-const LATER_OPEN_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppt", "potx", "ppsx", "odp"];
+/// The extensions `document.open` gives to PowerPoint (`oa_office_com::save::PPT_OPENS` says the
+/// same; a test compares them).
+pub const PPT_OPEN_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppt", "potx", "ppsx", "odp"];
 
 /// Every extension `document.open` takes, for refusals.
 fn openable() -> String {
     format!(
-        "{} (Word) and {} (Excel)",
+        "{} (Word), {} (Excel) and {} (PowerPoint)",
         WORD_OPEN_EXTENSIONS.join(", "),
-        EXCEL_OPEN_EXTENSIONS.join(", ")
+        EXCEL_OPEN_EXTENSIONS.join(", "),
+        PPT_OPEN_EXTENSIONS.join(", ")
     )
 }
 
@@ -1253,11 +1265,8 @@ pub fn open_kind_of(path: &std::path::Path) -> Result<DocKind, ToolError> {
     if EXCEL_OPEN_EXTENSIONS.contains(&ext.as_str()) {
         return Ok(DocKind::Excel);
     }
-    if LATER_OPEN_EXTENSIONS.contains(&ext.as_str()) {
-        return Err(ToolError::InvalidArgs(format!(
-            "opening .{ext} files (PowerPoint) arrives in a later version; document.open opens {} now",
-            openable()
-        )));
+    if PPT_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+        return Ok(DocKind::PowerPoint);
     }
     Err(ToolError::InvalidArgs(format!(
         "{}: document.open opens {} files",
@@ -1276,9 +1285,9 @@ impl Tool for DocumentOpen {
 
     fn description(&self) -> &'static str {
         "Open an existing file in its program and switch this task to it (Word: docx, doc, rtf, \
-         odt, txt, html, pdf; Excel: xlsx, xlsm, xls, csv, ods). The file keeps its format when \
-         saved in place; a PDF is converted to an editable document and saved back as PDF after a \
-         backup. The path must be inside the allowed folders. Example: \
+         odt, txt, html, pdf; Excel: xlsx, xlsm, xls, csv, ods; PowerPoint: pptx, pptm, ppt, \
+         odp). The file keeps its format when saved in place; a PDF is converted to an editable \
+         document and saved back as PDF after a backup. Allowed folders only. Example: \
          {\"path\":\"D:\\\\docs\\\\draft.rtf\",\"read_only\":false}"
     }
 
@@ -1917,6 +1926,14 @@ const PPT_FIELDS_UNDESCRIBED: &[&str] = &[
     "text",
     "slide",
     "flip",
+    "kind",
+    "direction",
+    "trigger",
+    "trigger_shape",
+    "by",
+    "after",
+    "effect",
+    "path_pt",
 ];
 
 /// Show only `common` names of the string enum `$defs/<def>`, saying the rest exist.
@@ -2182,8 +2199,18 @@ mod arg_tests {
             let p = PathBuf::from(format!("x.{}", ext.to_uppercase()));
             assert_eq!(open_kind_of(&p).ok(), Some(DocKind::Excel), "{ext}");
         }
-        let e = open_kind_of(&PathBuf::from("x.pptx")).unwrap_err().to_string();
-        assert!(e.contains("later version") && e.contains("ods"), "{e}");
+        let e = open_kind_of(&PathBuf::from("x.key")).unwrap_err().to_string();
+        assert!(e.contains("ods") && e.contains("odp"), "{e}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_and_the_driver_agree_on_what_powerpoint_opens() {
+        assert_eq!(PPT_OPEN_EXTENSIONS, oa_office_com::save::PPT_OPENS);
+        for ext in PPT_OPEN_EXTENSIONS {
+            let p = PathBuf::from(format!("x.{}", ext.to_uppercase()));
+            assert_eq!(open_kind_of(&p).ok(), Some(DocKind::PowerPoint), "{ext}");
+        }
     }
 
     #[test]

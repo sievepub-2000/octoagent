@@ -231,6 +231,7 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../skills/excel-analysis/SKILL.md"),
     ),
     ("long-article", include_str!("../skills/long-article/SKILL.md")),
+    ("ppt-animation", include_str!("../skills/ppt-animation/SKILL.md")),
     ("ppt-design", include_str!("../skills/ppt-design/SKILL.md")),
     ("use-template", include_str!("../skills/use-template/SKILL.md")),
     (

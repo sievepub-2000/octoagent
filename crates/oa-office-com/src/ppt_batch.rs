@@ -16,6 +16,7 @@ use oa_office::{EditOp, Position, Target};
 pub(crate) fn target_slide(target: &Target) -> Option<u32> {
     match target {
         Target::Slide { index } | Target::Shape { slide: index, .. } => Some(*index),
+        Target::Text { within, .. } => target_slide(within),
         _ => None,
     }
 }

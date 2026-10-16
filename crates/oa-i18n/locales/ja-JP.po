@@ -3226,3 +3226,33 @@ msgstr "エディターの内容を読み込み"
 
 msgid "Writing in the editor"
 msgstr "エディターに書き込み"
+
+msgid "Changed a shape"
+msgstr "図形を変更しました"
+
+msgid "Connected two shapes"
+msgstr "2 つの図形をつなぎました"
+
+msgid "Drew a diagram"
+msgstr "図を描きました"
+
+msgid "Arranged shapes"
+msgstr "図形を配置しました"
+
+msgid "Drew a freeform"
+msgstr "フリーフォームを描きました"
+
+msgid "Added a SmartArt graphic"
+msgstr "SmartArt を追加しました"
+
+msgid "Added a chart"
+msgstr "グラフを追加しました"
+
+msgid "Set the background"
+msgstr "背景を設定しました"
+
+msgid "Made a Morph step"
+msgstr "変形の切り替えを作りました"
+
+msgid "Moved an animation"
+msgstr "アニメーションの順序を変えました"

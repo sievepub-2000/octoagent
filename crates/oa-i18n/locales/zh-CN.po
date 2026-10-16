@@ -3226,3 +3226,33 @@ msgstr "读取编辑器内容"
 
 msgid "Writing in the editor"
 msgstr "在编辑器里写入"
+
+msgid "Changed a shape"
+msgstr "已修改形状"
+
+msgid "Connected two shapes"
+msgstr "已连接两个形状"
+
+msgid "Drew a diagram"
+msgstr "已绘制图示"
+
+msgid "Arranged shapes"
+msgstr "已排列形状"
+
+msgid "Drew a freeform"
+msgstr "已绘制任意多边形"
+
+msgid "Added a SmartArt graphic"
+msgstr "已添加 SmartArt 图形"
+
+msgid "Added a chart"
+msgstr "已添加图表"
+
+msgid "Set the background"
+msgstr "已设置背景"
+
+msgid "Made a Morph step"
+msgstr "已做平滑切换"
+
+msgid "Moved an animation"
+msgstr "已调整动画顺序"

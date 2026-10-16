@@ -35,6 +35,7 @@ use crate::session::{ApplyCtx, Session};
 
 mod anim;
 mod draw;
+pub(crate) mod text;
 
 pub(crate) use anim::effect_id;
 
@@ -372,7 +373,7 @@ fn preflight(s: &Session, ops: &[EditOp]) -> Result<(), OfficeError> {
                 | EditOp::ListFormat { target, .. }
                     if ppt_batch::target_slide(target).is_none_or(settled) =>
                 {
-                    text_range_of(s, target)?;
+                    text::ranges(s, target)?;
                 }
                 EditOp::Delete { target } if ppt_batch::target_slide(target).is_none_or(settled) => {
                     match target {
@@ -475,7 +476,9 @@ fn remember(s: &Session, op: &EditOp) -> Undo {
                 }
             }
             Revert::ShapeText(target) => {
-                let shape = shape_of(s, &target)?;
+                // A text target lives in its container's shape: that whole text is put back.
+                let container = target.text_span().map_or(&target, |(c, _)| c);
+                let shape = shape_of(s, container)?;
                 Undo::Texts(vec![shape_text(&shape)?])
             }
             Revert::DeckText(find) => {
@@ -1109,19 +1112,29 @@ fn one(s: &Session, op: &EditOp, ctx: &ApplyCtx<'_>) -> Result<Outcome, OfficeEr
             Ok(Outcome::at(describe(target)))
         }
         EditOp::FormatText { target, format } => {
-            format_text(&text_range_of(s, target)?, format)?;
-            Ok(Outcome::at(describe(target)))
+            format_caps::check_text(format, &POWERPOINT)?;
+            let ranges = text::ranges(s, target)?;
+            for r in &ranges {
+                text::format(r, format)?;
+            }
+            Ok(Outcome::at(spans(target, ranges.len())))
         }
         EditOp::FormatParagraph { target, format } => {
-            format_paragraph(&text_range_of(s, target)?, format)?;
+            for r in &text::ranges(s, target)? {
+                format_paragraph(r, format)?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::ApplyStyle { target, style } => {
-            apply_style(s, &text_range_of(s, target)?, style)?;
+            for r in &text::ranges(s, target)? {
+                apply_style(s, r, style)?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::ListFormat { target, numbered } => {
-            list_format(&text_range_of(s, target)?, *numbered)?;
+            for r in &text::ranges(s, target)? {
+                list_format(r, *numbered)?;
+            }
             Ok(Outcome::at(describe(target)))
         }
         EditOp::FindReplace {
@@ -1406,6 +1419,15 @@ fn text_range_of(s: &Session, target: &Target) -> Result<Dispatch, OfficeError> 
     shape.obj("TextFrame")?.obj("TextRange")
 }
 
+/// Where a text change landed: the target, and how many places a search changed.
+fn spans(target: &Target, n: usize) -> String {
+    if n > 1 {
+        format!("{} ({n} places)", describe(target))
+    } else {
+        describe(target)
+    }
+}
+
 /// Slide width and height in points, used to place shapes an operation did not position itself.
 fn slide_size(s: &Session) -> (f64, f64) {
     let Ok(setup) = s.document.obj("PageSetup") else {
@@ -1505,7 +1527,14 @@ fn write_text(
     format: Option<&TextFormat>,
     ctx: &ApplyCtx<'_>,
 ) -> Result<Outcome, OfficeError> {
-    let range = text_range_of(s, target)?;
+    let mut found = text::ranges(s, target)?;
+    if found.len() != 1 {
+        return Err(OfficeError::InvalidArgument(format!(
+            "write_text writes into one place; the target selects {} (drop find.all)",
+            found.len()
+        )));
+    }
+    let range = found.remove(0);
     let typed = type_into(&range, text, at, ctx)?;
     // Style and format apply to the shape's whole text: PowerPoint ranges are addressed by
     // character offset, and re-deriving the offsets of what was just typed would break the moment
@@ -2992,5 +3021,96 @@ mod tests {
                 index: None
             }
         );
+    }
+
+    /// The `{"op":…}` objects a text spells out (a skill), each as written.
+    fn op_objects(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("{\"op\":") {
+            let tail = &rest[at..];
+            let (mut depth, mut in_str, mut escaped, mut end) = (0i32, false, false, None);
+            for (i, c) in tail.char_indices() {
+                if in_str {
+                    match (escaped, c) {
+                        (true, _) => escaped = false,
+                        (false, '\\') => escaped = true,
+                        (false, '"') => in_str = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => in_str = true,
+                    '{' | '[' => depth += 1,
+                    '}' | ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(i + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(end) = end else { break };
+            out.push(tail[..end].to_owned());
+            rest = &tail[end..];
+        }
+        out
+    }
+
+    #[test]
+    fn every_call_the_ppt_animation_skill_spells_out_is_one_powerpoint_carries_out() {
+        // The built-in skill steers the model's calls: each one parses, passes the checks made
+        // before any change, and is a PowerPoint operation.
+        let skill = include_str!("../../../apps/octoagent/skills/ppt-animation/SKILL.md");
+        // `document.capabilities {"op":"…"}` is a call of another tool: an object with the tag alone.
+        let calls: Vec<String> = op_objects(skill)
+            .into_iter()
+            .filter(|c| {
+                serde_json::from_str::<serde_json::Value>(c)
+                    .is_ok_and(|v| v.as_object().is_some_and(|o| o.len() > 1))
+            })
+            .collect();
+        assert!(calls.len() >= 25, "{} calls found", calls.len());
+        let mut tags = Vec::new();
+        for call in &calls {
+            let op: EditOp = serde_json::from_str(call).unwrap_or_else(|e| panic!("{call}: {e}"));
+            assert_eq!(op.validate(), Ok(()), "{call}");
+            assert_eq!(ppt_batch::unsupported(&op), None, "{call}");
+            assert!(
+                format_caps::preflight(std::slice::from_ref(&op), &POWERPOINT).is_ok(),
+                "{call}"
+            );
+            if let EditOp::AddShape { shape, .. }
+            | EditOp::FormatShape {
+                shape_type: Some(shape),
+                ..
+            } = &op
+            {
+                assert!(draw::autoshape(shape).is_some(), "{call}");
+            }
+            tags.push(op.tag());
+        }
+        for tag in [
+            "add_shape",
+            "format_shape",
+            "add_freeform",
+            "add_connector",
+            "draw_diagram",
+            "arrange_shapes",
+            "add_chart",
+            "add_smart_art",
+            "set_background",
+            "apply_design",
+            "add_animation",
+            "move_animation",
+            "clear_animations",
+            "morph_to",
+            "set_transition",
+        ] {
+            assert!(tags.contains(&tag), "the skill shows no {tag} call");
+        }
     }
 }
