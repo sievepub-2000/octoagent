@@ -4294,6 +4294,8 @@ dependencies = [
 name = "oa-tools"
 version = "0.1.15"
 dependencies = [
+ "encoding_rs",
+ "image",
  "oa-agent",
  "oa-config",
  "oa-core",
@@ -4301,6 +4303,7 @@ dependencies = [
  "oa-kernel",
  "oa-office",
  "oa-office-com",
+ "pdf-extract",
  "reqwest",
  "schemars",
  "serde",

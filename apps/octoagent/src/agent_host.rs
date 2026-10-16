@@ -35,6 +35,8 @@ pub enum UiMsg {
     Ended { task: TaskId, result: AgentRunResult },
     /// A tool created a document: dock the panel to its window.
     DockTo(WindowRef),
+    /// `file.show`: open this file in its own program in front of the user and dock to it.
+    ShowFile(std::path::PathBuf),
     /// The docked window is now attached through the object model (or could not be).
     Attached(Result<String, String>),
     /// A one-line note for the conversation.
@@ -142,6 +144,11 @@ impl HostServices for UiServices {
     fn dock_to(&self, window: &WindowRef) -> Result<(), String> {
         self.tx
             .send(UiMsg::DockTo(window.clone()))
+            .map_err(|e| e.to_string())
+    }
+    fn show_file(&self, path: &std::path::Path) -> Result<(), String> {
+        self.tx
+            .send(UiMsg::ShowFile(path.to_path_buf()))
             .map_err(|e| e.to_string())
     }
     #[cfg(windows)]
@@ -1089,8 +1096,17 @@ impl AgentHost {
 
     /// Undo one agent step (the step card's "undo").
     pub fn undo(&self, token: UndoToken) {
-        let Some(office) = self.office() else { return };
         let tx = self.tx.clone();
+        // A file changed outside Office (text.edit, image.edit, pdf.edit): put its backup back; a
+        // file the step created goes to the Recycle Bin.
+        if matches!(token, UndoToken::FileBackup { .. }) {
+            let services = UiServices { tx: tx.clone() };
+            if let Err(e) = oa_tools::files::restore(&token, |p| services.recycle(p)) {
+                let _ = tx.send(UiMsg::Notice(e));
+            }
+            return;
+        }
+        let Some(office) = self.office() else { return };
         self.rt.spawn(async move {
             let note = match office
                 .submit(OfficeRequest::Undo {

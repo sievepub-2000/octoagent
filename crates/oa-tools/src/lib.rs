@@ -16,6 +16,7 @@ pub mod describe;
 pub mod document;
 pub mod file;
 pub mod file_ops;
+pub mod files;
 pub mod invoke;
 pub mod mcp;
 pub mod plugin;

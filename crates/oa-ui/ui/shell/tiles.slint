@@ -27,6 +27,10 @@ component Tile inherits Rectangle {
         : root.id == "publisher" ? #0f7b6c
         : root.id == "project" ? #3a7d34
         : root.id == "visio" ? #3c5aa8
+        : root.id == "notepad" ? #4a5568
+        : root.id == "wordpad" ? #2b6cb0
+        : root.id == "markdown" ? #2d3748
+        : root.id == "paint" ? #c05621
         : Theme.tile-ocr;
     // Not installed: greyed out, no hover, no clicks (the label says why for screen readers).
     opacity: root.missing ? 0.38 : 1.0;

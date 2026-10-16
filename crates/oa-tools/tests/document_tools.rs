@@ -1257,9 +1257,15 @@ fn register_all_offers_the_document_tools_plus_file_write() {
             "document.save",
             "file.copy",
             "file.delete",
+            "file.info",
             "file.list",
             "file.move",
-            "file.write"
+            "file.read",
+            "file.show",
+            "file.write",
+            "image.edit",
+            "pdf.edit",
+            "text.edit"
         ]
     );
 }
@@ -1637,13 +1643,33 @@ async fn a_path_next_to_in_place_is_ignored_and_the_model_is_told() {
         w.contains("另一个名字.docx") && w.contains("ignored") && w.contains("\"where\":\"as\""),
         "{w}"
     );
-    // A plain in-place save has none.
-    let h = Harness::with_doc(vec![info_reply(Some(r"C:\docs\报告.docx")), saved()]);
+    // A plain in-place save of a file that checks out has none, and says what it checked.
+    let dir = std::env::temp_dir().join(format!("oa-save-check-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let docx = dir.join("报告.docx");
+    {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&docx).expect("create"));
+        z.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
+            .expect("part");
+        std::io::Write::write_all(&mut z, b"<w:document/>").expect("write");
+        z.finish().expect("zip");
+    }
+    let h = Harness::with_doc(vec![info_reply(Some(&docx.to_string_lossy())), saved()]);
     let out = ok(DocumentSave
         .run(&h.ctx, serde_json::json!({ "where": "in_place" }))
         .await);
     let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
     assert!(v.get("warnings").is_none(), "{v}");
+    assert_eq!(v["verified"]["format"], "docx", "{v}");
+    // A save that left no file behind is reported, not passed over.
+    let h = Harness::with_doc(vec![info_reply(Some(r"C:\no-such-folder\报告.docx")), saved()]);
+    let out = ok(DocumentSave
+        .run(&h.ctx, serde_json::json!({ "where": "in_place" }))
+        .await);
+    let v: serde_json::Value = serde_json::from_str(&out.content).expect("json");
+    let w = v["warnings"][0].as_str().unwrap_or_default();
+    assert!(w.contains("was not written"), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------

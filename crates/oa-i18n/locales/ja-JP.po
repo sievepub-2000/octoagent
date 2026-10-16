@@ -3187,3 +3187,36 @@ msgstr "注を挿入しました"
 
 msgid "Updated the fields"
 msgstr "フィールドを更新しました"
+
+msgid "Checked, nothing written"
+msgstr "確認のみ（書き込みなし）"
+
+msgid "Described"
+msgstr "確認しました"
+
+msgid "Editing {}"
+msgstr "{} を編集"
+
+msgid "Looking at {}"
+msgstr "{} を確認"
+
+msgid "Reading {}"
+msgstr "{} を読み込み"
+
+msgid "Saved {}"
+msgstr "{} を保存しました"
+
+msgid "{} change(s) written"
+msgstr "{} 件の変更を書き込みました"
+
+msgid "Opening {0}…"
+msgstr "{0} を開いています…"
+
+msgid "New Markdown"
+msgstr "新規 Markdown"
+
+msgid "Open a PDF"
+msgstr "PDF を開く"
+
+msgid "PDF files"
+msgstr "PDF ファイル"

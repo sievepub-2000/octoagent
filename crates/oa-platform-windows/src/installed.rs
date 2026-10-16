@@ -33,11 +33,13 @@ pub enum Software {
     Visio,
     Notepad,
     WordPad,
+    /// Paint (classic or the Store one through its app alias).
+    Paint,
 }
 
 impl Software {
     /// Every program, in display order.
-    pub const ALL: [Software; 15] = [
+    pub const ALL: [Software; 16] = [
         Software::Word,
         Software::Excel,
         Software::PowerPoint,
@@ -53,6 +55,7 @@ impl Software {
         Software::Visio,
         Software::Notepad,
         Software::WordPad,
+        Software::Paint,
     ];
 
     /// The automation ProgID, for programs that have an object model.
@@ -70,7 +73,7 @@ impl Software {
             Software::Publisher => "Publisher.Application",
             Software::Project => "MSProject.Application",
             Software::Visio => "Visio.Application",
-            Software::NewOutlook | Software::Notepad | Software::WordPad => return None,
+            Software::NewOutlook | Software::Notepad | Software::WordPad | Software::Paint => return None,
         })
     }
 
@@ -92,6 +95,7 @@ impl Software {
             Software::Visio => "visio",
             Software::Notepad => "notepad",
             Software::WordPad => "wordpad",
+            Software::Paint => "paint",
         }
     }
 }
@@ -297,6 +301,10 @@ mod win {
                 under("SystemRoot", r"System32\write.exe").is_some()
                     && (under("ProgramFiles", r"Windows NT\Accessories\wordpad.exe").is_some()
                         || app_path("WORDPAD.EXE").is_some())
+            }
+            Software::Paint => {
+                under("SystemRoot", r"System32\mspaint.exe").is_some()
+                    || under("LOCALAPPDATA", r"Microsoft\WindowsApps\mspaint.exe").is_some()
             }
             Software::NewOutlook => under("LOCALAPPDATA", r"Microsoft\WindowsApps\olk.exe").is_some(),
             other => other.prog_id().is_some_and(|p| com_server(p).is_some()),

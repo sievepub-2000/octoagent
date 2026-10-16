@@ -73,6 +73,9 @@ pub enum UndoToken {
         session: DocSession,
         snapshot_id: String,
     },
+    /// A file changed outside Office (text, Markdown, image): `backup` is the copy taken before
+    /// the change; `None` when the step created the file (undo then removes it).
+    FileBackup { path: String, backup: Option<String> },
     /// Nothing to undo (read-only step).
     None,
 }

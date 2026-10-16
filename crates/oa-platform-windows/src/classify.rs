@@ -34,6 +34,10 @@ pub fn classify_app(process: &str, class: &str) -> AppKind {
         "notepad.exe" | "notepad++.exe" | "wordpad.exe" | "write.exe" | "code.exe" | "sublime_text.exe"
         | "typora.exe" | "obsidian.exe" | "marktext.exe" | "zettlr.exe" | "joplin.exe" | "notable.exe"
         | "ghostwriter.exe" => AppKind::TextEditor,
+        // Picture editors (file.show opens pictures in Paint).
+        "mspaint.exe" | "paintdotnet.exe" | "krita.exe" | "gimp-2.10.exe" | "gimp-3.0.exe" => {
+            AppKind::ImageEditor
+        }
         _ => AppKind::Other,
     }
 }
@@ -86,6 +90,8 @@ mod tests {
             assert!(is_dockable(classify_app(exe, "")), "{exe} should be dockable");
         }
         assert!(is_dockable(classify_app("AcroRd32.exe", "")));
+        assert_eq!(classify_app("mspaint.exe", "MSPaintApp"), AppKind::ImageEditor);
+        assert!(is_dockable(classify_app("mspaint.exe", "")));
         assert!(is_dockable(classify_app("winword.exe", "OpusApp")));
         assert!(
             !is_dockable(classify_app("chrome.exe", "")),

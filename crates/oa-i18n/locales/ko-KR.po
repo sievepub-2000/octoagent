@@ -3187,3 +3187,36 @@ msgstr "각주를 삽입했습니다"
 
 msgid "Updated the fields"
 msgstr "필드를 업데이트했습니다"
+
+msgid "Checked, nothing written"
+msgstr "확인만 함(쓰지 않음)"
+
+msgid "Described"
+msgstr "확인함"
+
+msgid "Editing {}"
+msgstr "{} 편집"
+
+msgid "Looking at {}"
+msgstr "{} 확인"
+
+msgid "Reading {}"
+msgstr "{} 읽기"
+
+msgid "Saved {}"
+msgstr "{} 저장함"
+
+msgid "{} change(s) written"
+msgstr "변경 {}건을 썼습니다"
+
+msgid "Opening {0}…"
+msgstr "{0} 여는 중…"
+
+msgid "New Markdown"
+msgstr "새 Markdown"
+
+msgid "Open a PDF"
+msgstr "PDF 열기"
+
+msgid "PDF files"
+msgstr "PDF 파일"

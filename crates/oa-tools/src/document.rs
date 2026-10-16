@@ -553,6 +553,12 @@ pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(crate::file_ops::FileMove));
     reg.register(Arc::new(crate::file_ops::FileDelete));
     reg.register(Arc::new(crate::file_ops::FileList));
+    reg.register(Arc::new(crate::files::tools::FileInfo));
+    reg.register(Arc::new(crate::files::tools::FileRead));
+    reg.register(Arc::new(crate::files::tools::TextEdit));
+    reg.register(Arc::new(crate::files::tools::PdfEdit));
+    reg.register(Arc::new(crate::files::tools::ImageEdit));
+    reg.register(Arc::new(crate::files::tools::FileShow));
     reg.register(Arc::new(crate::describe::OfficeDescribe));
     reg.register(Arc::new(crate::capabilities::DocumentCapabilities));
     reg.register(Arc::new(crate::invoke::OfficeInvoke));
@@ -995,6 +1001,18 @@ impl Tool for DocumentSave {
                 "target": save_target_label(&target),
                 "backup": backup,
             });
+            // The program saying it saved is not enough: the file must be there and be what its
+            // extension says (CLI-Anything's output check; a PDF also has its pages counted).
+            let written = match &target {
+                SaveTarget::SaveAs { path } | SaveTarget::ExportPdf { path } => Some(PathBuf::from(path)),
+                SaveTarget::Save => info.as_ref().and_then(|i| i.path.as_deref()).map(PathBuf::from),
+            };
+            if let Some(path) = written {
+                match crate::files::verify_output(&path) {
+                    Ok(v) => content["verified"] = serde_json::to_value(v).unwrap_or_default(),
+                    Err(e) => warnings.push(format!("the saved file did not pass its check: {e}")),
+                }
+            }
             if !warnings.is_empty() {
                 content["warnings"] = serde_json::json!(warnings);
             }

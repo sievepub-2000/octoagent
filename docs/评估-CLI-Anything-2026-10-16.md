@@ -38,6 +38,36 @@
 - 单元测试 3 个（发现、导入后由现有 `tools_in` / `expand_args` / `skills_in` 读回、同名目录不覆盖、只认启动器）；`cargo test -p oa-tools` 全部通过，clippy `-D warnings`、fmt 通过。
 - 真机：临时 venv 装 `mermaid` harness，`tests/cli_anything_live.rs`（`--ignored`）找到命令和技能，经 `cli.run` 的执行代码新建项目（中文带空格路径）并读回图源码，输出是合法 JSON。
 
+## 3b. 用户决定（2026-10-16）：用 Rust 重构进操作层，不依赖 Python
+
+用户的要求：不接 pip 装的 harness，而是把 CLI-Anything 的做法按 OctoAgent 的语言重构进操作代码；先 Office，兼顾 txt、md、rtf、pdf、图片，以及写字板、记事本、Markdown 这类工具的前台操作；做好的工具接进顶部图标栏。
+
+**借鉴的做法 → 落在哪里**
+
+| CLI-Anything 的做法 | OctoAgent 里的实现 |
+|---|---|
+| 先查后改（info / list / status） | `file.info`：编码、换行、行数、Markdown 标题大纲（含行范围）、PDF 页数和标题、图片尺寸 |
+| 每个命令可 `--dry-run` | `text.edit` / `pdf.edit` / `image.edit` 都有 `dry_run`，只报告会改什么，风险降为只读 |
+| 撤销 / 重做 | 每次修改先备份，步骤卡的撤销恢复备份（新文件则移到回收站）：新的 `UndoToken::FileBackup` |
+| 导出后核验输出（文件头、zip 结构、大小） | `files::verify_output`：PDF 头和页数、docx/xlsx/pptx/ODF 包内主部件、97-2003 OLE 头、RTF 头、图片能否解码、文本能否解码。`document.save` 每次保存后都核验，失败写进 warnings |
+| 参数带类型、范围的滤镜注册表 | `image.edit` 的操作是带范围的枚举（缩放、裁剪、旋转、翻转、灰度、反色、亮度、对比度、模糊、锐化、色相），在审批前就校验 |
+| 用真实程序 | Office 仍走 COM；`file.show` 用记事本、写字板、画图、PDF 阅读器在前台打开并吸附 |
+
+**没有照搬的**：中间 JSON 文档再整体导出（有损）、整份深拷贝撤销、REPL、LibreOffice 作为主路径。
+
+**新工具**（`crates/oa-tools/src/files/`，纯 Rust，复用工作区已有的 encoding_rs、pdf-extract（含 lopdf）、image）：
+
+| 工具 | 作用 | 风险 |
+|---|---|---|
+| `file.info` | 见上 | 只读 |
+| `file.read` | 文本按行号读（全部、行范围或某个 Markdown 章节），RTF 读成纯文本（含 `\ansicpg936` 的 GBK 文字），PDF 按页读并标出扫描页 | 只读 |
+| `text.edit` | 按行替换 / 插入 / 删除、追加、查找替换（第 N 处或全部）、Markdown 按标题替换或追加章节；保持原编码（UTF-8、带 BOM、UTF-16、GBK）和换行 | 改文档 |
+| `pdf.edit` | 旋转、删页、只保留某些页；默认另存为新文件 | 保存文件 |
+| `image.edit` | 见上；按输出扩展名存为 png / jpg / gif / bmp / webp；默认另存为新文件 | 保存文件 |
+| `file.show` | 在前台用对应程序打开并吸附；只接受文本、Markdown、RTF、PDF、图片 | 只读 |
+
+**顶部图标**：新增 Markdown（在桌面新建 `.md`，用记事本打开并吸附）和画图；PDF 图标接通（选一个 PDF，用系统默认程序打开，能吸附的阅读器就吸附）。画图归为新的 `AppKind::ImageEditor`，可吸附。
+
 ## 4. 待定 / 下一步
 
 1. **界面入口**：在"管理 → 命令行工具"加"从 CLI-Anything 导入"按钮（扫描 PATH → 列出 → 勾选导入 / 移除）。要改 `startup.rs` 和 Slint 页面，oa-ui 编译峰值内存高，留到确认方向后再做。

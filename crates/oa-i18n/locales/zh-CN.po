@@ -3187,3 +3187,36 @@ msgstr "已插入注释"
 
 msgid "Updated the fields"
 msgstr "已更新域"
+
+msgid "Checked, nothing written"
+msgstr "已检查，未写入"
+
+msgid "Described"
+msgstr "已查看"
+
+msgid "Editing {}"
+msgstr "修改 {}"
+
+msgid "Looking at {}"
+msgstr "查看 {}"
+
+msgid "Reading {}"
+msgstr "读取 {}"
+
+msgid "Saved {}"
+msgstr "已保存 {}"
+
+msgid "{} change(s) written"
+msgstr "已写入 {} 处修改"
+
+msgid "Opening {0}…"
+msgstr "正在打开 {0}…"
+
+msgid "New Markdown"
+msgstr "新建 Markdown"
+
+msgid "Open a PDF"
+msgstr "打开 PDF"
+
+msgid "PDF files"
+msgstr "PDF 文件"

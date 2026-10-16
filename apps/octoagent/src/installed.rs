@@ -89,19 +89,24 @@ pub fn tile_missing(id: &str, found: &Installed) -> bool {
         "ppt" => !found.any_slides(),
         "notepad" => !found.has(Software::Notepad),
         "wordpad" => !found.has(Software::WordPad),
+        // A Markdown file opens in Notepad.
+        "markdown" => !found.has(Software::Notepad),
+        "paint" => !found.has(Software::Paint),
         other => ExtApp::from_key(other).is_some_and(|a| !found.has(software_of(a))),
     }
 }
 
 /// The tile row: `(id, label, glyph)` in order, each marked missing or not.
 pub fn tiles(found: &Installed) -> Vec<oa_ui::Tile> {
-    const ROW: [(&str, &str, &str); 12] = [
+    const ROW: [(&str, &str, &str); 14] = [
         ("word", "Word", "W"),
         ("excel", "Excel", "X"),
         ("ppt", "PPT", "P"),
         ("pdf", "PDF", "PDF"),
         ("notepad", "Notepad", "N"),
         ("wordpad", "WordPad", "WP"),
+        ("markdown", "Markdown", "MD"),
+        ("paint", "Paint", "Pa"),
         ("onenote", "OneNote", "On"),
         ("outlook", "Outlook", "Ol"),
         ("access", "Access", "A"),
@@ -141,6 +146,7 @@ mod tests {
             [
                 "ppt",
                 "wordpad",
+                "paint",
                 "onenote",
                 "outlook",
                 "publisher",

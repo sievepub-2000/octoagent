@@ -1315,6 +1315,17 @@ impl Controller {
             // `wordpad.exe` lives under "Program Files\Windows NT\Accessories" and is gone
             // entirely on Windows 11 24H2 and later.
             "wordpad" => self.new_editor_document("write.exe"),
+            "paint" => self.new_editor_document("mspaint.exe"),
+            #[cfg(windows)]
+            "markdown" => self.new_markdown_document(),
+            #[cfg(windows)]
+            "pdf" => {
+                let title = self.i18n.tr("Open a PDF");
+                let label = self.i18n.tr("PDF files");
+                if let Some(path) = self.pick(&title, &[(&label, "*.pdf")], false).into_iter().next() {
+                    self.show_file(&path);
+                }
+            }
             other => {
                 tracing::info!(tile = other, "tile has no action yet");
                 let note = self.i18n.tr("That tile is not connected yet.");
@@ -1469,19 +1480,78 @@ impl Controller {
     /// windows, exactly as the Office path does when `Window.Hwnd` is unavailable.
     #[cfg(windows)]
     fn new_editor_document(self: &Rc<Self>, exe: &str) {
+        let note = self.i18n.tr("Creating a document…");
+        self.launch_and_dock(std::process::Command::new(exe), exe, &note);
+    }
+
+    /// Open `path` in its own program in front of the user (`file.show`, the PDF / Markdown /
+    /// Paint tiles) and dock to the window it opens: text and Markdown in Notepad, RTF in WordPad,
+    /// pictures in Paint, anything else (PDF) in the program Windows has for it.
+    #[cfg(windows)]
+    fn show_file(self: &Rc<Self>, path: &std::path::Path) {
+        use oa_platform_windows::installed::Software;
+        use oa_tools::files::{FileKind, kind_of};
+        let found = crate::installed::installed();
+        let program = match kind_of(path) {
+            FileKind::Text | FileKind::Markdown if found.has(Software::Notepad) => Some("notepad.exe"),
+            FileKind::Rtf if found.has(Software::WordPad) => Some("write.exe"),
+            FileKind::Image if found.has(Software::Paint) => Some("mspaint.exe"),
+            _ => None,
+        };
+        let mut cmd = match program {
+            Some(exe) => std::process::Command::new(exe),
+            // The file's own association, as a double-click in Explorer would open it.
+            None => std::process::Command::new("explorer.exe"),
+        };
+        cmd.arg(path);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let note = tr1(&self.i18n, "Opening {0}…", &name);
+        self.launch_and_dock(cmd, program.unwrap_or("explorer.exe"), &note);
+    }
+
+    #[cfg(not(windows))]
+    fn show_file(self: &Rc<Self>, _path: &std::path::Path) {}
+
+    /// The Markdown tile: a new, empty `.md` file on the Desktop, open in Notepad beside the panel
+    /// (the agent then changes it with `text.edit`, section by section).
+    #[cfg(windows)]
+    fn new_markdown_document(self: &Rc<Self>) {
+        let desktop = oa_office_com::save::desktop_dir();
+        let base = self.i18n.tr("New Markdown");
+        let path = (1..1000)
+            .map(|n| {
+                if n == 1 {
+                    desktop.join(format!("{base}.md"))
+                } else {
+                    desktop.join(format!("{base} ({n}).md"))
+                }
+            })
+            .find(|p| !p.exists())
+            .unwrap_or_else(|| desktop.join(format!("{base}.md")));
+        if let Err(e) = std::fs::write(&path, "# \r\n") {
+            tracing::warn!(path = %path.display(), "could not create the Markdown file: {e}");
+            self.chat.borrow_mut().push_system(&e.to_string(), "", "");
+            return;
+        }
+        self.show_file(&path);
+    }
+
+    /// Start `cmd`, then dock to the first dockable window that appears.
+    #[cfg(windows)]
+    fn launch_and_dock(self: &Rc<Self>, mut cmd: std::process::Command, exe: &str, note: &str) {
         let before = self.dockable_ids();
         // WordPad ships as `wordpad.exe` on the PATH on every supported Windows; Notepad likewise.
         // A failure here is almost always "the program was removed from this edition of Windows".
-        if let Err(e) = std::process::Command::new(exe).spawn() {
+        if let Err(e) = cmd.spawn() {
             tracing::warn!(exe, "could not start the editor: {e}");
             let note = tr1(&self.i18n, "Could not start {0}.", exe);
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         }
-        {
-            let note = self.i18n.tr("Creating a document…");
-            self.chat.borrow_mut().push_system(&note, "", "");
-        }
+        self.chat.borrow_mut().push_system(note, "", "");
         // Poll for the window: a cold start takes a moment, and the process exists before its
         // window does.
         let this = Rc::clone(self);
@@ -2387,6 +2457,7 @@ impl Controller {
                     }
                 }
                 UiMsg::DockTo(window) => self.dock_to_id(window.id.0),
+                UiMsg::ShowFile(path) => self.show_file(&path),
                 UiMsg::Attached(Ok(label)) => {
                     tracing::info!(%label, "document attached for the agent");
                     if let Some((text, images)) = self.pending_send.borrow_mut().take() {

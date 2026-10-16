@@ -23,6 +23,10 @@ time.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 zip.workspace = true
+# Files outside Office (files/): text encodings, PDF pages, pictures.
+encoding_rs.workspace = true
+pdf-extract.workspace = true
+image.workspace = true
 # MCP servers reached over HTTP (Streamable HTTP transport).
 reqwest.workspace = true
 

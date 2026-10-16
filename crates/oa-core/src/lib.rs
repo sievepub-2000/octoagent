@@ -43,6 +43,8 @@ pub enum AppKind {
     PdfViewer,
     Browser,
     TextEditor,
+    /// Paint and other picture editors: dockable, shown by `file.show`, edited through `image.edit`.
+    ImageEditor,
     Other,
 }
 
@@ -76,6 +78,7 @@ impl AppKind {
                 self,
                 Self::PdfViewer
                     | Self::TextEditor
+                    | Self::ImageEditor
                     | Self::Outlook
                     | Self::Visio
                     | Self::OneNote
@@ -143,6 +146,7 @@ impl AppIdentity {
             AppKind::PdfViewer => "PDF",
             AppKind::Browser => "浏览器",
             AppKind::TextEditor => "文本编辑器",
+            AppKind::ImageEditor => "图片编辑器",
             AppKind::Other => "其他",
         };
         let mut parts: Vec<&str> = vec![short];

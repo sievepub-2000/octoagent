@@ -73,7 +73,11 @@ pub fn program_display_name(app: AppKind) -> &'static str {
         AppKind::SharePointDesigner => "SharePoint Designer",
         AppKind::Access => "Microsoft Access",
         AppKind::Project => "Microsoft Project",
-        AppKind::PdfViewer | AppKind::Browser | AppKind::TextEditor | AppKind::Other => "",
+        AppKind::PdfViewer
+        | AppKind::Browser
+        | AppKind::TextEditor
+        | AppKind::ImageEditor
+        | AppKind::Other => "",
     }
 }
 

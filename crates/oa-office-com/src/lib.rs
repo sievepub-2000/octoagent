@@ -746,6 +746,13 @@ mod driver {
                                 let _ = tx.send(Ok(OfficeResponse::Undone));
                                 return rx;
                             }
+                            // Restored by the app from its backup, never by Office.
+                            oa_office::UndoToken::FileBackup { .. } => {
+                                let _ = tx.send(Err(OfficeError::Unsupported(
+                                    "a file step is undone from its backup, not by Office".into(),
+                                )));
+                                return rx;
+                            }
                         },
                         OfficeRequest::Attach { .. }
                         | OfficeRequest::Create { .. }
