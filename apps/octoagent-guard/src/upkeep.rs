@@ -784,9 +784,31 @@ pub(crate) fn due<'a>(
 
 // ── watching the editable folders ──────────────────────────────────────────────────────────────
 
+/// Files whose content decides what an extension is (as in OctoAgent's trust check), and hook
+/// rules files.
+const MANIFESTS: &[&str] = &[
+    "SKILL.md",
+    "plugin.json",
+    ".mcp.json",
+    "mcp.json",
+    "server.json",
+    "tool.json",
+    "prime-agent.toml",
+];
+
+fn is_manifest(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    MANIFESTS.iter().any(|m| name.eq_ignore_ascii_case(m))
+        || std::path::Path::new(&*name)
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
+}
+
 /// Newest modification time under `dir` (three levels deep), leaving out the top-level folders
-/// named in `skip`.
-fn newest(dir: &Path, skip: &[&str]) -> Option<SystemTime> {
+/// named in `skip`. With `manifests_only`, below the top level only manifests count: an MCP
+/// server or tool writing its own data in its folder made OctoAgent restart its agent (2026-10-17).
+/// The top-level folders' own times still show an extension added or removed.
+fn newest(dir: &Path, skip: &[&str], manifests_only: bool) -> Option<SystemTime> {
     let mut best: Option<SystemTime> = None;
     let mut stack = vec![(dir.to_path_buf(), 0)];
     while let Some((d, depth)) = stack.pop() {
@@ -796,7 +818,8 @@ fn newest(dir: &Path, skip: &[&str]) -> Option<SystemTime> {
                 continue;
             }
             let Ok(m) = e.metadata() else { continue };
-            if let Ok(t) = m.modified() {
+            let counts = !manifests_only || depth == 0 || (!m.is_dir() && is_manifest(&e.file_name()));
+            if counts && let Ok(t) = m.modified() {
                 best = Some(best.map_or(t, |b| b.max(t)));
             }
             if m.is_dir() && depth < 3 {
@@ -820,11 +843,11 @@ impl Watch {
         let mut out = Vec::new();
         // Background services (`extensions\services`) are the guard's own and write their data
         // there all the time; OctoAgent has nothing to reload for them.
-        for (what, dir, skip) in [
-            ("extensions", &paths.extensions_dir, &["services"][..]),
-            ("config", &paths.config_dir, &[][..]),
+        for (what, dir, skip, manifests_only) in [
+            ("extensions", &paths.extensions_dir, &["services"][..], true),
+            ("config", &paths.config_dir, &[][..], false),
         ] {
-            let stamp = newest(dir, skip);
+            let stamp = newest(dir, skip, manifests_only);
             match self.seen.get(what) {
                 None => {
                     self.seen.insert(what, stamp);
@@ -1015,6 +1038,22 @@ mod tests {
         std::fs::write(data.join("db"), "x").expect("write");
         assert!(w.changed(&p).is_empty());
         assert!(w.changed(&p).is_empty());
+        // Nor is an MCP server writing its data in its own folder, once it is installed.
+        let server = p.extensions_dir.join("mcp").join("notes");
+        std::fs::create_dir_all(server.join("cache")).expect("mkdir");
+        std::fs::write(server.join("server.json"), "{}").expect("write");
+        let _ = w.changed(&p);
+        let _ = w.changed(&p);
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(server.join("cache").join("state.db"), "x").expect("write");
+        std::fs::write(server.join("log.txt"), "x").expect("write");
+        assert!(w.changed(&p).is_empty());
+        assert!(w.changed(&p).is_empty());
+        // Its manifest changing is.
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(server.join("server.json"), "{\"command\":\"x\"}").expect("write");
+        let _ = w.changed(&p);
+        assert_eq!(w.changed(&p), ["extensions"]);
         let _ = std::fs::remove_dir_all(p.data_dir.parent().unwrap_or(&p.data_dir));
     }
 
