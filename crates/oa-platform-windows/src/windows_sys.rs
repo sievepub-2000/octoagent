@@ -722,6 +722,24 @@ pub fn trim_working_set() {
     }
 }
 
+/// End this process now with `code`, without the DLL detach notifications `ExitProcess` sends.
+///
+/// Measured 2026-10-17 (0.1.20 install test): after Quit, with Word once docked and closed, the
+/// process stayed in termination for 20+ minutes with one thread in a wait — a library's detach
+/// routine waiting on something that never came — holding the exe so msiexec could not replace it.
+/// Everything worth keeping (settings, databases, logs) is flushed before this is called.
+pub fn end_process(code: u32) -> ! {
+    // SAFETY: the pseudo handle of the current process needs no closing; TerminateProcess on it
+    // does not return when it succeeds.
+    unsafe {
+        let _ = windows::Win32::System::Threading::TerminateProcess(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+            code,
+        );
+    }
+    std::process::exit(code as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

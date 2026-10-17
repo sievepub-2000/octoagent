@@ -168,6 +168,9 @@ fn start(args: Args) -> Result<()> {
         operations: true,
     })
     .context("starting the log subscriber")?;
+    // Declared right after the log, so it drops after everything else in here and its line is
+    // still written: with "event loop finished" it brackets the teardown in the log.
+    let _teardown = TeardownMark;
     // One settings.toml of an older version (or just migrated), or none at all: the three files
     // are written now, so providers.toml and plugins.toml are there to edit by hand from the
     // first start rather than after the first change on the settings page.
@@ -329,16 +332,41 @@ fn start(args: Args) -> Result<()> {
     });
 
     slint::run_event_loop_until_quit().context("running the event loop")?;
+    // Past this point nothing may keep the process alive: an installer waiting on the exe would
+    // hang (measured 2026-10-17). `main` ends the process itself once `run` returns; this is for
+    // a teardown that never gets that far.
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        std::thread::sleep(TEARDOWN_LIMIT);
+        tracing::warn!("teardown still running after {TEARDOWN_LIMIT:?}; ending the process");
+        std::thread::sleep(std::time::Duration::from_millis(300)); // let the log writer catch up
+        oa_platform_windows::windows_sys::end_process(0);
+    });
+    tracing::info!("event loop finished; tearing down");
     // Give back a document window narrowed beside the panel (maximized again if it was): the UI
     // callbacks keep the controller alive, so the engine's own drop would never run otherwise.
     #[cfg(windows)]
     drop(ctl.dock.borrow_mut().take());
+    tracing::debug!("teardown: dock released");
     drop(ipc_poll);
     IPC_DRAIN.with(|d| d.borrow_mut().take());
     #[cfg(windows)]
     drop(caption_watch);
-    tracing::info!("event loop finished");
+    tracing::debug!("teardown: ipc and caption watch stopped");
     Ok(())
+}
+
+/// How long the teardown after the event loop may take before the process is ended anyway.
+#[cfg(windows)]
+const TEARDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Logs when the last of `start`'s state (agent, kernel, Office threads, stores) has been dropped.
+struct TeardownMark;
+
+impl Drop for TeardownMark {
+    fn drop(&mut self) {
+        tracing::info!("teardown finished");
+    }
 }
 
 /// Start the agent side (§10). The panel still works without it — docking, reading and typing do

@@ -2,13 +2,19 @@
 #![windows_subsystem = "windows"]
 
 fn main() -> std::process::ExitCode {
-    match octoagent::run() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+    let code = match octoagent::run() {
+        Ok(()) => 0,
         Err(e) => {
             report_start_failure(&e);
-            std::process::ExitCode::FAILURE
+            1
         }
-    }
+    };
+    // Everything is saved and the log flushed by now. Returning would run ExitProcess and its
+    // DLL detach routines, one of which hung the process for good after Quit (2026-10-17).
+    #[cfg(windows)]
+    oa_platform_windows::windows_sys::end_process(code);
+    #[cfg(not(windows))]
+    std::process::ExitCode::from(code as u8)
 }
 
 /// A GUI program has no console, so an error returned from `main` would vanish: write it next
