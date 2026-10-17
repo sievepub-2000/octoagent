@@ -499,6 +499,9 @@ impl Index {
         // Other processes (the guard's upkeep worker, its health check) use the same file.
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .and_then(|()| conn.pragma_update(None, "journal_mode", "WAL"))
+            // WAL is safe with fewer syncs, and its file is cut back after checkpoints.
+            .and_then(|()| conn.pragma_update(None, "synchronous", "NORMAL"))
+            .and_then(|()| conn.pragma_update(None, "journal_size_limit", 4_194_304))
             .and_then(|_| conn.pragma_update(None, "foreign_keys", "ON"))
             .map_err(|e| KbError::Invalid(format!("index db pragma failed: {e}")))?;
         conn.execute_batch(

@@ -174,6 +174,9 @@ impl Store {
         // Other processes (the guard's upkeep worker, its health check) use the same file.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // WAL is safe with fewer syncs, and its file is cut back after checkpoints.
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let ms = migrations::migrations();
         // rusqlite 0.40 `Connection` methods all take `&self` and the type is

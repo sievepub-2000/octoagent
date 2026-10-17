@@ -281,7 +281,10 @@ fn start(args: Args) -> Result<()> {
             slint::TimerMode::Repeated,
             std::time::Duration::from_millis(400),
             move || {
-                if let Some(app) = weak.upgrade() {
+                if let Some(app) = weak.upgrade()
+                    // A hidden window needs no frame; it is checked again once shown.
+                    && app.window().is_visible()
+                {
                     if let Some(id) = panel_window_id(&app) {
                         let _ = oa_platform_windows::install_frameless(id);
                         oa_platform_windows::windows_sys::strip_caption(id);
@@ -295,18 +298,32 @@ fn start(args: Args) -> Result<()> {
     };
 
     // Requests from later launches (open a file, install a pack, bring the panel forward). The
-    // listener thread cannot touch the UI, so the timer that owns the instance lock picks them up.
+    // listener thread cannot touch the UI: it wakes the event loop for each request
+    // (`IPC_DRAIN`), and a slow timer is only a safety net (a 250 ms poll used to run always).
     let ipc_poll = ipc.map(|primary| {
-        let timer = slint::Timer::default();
-        let ctl = Rc::clone(&ctl);
-        timer.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(250),
-            move || {
+        let primary = Rc::new(primary);
+        let drain: Rc<dyn Fn()> = {
+            let (primary, ctl) = (Rc::clone(&primary), Rc::clone(&ctl));
+            Rc::new(move || {
                 while let Ok(req) = primary.requests().try_recv() {
                     ctl.on_ipc(req);
                 }
-            },
+            })
+        };
+        IPC_DRAIN.with(|d| *d.borrow_mut() = Some(Rc::clone(&drain)));
+        primary.set_waker(Box::new(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                let drain = IPC_DRAIN.with(|d| d.borrow().clone());
+                if let Some(drain) = drain {
+                    drain();
+                }
+            });
+        }));
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(2),
+            move || drain(),
         );
         timer
     });
@@ -317,6 +334,7 @@ fn start(args: Args) -> Result<()> {
     #[cfg(windows)]
     drop(ctl.dock.borrow_mut().take());
     drop(ipc_poll);
+    IPC_DRAIN.with(|d| d.borrow_mut().take());
     #[cfg(windows)]
     drop(caption_watch);
     tracing::info!("event loop finished");
@@ -496,6 +514,11 @@ fn new_agent_host(
             None
         }
     }
+}
+
+thread_local! {
+    /// Reads requests from later launches; the IPC listener thread runs it on the event loop.
+    static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 /// Inbox ids of notes waiting for confirmation.
@@ -695,6 +718,12 @@ pub struct Controller {
     agent: RefCell<Option<crate::agent_host::AgentHost>>,
     /// Drains the agent's messages on the UI thread.
     agent_timer: RefCell<Option<slint::Timer>>,
+    /// When agent messages last arrived or a task last ran (see `pace_agent`).
+    agent_fast_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// Debounces the knowledge-base page search.
+    kb_search_timer: slint::Timer,
+    /// Page count of the knowledge base for the Manage home, and when it was counted.
+    kb_pages_counted: std::cell::Cell<Option<(std::time::Instant, usize)>>,
     /// System-wide shortcuts (Windows): OCR capture (E2).
     #[cfg(windows)]
     hotkeys: RefCell<Option<oa_platform_windows::hotkey::Hotkeys>>,
@@ -865,6 +894,9 @@ impl Controller {
             document_text: RefCell::new(String::new()),
             agent: RefCell::new(agent),
             agent_timer: RefCell::new(None),
+            agent_fast_at: std::cell::Cell::new(None),
+            kb_search_timer: slint::Timer::default(),
+            kb_pages_counted: std::cell::Cell::new(None),
             #[cfg(windows)]
             hotkeys: RefCell::new(None),
             undo_tokens: RefCell::new(std::collections::HashMap::new()),
@@ -2120,7 +2152,8 @@ impl Controller {
             this.change_goal(GoalChange::Status(oa_agent::pinned::GoalStatus::Working));
         });
 
-        // Agent messages arrive from worker threads; 30 ms keeps streaming text smooth.
+        // Agent messages arrive from worker threads; 30 ms keeps streaming text smooth, and an
+        // idle panel slows down to 250 ms (`pace_agent`).
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
         timer.start(
@@ -2221,6 +2254,8 @@ impl Controller {
 
     /// Hand the message to the agent loop.
     fn run_agent(self: &Rc<Self>, text: &str, images_png: Vec<Vec<u8>>, target: Option<&oa_core::WindowRef>) {
+        // The first answer shows without waiting for the idle pace.
+        self.pace_agent(true);
         let agent_ref = self.agent.borrow();
         let Some(agent) = agent_ref.as_ref() else {
             let note = self
@@ -2612,7 +2647,9 @@ impl Controller {
         if changed {
             self.chat.borrow_mut().flush();
         }
+        let fast = changed || agent.busy();
         drop(agent_ref);
+        self.pace_agent(fast);
         if memory_changed || history_changed {
             // A finished task may have kept a note ("记住……") or queued learned ones.
             self.refresh_memory();
@@ -2623,6 +2660,26 @@ impl Controller {
             if self.reload_pending.get() {
                 self.reload_agent();
             }
+        }
+    }
+
+    /// The agent drain every 30 ms while a task runs or messages arrive, every 250 ms two
+    /// seconds after (the guard's frozen-window check allows 2 s): an idle panel wakes 4 times a
+    /// second instead of 33.
+    fn pace_agent(&self, fast: bool) {
+        let now = std::time::Instant::now();
+        if fast {
+            self.agent_fast_at.set(Some(now));
+        }
+        let recent = self
+            .agent_fast_at
+            .get()
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(2));
+        let want = std::time::Duration::from_millis(if recent { 30 } else { 250 });
+        if let Some(timer) = self.agent_timer.borrow().as_ref()
+            && timer.interval() != want
+        {
+            timer.set_interval(want);
         }
     }
 
@@ -3578,11 +3635,20 @@ impl Controller {
         let this = Rc::clone(self);
         kb.on_open_page(move |path| this.kb_open_page(&path));
         let this = Rc::clone(self);
-        kb.on_search(move |q| {
-            if let Some(app) = this.window.upgrade() {
-                this.refresh_kb(&app);
-            }
-            let _ = q;
+        // The list is read again 200 ms after the last keystroke, not on every one.
+        kb.on_search(move |_| {
+            let weak = Rc::downgrade(&this);
+            this.kb_search_timer.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(200),
+                move || {
+                    if let Some(this) = weak.upgrade()
+                        && let Some(app) = this.window.upgrade()
+                    {
+                        this.refresh_kb(&app);
+                    }
+                },
+            );
         });
         let this = Rc::clone(self);
         kb.on_run_lint(move || this.kb_health(false));
@@ -3972,6 +4038,8 @@ impl Controller {
     }
 
     fn refresh_kb(&self, app: &AppWindow) {
+        // What the knowledge base holds may have changed: count it again next time.
+        self.kb_pages_counted.set(None);
         let vm = app.global::<oa_ui::KbVM>();
         vm.set_sources(ModelRc::from(Rc::new(VecModel::from(
             self.kb_sources.borrow().clone(),
@@ -4745,6 +4813,20 @@ impl Controller {
             .set_office_apps(ModelRc::from(Rc::new(VecModel::from(rows))));
     }
 
+    /// Pages in the knowledge base: counting walks the whole vault, so the count is kept for 30 s
+    /// (the Manage home is refreshed several times while the program starts).
+    fn kb_page_count(&self) -> Option<usize> {
+        let kb = self.kb.as_ref()?;
+        if let Some((at, n)) = self.kb_pages_counted.get()
+            && at.elapsed() < std::time::Duration::from_secs(30)
+        {
+            return Some(n);
+        }
+        let n = kb.list_pages(None).map(|p| p.len()).unwrap_or(0);
+        self.kb_pages_counted.set(Some((std::time::Instant::now(), n)));
+        Some(n)
+    }
+
     /// The Manage home: its entries with a line on what each holds (`bridge::manage`). Reads
     /// the lists Manage already shows, so it is cheap to call after any of them changed.
     fn refresh_manage_home(&self) {
@@ -4761,9 +4843,10 @@ impl Controller {
             .as_ref()
             .and_then(crate::agent_host::AgentHost::memory)
             .map(|m| {
+                // The total comes with the first page: no need to load the notes to count them.
                 let kept = m
-                    .list(Some(oa_memory::MemoryStatus::Active), 1000, 0)
-                    .map(|(items, _)| items.len())
+                    .list(Some(oa_memory::MemoryStatus::Active), 1, 0)
+                    .map(|(_, total)| usize::try_from(total).unwrap_or(usize::MAX))
                     .unwrap_or(0);
                 (kept, m.inbox().map(|v| v.len()).unwrap_or(0))
             });
@@ -4795,10 +4878,7 @@ impl Controller {
         let apps = (0, 0);
         let counts = crate::bridge::manage::Counts {
             attachments: vm.get_attachments().iter().filter(|a| !a.sent).count(),
-            kb_pages: self
-                .kb
-                .as_ref()
-                .map(|kb| kb.list_pages(None).map(|p| p.len()).unwrap_or(0)),
+            kb_pages: self.kb_page_count(),
             memory,
             templates: vm.get_templates().row_count(),
             skills: (skills.iter().filter(|s| s.enabled).count(), skills.row_count()),

@@ -162,6 +162,31 @@ fn folders(root: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Size and modification time of each file a digest read.
+type Fingerprint = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+
+/// Digests made lately, by folder: one refresh asks for the same folder several times (skills,
+/// servers, tools, plugins) and a program file can be many MB. One is used again only within
+/// [`RECENT_FOR`], while the manifests read the same and every program has the same size and
+/// modification time.
+static RECENT: Mutex<BTreeMap<PathBuf, (std::time::Instant, String, Fingerprint, String)>> =
+    Mutex::new(BTreeMap::new());
+const RECENT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn fingerprint(files: &[PathBuf]) -> Fingerprint {
+    files
+        .iter()
+        .map(|p| {
+            let meta = std::fs::metadata(p).ok();
+            (
+                p.clone(),
+                meta.as_ref().map_or(0, std::fs::Metadata::len),
+                meta.and_then(|m| m.modified().ok()),
+            )
+        })
+        .collect()
+}
+
 /// SHA-256 over the extension's manifests and the programs they start from inside the folder
 /// (a hook rules file is its own manifest).
 pub fn digest(dir: &Path) -> String {
@@ -182,13 +207,33 @@ pub fn digest(dir: &Path) -> String {
     }
     programs.sort();
     programs.dedup();
+    let manifests = hex(&h.clone().finalize());
+    let print = fingerprint(&programs);
+    {
+        let recent = RECENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, seen_manifests, seen, d)) = recent.get(dir)
+            && at.elapsed() < RECENT_FOR
+            && *seen_manifests == manifests
+            && *seen == print
+        {
+            return d.clone();
+        }
+    }
     for p in programs {
         if let Ok(bytes) = std::fs::read(&p) {
             h.update(p.to_string_lossy().as_bytes());
             h.update(&bytes);
         }
     }
-    hex(&h.finalize())
+    let d = hex(&h.finalize());
+    RECENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            dir.to_path_buf(),
+            (std::time::Instant::now(), manifests, print, d.clone()),
+        );
+    d
 }
 
 /// Files inside `dir` a manifest names as its program (`"command": "server.exe"`, `"program"`).
