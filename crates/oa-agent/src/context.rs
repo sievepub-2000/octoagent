@@ -293,6 +293,24 @@ impl History {
         Self { messages: Vec::new() }
     }
 
+    /// Keep the pictures of the newest `keep` images only; older ones become `[image]`. A pasted
+    /// screenshot is 0.3-2 MB and was otherwise held, and sent again with every task, until the
+    /// transcript outgrew the context.
+    pub fn keep_recent_images(&mut self, keep: usize) {
+        let mut seen = 0;
+        for m in self.messages.iter_mut().rev() {
+            let ChatMessage::User(parts) = m else { continue };
+            for p in parts.iter_mut().rev() {
+                if matches!(p, ContentPart::ImagePng(_)) {
+                    seen += 1;
+                    if seen > keep {
+                        *p = ContentPart::Text("[image]".into());
+                    }
+                }
+            }
+        }
+    }
+
     /// Total bytes: text + tool arguments + tool results + image bytes.
     pub fn size_bytes(&self) -> usize {
         self.messages.iter().map(message_bytes).sum()
@@ -470,6 +488,30 @@ fn clip_bytes(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_newest_images_are_kept() {
+        let img = |n: u8| ContentPart::ImagePng(vec![n; 10]);
+        let mut h = History {
+            messages: vec![
+                ChatMessage::User(vec![ContentPart::Text("a".into()), img(1)]),
+                ChatMessage::Assistant {
+                    text: "ok".into(),
+                    tool_calls: Vec::new(),
+                },
+                ChatMessage::User(vec![img(2), img(3)]),
+            ],
+        };
+        h.keep_recent_images(2);
+        assert_eq!(
+            h.messages[0],
+            ChatMessage::User(vec![
+                ContentPart::Text("a".into()),
+                ContentPart::Text("[image]".into())
+            ])
+        );
+        assert_eq!(h.messages[2], ChatMessage::User(vec![img(2), img(3)]));
+    }
 
     fn inputs<'a>() -> PromptInputs<'a> {
         PromptInputs {

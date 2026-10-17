@@ -235,6 +235,8 @@ pub fn with_abandoned(summary: String, ledger: &AttemptLedger) -> String {
 /// Heading of the summary section naming the skills loaded before the cut.
 pub const SKILLS_HEADING: &str = "## Skills in use";
 const SKILLS_LINE: &str = "- load again with skill.load before relying on them: ";
+/// Images whose pictures the transcript keeps between tasks (older ones become `[image]`).
+const KEEP_IMAGES: usize = 2;
 
 /// Skills loaded with `skill.load` in `older` (also those an earlier summary named): their
 /// instructions go with the cut, so the summary names them and the model loads them again
@@ -1318,6 +1320,7 @@ impl Conversation {
             }
         }
         self.history.messages.extend(appended);
+        self.history.keep_recent_images(KEEP_IMAGES);
         // Apply the compaction the turns used to the kept transcript as well.
         if let Some(c) = compaction
             .lock()

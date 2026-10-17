@@ -148,6 +148,21 @@ fn to_blob(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
+/// [`cosine`] of `query` (whose norm is `qnorm`) and a vector stored as little-endian `f32`s.
+fn cosine_blob(query: &[f32], qnorm: f64, blob: &[u8]) -> f64 {
+    if blob.len() != query.len() * 4 || query.is_empty() || qnorm == 0.0 {
+        return 0.0;
+    }
+    let (mut dot, mut nb) = (0.0f64, 0.0f64);
+    for (x, c) in query.iter().zip(blob.chunks_exact(4)) {
+        let y = f64::from(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        dot += f64::from(*x) * y;
+        nb += y * y;
+    }
+    if nb == 0.0 { 0.0 } else { dot / (qnorm * nb.sqrt()) }
+}
+
+#[cfg(test)]
 fn from_blob(b: &[u8]) -> Vec<f32> {
     b.chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
@@ -334,53 +349,57 @@ impl VectorStore {
             return Ok(Vec::new());
         }
         let folder = folder.map(|f| f.replace('\\', "/").trim_matches('/').to_owned());
+        let qnorm = query.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
         let conn = self.conn.lock();
+        // Scores straight from the stored bytes; the text is read for the winners only.
         let mut stmt = conn
             .prepare(
-                "SELECT c.path, p.title, c.heading_path, c.body, c.vec
+                "SELECT c.rowid, c.path, c.vec
                  FROM vector_chunks c JOIN vector_pages p ON p.path = c.path
                  WHERE p.model = ?1",
             )
             .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![model], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Vec<u8>>(4)?,
-                ))
-            })
-            .map_err(db_err)?;
-        let mut best: HashMap<String, VectorHit> = HashMap::new();
-        for row in rows {
-            let (path, title, heading_path, body, blob) = row.map_err(db_err)?;
+        let mut rows = stmt.query(params![model]).map_err(db_err)?;
+        let mut best: HashMap<String, (i64, f64)> = HashMap::new();
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let path: String = row.get(1).map_err(db_err)?;
             if let Some(f) = &folder
                 && !(f.is_empty() || path == *f || path.starts_with(&format!("{f}/")))
             {
                 continue;
             }
+            let blob = row.get_ref(2).map_err(db_err)?.as_blob().unwrap_or_default();
             let score =
-                crate::fusion::normalize(cosine(query, &from_blob(&blob)), crate::fusion::Retriever::Vector);
-            if score < threshold || best.get(&path).is_some_and(|b| b.score >= score) {
+                crate::fusion::normalize(cosine_blob(query, qnorm, blob), crate::fusion::Retriever::Vector);
+            if score < threshold || best.get(&path).is_some_and(|b| b.1 >= score) {
                 continue;
             }
-            let snippet: String = body.chars().take(SNIPPET_CHARS).collect();
-            best.insert(
-                path.clone(),
-                VectorHit {
-                    path,
-                    title,
-                    heading_path,
-                    snippet,
-                    score,
-                },
-            );
+            best.insert(path, (row.get(0).map_err(db_err)?, score));
         }
-        let mut out: Vec<VectorHit> = best.into_values().collect();
-        out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
-        out.truncate(top_k);
+        drop(rows);
+        let mut top: Vec<(String, i64, f64)> = best.into_iter().map(|(p, (id, s))| (p, id, s)).collect();
+        top.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        top.truncate(top_k);
+        let mut text = conn
+            .prepare(
+                "SELECT p.title, c.heading_path, c.body
+                 FROM vector_chunks c JOIN vector_pages p ON p.path = c.path
+                 WHERE c.rowid = ?1",
+            )
+            .map_err(db_err)?;
+        let mut out = Vec::with_capacity(top.len());
+        for (path, id, score) in top {
+            let (title, heading_path, body): (String, String, String) = text
+                .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(db_err)?;
+            out.push(VectorHit {
+                path,
+                title,
+                heading_path,
+                snippet: body.chars().take(SNIPPET_CHARS).collect(),
+                score,
+            });
+        }
         Ok(out)
     }
 }
@@ -420,6 +439,10 @@ mod tests {
         assert_eq!(cosine(&[0.0, 0.0], &[1.0, 1.0]), 0.0);
         let v = vec![0.5f32, -1.25, 3.0];
         assert_eq!(from_blob(&to_blob(&v)), v);
+        let q = [0.3f32, -2.0, 1.5];
+        let qn = q.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+        assert!((cosine_blob(&q, qn, &to_blob(&v)) - cosine(&q, &v)).abs() < 1e-12);
+        assert_eq!(cosine_blob(&q, qn, &to_blob(&[1.0])), 0.0, "different dimensions");
     }
 
     struct Flaky {
