@@ -97,16 +97,27 @@ export component ProgressBar inherits Rectangle {
 
 // ── hover tips ────────────────────────────────────────────────────────
 // The name of an icon, shown next to it while the pointer rests on it (every icon-only control
-// has one, 2026-10-17). Put it inside the control: `hovered` is the control's TouchArea hover,
-// `host-width` / `host-height` its size, `side` where the tip goes ("below", "above", "left",
-// "right"). A popup, so it is drawn over everything and is not clipped by scroll areas.
+// has one, 2026-10-17). Put `HoverTip` inside the control: `hovered` is the control's TouchArea
+// hover, `host-width` / `host-height` its size, `side` where the tip goes ("below", "above",
+// "left", "right"). One `HoverTipLayer` at the top of the window draws it over everything (a
+// PopupWindow per icon drew an empty strip and stayed open in 0.1.20).
+export global HoverTipState {
+    in-out property <string> text;
+    // Where the tip's anchor is, in window coordinates, and on which side of it the tip goes.
+    in-out property <length> anchor-x;
+    in-out property <length> anchor-y;
+    in-out property <length> anchor-w;
+    in-out property <length> anchor-h;
+    in-out property <string> side: "below";
+    in-out property <bool> shown;
+}
+
 export component HoverTip {
     in property <string> text;
     in property <bool> hovered;
     in property <length> host-width;
     in property <length> host-height;
     in property <string> side: "below";
-    property <bool> shown;
     x: 0;
     y: 0;
     width: 0;
@@ -114,45 +125,54 @@ export component HoverTip {
 
     Timer {
         interval: 450ms;
-        running: root.hovered && !root.shown && root.text != "";
+        running: root.hovered && root.text != "" && !(HoverTipState.shown && HoverTipState.text == root.text);
         triggered => {
-            root.shown = true;
-            tip.show();
+            HoverTipState.text = root.text;
+            HoverTipState.anchor-x = root.absolute-position.x;
+            HoverTipState.anchor-y = root.absolute-position.y;
+            HoverTipState.anchor-w = root.host-width;
+            HoverTipState.anchor-h = root.host-height;
+            HoverTipState.side = root.side;
+            HoverTipState.shown = true;
         }
     }
     changed hovered => {
-        if (!self.hovered && root.shown) {
-            root.shown = false;
-            tip.close();
+        if (!self.hovered && HoverTipState.shown && HoverTipState.text == root.text) {
+            HoverTipState.shown = false;
         }
     }
+}
 
-    tip := PopupWindow {
-        close-policy: PopupClosePolicy.no-auto-close;
-        x: root.side == "left" ? -self.width - 6px
-            : root.side == "right" ? root.host-width + 6px
-            : (root.host-width - self.width) / 2;
-        y: root.side == "above" ? -self.height - 6px
-            : root.side == "below" ? root.host-height + 6px
-            : (root.host-height - self.height) / 2;
-        Rectangle {
-            background: Theme.surface-overlay;
-            border-radius: 6px;
-            border-width: 1px;
-            border-color: Theme.border-strong;
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                padding-top: 4px;
-                padding-bottom: 4px;
-                Text {
-                    text: root.text;
-                    color: Theme.text-primary;
-                    font-size: Theme.size-small;
-                    max-width: 320px;
-                    wrap: word-wrap;
-                }
-            }
+// Draws the current hover tip; put it once, last, in a layer that covers the whole window.
+export component HoverTipLayer {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    if HoverTipState.shown: tip := Rectangle {
+        property <length> ax: HoverTipState.anchor-x - root.absolute-position.x;
+        property <length> ay: HoverTipState.anchor-y - root.absolute-position.y;
+        property <length> want-x: HoverTipState.side == "left" ? self.ax - self.width - 6px
+            : HoverTipState.side == "right" ? self.ax + HoverTipState.anchor-w + 6px
+            : self.ax + (HoverTipState.anchor-w - self.width) / 2;
+        property <length> want-y: HoverTipState.side == "above" ? self.ay - self.height - 6px
+            : HoverTipState.side == "below" ? self.ay + HoverTipState.anchor-h + 6px
+            : self.ay + (HoverTipState.anchor-h - self.height) / 2;
+        // Kept inside the window.
+        x: clamp(self.want-x, 4px, max(4px, root.width - self.width - 4px));
+        y: clamp(self.want-y, 4px, max(4px, root.height - self.height - 4px));
+        width: label.preferred-width + 16px;
+        height: label.preferred-height + 8px;
+        background: Theme.surface-overlay;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        label := Text {
+            x: 8px;
+            y: 4px;
+            text: HoverTipState.text;
+            color: Theme.text-primary;
+            font-size: Theme.size-small;
         }
     }
 }

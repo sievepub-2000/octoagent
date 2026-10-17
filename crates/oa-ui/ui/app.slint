@@ -24,7 +24,7 @@ import { BottomBar } from "shell/bottombar.slint";
 import { Rail, RailMetrics, EdgeToggle } from "shell/rail.slint";
 import { HistoryRail } from "shell/history_rail.slint";
 import { CollapseRail } from "shell/collapse.slint";
-import { Button, Card } from "components/basics.slint";   // keeps the library compiled even while pages are stubs
+import { Button, Card, HoverTipLayer } from "components/basics.slint";   // keeps the library compiled even while pages are stubs
 import { MdView } from "components/markdown.slint";
 import { PopupMenuLayer } from "components/menu.slint";
 import { ToastLayer, ConfirmLayer } from "components/overlays.slint";
@@ -186,6 +186,7 @@ export component AppWindow inherits Window {
         ToastLayer { }
         ConfirmLayer { }
         PopupMenuLayer { }
+        HoverTipLayer { }
     }
 
 
