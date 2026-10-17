@@ -616,27 +616,6 @@ fn dropping_the_panel_at_a_maximized_windows_edge_docks_it() {
 }
 
 #[test]
-fn dragging_the_panel_off_a_maximized_window_never_moves_it_and_detaches() {
-    let (windows, tracker, dock, _e) = setup();
-    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
-    windows.move_window(TARGET, r(0, 0, 1920, 1080));
-    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
-        .expect("dock");
-    // Squeezed beside the panel (the default), so its close button stays reachable.
-    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
-    tracker.deliver_own(OwnMoveEvent::Started);
-    windows.move_window(PANEL, r(1000, 80, 360, 1080));
-    tracker.deliver_own(OwnMoveEvent::Moving(r(1000, 80, 360, 1080)));
-    assert_eq!(
-        windows.rect_of(TARGET),
-        Some(r(0, 0, 1560, 1080)),
-        "a maximized window stays put"
-    );
-    tracker.deliver_own(OwnMoveEvent::Ended(r(1000, 80, 360, 1080)));
-    assert_eq!(dock.state(), DockState::Floating, "pulled clearly away: detached");
-}
-
-#[test]
 fn a_small_nudge_off_a_maximized_window_snaps_back() {
     let (windows, tracker, dock, _e) = setup();
     windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
@@ -713,4 +692,66 @@ fn swapping_sides_never_narrows_the_window_twice() {
     assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
     dock.undock();
     assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1920, 1080)));
+}
+
+#[test]
+fn a_pair_dragged_toward_the_edge_makes_room_instead_of_covering_the_window() {
+    let (windows, tracker, dock, _e) = setup();
+    // A wide window: docked on the right, the panel just fits.
+    windows.move_window(TARGET, r(200, 100, 1300, 700));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(windows.last_frame(PANEL), Some(r(1500, 100, 360, 700)));
+    // Dragged 200 to the right: the panel would leave the screen and the window with it.
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(1700, 100, 360, 700));
+    tracker.deliver_own(OwnMoveEvent::Moving(r(1700, 100, 360, 700)));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(1700, 100, 360, 700)));
+    let t = windows.rect_of(TARGET).expect("target");
+    let p = windows.last_frame(PANEL).expect("panel");
+    assert!(
+        matches!(
+            dock.state(),
+            DockState::Docked {
+                side: DockSide::Right,
+                ..
+            }
+        ),
+        "still docked on the right, not flipped to the left"
+    );
+    assert_eq!(p.x, t.right(), "the panel sits beside the window, not over it");
+    assert!(p.right() <= 1920, "on screen: {p:?}");
+    assert_eq!(t.w, 1300, "it fits without narrowing");
+}
+
+#[test]
+fn a_window_narrowed_from_maximized_stays_beside_the_dragged_panel() {
+    let (windows, tracker, dock, _e) = setup();
+    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
+    windows.move_window(TARGET, r(0, 0, 1920, 1080));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
+    // Narrowing restored it, as on Windows: the panel is dragged left and dropped over it.
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(1100, 60, 360, 1080));
+    tracker.deliver_own(OwnMoveEvent::Moving(r(1100, 60, 360, 1080)));
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(0, 0, 1560, 1080)),
+        "the window stays put"
+    );
+    tracker.deliver_own(OwnMoveEvent::Ended(r(1100, 60, 360, 1080)));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Right,
+            ..
+        }
+    ));
+    assert_eq!(
+        windows.last_frame(PANEL),
+        Some(r(1560, 0, 360, 1080)),
+        "back beside it"
+    );
 }

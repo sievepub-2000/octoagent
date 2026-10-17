@@ -216,6 +216,10 @@ impl WindowSystem for FakeWindows {
     fn set_frame(&self, id: WindowId, rect: PhysRect, flags: FrameFlags) -> PResult<()> {
         let mut inner = self.lock();
         let w = inner.windows.get_mut(&id).ok_or(PlatformError::WindowGone(id))?;
+        // As on Windows: a maximized window is restored first, so the new rectangle sticks.
+        if w.state == WindowState::Maximized {
+            w.state = WindowState::Normal;
+        }
         w.rect = rect;
         inner.frames.push(FrameCall { id, rect, flags });
         Ok(())

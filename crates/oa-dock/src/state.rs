@@ -726,7 +726,7 @@ impl DockInner {
             }
             OwnMoveEvent::Moving(_) => {
                 // A maximized document cannot travel with the panel: the panel moves alone.
-                if self.drag == Drag::Docked && !self.target_maximized() {
+                if self.drag == Drag::Docked && !self.target_maximized() && !self.target_pinned() {
                     self.drag_pair();
                 }
             }
@@ -738,7 +738,19 @@ impl DockInner {
                     (Some(a), Some(b)) => a.w != b.w || a.h != b.h,
                     _ => false,
                 };
+                tracing::info!(
+                    kind = match kind {
+                        Drag::Docked => "docked",
+                        Drag::Floating => "floating",
+                        Drag::None => "none",
+                    },
+                    resized,
+                    "panel move ended"
+                );
                 match kind {
+                    // A window narrowed from maximized fills the screen beside the panel: there is
+                    // nowhere to take it, and pulling the panel off would cover it. Back in place.
+                    Drag::Docked if self.target_pinned() => self.snap_back(),
                     Drag::Docked => {
                         // Dragging a docked panel moves the pair; it separates them only when the
                         // user asked for that behaviour (otherwise: the detach button, §7.4).
@@ -748,6 +760,7 @@ impl DockInner {
                             self.check_drag_away();
                         } else {
                             self.drag_pair();
+                            self.make_room();
                             self.snap_back();
                         }
                     }
@@ -792,6 +805,62 @@ impl DockInner {
         }
         if let Some(info) = self.docked.as_mut() {
             info.panel_rect = actual;
+        }
+    }
+
+    /// True when the target was narrowed from maximized and still fills the work area's width
+    /// beside the panel: no longer maximized to Windows, but it cannot move with the panel.
+    fn target_pinned(&self) -> bool {
+        let Some(info) = self.docked.as_ref() else {
+            return false;
+        };
+        if !info.was_maximized {
+            return false;
+        }
+        let target = info.target.id;
+        let (Ok(t), Ok(work)) = (self.windows.frame(target), self.windows.work_area(target)) else {
+            return false;
+        };
+        t.w + self.gap_phys(target) + self.panel_width_phys(target) >= work.w
+    }
+
+    /// Squeeze mode, after the pair was dragged: move (and if it must, narrow) the target so it and
+    /// the panel both fit in the work area on the docked side. Without this, a pair dragged toward
+    /// the edge left no room for the panel, which then covered the window or jumped to its other
+    /// side (2026-10-17).
+    fn make_room(&mut self) {
+        if self.config.maximized != MaximizedBehavior::Squeeze {
+            return;
+        }
+        let Some(info) = self.docked.as_ref() else { return };
+        let (target, side) = (info.target.id, info.side);
+        let (Ok(t), Ok(work)) = (self.windows.frame(target), self.windows.work_area(target)) else {
+            return;
+        };
+        let room = self.panel_width_phys(target) + self.gap_phys(target);
+        let w = t.w.min(work.w - room).max(1);
+        let (lo, hi) = match side {
+            DockSide::Right => (work.x, work.right() - room - w),
+            DockSide::Left => (work.x + room, work.right() - w),
+        };
+        let h = t.h.min(work.h).max(1);
+        let fitted = PhysRect {
+            x: t.x.clamp(lo, hi.max(lo)),
+            y: t.y.clamp(work.y, (work.bottom() - h).max(work.y)),
+            w,
+            h,
+        };
+        if fitted == t {
+            return;
+        }
+        if self.windows.set_frame(target, fitted, FOLLOW_FLAGS).is_err() {
+            return;
+        }
+        if let Some(info) = self.docked.as_mut()
+            && w < t.w
+            && info.squeezed_from.is_none()
+        {
+            info.squeezed_from = Some(t);
         }
     }
 
