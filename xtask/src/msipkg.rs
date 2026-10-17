@@ -350,8 +350,6 @@ fn execute_sequence() -> Vec<(&'static str, Option<&'static str>, i32)> {
         // The Services feature as it was chosen before an upgrade.
         ("MigrateFeatureStates", None, 1200),
         ("InstallValidate", None, 1400),
-        // Remove the older version first, then install this one: simplest and always correct.
-        ("RemoveExistingProducts", None, 1450),
         ("InstallInitialize", None, 1500),
         ("ProcessComponents", None, 1600),
         ("UnpublishFeatures", None, 1800),
@@ -368,6 +366,12 @@ fn execute_sequence() -> Vec<(&'static str, Option<&'static str>, i32)> {
         ("PublishFeatures", None, 6300),
         ("PublishProduct", None, 6400),
         ("InstallFinalize", None, 6600),
+        // The older version goes after this one is in place. Removed first (as before 0.1.18),
+        // a file costing had decided to keep - same or newer version already on disk, such as
+        // the embedding service's libomp.dll - was deleted with the old version and never put
+        // back, and the service stopped starting (2026-10-17). Component codes follow the path,
+        // so the old version's removal leaves every file this one still uses.
+        ("RemoveExistingProducts", None, 6700),
     ]
 }
 
