@@ -25,10 +25,10 @@ pub(crate) fn alerts_value(kind: DocKind) -> i32 {
     }
 }
 
-/// Word's `Documents.Add` takes `Visible` as its 4th argument; every other family decides
-/// visibility on the application itself, so nothing is passed.
+/// Word's `Documents.Add` takes `Visible` as its 4th argument (`False` = the document window is
+/// hidden); foreground keeps Word's default (a visible window), so nothing is passed.
 pub(crate) fn word_documents_add_visible_arg(visible: bool) -> Option<i32> {
-    Some(i32::from(!visible))
+    (!visible).then_some(0)
 }
 
 /// `Presentations.Add(WithWindow)`: with no window the deck is invisible, which is exactly what
@@ -148,8 +148,12 @@ mod tests {
 
     #[test]
     fn word_documents_add_carries_visible_last() {
-        assert_eq!(word_documents_add_visible_arg(false), Some(1));
-        assert_eq!(word_documents_add_visible_arg(true), Some(0));
+        assert_eq!(word_documents_add_visible_arg(false), Some(0), "Visible:=False");
+        assert_eq!(
+            word_documents_add_visible_arg(true),
+            None,
+            "foreground keeps Word's default"
+        );
     }
 
     #[test]

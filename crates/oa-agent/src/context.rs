@@ -442,7 +442,14 @@ impl History {
         }
         for &i in &tool_positions[..tool_positions.len() - keep_last] {
             if let ChatMessage::Tool { content, .. } = &mut self.messages[i] {
+                // An untrusted envelope keeps its closing tag, so the cut text stays marked as data.
+                let enveloped = content.len() > max_len
+                    && content.starts_with("<untrusted ")
+                    && content.ends_with("\n</untrusted>");
                 *content = clamp_output(content, max_len);
+                if enveloped {
+                    content.push_str("\n</untrusted>");
+                }
             }
         }
     }
@@ -702,6 +709,24 @@ mod tests {
         assert!(d.contains("USER: do x"));
         assert!(d.contains("ASSISTANT: done x"));
         assert!(!d.contains("next"));
+    }
+
+    #[test]
+    fn a_trimmed_untrusted_output_keeps_its_closing_tag() {
+        let mut h = History::new();
+        for id in ["1", "2", "3"] {
+            h.messages.push(ChatMessage::Tool {
+                call_id: id.into(),
+                content: wrap_untrusted("web", &"网".repeat(2000)),
+            });
+        }
+        h.truncate_stale_tool_outputs(2, 1024);
+        match &h.messages[0] {
+            ChatMessage::Tool { content, .. } => {
+                assert!(content.contains("[truncated:") && content.ends_with("\n</untrusted>"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod editor;
 
 #[cfg(windows)]
 mod tools;
+#[cfg(windows)]
 pub use tools::VISION;
 #[cfg(windows)]
 mod worker;

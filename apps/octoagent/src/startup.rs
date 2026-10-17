@@ -307,6 +307,10 @@ fn start(args: Args) -> Result<()> {
     });
 
     slint::run_event_loop_until_quit().context("running the event loop")?;
+    // Give back a document window narrowed beside the panel (maximized again if it was): the UI
+    // callbacks keep the controller alive, so the engine's own drop would never run otherwise.
+    #[cfg(windows)]
+    drop(ctl.dock.borrow_mut().take());
     drop(ipc_poll);
     #[cfg(windows)]
     drop(caption_watch);

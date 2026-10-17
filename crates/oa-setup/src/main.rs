@@ -66,6 +66,14 @@ mod setup {
             o
         }
 
+        /// ` /D="<folder>"` for a restarted copy. A trailing backslash is doubled: in `"D:\"` it
+        /// would escape the closing quote and swallow the switches after it.
+        fn dir_arg(dir: &Path) -> String {
+            let d = dir.display().to_string();
+            let trailing = d.len() - d.trim_end_matches('\\').len();
+            format!(" /D=\"{d}{}\"", "\\".repeat(trailing))
+        }
+
         fn passthrough(&self) -> String {
             let mut s = String::new();
             if self.silent {
@@ -137,7 +145,7 @@ mod setup {
                     dir.display()
                 ));
             }
-            let args = format!("/elevated /D=\"{}\"{}", dir.display(), o.passthrough());
+            let args = format!("/elevated{}{}", Options::dir_arg(&dir), o.passthrough());
             return if win::run_elevated(me, &args) {
                 Ok(())
             } else {
@@ -194,11 +202,7 @@ mod setup {
     ) -> Result<(), String> {
         if let Some(old) = win::legacy_install_dir() {
             if !win::can_write(&old) && !o.elevated {
-                let dir = o
-                    .dir
-                    .as_ref()
-                    .map(|d| format!(" /D=\"{}\"", d.display()))
-                    .unwrap_or_default();
+                let dir = o.dir.as_ref().map(|d| Options::dir_arg(d)).unwrap_or_default();
                 let args = format!("/elevated{dir}{}", o.passthrough());
                 return if win::run_elevated(me, &args) {
                     Ok(())
@@ -212,11 +216,7 @@ mod setup {
         // administrator rights itself; a silent install cannot ask and fails with 1625. Ask here
         // and wait, so a script calling `/S` gets the real result.
         if o.silent && !o.elevated && !win::is_admin() {
-            let dir = o
-                .dir
-                .as_ref()
-                .map(|d| format!(" /D=\"{}\"", d.display()))
-                .unwrap_or_default();
+            let dir = o.dir.as_ref().map(|d| Options::dir_arg(d)).unwrap_or_default();
             return match win::run_elevated_wait(me, &format!("/elevated{dir}{}", o.passthrough())) {
                 Some(0) => Ok(()),
                 Some(code) => Err(format!("安装未完成（退出代码 {code}）。")),
@@ -303,8 +303,11 @@ mod setup {
             "llama-server.exe",
         ];
         let running = |image: &str| {
+            use std::os::windows::process::CommandExt as _;
+            // CREATE_NO_WINDOW: this program has no console, so each call would flash one.
             std::process::Command::new("tasklist")
                 .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH"])
+                .creation_flags(0x0800_0000)
                 .output()
                 .map(|o| {
                     String::from_utf8_lossy(&o.stdout)
@@ -319,7 +322,8 @@ mod setup {
         let _ = oa_ipc::send(&oa_ipc::guard_app_id("OctoAgent"), &oa_ipc::IpcRequest::Quit);
         let _ = oa_ipc::send("OctoAgent", &oa_ipc::IpcRequest::Quit);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while std::time::Instant::now() < deadline && images[..2].iter().any(|i| running(i)) {
+        // The guard stops its services as it quits; their files are in use until they are gone.
+        while std::time::Instant::now() < deadline && images.iter().any(|i| running(i)) {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     }

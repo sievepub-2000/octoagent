@@ -140,8 +140,6 @@ fn read_service(dir: &Path, folder: &str) -> Result<Option<ServiceSpec>, String>
     }))
 }
 
-/// The enabled services under `root` in start order (`after` first, then by name), and the
-/// folders that could not be used and why.
 /// Before the services start: every service whose manifest names an environment file gets it
 /// made from its template when missing (a freshly installed WeKnora has none and would never
 /// start). Values already there are never changed.
@@ -173,6 +171,8 @@ pub(crate) fn prepare_all(root: &Path) {
         }
     }
 }
+/// The enabled services under `root` in start order (`after` first, then by name), and the
+/// folders that could not be used and why.
 pub(crate) fn services_in(root: &Path) -> (Vec<ServiceSpec>, Vec<String>) {
     let mut found = Vec::new();
     let mut problems = Vec::new();

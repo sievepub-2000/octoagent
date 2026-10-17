@@ -18,10 +18,11 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, RealGetWindowClassW,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    RealGetWindowClassW, SW_HIDE, SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED, WS_EX_TOOLWINDOW,
 };
 
 use crate::classify::classify_app;
@@ -367,6 +368,32 @@ impl WindowSystem for WinWindows {
                 swp,
             )
             .map_err(|e| PlatformError::Os(format!("SetWindowPos: {e}")))
+        }
+    }
+
+    fn maximize(&self, id: WindowId) -> PResult<()> {
+        let hwnd = hwnd_of(id);
+        alive(hwnd, id)?;
+        // SAFETY: placement query/update and ShowWindow on a live window handle; the placement
+        // struct is our own local with its length set.
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                // Minimized (e.g. the app quits while the document is in the taskbar): do not pop it
+                // up, just make it come back maximized.
+                let mut wp = WINDOWPLACEMENT {
+                    length: u32::try_from(std::mem::size_of::<WINDOWPLACEMENT>()).unwrap_or(0),
+                    ..Default::default()
+                };
+                GetWindowPlacement(hwnd, &mut wp)
+                    .map_err(|e| PlatformError::Os(format!("GetWindowPlacement: {e}")))?;
+                wp.flags |= WPF_RESTORETOMAXIMIZED;
+                wp.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+                SetWindowPlacement(hwnd, &wp)
+                    .map_err(|e| PlatformError::Os(format!("SetWindowPlacement: {e}")))
+            } else {
+                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                Ok(())
+            }
         }
     }
 

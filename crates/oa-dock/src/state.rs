@@ -37,6 +37,9 @@ struct DockedInfo {
     panel_rect: PhysRect,
     /// Target rect before we squeezed it (Squeeze mode only).
     squeezed_from: Option<PhysRect>,
+    /// The target was maximized when we narrowed it: undocking maximizes it again (narrowing
+    /// restores it, so putting the rectangle back alone left a full-size but un-maximized window).
+    was_maximized: bool,
 }
 
 /// Platform-independent docking engine. One instance per panel.
@@ -284,6 +287,16 @@ impl DockInner {
             let key = wref.process.to_lowercase();
             side = self.memory.side_by_app.get(&key).copied();
         }
+        // Docking again (swap side, or another window): first give the window narrowed for the
+        // current dock its size back, so it is measured afresh — swapping sides narrowed it by the
+        // panel's width each time, and a window left for another one stayed narrowed.
+        if self.docked.as_ref().is_some_and(|i| i.squeezed_from.is_some()) {
+            self.restore_target();
+            if let Some(info) = self.docked.as_mut() {
+                info.squeezed_from = None;
+                info.was_maximized = false;
+            }
+        }
         // Subscribe before moving anything, so no move of the target is missed. Every docking
         // path comes through here (menu, pick, swap, and the snap at the end of a drag — which
         // used to dock without subscribing, so the panel never followed the document window).
@@ -295,6 +308,7 @@ impl DockInner {
 
         // Squeeze mode: narrow the target to make room, remember its rect.
         let mut squeezed_from = None;
+        let mut was_maximized = false;
         if self.config.maximized == MaximizedBehavior::Squeeze {
             let needed = match side.unwrap_or(DockSide::Right) {
                 DockSide::Right => target_rect.right() + gap + panel_w,
@@ -307,14 +321,11 @@ impl DockInner {
             if !fits {
                 let before = target_rect;
                 // A maximized frame reaches past the work area: squeeze within the work area.
-                let base = if matches!(
+                was_maximized = matches!(
                     self.windows.state(target),
                     Ok(oa_platform::WindowState::Maximized)
-                ) {
-                    work
-                } else {
-                    before
-                };
+                );
+                let base = if was_maximized { work } else { before };
                 let new_w = (base.w - panel_w - gap).max(1);
                 let new_x = match side.unwrap_or(DockSide::Right) {
                     DockSide::Right => base.x,
@@ -360,6 +371,7 @@ impl DockInner {
             overlay,
             panel_rect: rect,
             squeezed_from,
+            was_maximized,
         });
         // Above the document window just brought to the front (see `raise_over_target`).
         self.raise_over_target();
@@ -390,6 +402,11 @@ impl DockInner {
         {
             let target = info.target.id;
             let _ = self.windows.set_frame(target, before, FrameFlags::default());
+            if info.was_maximized
+                && let Err(e) = self.windows.maximize(target)
+            {
+                tracing::debug!(error = %e, "could not maximize the undocked window again");
+            }
         }
     }
 
@@ -678,9 +695,11 @@ impl DockInner {
             .set_frame(target, squeezed, FrameFlags::default())
             .is_ok()
             && let Some(info) = self.docked.as_mut()
-            && info.squeezed_from.is_none()
         {
-            info.squeezed_from = Some(before);
+            info.was_maximized = true;
+            if info.squeezed_from.is_none() {
+                info.squeezed_from = Some(before);
+            }
         }
     }
 

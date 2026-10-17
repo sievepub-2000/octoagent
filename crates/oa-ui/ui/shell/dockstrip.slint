@@ -29,23 +29,28 @@ export component DockStrip inherits Rectangle {
                     : "idle";
             }
         }
-        Text {
-            text: root.state == "docked" ? I18n.trf2("Docked: {0} · {1}", DockVM.info.process, DockVM.info.doc-name, I18n.rev)
-                : root.state == "minimized" ? I18n.tr("Target minimized", I18n.rev)
-                : root.state == "reading" ? I18n.tr("Reading document…", I18n.rev)
-                : root.state == "readonly" ? I18n.trf("Read-only · {0}", DockVM.info.reason, I18n.rev)
-                : root.state == "picking" ? I18n.trf("Click the target window… {0}", DockVM.info.countdown, I18n.rev)
-                : I18n.tr("Not docked · drag to a window edge or click Dock", I18n.rev);
-            font-size: Theme.size-small;
-            color: root.attached ? Theme.text-primary : Theme.text-muted;
-            vertical-alignment: center;
-            overflow: elide;
+        // The text itself opens the document info sheet while docked.
+        Rectangle {
             horizontal-stretch: 1;
-            accessible-role: text;
-        }
-        if root.state == "docked": TouchArea {
-            width: 0px;   // the text itself opens the document info sheet
-            clicked => { DockVM.doc-info(); Nav.overlay = "doc-info"; }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.state == "docked" ? I18n.trf2("Docked: {0} · {1}", DockVM.info.process, DockVM.info.doc-name, I18n.rev)
+                    : root.state == "minimized" ? I18n.tr("Target minimized", I18n.rev)
+                    : root.state == "reading" ? I18n.tr("Reading document…", I18n.rev)
+                    : root.state == "readonly" ? I18n.trf("Read-only · {0}", DockVM.info.reason, I18n.rev)
+                    : root.state == "picking" ? I18n.trf("Click the target window… {0}", DockVM.info.countdown, I18n.rev)
+                    : I18n.tr("Not docked · drag to a window edge or click Dock", I18n.rev);
+                font-size: Theme.size-small;
+                color: root.attached ? Theme.text-primary : Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: text;
+            }
+            if root.state == "docked": TouchArea {
+                mouse-cursor: pointer;
+                clicked => { DockVM.doc-info(); Nav.overlay = "doc-info"; }
+            }
         }
         for kb in ChatVM.active-kbs: VerticalLayout {
             alignment: center;

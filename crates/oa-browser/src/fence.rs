@@ -1,11 +1,15 @@
 //! Every request of the agent's browser — the pages it opens and everything they load: images,
-//! scripts, frames, workers, WebSockets — stays off this computer and the local network and,
+//! scripts, frames, workers, new tabs it opens — stays off this computer and the local network and,
 //! when there is an allow-list, inside it (G2b). A malicious page cannot use the agent's browser
 //! to probe or drive the router, a NAS or cloud metadata.
 //!
 //! Requests are paused with the DevTools `Fetch` domain and continued or failed one by one.
 //! Frames and workers of other sites run in targets of their own; auto-attach reaches them and
 //! turns interception on there too before they run.
+//!
+//! Not fenced: WebSocket connections (DevTools interception never sees them; measured with
+//! Chromium 1194, 2026-10-17), and a host's address is looked up once per browser (no DNS
+//! rebinding check).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -149,6 +153,10 @@ pub(crate) async fn start(
     cdp.call("Fetch.enable", intercept_all(), Some(session), timeout)
         .await?;
     cdp.call("Target.setAutoAttach", auto_attach(), Some(session), timeout)
+        .await?;
+    // Pages the page opens itself (window.open, a form or link with target=_blank) are targets
+    // of the browser, not of the page: attaching at the browser level fences them before they load.
+    cdp.call("Target.setAutoAttach", auto_attach(), None, timeout)
         .await?;
     Ok(())
 }

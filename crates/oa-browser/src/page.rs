@@ -68,6 +68,8 @@ pub(crate) fn snapshot_js(max_text: usize) -> String {
         r#"(() => {{
   document.querySelectorAll('[data-oa-id]').forEach(e => e.removeAttribute('data-oa-id'));
   const sel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[onclick],[contenteditable=""],[contenteditable=true]';
+  // A cut through an emoji leaves a lone surrogate, which JSON.stringify escapes and serde refuses.
+  const wf = s => (s.toWellFormed ? s.toWellFormed() : s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD'));
   const out = [];
   let n = 0;
   for (const el of document.querySelectorAll(sel)) {{
@@ -77,14 +79,14 @@ pub(crate) fn snapshot_js(max_text: usize) -> String {
     n += 1;
     el.setAttribute('data-oa-id', String(n));
     const value = el.type === 'password' ? '' : (el.value || '');
-    const label = (el.getAttribute('aria-label') || el.innerText || value || el.getAttribute('placeholder') ||
-      el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const label = wf((el.getAttribute('aria-label') || el.innerText || value || el.getAttribute('placeholder') ||
+      el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80));
     out.push({{ i: n, tag: el.tagName.toLowerCase(), type: el.getAttribute('type') || el.getAttribute('role') || '', label,
-      href: el.tagName === 'A' ? el.href : '' }});
+      href: el.tagName === 'A' ? wf(el.href) : '' }});
     if (n >= {MAX_ELEMENTS}) break;
   }}
-  const text = (document.body ? document.body.innerText : '').replace(/\n{{3,}}/g, '\n\n').slice(0, {max_text});
-  return JSON.stringify({{ url: location.href, title: document.title, text, elements: out }});
+  const text = wf((document.body ? document.body.innerText : '').replace(/\n{{3,}}/g, '\n\n').slice(0, {max_text}));
+  return JSON.stringify({{ url: location.href, title: wf(document.title), text, elements: out }});
 }})()"#
     )
 }
@@ -164,6 +166,16 @@ mod tests {
         );
         assert!(text.contains("[2] input(search) \"搜索\""), "{text}");
         assert!(text.ends_with("Hello"));
+    }
+
+    #[test]
+    fn read_text_is_made_well_formed_before_it_is_serialised() {
+        // `slice` can cut an emoji in half; serde refuses the lone surrogate JSON.stringify writes.
+        let js = snapshot_js(100);
+        assert!(js.contains("toWellFormed"), "{js}");
+        assert!(js.contains("text = wf("), "{js}");
+        assert!(js.contains("label = wf("), "{js}");
+        assert!(serde_json::from_str::<String>(r#""\ud83d""#).is_err());
     }
 
     #[test]

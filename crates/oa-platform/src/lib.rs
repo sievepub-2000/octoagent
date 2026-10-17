@@ -77,6 +77,12 @@ pub trait WindowSystem: Send + Sync {
     fn foreground(&self) -> PResult<Option<WindowRef>>;
     fn state(&self, id: WindowId) -> PResult<WindowState>;
     fn set_frame(&self, id: WindowId, rect: PhysRect, flags: FrameFlags) -> PResult<()>;
+    /// Maximize a window again (undocking puts back a window that was maximized before the panel
+    /// narrowed it). A minimized window stays minimized and comes back maximized when restored.
+    fn maximize(&self, id: WindowId) -> PResult<()> {
+        let _ = id;
+        Err(PlatformError::Unsupported("maximize"))
+    }
     /// Keep `panel` above `owner` without being globally topmost (Windows: GWLP_HWNDPARENT). `None` clears.
     fn set_owner(&self, panel: WindowId, owner: Option<WindowId>) -> PResult<()>;
     fn show(&self, id: WindowId, visible: bool) -> PResult<()>;

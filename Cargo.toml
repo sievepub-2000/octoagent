@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "xtask", "third_party/pa-agent"]
 exclude = ["spikes", "research", "target"]
 
 [workspace.package]
-version = "0.1.16"
+version = "0.1.20"
 edition = "2024"
 rust-version = "1.85"
 license = "LicenseRef-OctoAgent-Proprietary"
@@ -129,7 +129,9 @@ await_holding_refcell_ref = "deny"
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Unwind, not abort: the STA worker, OCR and the PDF readers (pdf-extract panics on damaged
+# files) catch panics with catch_unwind, which does nothing under abort — the app died instead.
+panic = "unwind"
 strip = "symbols"
 debug = "line-tables-only"
 

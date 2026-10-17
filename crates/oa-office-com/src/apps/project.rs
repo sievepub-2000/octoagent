@@ -421,6 +421,12 @@ fn find_task(p: &Dispatch, id: u32) -> Result<Dispatch, OfficeError> {
 
 pub(super) fn update_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError> {
     let a: UpdateTaskArgs = args(v)?;
+    // Checked before anything changes: refused after the other fields, the task was half updated.
+    if a.percent_complete.is_some_and(|pc| pc > 100) {
+        return Err(OfficeError::InvalidArgument(
+            "percent_complete must be 0–100".into(),
+        ));
+    }
     let p = active(app)?;
     let t = find_task(&p, a.id)?;
     if let Some(name) = a.name.as_deref() {
@@ -434,11 +440,6 @@ pub(super) fn update_task(app: &Dispatch, v: &Value) -> Result<Done, OfficeError
         a.resources.as_deref(),
     )?;
     if let Some(pc) = a.percent_complete {
-        if pc > 100 {
-            return Err(OfficeError::InvalidArgument(
-                "percent_complete must be 0–100".into(),
-            ));
-        }
         t.put("PercentComplete", Arg::I32(i32::try_from(pc).unwrap_or(0)))?;
     }
     if let Some(notes) = a.notes.as_deref() {

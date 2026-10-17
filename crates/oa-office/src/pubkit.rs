@@ -169,7 +169,7 @@ pub struct TextPart {
     pub chars: Option<[u32; 2]>,
     /// This text (the first occurrence, or every one with all true).
     pub find: Option<String>,
-    /// true: every master page (all pages that follow the master).
+    /// true: every occurrence of find, not only the first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
 }
@@ -247,7 +247,7 @@ pub enum PubOp {
         /// Page number, from 1 (default 1).
         #[serde(default = "one")]
         page: u32,
-        /// Shape name (as publisher.list_shapes reports it); for add_shape the autoshape kind.
+        /// Autoshape kind: rectangle, oval, triangle, star_5_point, wave …
         shape: String,
         /// Distance from the left edge, pt.
         left_pt: f32,
@@ -354,7 +354,7 @@ pub enum PubOp {
         /// Page number, from 1 (default 1).
         #[serde(default = "one")]
         page: u32,
-        /// SVG-like path: M x y, L x y, C x1 y1 x2 y2 x y, Z.
+        /// Absolute path of the picture file (png, jpg, gif, bmp, tif, emf, wmf, svg).
         path: String,
         /// Distance from the left edge, pt.
         left_pt: f32,
@@ -376,7 +376,7 @@ pub enum PubOp {
         /// Page number, from 1 (default 1).
         #[serde(default = "one")]
         page: u32,
-        /// Shape name (as publisher.list_shapes reports it); for add_shape the autoshape kind.
+        /// Shape name (as publisher.list_shapes reports it).
         shape: String,
         /// Which text: paragraphs, chars or find (all of it when left out).
         part: Option<TextPart>,
@@ -388,7 +388,7 @@ pub enum PubOp {
         /// Page number, from 1 (default 1).
         #[serde(default = "one")]
         page: u32,
-        /// Shape name (as publisher.list_shapes reports it); for add_shape the autoshape kind.
+        /// Shape name (as publisher.list_shapes reports it).
         shape: String,
         /// Text; line breaks start new paragraphs.
         text: String,
@@ -401,7 +401,7 @@ pub enum PubOp {
         /// Page number, from 1 (default 1).
         #[serde(default = "one")]
         page: u32,
-        /// Shape name (as publisher.list_shapes reports it); for add_shape the autoshape kind.
+        /// Shape name (as publisher.list_shapes reports it).
         shape: String,
         /// Distance from the left edge, pt.
         left_pt: Option<f32>,
@@ -449,7 +449,7 @@ pub enum PubOp {
         /// Where the numbers sit (default bottom_center).
         #[serde(default = "bottom_center")]
         place: NumberPlace,
-        /// Look of the shape: fill, line, shadow, glow, 3-D.
+        /// Number style: arabic (default), roman, upper_roman, letter, upper_letter, chinese …
         style: Option<PageNumberStyle>,
         /// Number shown on the first page of the publication (default 1).
         start_at: Option<u32>,

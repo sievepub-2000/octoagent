@@ -717,6 +717,17 @@ fn save_target_label(target: &SaveTarget) -> String {
     }
 }
 
+/// The document's file. The drivers report `path` as Office does (`Document.Path`): the folder,
+/// with the file name in `name`; a full file path is taken as it is.
+fn doc_file(info: &DocInfo) -> Option<String> {
+    let path = info.path.as_deref().map(str::trim).filter(|p| !p.is_empty())?;
+    let p = std::path::Path::new(path);
+    if p.is_file() || info.name.trim().is_empty() {
+        return Some(path.to_owned());
+    }
+    Some(p.join(&info.name).display().to_string())
+}
+
 /// Copy the file as it stands into a backup beside it, before a save overwrites it.
 ///
 /// A document that has never been saved has no file to copy, so there is nothing to back up —
@@ -976,7 +987,7 @@ impl Tool for DocumentSave {
                 None
             };
             let backup = match (&info, args.keep_original) {
-                (Some(info), true) => backup_of(info.path.as_deref())?,
+                (Some(info), true) => backup_of(doc_file(info).as_deref())?,
                 _ => None,
             };
             // "Save" on a document that has never been saved has no file to go to. Instead of
@@ -1016,7 +1027,7 @@ impl Tool for DocumentSave {
             // extension says (CLI-Anything's output check; a PDF also has its pages counted).
             let written = match &target {
                 SaveTarget::SaveAs { path } | SaveTarget::ExportPdf { path } => Some(PathBuf::from(path)),
-                SaveTarget::Save => info.as_ref().and_then(|i| i.path.as_deref()).map(PathBuf::from),
+                SaveTarget::Save => info.as_ref().and_then(doc_file).map(PathBuf::from),
             };
             if let Some(path) = written {
                 match crate::files::verify_output(&path) {
@@ -2277,6 +2288,39 @@ fn is_destructive_op(op: &EditOp) -> bool {
 #[cfg(test)]
 mod arg_tests {
     use super::*;
+
+    #[test]
+    fn the_document_file_is_its_folder_and_name() {
+        let dir = std::env::temp_dir().join(format!("oa-docfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("报告.docx");
+        std::fs::write(&file, b"x").expect("write");
+        let info = |path: Option<String>| DocInfo {
+            app: oa_core::AppKind::Word,
+            kind: DocKind::Word,
+            app_version: String::new(),
+            name: "报告.docx".into(),
+            path,
+            saved: true,
+            read_only: false,
+            protected_view: false,
+            units: 1,
+            size_hint: 1,
+        };
+        let want = Some(file.display().to_string());
+        assert_eq!(
+            doc_file(&info(Some(dir.display().to_string()))),
+            want,
+            "Office's folder"
+        );
+        assert_eq!(
+            doc_file(&info(Some(file.display().to_string()))),
+            want,
+            "a full path"
+        );
+        assert_eq!(doc_file(&info(None)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(windows)]
     #[test]

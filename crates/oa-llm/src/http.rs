@@ -447,19 +447,21 @@ async fn try_open(
 }
 
 /// The wait a rate-limited answer asks for: `retry-after-ms` (OpenAI) or `Retry-After` in
-/// seconds. An HTTP-date form is ignored (the usual backoff applies).
+/// seconds. An HTTP-date form is ignored (the usual backoff applies). A value too large for a
+/// `Duration` counts as the longest wait (it is capped at [`MAX_RETRY_AFTER`] anyway).
 fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    let secs = |s: f64| Duration::try_from_secs_f64(s).unwrap_or(MAX_RETRY_AFTER);
     if let Some(ms) = value("retry-after-ms")
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0)
     {
-        return Some(Duration::from_secs_f64(ms / 1000.0));
+        return Some(secs(ms / 1000.0));
     }
     value("retry-after")
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(Duration::from_secs_f64)
+        .map(secs)
 }
 
 fn remaining(deadline: tokio::time::Instant) -> Duration {
@@ -533,6 +535,12 @@ mod tests {
             "Wed, 21 Oct 2026 07:28:00 GMT".parse().expect("value"),
         );
         assert_eq!(retry_after(&date), None);
+        // A server's absurd value must not panic the client.
+        let mut huge = reqwest::header::HeaderMap::new();
+        huge.insert("retry-after", "1e300".parse().expect("value"));
+        assert_eq!(retry_after(&huge), Some(MAX_RETRY_AFTER));
+        huge.insert("retry-after-ms", "1e300".parse().expect("value"));
+        assert_eq!(retry_after(&huge), Some(MAX_RETRY_AFTER));
     }
 
     /// A 429 that asks for 50 ms is retried after about 50 ms, not after the 0.5 s backoff.

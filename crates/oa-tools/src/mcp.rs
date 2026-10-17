@@ -893,8 +893,7 @@ impl Tool for McpCall {
         Box::pin(async move {
             let args = crate::document::parse_args::<CallArgs>(args)?;
             let arguments = call_arguments(args.arguments)?;
-            let call = self.0.call(&args.server, &args.tool, arguments);
-            tokio::pin!(call);
+            let mut call = Box::pin(self.0.call(&args.server, &args.tool, arguments));
             // The stop button ends the wait; the server is dropped (its tree with it) so a
             // half-done call cannot answer into the next one.
             let text = loop {
@@ -902,6 +901,9 @@ impl Tool for McpCall {
                     r = &mut call => break r.map_err(ToolError::Retryable)?,
                     () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
                         if ctx.control.is_cancelled() {
+                            // The call holds the server's slot: let it go first, so the server
+                            // is stopped now rather than after drop_server's wait.
+                            drop(call);
                             self.0.drop_server(&args.server).await;
                             return Err(ToolError::Cancelled);
                         }

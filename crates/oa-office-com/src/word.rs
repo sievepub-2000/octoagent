@@ -66,6 +66,11 @@ impl Adapter for WordAdapter {
             None => Vec::new(),
         };
         if let Some(v) = crate::background::word_documents_add_visible_arg(visible) {
+            // `Add(Template, NewTemplate, DocumentType, Visible)`: without a template the first
+            // slot is still Template, or the flag would land on `DocumentType` (1 = web page).
+            if template.is_none() {
+                args.push(Arg::Missing);
+            }
             args.push(Arg::Missing);
             args.push(Arg::Missing);
             args.push(Arg::I32(v));

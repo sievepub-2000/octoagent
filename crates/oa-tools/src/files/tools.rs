@@ -252,12 +252,21 @@ fn read_file(p: &Path, a: &ReadArgs) -> Result<serde_json::Value, ToolError> {
             let mut used = 0;
             let mut truncated = false;
             for n in wanted {
-                let t = texts[n - 1].trim();
-                if used + t.len() > max {
+                let full = texts[n - 1].trim();
+                let len = full.chars().count();
+                let cut: String;
+                let t = if used + len <= max {
+                    full
+                } else if pages.is_empty() {
+                    // A first page longer than the limit is cut, not left out.
+                    truncated = true;
+                    cut = full.chars().take(max).collect();
+                    cut.as_str()
+                } else {
                     truncated = true;
                     break;
-                }
-                used += t.len();
+                };
+                used += len;
                 pages.push(serde_json::json!({
                     "page": n,
                     "text": t,
@@ -349,7 +358,7 @@ fn text_target(ctx: &ToolContext, a: &TextEditArgs) -> Result<PathBuf, ToolError
     if ctx.mode == WorkMode::Foreground
         && !a.dry_run
         && let Some(w) = ctx.services.text_window()
-        && w.title().to_lowercase().contains(&file_name(&p).to_lowercase())
+        && title_names(&w.title(), &file_name(&p))
     {
         return Err(ToolError::InvalidArgs(format!(
             "{} is open in the editor beside the panel ({}); change it there with editor.edit so the user sees it",
@@ -376,6 +385,19 @@ fn text_target(ctx: &ToolContext, a: &TextEditArgs) -> Result<PathBuf, ToolError
         return Err(ToolError::InvalidArgs("`ops` is empty".into()));
     }
     Ok(p)
+}
+
+/// Whether a window title ("*notes.md - Notepad") shows the file `name`: the name as a whole word,
+/// so "a.txt" is not found in "data.txt - Notepad".
+fn title_names(title: &str, name: &str) -> bool {
+    let (title, name) = (title.to_lowercase(), name.to_lowercase());
+    if name.is_empty() {
+        return false;
+    }
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    title.match_indices(&name).any(|(at, _)| {
+        !part(title[..at].chars().next_back()) && !part(title[at + name.len()..].chars().next())
+    })
 }
 
 impl Tool for TextEdit {
@@ -959,6 +981,14 @@ impl Tool for FileShow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_file_is_told_by_its_whole_name_in_the_title() {
+        assert!(title_names("notes.md - Notepad", "Notes.md"));
+        assert!(title_names("*计划.txt - 记事本", "计划.txt"));
+        assert!(!title_names("data.txt - Notepad", "a.txt"));
+        assert!(!title_names("a.txt.bak - Notepad", "a.txt"));
+    }
 
     #[test]
     fn only_documents_and_pictures_are_shown() {

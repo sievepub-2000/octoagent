@@ -35,11 +35,14 @@ fn ticks(lo: f64, hi: f64, target: f64) -> Vec<f64> {
 
 /// Tick label: as many decimals as the step needs, no trailing zeros.
 fn tick_label(v: f64, step: f64) -> String {
-    let decimals = if step >= 1.0 {
-        0
-    } else {
-        (-step.log10()).ceil() as usize
-    };
+    // The decimals that write the step exactly: a 0.25 or 2.5 step needs two or one, not the
+    // one or none its magnitude suggests.
+    let decimals = (0..=12usize)
+        .find(|d| {
+            let scaled = step.abs() * 10f64.powi(*d as i32);
+            (scaled - scaled.round()).abs() < 1e-6 * scaled.max(1.0)
+        })
+        .unwrap_or(12);
     let s = format!("{v:.decimals$}");
     if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -305,5 +308,16 @@ mod tests {
         assert_eq!(tick_label(20.0, 20.0), "20");
         assert_eq!(tick_label(0.25, 0.05), "0.25");
         assert_eq!(tick_label(1.5, 0.5), "1.5");
+        assert_eq!(
+            tick_label(0.75, 0.25),
+            "0.75",
+            "a quarter step keeps two decimals"
+        );
+        assert_eq!(tick_label(7.5, 2.5), "7.5");
+        assert_eq!(tick_label(0.3, 0.1), "0.3");
+        let t = ticks(0.0, 1.2, 5.0);
+        let step = t[1] - t[0];
+        let labels: Vec<String> = t.iter().map(|v| tick_label(*v, step)).collect();
+        assert_eq!(labels, ["0", "0.25", "0.5", "0.75", "1", "1.25"]);
     }
 }

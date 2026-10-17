@@ -54,10 +54,20 @@ pub fn key_of(name: &str) -> String {
         })
         .collect();
     key = key.trim_matches(['-', '.']).to_owned();
+    // Cut first, then trim again: Windows drops a folder name's trailing dot.
+    let key: String = key
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .trim_end_matches(['-', '.'])
+        .to_owned();
     if key.is_empty() {
         "extension".to_owned()
+    } else if reserved(&key) {
+        // `con` (or `con.x`) would name the console, not a folder.
+        format!("extension-{key}")
     } else {
-        key.chars().take(64).collect()
+        key
     }
 }
 
@@ -477,6 +487,9 @@ mod tests {
         assert_eq!(key_of("My Skill!"), "my-skill");
         assert_eq!(key_of("论文写作"), "论文写作");
         assert_eq!(key_of("..."), "extension");
+        assert_eq!(key_of("CON"), "extension-con");
+        assert_eq!(key_of("nul.tool"), "extension-nul.tool");
+        assert_eq!(key_of(&format!("{}.x", "a".repeat(63))), "a".repeat(63));
         assert!(reserved("CON") && reserved("com1.txt") && reserved("nul"));
         assert!(!reserved("COM0") && !reserved("console"));
     }

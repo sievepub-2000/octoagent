@@ -52,10 +52,12 @@ impl LlmError {
         if status == 401 || status == 403 {
             return Self::Unauthorized;
         }
-        let mut text: String = body.chars().take(512).collect();
-        if let Some(key) = secret.filter(|k| !k.is_empty()) {
-            text = text.replace(key, "[redacted]");
-        }
+        // Scrubbed before the cut: a key straddling the cut would otherwise leak its first half.
+        let body = match secret.filter(|k| !k.is_empty()) {
+            Some(key) => body.replace(key, "[redacted]"),
+            None => body.to_owned(),
+        };
+        let text: String = body.chars().take(512).collect();
         Self::Http { status, body: text }
     }
 }
@@ -139,6 +141,11 @@ mod tests {
         let msg = e.to_string();
         assert!(msg.contains("[redacted]"), "{msg}");
         assert!(!msg.contains("sk-SECRETkey"), "{msg}");
+        // A key straddling the 512-character cut leaves no part behind.
+        let key = "sk-0123456789abcdef";
+        let body = format!("{}{key}", "x".repeat(505));
+        let msg = LlmError::from_status(500, &body, Some(key)).to_string();
+        assert!(!msg.contains("sk-0123"), "{msg}");
     }
 
     #[test]

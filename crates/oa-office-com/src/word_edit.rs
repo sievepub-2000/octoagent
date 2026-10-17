@@ -2043,13 +2043,15 @@ fn insert_toc(s: &Session, target: &Target, toc: &TocSettings<'_>) -> Result<Cha
                     Arg::Bool(false), // UseFields
                     Arg::Missing,     // TableID
                     Arg::Bool(true),  // RightAlignPageNumbers
-                    Arg::Bool(true),  // IncludePageNumbers
-                    Arg::Missing,     // AddedStyles
-                    Arg::Bool(true),  // UseHyperlinks
-                    Arg::Bool(true),  // HidePageNumbersInWeb
                 ],
             )?
             .object("Add")?;
+        // `TablesOfFigures.Add` has no `IncludePageNumbers` parameter (unlike
+        // `TablesOfContents.Add`): passed positionally, the rest shifted one place and the call had
+        // one argument too many. The other switches are properties of the table.
+        let _ = tof.put("IncludePageNumbers", Arg::Bool(true));
+        let _ = tof.put("UseHyperlinks", Arg::Bool(true));
+        let _ = tof.put("HidePageNumbersInWeb", Arg::Bool(true));
         let n = doc.obj("TablesOfFigures")?.int("Count")?;
         (tof, json!({ "table_of_figures": n }))
     } else {

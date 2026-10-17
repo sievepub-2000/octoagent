@@ -221,6 +221,15 @@ impl WindowSystem for FakeWindows {
         Ok(())
     }
 
+    fn maximize(&self, id: WindowId) -> PResult<()> {
+        let mut inner = self.lock();
+        let work = inner.work;
+        let w = inner.windows.get_mut(&id).ok_or(PlatformError::WindowGone(id))?;
+        w.state = WindowState::Maximized;
+        w.rect = work;
+        Ok(())
+    }
+
     fn set_owner(&self, panel: WindowId, owner: Option<WindowId>) -> PResult<()> {
         self.lock().owners.push((panel, owner));
         Ok(())

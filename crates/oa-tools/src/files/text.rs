@@ -121,10 +121,12 @@ impl TextDoc {
         }
     }
 
-    /// Lines `from..=to` with their numbers ("  12| text"), clipped to `max_chars`.
+    /// Lines `from..=to` with their numbers ("  12| text"), clipped to `max_chars` characters. A
+    /// first line longer than that is cut rather than left out, so a one-line file still reads.
     pub fn numbered(&self, from: usize, to: usize, max_chars: usize) -> (String, bool) {
         let width = to.to_string().len();
         let mut out = String::new();
+        let mut used = 0;
         for (i, line) in self
             .lines
             .iter()
@@ -133,9 +135,15 @@ impl TextDoc {
             .skip(from.saturating_sub(1))
         {
             let row = format!("{:>width$}| {line}\n", i + 1);
-            if out.len() + row.len() > max_chars {
+            let n = row.chars().count();
+            if used + n > max_chars {
+                if out.is_empty() {
+                    out = row.chars().take(max_chars.saturating_sub(2)).collect();
+                    out.push_str("…\n");
+                }
                 return (out, true);
             }
+            used += n;
             out.push_str(&row);
         }
         (out, false)
@@ -532,6 +540,19 @@ mod tests {
         assert_eq!(d.encode(), u16);
         assert!(decode(b"\0\x01\x02").is_err(), "binary");
         assert!(doc("").lines.is_empty());
+    }
+
+    #[test]
+    fn a_line_longer_than_the_limit_is_cut_not_dropped() {
+        let long = "汉".repeat(500);
+        let d = doc(&format!("{long}\nnext\n"));
+        let (body, truncated) = d.numbered(1, 2, 200);
+        assert!(truncated);
+        assert!(body.starts_with("1| 汉"), "{body}");
+        assert!(body.chars().count() <= 200, "{}", body.chars().count());
+        // Characters, not bytes: 60 Chinese characters fit in 100.
+        let short = doc(&format!("{}\n", "汉".repeat(60)));
+        assert!(!short.numbered(1, 1, 100).1);
     }
 
     #[test]

@@ -680,3 +680,37 @@ fn activating_the_document_raises_the_panel_without_taking_focus() {
     assert!(!raise.flags.keep_z_order, "the panel is re-stacked on top");
     assert_eq!(raise.rect, r(900, 100, 360, 700), "and stays where it is");
 }
+
+#[test]
+fn undocking_maximizes_a_window_that_was_maximized_again() {
+    let (windows, _tracker, dock, _e) = setup();
+    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
+    windows.move_window(TARGET, r(0, 0, 1920, 1080));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    // The platform restores a window it narrows.
+    windows.set_window_state(TARGET, oa_platform::WindowState::Normal);
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
+    dock.undock();
+    assert_eq!(
+        oa_platform::WindowSystem::state(&windows, WindowId(TARGET)).ok(),
+        Some(oa_platform::WindowState::Maximized)
+    );
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1920, 1080)));
+}
+
+#[test]
+fn swapping_sides_never_narrows_the_window_twice() {
+    let (windows, _tracker, dock, _e) = setup();
+    windows.set_window_state(TARGET, oa_platform::WindowState::Maximized);
+    windows.move_window(TARGET, r(0, 0, 1920, 1080));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
+    dock.swap_side().expect("swap");
+    assert_eq!(windows.rect_of(TARGET), Some(r(360, 0, 1560, 1080)));
+    dock.swap_side().expect("swap back");
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
+    dock.undock();
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1920, 1080)));
+}
