@@ -878,6 +878,18 @@ msgstr "嵌入模型"
 msgid "Empty = full-text search only"
 msgstr "留空 = 仅全文检索"
 
+msgid "Cloud embeddings first"
+msgstr "优先使用云端嵌入"
+
+msgid "Text goes to the cloud embedding model first; this computer's model takes over when it fails"
+msgstr "文本先交给云端嵌入模型，云端失败时由本机模型接手"
+
+msgid "Cloud embedding model"
+msgstr "云端嵌入模型"
+
+msgid "A profile serving BAAI/bge-m3; set its API key on the Models page"
+msgstr "须是提供 BAAI/bge-m3 的模型配置，API 密钥在“模型”页填写"
+
 msgid "Chunk size"
 msgstr "切块大小"
 

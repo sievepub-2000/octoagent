@@ -582,6 +582,22 @@ msgstr ""
 msgid "Empty = full-text search only"
 msgstr ""
 
+#: apps/octoagent/src/bridge/settings.rs
+msgid "Cloud embeddings first"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs
+msgid "Text goes to the cloud embedding model first; this computer's model takes over when it fails"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs
+msgid "Cloud embedding model"
+msgstr ""
+
+#: apps/octoagent/src/bridge/settings.rs
+msgid "A profile serving BAAI/bge-m3; set its API key on the Models page"
+msgstr ""
+
 #: apps/octoagent/src/bridge/settings.rs:178
 msgid "Enter"
 msgstr ""

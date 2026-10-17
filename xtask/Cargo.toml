@@ -13,6 +13,8 @@ uuid.workspace = true
 # The cabinet inside the Windows Installer package (the package itself is written by msi.dll).
 cab = "0.6"
 oa-setup.workspace = true
+# The embedding service's package layout (gateway, model file, service.toml).
+oa-services.workspace = true
 resvg.workspace = true
 
 [target.'cfg(windows)'.dependencies]

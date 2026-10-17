@@ -58,7 +58,12 @@ fn msi_only(args: &[String]) -> Result<(), String> {
     if let Some(g) = &guard {
         programs.push(msipkg::guard_program(g));
     }
-    let services = services_of(args)?;
+    // --embed <octoagent-embed.exe>: the embedding gateway; by default next to --exe.
+    let gateway = arg("--embed").map_or_else(
+        || Path::new(&exe).with_file_name("octoagent-embed.exe"),
+        PathBuf::from,
+    );
+    let services = with_gateway(services_of(args)?, &gateway)?;
     msipkg::build(Path::new(&out), &version, &programs, &icon, &services)?;
     println!(
         "{out} (version {version}, ProductCode {})",
@@ -123,6 +128,8 @@ fn dist(args: &[String]) -> Result<(), String> {
     if root.join("apps").join("octoagent-guard").is_dir() {
         build.args(["-p", "octoagent-guard"]);
     }
+    // The embedding gateway, packaged with the embedding service.
+    build.args(["-p", "octoagent-embed"]);
     if let Some(t) = &target {
         build.args(["--target", t]);
     }
@@ -159,7 +166,7 @@ fn dist(args: &[String]) -> Result<(), String> {
     if let Some(g) = &guard {
         programs.push(msipkg::guard_program(g));
     }
-    let services = services_of(args)?;
+    let services = with_gateway(services_of(args)?, &release.join(format!("octoagent-embed{exe}")))?;
     msipkg::build(&msi_path, version, &programs, &icon, &services)?;
     let msi_bytes = std::fs::read(&msi_path).map_err(|e| format!("{}: {e}", msi_path.display()))?;
     println!(
@@ -169,6 +176,14 @@ fn dist(args: &[String]) -> Result<(), String> {
     );
     let file = out.join(format!("OctoAgent-Setup-{version}.exe"));
     write_setup(&file, &read("oa-setup")?, version, msi_name, msi_bytes)
+}
+
+/// The services with the embedding gateway `exe` and its `service.toml` (written next to it).
+fn with_gateway(services: Vec<msipkg::ServiceFile>, exe: &Path) -> Result<Vec<msipkg::ServiceFile>, String> {
+    let service_toml = exe.with_file_name("embedding-service.toml");
+    std::fs::write(&service_toml, oa_services::embed::service_toml())
+        .map_err(|e| format!("{}: {e}", service_toml.display()))?;
+    msipkg::with_gateway(services, exe, &service_toml)
 }
 
 /// The background services to package (S8): `--services <stage>`, `OA_SERVICES_DIR`, or

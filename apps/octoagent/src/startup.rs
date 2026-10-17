@@ -234,6 +234,11 @@ fn start(args: Args) -> Result<()> {
         }
     }
     crate::model_watch::start(&ctl.settings().llm);
+    // Installs set up before the embedding gateway get its cloud profile and settings file.
+    if ctl.add_cloud_embed_profile() {
+        ctl.save_settings_now();
+    }
+    ctl.write_embed_gateway();
     if args.resume {
         let ctl2 = Rc::clone(&ctl);
         slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || ctl2.resume_task());
@@ -521,6 +526,12 @@ fn setting_choices(settings: &Settings) -> settings_ui::Extras {
     extras.choices.insert("llm.default_profile", profiles.clone());
     extras.choices.insert(
         "kb.embedding_profile",
+        std::iter::once(none.clone())
+            .chain(profiles.iter().cloned())
+            .collect(),
+    );
+    extras.choices.insert(
+        "kb.embedding_cloud_profile",
         std::iter::once(none.clone())
             .chain(profiles.iter().cloned())
             .collect(),
@@ -4616,11 +4627,72 @@ impl Controller {
             }
             changed
         };
-        if changed {
+        if changed | self.add_cloud_embed_profile() {
             self.save_settings_now();
         }
+        self.write_embed_gateway();
         self.refresh_extensions();
         self.reload_agent();
+    }
+
+    /// Once the local knowledge base is set up: a profile for the cloud's bge-m3 (SiliconFlow;
+    /// the user adds its API key on the Models page), chosen as the cloud embedding model unless
+    /// another is. `true` when the settings changed.
+    fn add_cloud_embed_profile(&self) -> bool {
+        use oa_services::embed::{CLOUD_BASE_URL, CLOUD_EMBED_PROFILE, CLOUD_MODEL};
+        let mut st = self.state.borrow_mut();
+        let s = &mut st.settings;
+        let has = |id: &str| s.llm.profiles.iter().any(|p| p.id == id);
+        if !has(oa_services::LOCAL_EMBED_PROFILE) || has(CLOUD_EMBED_PROFILE) {
+            return false;
+        }
+        s.llm.profiles.push(oa_core::settings::LlmProfile {
+            id: CLOUD_EMBED_PROFILE.into(),
+            name: "云端向量模型 · bge-m3（硅基流动）".into(),
+            provider: oa_core::settings::ProviderKind::OpenAiCompatible,
+            base_url: CLOUD_BASE_URL.into(),
+            model: CLOUD_MODEL.into(),
+            context_tokens: 8192,
+            max_output_tokens: 1,
+            temperature: 0.0,
+            supports_tools: false,
+            supports_vision: false,
+            timeout_s: 30,
+            preset: String::new(),
+            thinking: oa_core::settings::ThinkingSetting::Off,
+            key_from: String::new(),
+        });
+        if s.kb.embedding_cloud_profile.is_none() {
+            s.kb.embedding_cloud_profile = Some(CLOUD_EMBED_PROFILE.into());
+        }
+        st.dirty = true;
+        true
+    }
+
+    /// The embedding gateway's settings file from ours: the cloud profile while cloud
+    /// embeddings are on (its key stays in the credential store, only its account is written).
+    fn write_embed_gateway(&self) {
+        let dir = self.services_dir().join("embedding");
+        if !dir.join("service.toml").is_file() {
+            return;
+        }
+        let s = self.settings();
+        let cloud =
+            s.kb.embedding_cloud
+                .then_some(s.kb.embedding_cloud_profile.as_deref())
+                .flatten()
+                .and_then(|id| s.llm.profiles.iter().find(|p| p.id == id))
+                .map(|p| oa_services::embed::CloudUpstream {
+                    base_url: p.base_url.clone(),
+                    model: p.model.clone(),
+                    key_account: oa_config::Secrets::llm_account(p.key_id()),
+                    proxy: s.llm.proxy.clone().filter(|p| !p.trim().is_empty()),
+                });
+        match (oa_services::embed::GatewayConfig { cloud }).save(&dir) {
+            Ok(true) => tracing::info!("embedding gateway settings written"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "could not write the embedding gateway's settings"),
+        }
     }
 
     /// Read the services and ask each whether it answers, off the UI thread.
@@ -6407,6 +6479,7 @@ impl Controller {
             self.apply_theme(&app);
         }
         self.follow_guard_setting();
+        self.write_embed_gateway();
     }
 
     fn save(self: &Rc<Self>) {

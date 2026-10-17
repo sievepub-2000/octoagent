@@ -107,7 +107,12 @@ pub(crate) fn services_from(stage: &Path) -> Result<Vec<ServiceFile>, String> {
             };
             let depth = r.matches('/').count();
             // A service's own data and secrets stay on the computer they were made on.
-            if depth == 1 && (name == "data" || name == ".env.lite" || name == "logs" || name == "ports.toml")
+            if depth == 1
+                && (name == "data"
+                    || name == ".env.lite"
+                    || name == "logs"
+                    || name == "ports.toml"
+                    || name == oa_services::embed::GATEWAY_FILE)
             {
                 continue;
             }
@@ -1059,9 +1064,95 @@ mod win {
     }
 }
 
+/// The embedding service as packaged (2026-10-17): the gateway program and its `service.toml`
+/// replace whatever the stage has, and of the models only bge-m3 Q4 goes in (an older Q8 left in
+/// the stage is dropped, so upgrading removes it). Without an `embedding` folder nothing changes.
+pub(crate) fn with_gateway(
+    files: Vec<ServiceFile>,
+    gateway_exe: &Path,
+    service_toml: &Path,
+) -> Result<Vec<ServiceFile>, String> {
+    if !files.iter().any(|f| f.rel.starts_with("embedding/")) {
+        return Ok(files);
+    }
+    let model = format!("embedding/models/{}", oa_services::embed::MODEL_FILE);
+    if !files.iter().any(|f| f.rel == model) {
+        return Err(format!(
+            "{model} is missing from the services stage: download bge-m3-Q4_K_M.gguf \
+             (Hugging Face gpustack/bge-m3-GGUF) into it"
+        ));
+    }
+    let mut out: Vec<ServiceFile> = files
+        .into_iter()
+        .filter(|f| {
+            let dropped_model = f.rel.starts_with("embedding/models/")
+                && f.rel.to_ascii_lowercase().ends_with(".gguf")
+                && f.rel != model;
+            !dropped_model && f.rel != "embedding/service.toml" && f.rel != "embedding/octoagent-embed.exe"
+        })
+        .collect();
+    for (rel, path) in [
+        ("embedding/octoagent-embed.exe", gateway_exe),
+        ("embedding/service.toml", service_toml),
+    ] {
+        let len = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .len();
+        out.push(ServiceFile {
+            rel: rel.to_owned(),
+            path: path.to_path_buf(),
+            len,
+        });
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_embedding_service_carries_the_gateway_and_only_the_q4_model() {
+        let dir = std::env::temp_dir().join(format!("oa-gw-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (exe, toml) = (dir.join("octoagent-embed.exe"), dir.join("service.toml"));
+        let _ = std::fs::write(&exe, b"MZ gateway");
+        let _ = std::fs::write(&toml, oa_services::embed::service_toml());
+        let file = |rel: &str| ServiceFile {
+            rel: rel.into(),
+            path: "x".into(),
+            len: 1,
+        };
+        let stage = vec![
+            file("embedding/llama-server.exe"),
+            file("embedding/models/bge-m3-Q8_0.gguf"),
+            file("embedding/service.toml"),
+            file("weknora/WeKnora-lite.exe"),
+        ];
+        assert!(with_gateway(stage.clone(), &exe, &toml).is_err(), "no Q4 model");
+        let mut stage = stage;
+        stage.push(file("embedding/models/bge-m3-Q4_K_M.gguf"));
+        let out = with_gateway(stage, &exe, &toml).unwrap_or_else(|e| panic!("{e}"));
+        let rels: Vec<&str> = out.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(
+            rels,
+            [
+                "embedding/llama-server.exe",
+                "embedding/models/bge-m3-Q4_K_M.gguf",
+                "embedding/octoagent-embed.exe",
+                "embedding/service.toml",
+                "weknora/WeKnora-lite.exe",
+            ]
+        );
+        assert!(
+            out.iter()
+                .any(|f| f.rel == "embedding/service.toml" && f.path == toml)
+        );
+        let lite = vec![file("weknora/WeKnora-lite.exe")];
+        assert_eq!(with_gateway(lite.clone(), &exe, &toml), Ok(lite));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn versions_fit_windows_installer() {

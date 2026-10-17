@@ -878,6 +878,18 @@ msgstr "임베딩 모델"
 msgid "Empty = full-text search only"
 msgstr "비워 두면 전문 검색만"
 
+msgid "Cloud embeddings first"
+msgstr "클라우드 임베딩 우선"
+
+msgid "Text goes to the cloud embedding model first; this computer's model takes over when it fails"
+msgstr "텍스트를 먼저 클라우드 임베딩 모델로 보내고, 실패하면 이 컴퓨터의 모델이 이어받습니다"
+
+msgid "Cloud embedding model"
+msgstr "클라우드 임베딩 모델"
+
+msgid "A profile serving BAAI/bge-m3; set its API key on the Models page"
+msgstr "BAAI/bge-m3를 제공하는 프로필. API 키는 '모델' 페이지에서 설정합니다"
+
 msgid "Chunk size"
 msgstr "청크 크기"
 

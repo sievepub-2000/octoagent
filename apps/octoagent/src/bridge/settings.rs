@@ -1046,6 +1046,20 @@ pub const SPECS: &[Spec] = &[
         Kind::DynamicChoice
     ),
     row!(
+        "kb.embedding_cloud",
+        "kb",
+        "Cloud embeddings first",
+        "Text goes to the cloud embedding model first; this computer's model takes over when it fails",
+        Kind::Toggle
+    ),
+    row!(
+        "kb.embedding_cloud_profile",
+        "kb",
+        "Cloud embedding model",
+        "A profile serving BAAI/bge-m3; set its API key on the Models page",
+        Kind::DynamicChoice
+    ),
+    row!(
         "kb.chunk_chars",
         "kb",
         "Chunk size",
@@ -1376,6 +1390,7 @@ pub const SPECS: &[Spec] = &[
 /// [`Kind::DynamicChoice`] rows backed by an `Option<String>`: the empty choice means `None`.
 pub const OPTIONAL_CHOICES: &[&str] = &[
     "kb.embedding_profile",
+    "kb.embedding_cloud_profile",
     "image.key_profile",
     "llm.fallback_profile",
 ];

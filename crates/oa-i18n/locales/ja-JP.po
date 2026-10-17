@@ -878,6 +878,18 @@ msgstr "埋め込みモデル"
 msgid "Empty = full-text search only"
 msgstr "空欄 = 全文検索のみ"
 
+msgid "Cloud embeddings first"
+msgstr "クラウド埋め込みを優先"
+
+msgid "Text goes to the cloud embedding model first; this computer's model takes over when it fails"
+msgstr "テキストはまずクラウドの埋め込みモデルに送られ、失敗するとこのPCのモデルが引き継ぎます"
+
+msgid "Cloud embedding model"
+msgstr "クラウド埋め込みモデル"
+
+msgid "A profile serving BAAI/bge-m3; set its API key on the Models page"
+msgstr "BAAI/bge-m3 を提供するプロファイル。API キーは「モデル」ページで設定します"
+
 msgid "Chunk size"
 msgstr "チャンクサイズ"
 

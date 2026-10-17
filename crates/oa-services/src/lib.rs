@@ -1,5 +1,5 @@
 //! OctoAgent's local background services (S8): the WeKnora knowledge base and the bge-m3
-//! embedding server in `extensions\services`, run by the resident guard.
+//! embedding gateway in `extensions\services`, run by the resident guard.
 //!
 //! What used to need Python (`tools/weknora/setup.py provision`) is here, in Rust, for the guard
 //! (automatic first-run set-up) and the app (Manage → Background services → Set up / repair):
@@ -10,8 +10,10 @@
 //!   addresses only, chunked answers), and a health wait that wants a real `200`;
 //! * [`weknora`]: the local account, the embedding model, the knowledge base, its PDF rule and the
 //!   MCP endpoint, created once and checked again on every run (a second run changes nothing),
-//!   then OctoAgent's `extensions\mcp\weknora\server.json`.
+//!   then OctoAgent's `extensions\mcp\weknora\server.json`;
+//! * [`embed`]: the embedding gateway's settings file, model file and llama.cpp arguments.
 
+pub mod embed;
 pub mod envfile;
 pub mod http;
 pub mod weknora;

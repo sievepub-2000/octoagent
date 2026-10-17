@@ -1077,6 +1077,12 @@ pub struct KbSettings {
     pub allow_private_hosts: Vec<String>,
     /// `kb.embedding_profile` - OpenAI-compatible embedding profile id; `None` = full-text search only.
     pub embedding_profile: Option<String>,
+    /// `kb.embedding_cloud` - the bundled embedding service sends text to the cloud model first,
+    /// this computer's taking over when it fails (default on).
+    pub embedding_cloud: bool,
+    /// `kb.embedding_cloud_profile` - profile of that cloud model (it must serve BAAI/bge-m3);
+    /// `None` = this computer only.
+    pub embedding_cloud_profile: Option<String>,
     /// `kb.chunk_chars` - chunk size for indexing (default 800).
     pub chunk_chars: u32,
     /// `kb.external_converter` - optional external converter command (e.g. `markitdown`).
@@ -1098,6 +1104,8 @@ impl Default for KbSettings {
             max_page_mb: 20,
             allow_private_hosts: Vec::new(),
             embedding_profile: None,
+            embedding_cloud: true,
+            embedding_cloud_profile: None,
             chunk_chars: 800,
             external_converter: None,
             mcp_connectors: Vec::new(),

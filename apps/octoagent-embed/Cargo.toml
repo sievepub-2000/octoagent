@@ -1,0 +1,30 @@
+[package]
+name = "octoagent-embed"
+description = "OctoAgent's embedding gateway: bge-m3 from the cloud first, from llama.cpp on this computer when the cloud fails"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "octoagent-embed"
+path = "src/main.rs"
+
+[dependencies]
+# The API key of the cloud profile, from the credential store.
+oa-config.workspace = true
+# OpenAI-compatible `/embeddings`, the same client the app uses.
+oa-llm.workspace = true
+oa-services.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

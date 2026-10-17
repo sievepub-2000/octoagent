@@ -3,7 +3,7 @@ OctoAgent to them (2026-10-03).
 
     python tools/weknora/setup.py install  --octoagent "D:\\Program Files\\OctoAgent" \\
         --weknora-exe <WeKnora-lite.exe> --weknora-src <WeKnora source tree> \\
-        --llama-dir <llama.cpp build> --model <bge-m3 GGUF>
+        --llama-dir <llama.cpp build> --model <bge-m3-Q4_K_M.gguf> --gateway <octoagent-embed.exe>
     python tools/weknora/setup.py provision --octoagent "D:\\Program Files\\OctoAgent"
 
 `install` copies the programs into extensions\\services\\{embedding,weknora} with a service.toml
@@ -65,7 +65,7 @@ def install(a) -> None:
     def server_part(f: Path) -> bool:
         n = f.name.lower()
         if n.endswith(".exe"):
-            return n == "llama-server.exe"
+            return n in ("llama-server.exe", "octoagent-embed.exe")
         if n.endswith("-impl.dll"):
             return n == "llama-server-impl.dll"
         return n.endswith(".dll") or n.startswith("license")
@@ -74,15 +74,23 @@ def install(a) -> None:
         if f.is_file() and not server_part(f) and f.name != "service.toml":
             f.unlink()
     model = emb / "models" / Path(a.model).name
+    # One model only: an older one (bge-m3 Q8) is removed, not kept.
+    for old in (emb / "models").glob("*.gguf") if (emb / "models").is_dir() else []:
+        if old.name != model.name:
+            old.unlink()
     if not model.exists():
         model.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(a.model, model)
-    write(emb / "service.toml", f'''# Local embedding model for OctoAgent's knowledge base and WeKnora (OpenAI-compatible).
+    # The embedding gateway (octoagent-embed, 2026-10-17) answers at EMBED_URL: the cloud's
+    # bge-m3 first, llama-server on port 8091 (started by it) when the cloud fails. The packaged
+    # service.toml comes from `cargo xtask dist`; this one is the same.
+    if a.gateway:
+        shutil.copy2(a.gateway, emb / "octoagent-embed.exe")
+    write(emb / "service.toml", f'''# Embeddings for OctoAgent's knowledge base and WeKnora (OpenAI-compatible): the cloud's
+# bge-m3 first, this computer's (llama.cpp, started when needed) when the cloud fails.
 name = "embedding"
-description = "bge-m3 embeddings at {EMBED_URL} (llama.cpp server)"
-command = "llama-server.exe"
-args = ["-m", "models/{model.name}", "--embedding", "--pooling", "cls", "--host", "127.0.0.1",
-        "--port", "{EMBED_PORT}", "-c", "8192", "-b", "8192", "-ub", "8192", "--alias", "{MODEL_ALIAS}"]
+description = "bge-m3 embeddings at {EMBED_URL} (cloud first, this computer as fallback)"
+command = "octoagent-embed.exe"
 health = "http://127.0.0.1:{EMBED_PORT}/health"
 ''')
     # -- WeKnora Lite --
@@ -275,6 +283,7 @@ def main() -> None:
     i.add_argument("--weknora-exe", required=True)
     i.add_argument("--weknora-src", required=True)
     i.add_argument("--llama-dir", required=True)
+    i.add_argument("--gateway", help="octoagent-embed.exe (target\\release)")
     i.add_argument("--model", required=True)
     v = sub.add_parser("provision")
     v.add_argument("--octoagent", required=True)
