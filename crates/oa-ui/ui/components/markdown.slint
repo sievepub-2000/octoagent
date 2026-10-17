@@ -110,11 +110,17 @@ export component MdView inherits VerticalLayout {
         }
     }
 
-    // Caret while the answer is still streaming.
-    if root.streaming: Rectangle {
+    // Caret while the answer is still streaming, blinking twice a second (a timer, not
+    // `animation-tick`, which redraws every frame).
+    if root.streaming: caret := Rectangle {
+        property <bool> lit: true;
         width: 2px;
         height: Theme.size-body;
         background: Theme.accent;
-        opacity: mod(animation-tick() / 1000ms, 1.0) < 0.5 ? 1.0 : 0.0;
+        opacity: self.lit ? 1.0 : 0.0;
+        Timer {
+            interval: 500ms;
+            triggered => { caret.lit = !caret.lit; }
+        }
     }
 }

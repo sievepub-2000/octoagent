@@ -33,14 +33,16 @@ export component StatusDot inherits Rectangle {
         : root.status == "down" || root.status == "failed" ? Theme.status-danger
         : root.status == "reading" || root.status == "running" || root.status == "picking" ? Theme.status-info
         : Theme.text-muted;
-    // Breathing animation for in-progress states (still when motion is reduced).
+    // Breathing for in-progress states (still when motion is reduced), stepped 8 times a second:
+    // a frame-rate animation kept the software renderer redrawing for the whole task.
     property <bool> pulsing: root.status == "reading" || root.status == "running" || root.status == "picking";
-    opacity: root.pulsing && Theme.motion-slow > 0ms ? pulse : 1.0;
-    property <float> pulse: 1.0;
-    states [
-        on when root.pulsing: { pulse: 0.35; }
-    ]
-    animate opacity { duration: Theme.motion-slow; iteration-count: root.pulsing ? -1 : 1; direction: alternate; }
+    property <int> beat: 0;
+    Timer {
+        interval: 125ms;
+        running: root.pulsing && Theme.motion-slow > 0ms;
+        triggered => { root.beat = mod(root.beat + 1, 16); }
+    }
+    opacity: root.pulsing && Theme.motion-slow > 0ms ? 0.35 + 0.65 * abs(cos(root.beat * 22.5deg)) : 1.0;
 }
 
 export component Divider inherits Rectangle {
@@ -58,13 +60,19 @@ export component SectionHeader inherits Text {
 }
 
 // Eight dots with a rotating fade trail (`Path` cannot be rotated, so the trail is animated
-// through opacity; `animation-tick` makes it independent of layout updates).
+// through opacity). It moves one dot every 100 ms: `animation-tick` redrew the window at full
+// frame rate for as long as a spinner was visible.
 export component Spinner {
     in property <length> size: 16px;
     in property <color> tint: Theme.accent;
     width: root.size;
     height: root.size;
-    property <float> turn: mod(animation-tick() / 800ms, 1.0);
+    property <int> step: 0;
+    Timer {
+        interval: 100ms;
+        triggered => { root.step = mod(root.step + 1, 8); }
+    }
+    property <float> turn: root.step / 8.0;
     property <length> radius: root.size / 2 - root.size * 0.12;
     for i in 8: Rectangle {
         property <float> phase: mod(i / 8.0 + root.turn, 1.0);
@@ -85,7 +93,14 @@ export component ProgressBar inherits Rectangle {
     border-radius: root.thickness / 2;
     background: Theme.surface-card;
     clip: true;
-    property <float> sweep: mod(animation-tick() / 1400ms, 1.0);
+    // About 15 frames a second while indeterminate, none once the value is known.
+    property <int> frame: 0;
+    Timer {
+        interval: 66ms;
+        running: root.value < 0;
+        triggered => { root.frame = mod(root.frame + 1, 21); }
+    }
+    property <float> sweep: root.frame / 21.0;
     Rectangle {
         x: root.value >= 0 ? 0 : (root.width + root.width * 0.4) * root.sweep - root.width * 0.4;
         width: root.value >= 0 ? root.width * clamp(root.value, 0, 1) : root.width * 0.4;

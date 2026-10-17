@@ -44,6 +44,35 @@ struct Streaming {
     item: String,
     markdown: String,
     dirty: bool,
+    /// The bubble's blocks, changed row by row as text arrives (see [`sync_blocks`]).
+    blocks: Rc<VecModel<MdBlock>>,
+}
+
+/// Two blocks show the same (`==` compares a table's cell model by identity, not content).
+fn same_block(a: &MdBlock, b: &MdBlock) -> bool {
+    a.kind == b.kind
+        && a.text == b.text
+        && a.lang == b.lang
+        && a.cols == b.cols
+        && a.styled == b.styled
+        && a.cells.row_count() == b.cells.row_count()
+        && a.cells.iter().zip(b.cells.iter()).all(|(x, y)| x == y)
+}
+
+/// Make `model` hold `new`, touching only the rows that differ: while an answer streams only
+/// its last block changes, so the blocks above are not laid out again on every frame.
+fn sync_blocks(model: &VecModel<MdBlock>, new: Vec<MdBlock>) {
+    let len = new.len();
+    for (i, b) in new.into_iter().enumerate() {
+        if i >= model.row_count() {
+            model.push(b);
+        } else if !model.row_data(i).is_some_and(|old| same_block(&old, &b)) {
+            model.set_row_data(i, b);
+        }
+    }
+    while model.row_count() > len {
+        model.remove(model.row_count() - 1);
+    }
 }
 
 /// One panel's conversation list.
@@ -387,9 +416,10 @@ impl ChatModel {
     /// Finish the streaming bubble (no caret, final render).
     fn close_bubble(&mut self) {
         if let Some(s) = self.streaming.take() {
-            let b = (self.md)(&s.markdown);
+            sync_blocks(&s.blocks, (self.md)(&s.markdown));
+            let text = s.markdown;
             self.update(&s.item, |it| {
-                it.blocks = blocks(b);
+                it.text = text.into();
                 it.streaming = false;
             });
         }
@@ -403,11 +433,11 @@ impl ChatModel {
             return;
         }
         s.dirty = false;
-        let (item, b, text) = (s.item.clone(), (self.md)(&s.markdown), s.markdown.clone());
-        self.update(&item, |it| {
-            it.blocks = blocks(b);
-            it.text = text.into();
-        });
+        // The bubble keeps its blocks model: only the rows that changed (the last block, as
+        // text streams) are laid out again, not the whole answer on every frame.
+        sync_blocks(&s.blocks, (self.md)(&s.markdown));
+        let (item, text) = (s.item.clone(), s.markdown.clone());
+        self.update(&item, |it| it.text = text.into());
     }
 
     /// The answer broke off and is written again: empty its bubble and its reasoning, so the new
@@ -439,11 +469,14 @@ impl ChatModel {
                 time: time_label().into(),
                 ..Default::default()
             });
+            let model = Rc::new(VecModel::<MdBlock>::default());
+            self.update(&id, |it| it.blocks = ModelRc::from(Rc::clone(&model)));
             self.streaming = Some(Streaming {
                 task,
                 item: id,
                 markdown: String::new(),
                 dirty: false,
+                blocks: model,
             });
         }
         if let Some(s) = self.streaming.as_mut() {
@@ -658,6 +691,28 @@ fn step_status(s: StepStatus) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_blocks_change_in_place() {
+        let model = VecModel::<MdBlock>::default();
+        sync_blocks(&model, oa_ui::markdown::to_blocks("# Title\n\nfirst"));
+        assert_eq!(model.row_count(), 2);
+        let title = model.row_data(0);
+        sync_blocks(
+            &model,
+            oa_ui::markdown::to_blocks("# Title\n\nfirst para\n\nsecond"),
+        );
+        assert_eq!(model.row_count(), 3);
+        assert!(
+            model
+                .row_data(0)
+                .zip(title)
+                .is_some_and(|(a, b)| a.cells == b.cells),
+            "an unchanged block keeps its row (its cell model is the same one)"
+        );
+        sync_blocks(&model, oa_ui::markdown::to_blocks("# Title"));
+        assert_eq!(model.row_count(), 1, "blocks gone from the text are removed");
+    }
 
     struct Id;
     impl Translator for Id {
