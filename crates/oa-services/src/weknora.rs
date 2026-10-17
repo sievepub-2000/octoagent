@@ -114,6 +114,7 @@ impl Ctx {
 /// A step of the set-up, for messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    OtherRun,
     WaitEmbedding,
     WaitWeknora,
     Account,
@@ -127,6 +128,7 @@ pub enum Step {
 impl Step {
     pub fn as_str(self) -> &'static str {
         match self {
+            Step::OtherRun => "waiting for another set-up to finish",
             Step::WaitEmbedding => "waiting for the embedding service",
             Step::WaitWeknora => "waiting for WeKnora",
             Step::Account => "the local account",
@@ -188,6 +190,11 @@ fn message_of(status: u16, v: &Value) -> String {
 #[allow(clippy::too_many_lines)] // one step after another, as the module docs list them
 pub fn provision(ctx: &Ctx) -> Result<Report, ProvisionError> {
     let path = ctx.state_path();
+    // The guard and the app's Set up / repair may start at once: one runs, the other waits and
+    // then finds everything there (two would each register an account and the last to save
+    // would keep the wrong one).
+    let _lock = RunLock::take(path.with_extension("lock"), Instant::now() + ctx.wait)
+        .map_err(|e| fail(Step::OtherRun, e))?;
     let mut state = State::load(&path);
     let result = run(ctx, &mut state);
     match &result {
@@ -199,6 +206,64 @@ pub fn provision(ctx: &Ctx) -> Result<Report, ProvisionError> {
     }
     let _ = state.save(&path);
     result
+}
+
+/// A run older than this left its lock behind (it crashed); the lock is taken over.
+const LOCK_STALE: Duration = Duration::from_secs(30 * 60);
+
+/// One set-up at a time, across processes: a lock file made with `create_new`, removed when
+/// the run ends.
+struct RunLock(PathBuf);
+
+impl RunLock {
+    fn take(path: PathBuf, deadline: Instant) -> Result<RunLock, String> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(RunLock(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > LOCK_STALE);
+                    if stale {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!("{} is held by another set-up", path.display()));
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+    }
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Whether WeKnora has what `path` names: `200` yes, another `4xx`-or-lower answer no. No
+/// answer or a server error stops the step: a passing failure must never make a new model or
+/// knowledge base and leave the user's indexed documents behind.
+fn exists(answer: Result<(u16, Value), String>, step: Step) -> Result<bool, ProvisionError> {
+    match answer {
+        Ok((200, _)) => Ok(true),
+        Ok((status, v)) if status >= 500 => Err(fail(step, message_of(status, &v))),
+        Ok(_) => Ok(false),
+        Err(e) => Err(fail(step, e)),
+    }
 }
 
 fn now() -> i64 {
@@ -275,10 +340,10 @@ fn run(ctx: &Ctx, state: &mut State) -> Result<Report, ProvisionError> {
 
     // ── the embedding model ──
     let model_there = match &state.model {
-        Some(id) => matches!(
+        Some(id) => exists(
             call("GET", &format!("/api/v1/models/{id}"), None, token),
-            Ok((200, _))
-        ),
+            Step::Model,
+        )?,
         None => false,
     };
     if !model_there {
@@ -306,10 +371,10 @@ fn run(ctx: &Ctx, state: &mut State) -> Result<Report, ProvisionError> {
 
     // ── the knowledge base ──
     let kb_there = match &state.kb {
-        Some(id) => matches!(
+        Some(id) => exists(
             call("GET", &format!("/api/v1/knowledge-bases/{id}"), None, token),
-            Ok((200, _))
-        ),
+            Step::KnowledgeBase,
+        )?,
         None => false,
     };
     if !kb_there {
@@ -488,6 +553,11 @@ mod tests {
                                 (200, r#"{"data":[]}"#.into())
                             }
                         }
+                        ("GET", p)
+                            if p.starts_with("/api/v1/models/") && known.iter().any(|k| k == "down") =>
+                        {
+                            (503, "{}".into())
+                        }
                         ("GET", p) if p.starts_with("/api/v1/models/") => {
                             if known.iter().any(|k| p.ends_with(k.as_str())) {
                                 (200, "{}".into())
@@ -531,6 +601,57 @@ mod tests {
         fn drop(&mut self) {
             self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn a_passing_failure_never_replaces_the_model_or_the_knowledge_base() {
+        let existing: Arc<Mutex<Vec<String>>> = Arc::default();
+        let fake = Fake::start(Arc::clone(&existing));
+        let tmp = tempfile::tempdir().expect("tmp");
+        let base = format!("http://127.0.0.1:{}", fake.port);
+        let ctx = Ctx {
+            service_dir: tmp.path().join("services").join("weknora"),
+            mcp_dir: tmp.path().join("mcp"),
+            weknora_url: base.clone(),
+            embed_health: format!("{base}/health"),
+            embed_url: crate::EMBED_URL.into(),
+            wait: Duration::from_secs(5),
+        };
+        provision(&ctx).expect("first run");
+        existing.lock().expect("existing").push("down".into());
+        let e = provision(&ctx).expect_err("the model lookup fails");
+        assert_eq!(e.step, Step::Model, "{e}");
+        let state = State::load(&ctx.state_path());
+        assert_eq!(
+            (state.model.as_deref(), state.kb.as_deref()),
+            (Some("m1"), Some("kb1")),
+            "kept"
+        );
+        assert!(
+            !fake
+                .log
+                .lock()
+                .expect("log")
+                .iter()
+                .filter(|l| *l == "POST /api/v1/knowledge-bases")
+                .nth(1)
+                .is_some(),
+            "no second knowledge base"
+        );
+        assert!(
+            !ctx.state_path().with_extension("lock").exists(),
+            "the lock is released"
+        );
+    }
+
+    #[test]
+    fn a_second_set_up_waits_for_the_first() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let path = tmp.path().join("octoagent.lock");
+        let held = RunLock::take(path.clone(), Instant::now()).expect("first");
+        assert!(RunLock::take(path.clone(), Instant::now() + Duration::from_millis(600)).is_err());
+        drop(held);
+        assert!(RunLock::take(path, Instant::now()).is_ok(), "free again");
     }
 
     #[test]

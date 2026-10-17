@@ -50,13 +50,23 @@ pub fn raw(
     timeout: Duration,
 ) -> Result<(u16, Vec<u8>), String> {
     let (host, port) = host_port(base)?;
-    let addr = (host.trim_start_matches('[').trim_end_matches(']'), port)
+    // `localhost` may name ::1 first while the service listens on 127.0.0.1 only: try each.
+    let addrs: Vec<_> = (host.trim_start_matches('[').trim_end_matches(']'), port)
         .to_socket_addrs()
         .map_err(|e| format!("{base}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("{base}: no address"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(10)))
-        .map_err(|e| format!("{base}: {e}"))?;
+        .collect();
+    let mut last = format!("{base}: no address");
+    let mut stream = None;
+    for addr in &addrs {
+        match TcpStream::connect_timeout(addr, timeout.min(Duration::from_secs(10))) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last = format!("{base}: {e}"),
+        }
+    }
+    let mut stream = stream.ok_or(last)?;
     stream
         .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
