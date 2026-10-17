@@ -9,6 +9,7 @@ import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { ShellVM } from "../vm.slint";
 import { Icons } from "../icons.slint";
+import { HoverTip } from "../components/basics.slint";
 
 export component CollapseRail inherits Rectangle {
     // Which side of the *panel* this rail is on: "left" when the document is to our left.
@@ -38,5 +39,12 @@ export component CollapseRail inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { ShellVM.toggle-collapse(); }
+    }
+    HoverTip {
+        text: root.accessible-label;
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
+        side: root.edge == "left" ? "right" : "left";
     }
 }

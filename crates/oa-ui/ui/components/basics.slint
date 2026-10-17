@@ -95,6 +95,68 @@ export component ProgressBar inherits Rectangle {
     }
 }
 
+// ── hover tips ────────────────────────────────────────────────────────
+// The name of an icon, shown next to it while the pointer rests on it (every icon-only control
+// has one, 2026-10-17). Put it inside the control: `hovered` is the control's TouchArea hover,
+// `host-width` / `host-height` its size, `side` where the tip goes ("below", "above", "left",
+// "right"). A popup, so it is drawn over everything and is not clipped by scroll areas.
+export component HoverTip {
+    in property <string> text;
+    in property <bool> hovered;
+    in property <length> host-width;
+    in property <length> host-height;
+    in property <string> side: "below";
+    property <bool> shown;
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+
+    Timer {
+        interval: 450ms;
+        running: root.hovered && !root.shown && root.text != "";
+        triggered => {
+            root.shown = true;
+            tip.show();
+        }
+    }
+    changed hovered => {
+        if (!self.hovered && root.shown) {
+            root.shown = false;
+            tip.close();
+        }
+    }
+
+    tip := PopupWindow {
+        close-policy: PopupClosePolicy.no-auto-close;
+        x: root.side == "left" ? -self.width - 6px
+            : root.side == "right" ? root.host-width + 6px
+            : (root.host-width - self.width) / 2;
+        y: root.side == "above" ? -self.height - 6px
+            : root.side == "below" ? root.host-height + 6px
+            : (root.host-height - self.height) / 2;
+        Rectangle {
+            background: Theme.surface-overlay;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                Text {
+                    text: root.text;
+                    color: Theme.text-primary;
+                    font-size: Theme.size-small;
+                    max-width: 320px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
 // ── buttons ───────────────────────────────────────────────────────────
 export component IconButton inherits Rectangle {
     in property <string> icon: "gear";
@@ -105,6 +167,8 @@ export component IconButton inherits Rectangle {
     in property <length> icon-size: 18px;
     in property <color> tint: Theme.text-secondary;
     in property <int> badge: 0;
+    // Where the name shows on hover.
+    in property <string> tip-side: "below";
     callback clicked();
 
     width: root.size;
@@ -138,6 +202,13 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    HoverTip {
+        text: root.tooltip;
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
+        side: root.tip-side;
     }
     fs := FocusScope {
         width: 0px;

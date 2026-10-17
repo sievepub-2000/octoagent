@@ -5,7 +5,7 @@ import { I18n } from "../i18n.slint";
 import { ChatItem } from "../types.slint";
 import { ChatVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Button, Card, Divider, EmptyState, IconButton, ProgressBar, Spinner, StatusDot, TextArea } from "../components/basics.slint";
+import { Button, Card, Divider, EmptyState, HoverTip, IconButton, ProgressBar, Spinner, StatusDot, TextArea } from "../components/basics.slint";
 import { MdView } from "../components/markdown.slint";
 
 component Bubble inherits Rectangle {
@@ -493,7 +493,7 @@ export component ChatView inherits VerticalLayout {
         property <int> count: ChatVM.items.length;
         init => { list.viewport-y = chat-area.max-scroll; }
 
-        if !chat-area.follow && !chat-area.at-bottom: Rectangle {
+        if !chat-area.follow && !chat-area.at-bottom: jump := Rectangle {
             x: parent.width - 40px;
             y: parent.height - 40px;
             width: 32px;
@@ -511,12 +511,19 @@ export component ChatView inherits VerticalLayout {
                     Icon { name: "arrow-down"; color: Theme.text-primary; size: 16px; }
                 }
             }
-            TouchArea {
+            jump-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
                     chat-area.follow = true;
                     list.viewport-y = chat-area.max-scroll;
                 }
+            }
+            HoverTip {
+                text: I18n.tr("Jump to the latest message", I18n.rev);
+                hovered: jump-ta.has-hover;
+                host-width: jump.width;
+                host-height: jump.height;
+                side: "left";
             }
         }
     }

@@ -130,7 +130,7 @@ export component KbView inherits Rectangle {
                     spacing: 6px;
                     HorizontalLayout {
                         Text { text: KbVM.preview-title; font-size: Theme.size-body; font-weight: 700; color: Theme.text-primary; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-                        IconButton { icon: "close"; clicked => { KbVM.open-page(""); } }
+                        IconButton { icon: "close"; tooltip: I18n.tr("Close", I18n.rev); clicked => { KbVM.open-page(""); } }
                     }
                     Flickable {
                         viewport-height: md.preferred-height;

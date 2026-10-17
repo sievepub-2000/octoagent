@@ -50,7 +50,7 @@ export component QuickSettings inherits Rectangle {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                IconButton { icon: "close"; clicked => { Nav.overlay = ""; } }
+                IconButton { icon: "close"; tooltip: I18n.tr("Close", I18n.rev); clicked => { Nav.overlay = ""; } }
             }
             VerticalLayout {
                 spacing: 6px;

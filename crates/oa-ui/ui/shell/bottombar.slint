@@ -4,7 +4,7 @@ import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { Nav, ShellVM, ManageVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Badge } from "../components/basics.slint";
+import { Badge, HoverTip } from "../components/basics.slint";
 
 component BarButton inherits Rectangle {
     in property <string> page;
@@ -59,6 +59,13 @@ component BarButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.activate(); }
+    }
+    HoverTip {
+        text: root.label;
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
+        side: "above";
     }
 }
 

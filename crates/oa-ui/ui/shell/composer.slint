@@ -4,7 +4,7 @@ import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { ChatVM, ComposerVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Chip, IconButton, ProgressBar, TextArea } from "../components/basics.slint";
+import { Chip, HoverTip, IconButton, ProgressBar, TextArea } from "../components/basics.slint";
 
 export component Composer inherits Rectangle {
     forward-focus: input;
@@ -101,6 +101,7 @@ export component Composer inherits Rectangle {
                             size: 28px;
                             icon-size: 16px;
                             tooltip: I18n.tr("Attach", I18n.rev);
+                            tip-side: "above";
                             clicked => { ComposerVM.attach-menu(self.absolute-position.x, self.absolute-position.y); }
                         }
                     }
@@ -111,6 +112,7 @@ export component Composer inherits Rectangle {
                             size: 28px;
                             icon-size: 16px;
                             tooltip: I18n.tr("Reference", I18n.rev);
+                            tip-side: "above";
                             clicked => { ComposerVM.at-menu(self.absolute-position.x, self.absolute-position.y); }
                         }
                     }
@@ -121,6 +123,7 @@ export component Composer inherits Rectangle {
                             size: 28px;
                             icon-size: 16px;
                             tooltip: I18n.tr("Skill", I18n.rev);
+                            tip-side: "above";
                             clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
                         }
                         if ComposerVM.skill != "": skill-chip := Chip {
@@ -193,6 +196,13 @@ export component Composer inherits Rectangle {
                                 enabled: ChatVM.running || send-btn.can-send;
                                 mouse-cursor: pointer;
                                 clicked => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
+                            }
+                            HoverTip {
+                                text: send-btn.accessible-label;
+                                hovered: send-ta.has-hover;
+                                host-width: send-btn.width;
+                                host-height: send-btn.height;
+                                side: "above";
                             }
                         }
                     }

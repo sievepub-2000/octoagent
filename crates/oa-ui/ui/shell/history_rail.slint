@@ -7,6 +7,7 @@ import { I18n } from "../i18n.slint";
 import { HistoryVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
 import { RailMetrics, SideButton } from "rail.slint";
+import { HoverTip } from "../components/basics.slint";
 
 component SessionItem inherits Rectangle {
     in property <string> id;
@@ -69,6 +70,13 @@ component SessionItem inherits Rectangle {
                 del-ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { HistoryVM.delete(root.id); }
+                }
+                HoverTip {
+                    text: I18n.tr("Delete conversation", I18n.rev);
+                    hovered: del-ta.has-hover;
+                    host-width: del.width;
+                    host-height: del.height;
+                    side: "right";
                 }
             }
         }

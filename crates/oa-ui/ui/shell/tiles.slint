@@ -3,7 +3,7 @@
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { TilesVM } from "../vm.slint";
-import { Badge } from "../components/basics.slint";
+import { Badge, HoverTip } from "../components/basics.slint";
 
 component Tile inherits Rectangle {
     in property <string> id;
@@ -88,6 +88,14 @@ component Tile inherits Rectangle {
                 root.context(root.absolute-position.x, root.absolute-position.y + root.height);
             }
         }
+    }
+    // The TouchArea is disabled for a missing program, so hover is read from a passive one.
+    hover := TouchArea { enabled: !ta.enabled; }
+    HoverTip {
+        text: root.missing ? I18n.trf("{0}: not installed on this computer", root.label, I18n.rev) : root.label;
+        hovered: ta.has-hover || hover.has-hover;
+        host-width: root.width;
+        host-height: root.height;
     }
 }
 

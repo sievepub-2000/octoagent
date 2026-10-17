@@ -6,7 +6,7 @@ import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { Nav, ShellVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Badge, StatusDot } from "../components/basics.slint";
+import { Badge, HoverTip, StatusDot } from "../components/basics.slint";
 
 export global RailMetrics {
     // Right rail: 8 px either side of a 40 px button (plus the 1 px separator).
@@ -51,6 +51,13 @@ export component EdgeToggle inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.toggled(); }
     }
+    HoverTip {
+        text: root.label;
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
+        side: root.left-side ? "right" : "left";
+    }
 }
 
 // One rail entry: icon centred; with `wide`, icon + label.
@@ -61,6 +68,8 @@ export component SideButton inherits Rectangle {
     in property <bool> selected;
     in property <int> badge;
     in property <length> icon-size: 22px;
+    // Where the name shows on hover when only the icon is shown.
+    in property <string> tip-side: "left";
     callback clicked();
 
     height: 40px;
@@ -108,6 +117,13 @@ export component SideButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    if !root.wide: HoverTip {
+        text: root.label;
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
+        side: root.tip-side;
     }
 }
 
@@ -171,9 +187,16 @@ export component Rail inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 status: ShellVM.health;
             }
-            TouchArea {
+            health-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { ShellVM.health-clicked(); }
+            }
+            HoverTip {
+                text: ShellVM.health-detail;
+                hovered: health-ta.has-hover;
+                host-width: health.width;
+                host-height: health.height;
+                side: "left";
             }
         }
         version := Rectangle {
@@ -196,9 +219,16 @@ export component Rail inherits Rectangle {
                 border-radius: 2.5px;
                 background: Theme.accent;
             }
-            TouchArea {
+            version-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Nav.go("about"); }
+            }
+            HoverTip {
+                text: I18n.tr("About OctoAgent", I18n.rev);
+                hovered: version-ta.has-hover;
+                host-width: version.width;
+                host-height: version.height;
+                side: "left";
             }
         }
     }
