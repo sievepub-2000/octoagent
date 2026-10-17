@@ -19,9 +19,9 @@ pub const LOCAL_PORT: u16 = 8091;
 pub const MODEL_FILE: &str = "bge-m3-Q4_K_M.gguf";
 /// Longest single input, in characters, on either side: llama.cpp holds a whole input in one
 /// batch of [`LOCAL_BATCH`] tokens, and bge-m3 needs at most about one token per character.
-pub const MAX_INPUT_CHARS: usize = 3000;
+pub const MAX_INPUT_CHARS: usize = 1500;
 /// llama.cpp's context and batch size.
-pub const LOCAL_BATCH: u32 = 4096;
+pub const LOCAL_BATCH: u32 = 2048;
 /// The model profile the app creates for the cloud side.
 pub const CLOUD_EMBED_PROFILE: &str = "cloud-embed";
 /// Its default service: SiliconFlow's BAAI/bge-m3 (OpenAI-compatible, 1024 dimensions).
@@ -92,10 +92,14 @@ pub fn model_path(dir: &Path) -> Option<PathBuf> {
     (found.len() == 1).then(|| found.remove(0))
 }
 
-/// llama.cpp's arguments for `model`: one slot, a batch that holds any input the gateway sends.
+/// llama.cpp's arguments for `model`: one slot, a batch that holds any input the gateway sends,
+/// half the logical processors (about one per physical core) so the computer stays responsive.
 #[must_use]
 pub fn llama_args(model: &Path) -> Vec<String> {
     let batch = LOCAL_BATCH.to_string();
+    let threads = std::thread::available_parallelism()
+        .map_or(2, |n| (n.get() / 2).max(1))
+        .to_string();
     [
         "-m",
         &model.display().to_string(),
@@ -108,6 +112,8 @@ pub fn llama_args(model: &Path) -> Vec<String> {
         &LOCAL_PORT.to_string(),
         "-np",
         "1",
+        "-t",
+        &threads,
         "-c",
         &batch,
         "-b",
@@ -179,7 +185,8 @@ mod tests {
     fn llama_listens_on_this_computer_with_one_slot() {
         let args = llama_args(Path::new("models/m.gguf")).join(" ");
         assert!(args.contains("--host 127.0.0.1 --port 8091"), "{args}");
-        assert!(args.contains("-np 1 -c 4096 -b 4096 -ub 4096"), "{args}");
+        assert!(args.contains("-np 1 -t "), "{args}");
+        assert!(args.contains(" -c 2048 -b 2048 -ub 2048"), "{args}");
         assert!(
             args.contains("--pooling cls") && args.contains("--alias bge-m3"),
             "{args}"

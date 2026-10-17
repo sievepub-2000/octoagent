@@ -69,8 +69,8 @@ fn run() -> Result<(), String> {
     tracing::info!(%address, dir = %dir.display(), "embedding gateway listening");
     {
         let gw = Arc::clone(&gw);
+        // llama.cpp is not started here: the first request that needs it starts it.
         std::thread::spawn(move || {
-            gw.warm_up();
             loop {
                 std::thread::sleep(Duration::from_secs(60));
                 gw.tick();

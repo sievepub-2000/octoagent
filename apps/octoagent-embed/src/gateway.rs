@@ -1,8 +1,8 @@
 //! Where each embedding request goes: the cloud's bge-m3 while it answers, this computer's
 //! llama.cpp otherwise. A cloud failure (no answer, a refused key, used-up quota, vectors of the
 //! wrong size) sends requests to this computer for [`CLOUD_PAUSE`]; then the cloud is tried again.
-//! llama.cpp is started when first needed and, while the cloud serves, stopped after
-//! [`LOCAL_IDLE`] without requests, so it holds no memory most of the time.
+//! llama.cpp is started when first needed and stopped after [`LOCAL_IDLE`] without requests,
+//! so it holds no memory most of the time.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 /// How long requests stay on this computer after the cloud failed.
 pub(crate) const CLOUD_PAUSE: Duration = Duration::from_secs(10 * 60);
-/// How long llama.cpp may sit unused while the cloud serves.
+/// How long llama.cpp may sit unused.
 pub(crate) const LOCAL_IDLE: Duration = Duration::from_secs(15 * 60);
 /// How long llama.cpp may take to load the model.
 const LOCAL_START: Duration = Duration::from_secs(180);
@@ -247,19 +247,10 @@ impl Gateway {
         ))
     }
 
-    /// Start llama.cpp now, so the first request does not wait (when the cloud is off).
-    pub(crate) fn warm_up(&self) {
-        if self.cloud_upstream().is_none()
-            && let Err(e) = self.ensure_local()
-        {
-            tracing::warn!(error = %e, "this computer's embedding model is not available");
-        }
-    }
-
-    /// Stop llama.cpp when the cloud serves and nothing used it for [`LOCAL_IDLE`] (call every
-    /// minute). Only a process this gateway started is stopped.
+    /// Stop llama.cpp when nothing used it for [`LOCAL_IDLE`] (call every minute); the next
+    /// request starts it again. Only a process this gateway started is stopped.
     pub(crate) fn tick(&self) {
-        if self.cloud_upstream().is_none() || self.in_flight.load(Ordering::SeqCst) > 0 {
+        if self.in_flight.load(Ordering::SeqCst) > 0 {
             return;
         }
         let mut local = self
