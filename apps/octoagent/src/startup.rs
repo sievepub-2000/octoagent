@@ -180,12 +180,16 @@ fn start(args: Args) -> Result<()> {
             Err(e) => tracing::warn!("settings could not be written: {e}"),
         }
     }
+    // Old logs are removed beside the start, not before the window.
     let today = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-    let _ = oa_telemetry::prune_logs(
-        &paths.logs_dir,
-        7,
-        (today.year(), today.month() as u32, u32::from(today.day())),
-    );
+    let logs_dir = paths.logs_dir.clone();
+    std::thread::spawn(move || {
+        let _ = oa_telemetry::prune_logs(
+            &logs_dir,
+            7,
+            (today.year(), today.month() as u32, u32::from(today.day())),
+        );
+    });
     for w in &warnings {
         tracing::warn!("settings: {w}");
     }
@@ -350,6 +354,9 @@ fn start(args: Args) -> Result<()> {
     tracing::debug!("teardown: dock released");
     drop(ipc_poll);
     IPC_DRAIN.with(|d| d.borrow_mut().take());
+    if ctl.state.borrow().dirty {
+        ctl.save();
+    }
     #[cfg(windows)]
     drop(caption_watch);
     tracing::debug!("teardown: ipc and caption watch stopped");
@@ -750,6 +757,8 @@ pub struct Controller {
     agent_fast_at: std::cell::Cell<Option<std::time::Instant>>,
     /// Debounces the knowledge-base page search.
     kb_search_timer: slint::Timer,
+    /// Writes the settings a moment after the last edit (a slider drag is many edits).
+    settings_save_timer: slint::Timer,
     /// Page count of the knowledge base for the Manage home, and when it was counted.
     kb_pages_counted: std::cell::Cell<Option<(std::time::Instant, usize)>>,
     /// System-wide shortcuts (Windows): OCR capture (E2).
@@ -924,6 +933,7 @@ impl Controller {
             agent_timer: RefCell::new(None),
             agent_fast_at: std::cell::Cell::new(None),
             kb_search_timer: slint::Timer::default(),
+            settings_save_timer: slint::Timer::default(),
             kb_pages_counted: std::cell::Cell::new(None),
             #[cfg(windows)]
             hotkeys: RefCell::new(None),
@@ -6561,7 +6571,7 @@ impl Controller {
         }
         self.on_settings_changed();
         crate::model_watch::follow(&self.settings().llm);
-        self.save();
+        self.save_soon();
         if shortcuts_changed {
             self.register_hotkeys();
         }
@@ -6588,6 +6598,22 @@ impl Controller {
         }
         self.follow_guard_setting();
         self.write_embed_gateway();
+    }
+
+    /// Save once the edits stop for a moment; what is left unsaved is saved when the app quits.
+    fn save_soon(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        self.settings_save_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(400),
+            move || {
+                if let Some(this) = this.upgrade()
+                    && this.state.borrow().dirty
+                {
+                    this.save();
+                }
+            },
+        );
     }
 
     fn save(self: &Rc<Self>) {
