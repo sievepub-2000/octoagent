@@ -255,6 +255,15 @@ pub const LOCAL_PRESETS: &[LocalPreset] = &[
         base_url: "http://127.0.0.1:8080/v1",
         thinking_wire: ThinkingWire::None,
     },
+    // The DeepSeek web chat through ds-free-api (github.com/NIyueeE/ds-free-api), run on this
+    // computer as a background service with the user's own DeepSeek account; model
+    // `deepseek-default`, the key is one made in its /admin page.
+    LocalPreset {
+        id: "deepseek-web",
+        name: "DeepSeek web (ds-free-api)",
+        base_url: "http://127.0.0.1:22217/v1",
+        thinking_wire: ThinkingWire::None,
+    },
 ];
 
 /// Protocol family for a provider, decided by its AI-SDK `npm` package.
@@ -824,7 +833,7 @@ mod tests {
 
     #[test]
     fn local_presets_table() {
-        assert_eq!(LOCAL_PRESETS.len(), 5);
+        assert_eq!(LOCAL_PRESETS.len(), 6);
         let get = |id: &str| LOCAL_PRESETS.iter().find(|p| p.id == id).expect("preset");
         assert_eq!(get("ollama").base_url, "http://127.0.0.1:11434/v1");
         assert_eq!(get("ollama").thinking_wire, ThinkingWire::None);

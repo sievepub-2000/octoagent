@@ -717,7 +717,7 @@ pub struct LlmProfile {
     /// Per-request timeout in seconds.
     pub timeout_s: u32,
     /// Where the profile came from: a models.dev provider id (`deepseek`, `openai`, ...) or a local
-    /// runtime preset (`vllm`, `ollama`, `lmstudio`, `sglang`, `llamacpp`); empty = generic.
+    /// runtime preset (`vllm`, `ollama`, `lmstudio`, `sglang`, `llamacpp`, `deepseek-web`); empty = generic.
     /// Selects the provider dialect (thinking switch, token field names).
     pub preset: String,
     /// Thinking level for this model.
