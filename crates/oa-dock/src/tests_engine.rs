@@ -433,7 +433,7 @@ fn dock_config_defaults_match_spec() {
     assert_eq!(c.snap_threshold_dip, 24);
     assert_eq!(c.undock_threshold_dip, 48);
     assert_eq!(c.gap_dip, 0);
-    assert_eq!(c.maximized, MaximizedBehavior::Overlay);
+    assert_eq!(c.maximized, MaximizedBehavior::Squeeze);
     assert!(c.hide_in_fullscreen);
     assert_eq!(c.min_width_dip, 320);
     assert_eq!(c.max_width_dip, 640);
@@ -622,12 +622,14 @@ fn dragging_the_panel_off_a_maximized_window_never_moves_it_and_detaches() {
     windows.move_window(TARGET, r(0, 0, 1920, 1080));
     dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
         .expect("dock");
+    // Squeezed beside the panel (the default), so its close button stays reachable.
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
     tracker.deliver_own(OwnMoveEvent::Started);
     windows.move_window(PANEL, r(1000, 80, 360, 1080));
     tracker.deliver_own(OwnMoveEvent::Moving(r(1000, 80, 360, 1080)));
     assert_eq!(
         windows.rect_of(TARGET),
-        Some(r(0, 0, 1920, 1080)),
+        Some(r(0, 0, 1560, 1080)),
         "a maximized window stays put"
     );
     tracker.deliver_own(OwnMoveEvent::Ended(r(1000, 80, 360, 1080)));

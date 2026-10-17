@@ -74,7 +74,7 @@ impl Default for DockConfig {
             undock_threshold_dip: 48,
             undock_by_drag: false,
             gap_dip: 0,
-            maximized: MaximizedBehavior::Overlay,
+            maximized: MaximizedBehavior::Squeeze,
             hide_in_fullscreen: true,
             min_width_dip: 320,
             max_width_dip: 640,

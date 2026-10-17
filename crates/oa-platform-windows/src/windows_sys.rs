@@ -343,6 +343,15 @@ impl WindowSystem for WinWindows {
         if flags.keep_z_order {
             swp |= SWP_NOZORDER;
         }
+        // A maximized window keeps snapping back to full size (and keeps its maximized look):
+        // restore it first, without activating it, so the new rectangle sticks (2026-10-17: a
+        // maximized Word stayed under the panel, its close button covered).
+        // SAFETY: state query and ShowWindow on a live window handle.
+        unsafe {
+            if IsZoomed(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
         // The caller works in visible-frame coordinates; SetWindowPos works in window coordinates.
         // On Windows 10 the two differ by the invisible resize border, so the delta is added back.
         let (dx, dy, dw, dh) = frame_to_window_delta(hwnd);

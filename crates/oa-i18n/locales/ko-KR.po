@@ -3360,3 +3360,9 @@ msgstr "로컬 지식 베이스가 설정되었습니다: OctoAgent는 weknora �
 
 msgid "The local knowledge base is not set up yet; it is set up once its services run, or now with Set up / repair."
 msgstr "로컬 지식 베이스가 아직 설정되지 않았습니다. 서비스가 실행되면 자동으로 설정되며, 지금 '설정 / 복구'로도 할 수 있습니다."
+
+msgid "Closing the document"
+msgstr "문서를 닫는 중"
+
+msgid "Closed {}"
+msgstr "{} 닫음"

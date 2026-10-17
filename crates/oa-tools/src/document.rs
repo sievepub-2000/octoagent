@@ -549,6 +549,7 @@ pub fn register_all(reg: &mut oa_agent::registry::ToolRegistry) {
     reg.register(Arc::new(DocumentLocate));
     reg.register(Arc::new(crate::file::FileWrite));
     reg.register(Arc::new(DocumentRename));
+    reg.register(Arc::new(DocumentClose));
     reg.register(Arc::new(crate::file_ops::FileCopy));
     reg.register(Arc::new(crate::file_ops::FileMove));
     reg.register(Arc::new(crate::file_ops::FileDelete));
@@ -1544,6 +1545,102 @@ impl Tool for DocumentRename {
                 })
                 .to_string(),
                 summary: oa_i18n::tf("Renamed to {}", &[&name]),
+                undo: None,
+                snapshot: None,
+            })
+        })
+    }
+}
+
+/// Arguments of `document.close`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloseArgs {
+    /// Save changes into the document's own file first (default false). A new document that was
+    /// never saved has no file: save it with document.save and a path first.
+    #[serde(default)]
+    pub save: bool,
+    /// Close even though there are unsaved changes, throwing them away (default false). Only when
+    /// the user asked for that.
+    #[serde(default)]
+    pub discard: bool,
+}
+
+/// `document.close` — close the attached document; the program window goes too when it has no
+/// other document open.
+pub struct DocumentClose;
+
+impl Tool for DocumentClose {
+    fn name(&self) -> &'static str {
+        "document.close"
+    }
+
+    fn description(&self) -> &'static str {
+        "Close the open document. When the program has no other document open, its window closes \
+         too. Unsaved changes are refused unless save:true (into its own file) or discard:true \
+         (only when the user said to throw them away). Example: {\"save\":true}"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        schema_of::<CloseArgs>()
+    }
+
+    fn check(&self, args: &serde_json::Value) -> Result<(), ToolError> {
+        oa_agent::args::check_as::<CloseArgs>(args)
+    }
+
+    fn apps(&self) -> AppMask {
+        AppMask::ALWAYS
+    }
+
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        match decode::<CloseArgs>(args.clone()) {
+            Ok(a) if a.discard => Risk::Destructive,
+            Ok(a) if a.save => Risk::SaveFile,
+            _ => Risk::EditDoc,
+        }
+    }
+
+    fn title(&self, _args: &serde_json::Value) -> String {
+        oa_i18n::t("Closing the document")
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = parse_args::<CloseArgs>(args)?;
+            let doc = current(ctx)?;
+            let info = match submit(ctx, OfficeRequest::Info { session: doc.session }).await? {
+                OfficeResponse::Info(info) => info,
+                _ => return Err(ToolError::Fatal("unexpected driver reply".into())),
+            };
+            let has_file = info.path.as_deref().is_some_and(|p| !p.trim().is_empty());
+            if args.save && !has_file {
+                return Err(ToolError::InvalidArgs(
+                    "this document has never been saved, so it has no file to save into: save it with document.save and a path first".into(),
+                ));
+            }
+            if !info.saved && !args.save && !args.discard {
+                return Err(ToolError::InvalidArgs(
+                    "the document has unsaved changes: pass save:true to keep them (document.save with a path first for a new document), or discard:true only if the user said to throw them away".into(),
+                ));
+            }
+            submit(
+                ctx,
+                OfficeRequest::Close {
+                    session: doc.session,
+                    save: args.save,
+                },
+            )
+            .await?;
+            ctx.doc.set(None);
+            Ok(ToolOutput {
+                content: serde_json::json!({ "closed": true, "name": info.name, "saved": args.save })
+                    .to_string(),
+                summary: oa_i18n::tf("Closed {}", &[&info.name]),
                 undo: None,
                 snapshot: None,
             })

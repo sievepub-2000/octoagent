@@ -3360,3 +3360,9 @@ msgstr "ローカル知識ベースは設定済みです：OctoAgent は weknora
 
 msgid "The local knowledge base is not set up yet; it is set up once its services run, or now with Set up / repair."
 msgstr "ローカル知識ベースはまだ設定されていません。サービスが動くと自動で設定されます。今すぐなら「設定 / 修復」を。"
+
+msgid "Closing the document"
+msgstr "ドキュメントを閉じています"
+
+msgid "Closed {}"
+msgstr "{} を閉じました"

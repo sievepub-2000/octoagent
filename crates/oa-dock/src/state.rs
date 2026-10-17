@@ -306,16 +306,25 @@ impl DockInner {
             };
             if !fits {
                 let before = target_rect;
-                let new_w = (before.w - panel_w - gap).max(1);
+                // A maximized frame reaches past the work area: squeeze within the work area.
+                let base = if matches!(
+                    self.windows.state(target),
+                    Ok(oa_platform::WindowState::Maximized)
+                ) {
+                    work
+                } else {
+                    before
+                };
+                let new_w = (base.w - panel_w - gap).max(1);
                 let new_x = match side.unwrap_or(DockSide::Right) {
-                    DockSide::Right => before.x,
-                    DockSide::Left => before.right() - new_w,
+                    DockSide::Right => base.x,
+                    DockSide::Left => base.right() - new_w,
                 };
                 let squeezed = PhysRect {
                     x: new_x,
-                    y: before.y,
+                    y: base.y,
                     w: new_w,
-                    h: before.h,
+                    h: base.h,
                 };
                 self.windows.set_frame(target, squeezed, FrameFlags::default())?;
                 squeezed_from = Some(before);
@@ -434,16 +443,22 @@ impl DockInner {
                 let Some(before) = info.squeezed_from else {
                     unreachable!("checked above")
                 };
-                let new_w = (before.w - panel_w - gap).max(1);
+                // A window that was maximized reaches past the work area: stay within it.
+                let base = if before.x <= work.x && before.right() >= work.right() {
+                    work
+                } else {
+                    before
+                };
+                let new_w = (base.w - panel_w - gap).max(1);
                 let new_x = match side {
-                    DockSide::Right => before.x,
-                    DockSide::Left => before.right() - new_w,
+                    DockSide::Right => base.x,
+                    DockSide::Left => base.right() - new_w,
                 };
                 let squeezed = PhysRect {
                     x: new_x,
-                    y: before.y,
+                    y: base.y,
                     w: new_w,
-                    h: before.h,
+                    h: base.h,
                 };
                 self.windows.set_frame(target, squeezed, FrameFlags::default())?;
                 target_rect = squeezed;
@@ -516,6 +531,10 @@ impl DockInner {
                 }
                 match self.state.clone() {
                     DockState::Docked { .. } => {
+                        // Maximized while docked: make room again instead of covering its edge.
+                        if self.config.maximized == MaximizedBehavior::Squeeze && self.target_maximized() {
+                            self.squeeze_maximized(target);
+                        }
                         if let Some(us) = self.relocate(target) {
                             self.emit(DockEvent::Followed { us });
                         }
@@ -630,6 +649,38 @@ impl DockInner {
                 .windows
                 .frame(target)
                 .is_ok_and(|rect| is_fullscreen(&rect, self.windows.work_area(target).ok().as_ref())),
+        }
+    }
+
+    /// Narrow a maximized target to the work area beside the panel, remembering its full-size
+    /// rectangle for when the panel leaves.
+    fn squeeze_maximized(&mut self, target: WindowId) {
+        let Some(side) = self.docked.as_ref().map(|i| i.side) else {
+            return;
+        };
+        let (Ok(before), Ok(work)) = (self.windows.frame(target), self.windows.work_area(target)) else {
+            return;
+        };
+        let panel_w = self.panel_width_phys(target);
+        let gap = self.gap_phys(target);
+        let new_w = (work.w - panel_w - gap).max(1);
+        let squeezed = PhysRect {
+            x: match side {
+                DockSide::Right => work.x,
+                DockSide::Left => work.right() - new_w,
+            },
+            y: work.y,
+            w: new_w,
+            h: work.h,
+        };
+        if self
+            .windows
+            .set_frame(target, squeezed, FrameFlags::default())
+            .is_ok()
+            && let Some(info) = self.docked.as_mut()
+            && info.squeezed_from.is_none()
+        {
+            info.squeezed_from = Some(before);
         }
     }
 

@@ -3360,3 +3360,9 @@ msgstr "本机知识库已设置好：OctoAgent 通过 weknora 工具检索它�
 
 msgid "The local knowledge base is not set up yet; it is set up once its services run, or now with Set up / repair."
 msgstr "本机知识库还没有设置：服务运行后会自动设置，也可以现在点“设置 / 修复”。"
+
+msgid "Closing the document"
+msgstr "正在关闭文档"
+
+msgid "Closed {}"
+msgstr "已关闭 {}"

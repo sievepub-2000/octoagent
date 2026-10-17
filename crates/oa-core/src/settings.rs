@@ -142,10 +142,11 @@ pub enum DockSideSetting {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MaximizedBehavior {
-    /// Float above the target (default).
-    #[default]
+    /// Float above the target, covering its edge.
     Overlay,
-    /// Squeeze the target's client area.
+    /// Narrow the target so the panel sits beside it (default since 2026-10-17: covering the
+    /// edge hid the document window's close button).
+    #[default]
     Squeeze,
 }
 
@@ -573,7 +574,7 @@ impl Default for DockSettings {
             snap_threshold: 24,
             undock_threshold: 48,
             default_side: DockSideSetting::Right,
-            maximized_behavior: MaximizedBehavior::Overlay,
+            maximized_behavior: MaximizedBehavior::Squeeze,
             auto_attach: AutoAttach::Off,
             hide_in_fullscreen: true,
             pick_countdown_s: 3,
@@ -1658,7 +1659,7 @@ mod tests {
         assert_eq!(s.dock.snap_threshold, 24);
         assert_eq!(s.dock.undock_threshold, 48);
         assert_eq!(s.dock.default_side, DockSideSetting::Right);
-        assert_eq!(s.dock.maximized_behavior, MaximizedBehavior::Overlay);
+        assert_eq!(s.dock.maximized_behavior, MaximizedBehavior::Squeeze);
         assert_eq!(s.dock.auto_attach, AutoAttach::Off);
         assert!(s.dock.hide_in_fullscreen);
         assert_eq!(s.dock.pick_countdown_s, 3);

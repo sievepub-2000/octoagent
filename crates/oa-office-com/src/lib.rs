@@ -157,6 +157,42 @@ mod driver {
 
     /// Quit a hidden background instance we started. Refusals are logged, never fatal: a stuck
     /// Office process must not fail an otherwise finished workflow.
+    /// Quit a *visible* program that has no open document left (hidden background instances are
+    /// managed by their own cache). Other documents the user has open keep it running.
+    fn quit_if_empty(kind: DocKind, app: &crate::dispatch::Dispatch) {
+        let visible = app.val("Visible").ok().and_then(|v| v.as_bool()).unwrap_or(false);
+        if !visible {
+            return;
+        }
+        // Excel keeps hidden workbooks (PERSONAL.XLSB) open: count the windows the user can see.
+        let open = match kind {
+            DocKind::Word => app.obj("Documents").and_then(|d| d.int("Count")),
+            DocKind::Excel => app.obj("Windows").and_then(|ws| {
+                let n = ws.int("Count")?;
+                let mut shown = 0;
+                for i in 1..=n {
+                    let w = ws
+                        .call("Item", &[Arg::I32(i32::try_from(i).unwrap_or(i32::MAX))])?
+                        .object("Item")?;
+                    if w.val("Visible").ok().and_then(|v| v.as_bool()).unwrap_or(false) {
+                        shown += 1;
+                    }
+                }
+                Ok(shown)
+            }),
+            DocKind::PowerPoint => app.obj("Presentations").and_then(|d| d.int("Count")),
+        };
+        if open.is_ok_and(|n| n == 0) {
+            let r = match kind {
+                DocKind::Word => app.call("Quit", &[Arg::I32(crate::background::WORD_QUIT_SAVE_CHANGES)]),
+                DocKind::Excel | DocKind::PowerPoint => app.call("Quit", &[]),
+            };
+            if let Err(e) = r {
+                tracing::debug!(error = %e, "the program with no document left did not quit");
+            }
+        }
+    }
+
     fn quit_background_app(kind: DocKind, app: &crate::dispatch::Dispatch) {
         let result = match kind {
             // `Application.Quit([SaveChanges])`; wdDoNotSaveChanges so no dialog can block us.
@@ -867,9 +903,13 @@ mod driver {
                 })
             }
             OfficeRequest::Close { save, .. } => {
+                let (application, kind) = (s.application.clone(), s.kind);
                 a.close(s, save)?;
                 // The document object is dead from here on; drop the session with it.
                 st.sessions.remove(&session);
+                // A program window the user sees, left with no document, goes as well: closing the
+                // last document used to leave an empty Word / Excel / PowerPoint frame behind.
+                quit_if_empty(kind, &application);
                 Ok(OfficeResponse::Closed)
             }
             OfficeRequest::Attach { .. }

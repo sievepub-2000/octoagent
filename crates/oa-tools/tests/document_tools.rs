@@ -1248,6 +1248,7 @@ fn register_all_offers_the_document_tools_plus_file_write() {
         names,
         vec![
             "document.capabilities",
+            "document.close",
             "document.create",
             "document.edit",
             "document.locate",
