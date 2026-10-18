@@ -73,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             description: "bge-m3 embeddings at http://127.0.0.1:8090/v1 (llama.cpp server)".into(),
             health: Some("http://127.0.0.1:8090/health".into()),
             enabled: true,
+            on_demand: false,
         },
         Service {
             id: "weknora".into(),
@@ -80,6 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             description: "WeKnora knowledge base at http://127.0.0.1:8080 (MCP: /mcp/<endpoint>)".into(),
             health: Some("http://127.0.0.1:8080/health".into()),
             enabled: true,
+            on_demand: true,
         },
     ];
     vm.set_services(model(service_rows(&services, &[Some(true), Some(false)], &tr)));
