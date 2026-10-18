@@ -132,25 +132,27 @@ pub fn window_name(w: &WindowRef) -> String {
 /// is the agent's own request for a new window (`DockTo` names it, `file.show` does not), still
 /// within [`EXPECT_FOR`]; such a dock is the task following its own document, not the user.
 ///
-/// A task with no window yet (it started with the panel floating) takes the first window the
-/// panel docks to: usually the document it just opened, from then on judged like any other.
+/// A task with no window yet (it started with the panel floating) takes the window the agent
+/// asked to dock to (the document it just opened), from then on judged like any other. A window
+/// the user docks to on their own does not become the task's: the task is not retargeted silently.
 pub fn judge_dock(
     state: &DockState,
     task: Option<&WindowRef>,
     expected: Option<&(Option<oa_core::WindowId>, Instant)>,
 ) -> Judgement {
+    let agents = |target: &WindowRef| {
+        expected.is_some_and(|(id, at)| at.elapsed() < EXPECT_FOR && id.is_none_or(|id| id == target.id))
+    };
     let Some(task) = task else {
         return match state {
-            DockState::Docked { target, .. } => Judgement::Follow(target.clone()),
+            DockState::Docked { target, .. } if agents(target) => Judgement::Follow(target.clone()),
             _ => Judgement::Same,
         };
     };
     match state {
         DockState::Docked { target, .. } if target.id == task.id => Judgement::Same,
         DockState::Docked { target, .. } => {
-            let agents = expected
-                .is_some_and(|(id, at)| at.elapsed() < EXPECT_FOR && id.is_none_or(|id| id == target.id));
-            if agents {
+            if agents(target) {
                 Judgement::Follow(target.clone())
             } else {
                 Judgement::Interrupt(Interruption::Switched {
@@ -411,6 +413,8 @@ mod tests {
                 Judgement::Follow(made.clone()),
                 "{made:?}"
             );
+            // The user docking to a window on their own does not make it the task's.
+            assert_eq!(judge_dock(&docked(&made), None, None), Judgement::Same);
             // Nothing else is anything to a task with no window yet.
             let lost = DockState::Lost {
                 reason: "target_closed".into(),
