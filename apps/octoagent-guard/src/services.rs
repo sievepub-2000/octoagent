@@ -593,11 +593,17 @@ mod tests {
         let system =
             std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         std::fs::copy(system.join("System32").join("PING.EXE"), &program).expect("copy ping");
-        let mut old = std::process::Command::new(&program)
-            .args(["-n", "60", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("leftover");
+        // CREATE_NO_WINDOW, as the guard starts services: with Windows Terminal as the console
+        // host a new console opens a tab, which shows an error when the process is ended.
+        let mut old = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new(&program)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn()
+        }
+        .expect("leftover");
         let (mut services, _, problems) = Services::start(&root, &root.join("logs"));
         assert!(problems.is_empty(), "{problems:?}");
         assert!(old.try_wait().expect("wait").is_some(), "the leftover was ended");
