@@ -30,6 +30,8 @@ time = { workspace = true, features = ["local-offset", "formatting", "macros"] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",

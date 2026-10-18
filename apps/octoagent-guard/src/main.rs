@@ -36,7 +36,9 @@ fn main() {
 
 #[cfg(windows)]
 mod guard {
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant, SystemTime};
@@ -53,6 +55,8 @@ mod guard {
     /// The Run value of the guard.
     const RUN_VALUE: &str = "OctoAgentGuard";
     const TICK: Duration = Duration::from_millis(500);
+    /// A changed folder is reported once it has been still this long.
+    const SETTLE: Duration = Duration::from_secs(2);
 
     // Menu commands.
     const CMD_OPEN: u32 = 1;
@@ -121,6 +125,8 @@ mod guard {
         },
         /// Setting WeKnora up for OctoAgent finished (S8).
         ProvisionDone(Result<oa_services::weknora::Report, String>),
+        /// Something OctoAgent reloads for changed in `extensions` or `config` (D15).
+        Changed(&'static str),
     }
 
     /// State the menu reads (filled by the supervisor thread).
@@ -524,6 +530,32 @@ mod guard {
         let mut last_jobs = Instant::now() - JOBS_EVERY;
         let mut watch = upkeep::Watch::default();
         let mut last_watch = Instant::now();
+        // Windows reports changes as they happen (2026-10-18; the folders used to be walked every
+        // 5 s); the walk stays for a folder that cannot be watched.
+        let watch_failed = Arc::new(AtomicBool::new(false));
+        let mut changed: BTreeMap<&'static str, Instant> = BTreeMap::new();
+        for (what, dir, recursive) in [
+            ("extensions", ctx.paths.extensions_dir.clone(), true),
+            ("config", ctx.paths.config_dir.clone(), false),
+        ] {
+            let (tx, failed) = (ctx.tx.clone(), Arc::clone(&watch_failed));
+            let spawned = std::thread::Builder::new()
+                .name(format!("guard-watch-{what}"))
+                .spawn(move || {
+                    let result = win::watch_dir(&dir, recursive, |rel| {
+                        if rel.is_none_or(|rel| upkeep::change_counts(what, &rel)) {
+                            let _ = tx.send(Command::Changed(what));
+                        }
+                    });
+                    if let Err(e) = result {
+                        tracing::warn!(what, "watching for changes failed; checking every 5 s: {e}");
+                        failed.store(true, Ordering::SeqCst);
+                    }
+                });
+            if spawned.is_err() {
+                watch_failed.store(true, Ordering::SeqCst);
+            }
+        }
         let mut health_running = false;
         let mut backup_running = false;
         let mut schedule_warned: Option<String> = None;
@@ -609,6 +641,9 @@ mod guard {
                     if manual && let Some(report) = &health.report {
                         let _ = std::process::Command::new("notepad.exe").arg(report).spawn();
                     }
+                }
+                Ok(Command::Changed(what)) => {
+                    changed.insert(what, Instant::now());
                 }
                 Ok(Command::ProvisionDone(result)) => {
                     provisioning = false;
@@ -843,13 +878,26 @@ mod guard {
                     next_provision = now + Duration::from_secs(60);
                     ctx.start_provision();
                 }
-                for what in watch.changed(&ctx.paths) {
-                    if sup.pid().is_some() {
-                        tracing::info!(what, "files changed on disk; asking OctoAgent to reload");
-                        ctx.send(&IpcRequest::Reload {
-                            what: what.to_owned(),
-                        });
+                if watch_failed.load(Ordering::SeqCst) {
+                    for what in watch.changed(&ctx.paths) {
+                        changed.insert(what, now - SETTLE);
                     }
+                }
+            }
+            // Reported once the folder has been still for a moment (a copy in progress keeps
+            // changing it).
+            let settled: Vec<&'static str> = changed
+                .iter()
+                .filter(|(_, at)| now.duration_since(**at) >= SETTLE)
+                .map(|(what, _)| *what)
+                .collect();
+            for what in settled {
+                changed.remove(what);
+                if sup.pid().is_some() {
+                    tracing::info!(what, "files changed on disk; asking OctoAgent to reload");
+                    ctx.send(&IpcRequest::Reload {
+                        what: what.to_owned(),
+                    });
                 }
             }
 

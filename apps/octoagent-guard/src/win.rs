@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
@@ -754,4 +754,92 @@ impl Drop for Job {
             let _ = windows::Win32::Foundation::CloseHandle(self.0);
         }
     }
+}
+
+/// Reports changes under `dir` (and its subfolders with `recursive`) as they happen, each as the
+/// path relative to `dir`, or `None` when Windows dropped some (too many at once). Blocks the
+/// calling thread; returns only when `dir` cannot be watched (any longer).
+pub(crate) fn watch_dir(
+    dir: &Path,
+    recursive: bool,
+    mut on_change: impl FnMut(Option<PathBuf>),
+) -> Result<(), String> {
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME,
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadDirectoryChangesW,
+    };
+    let path = HSTRING::from(dir.as_os_str());
+    // SAFETY: opens the folder itself for listing (FILE_FLAG_BACKUP_SEMANTICS); closed below.
+    let handle = unsafe {
+        CreateFileW(
+            &path,
+            FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }
+    .map_err(|e| format!("{}: {e}", dir.display()))?;
+    // u32 elements: the records Windows writes are DWORD-aligned.
+    let mut buf = vec![0u32; 16 * 1024];
+    let result = loop {
+        let mut bytes = 0u32;
+        // SAFETY: a synchronous call writing at most the buffer's length in bytes into it.
+        let read = unsafe {
+            ReadDirectoryChangesW(
+                handle,
+                buf.as_mut_ptr().cast(),
+                u32::try_from(buf.len() * 4).unwrap_or(u32::MAX),
+                recursive,
+                FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_DIR_NAME
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE
+                    | FILE_NOTIFY_CHANGE_SIZE,
+                Some(&raw mut bytes),
+                None,
+                None,
+            )
+        };
+        if let Err(e) = read {
+            break Err(format!("{}: {e}", dir.display()));
+        }
+        if bytes == 0 {
+            on_change(None);
+            continue;
+        }
+        let words = &buf[..(bytes as usize).div_ceil(4).min(buf.len())];
+        for name in notify_names(words) {
+            on_change(Some(PathBuf::from(name)));
+        }
+    };
+    // SAFETY: the handle opened above.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result
+}
+
+/// The file names in a buffer of FILE_NOTIFY_INFORMATION records (offset, action, name length in
+/// bytes, then the UTF-16 name), as `u32` words.
+fn notify_names(words: &[u32]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut at = 0usize;
+    while at + 3 <= words.len() {
+        let next = words[at] as usize / 4;
+        let len = words[at + 2] as usize / 2;
+        let units: Vec<u16> = words[at + 3..]
+            .iter()
+            .flat_map(|w| [(*w & 0xFFFF) as u16, (*w >> 16) as u16])
+            .take(len)
+            .collect();
+        names.push(String::from_utf16_lossy(&units));
+        if next == 0 {
+            break;
+        }
+        at += next;
+    }
+    names
 }

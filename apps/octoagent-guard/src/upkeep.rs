@@ -830,6 +830,21 @@ fn newest(dir: &Path, skip: &[&str], manifests_only: bool) -> Option<SystemTime>
     best
 }
 
+/// Whether a change at `rel` (relative to the watched folder `what`) is one OctoAgent reloads
+/// for: anything in `config\`; under `extensions\` a top-level entry or a manifest up to three
+/// levels down, never the guard's own `services\` (the same rule as [`newest`]).
+pub(crate) fn change_counts(what: &str, rel: &Path) -> bool {
+    if what != "extensions" {
+        return true;
+    }
+    let parts: Vec<_> = rel.components().collect();
+    let Some(first) = parts.first() else { return true };
+    if first.as_os_str().eq_ignore_ascii_case("services") {
+        return false;
+    }
+    parts.len() == 1 || (parts.len() <= 4 && rel.file_name().is_some_and(is_manifest))
+}
+
 /// Changes under `extensions\` and in `config\` (D15), reported once they settled.
 #[derive(Default)]
 pub(crate) struct Watch {
