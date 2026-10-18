@@ -51,6 +51,8 @@ const ON_REQUEST: &[(&str, &[&str])] = &[
         "outlook.",
         &["outlook", "邮件", "邮箱", "日历", "mail", "calendar"],
     ),
+    ("planner.", &["planner", "任务计划", "计划板"]),
+    ("sharepoint.", &["sharepoint", "共享站点", "团队网站"]),
     ("access.", &["access", "数据库", "database"]),
     ("publisher.", &["publisher"]),
     ("project.", &["project", "项目计划", "甘特"]),
@@ -198,6 +200,12 @@ mod tests {
             "把 OneNote 里的笔记整理到记事本"
         ));
         // Other programs keep every tool.
+        assert!(keep_tool(
+            editor,
+            "sharepoint.search",
+            "在 SharePoint 上找那份合同"
+        ));
+        assert!(!keep_tool(editor, "planner.list", write));
         assert!(keep_tool(Some(AppKind::Word), "kb.search", write));
         assert!(keep_tool(None, "memory.search", write));
     }
