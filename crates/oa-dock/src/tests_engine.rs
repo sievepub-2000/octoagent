@@ -886,3 +886,71 @@ fn a_window_resized_by_hand_is_narrowed_again_on_the_next_maximize() {
         "back to the user's size"
     );
 }
+
+#[test]
+fn every_dockable_app_can_maximize_and_restore_beside_the_panel() {
+    use oa_core::AppKind;
+    let apps = [
+        ("EXCEL.EXE", AppKind::Excel),
+        ("POWERPNT.EXE", AppKind::PowerPoint),
+        ("OUTLOOK.EXE", AppKind::Outlook),
+        ("wps.exe", AppKind::WpsWriter),
+        ("et.exe", AppKind::WpsSheets),
+        ("wpp.exe", AppKind::WpsPresentation),
+        ("VISIO.EXE", AppKind::Visio),
+        ("ONENOTE.EXE", AppKind::OneNote),
+        ("MSPUB.EXE", AppKind::Publisher),
+        ("MSACCESS.EXE", AppKind::Access),
+        ("WINPROJ.EXE", AppKind::Project),
+        ("SumatraPDF.exe", AppKind::PdfViewer),
+        ("notepad.exe", AppKind::TextEditor),
+        ("mspaint.exe", AppKind::ImageEditor),
+        // An app the user added under dock.custom_apps.
+        ("myapp.exe", AppKind::Other),
+    ];
+    for (process, app) in apps {
+        for side in [DockSide::Right, DockSide::Left] {
+            let (windows, tracker, dock, _e) = setup();
+            windows.add_app(TARGET, process, app, r(500, 120, 600, 650));
+            dock.set_extra_dockable(vec!["myapp.exe".into()]);
+            dock.dock_to(WindowId(TARGET), Some(side))
+                .unwrap_or_else(|e| panic!("{process}: dock: {e}"));
+            let own = windows.rect_of(TARGET).expect("target");
+            let filled = match side {
+                DockSide::Right => r(0, 0, 1560, 1080),
+                DockSide::Left => r(360, 0, 1560, 1080),
+            };
+            for round in 0..2 {
+                click_maximize(&windows, &tracker);
+                assert_eq!(
+                    windows.rect_of(TARGET),
+                    Some(filled),
+                    "{process} {side:?} round {round}: maximize"
+                );
+                click_maximize(&windows, &tracker);
+                assert_eq!(
+                    windows.rect_of(TARGET),
+                    Some(own),
+                    "{process} {side:?} round {round}: restore"
+                );
+                let p = windows.last_frame(PANEL).expect("panel");
+                assert!(
+                    p.right() <= own.x || p.x >= own.right(),
+                    "{process} {side:?}: panel {p:?} covers window {own:?}"
+                );
+            }
+            // Resized by hand: the user's size sticks.
+            let mine = PhysRect {
+                w: own.w - 100,
+                ..own
+            };
+            windows.move_window(TARGET, mine);
+            tracker.deliver(WindowEvent::Moved(mine));
+            assert_eq!(
+                windows.rect_of(TARGET),
+                Some(mine),
+                "{process} {side:?}: hand resize kept"
+            );
+        }
+    }
+}
