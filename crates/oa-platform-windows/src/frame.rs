@@ -23,13 +23,14 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetPropW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, IsWindow, MINMAXINFO, NCCALCSIZE_PARAMS, RemovePropW, SM_CXPADDEDBORDER,
-    SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetPropW,
-    SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCPAINT,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, IsWindow, MINMAXINFO, NCCALCSIZE_PARAMS, RemovePropW, SC_MAXIMIZE,
+    SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetPropW, SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCACTIVATE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_SYSCOMMAND,
 };
 use windows::core::w;
 
+use crate::hit::{Hit, ResizeEdges, hit_test};
 use crate::windows_sys::hwnd_of;
 
 /// Subclass id; unique within the window.
@@ -40,17 +41,21 @@ const SUBCLASS_ID: usize = 0x0CA0;
 struct Chrome {
     /// Draggable strip in client pixels (see `set_caption_band`).
     band: Option<RECT>,
-    /// Edges that must not offer a resize grip (see `set_locked_edges`).
-    lock_left: bool,
-    lock_right: bool,
+    /// Edges that offer a resize grip (see `set_resize_edges`).
+    edges: ResizeEdges,
     /// Smallest size the user may drag the window to, in dip (see `set_min_size`).
     min_dip: Option<(i32, i32)>,
 }
+
+/// See `set_maximize_handler`.
+type MaximizeHandler = std::rc::Rc<dyn Fn(bool)>;
 
 // Per-panel chrome. Thread-local because a window's messages are always handled on the thread that
 // created it, which for the panel is the same UI thread that sets these values.
 thread_local! {
     static CHROME: std::cell::RefCell<std::collections::HashMap<isize, Chrome>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static ON_MAXIMIZE: std::cell::RefCell<std::collections::HashMap<isize, MaximizeHandler>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -63,16 +68,34 @@ fn edit_chrome(window: WindowId, f: impl FnOnce(&mut Chrome)) {
     CHROME.with(|c| f(c.borrow_mut().entry(key).or_default()));
 }
 
-/// Suppress the resize grip on the left and/or right edge.
-///
-/// Used while docked: the edge flush against the document window must not start a resize, both
-/// because resizing from there fights the docking engine and because the collapse grip drawn on
-/// that edge needs the pixels (§6.3).
-pub fn set_locked_edges(window: WindowId, lock_left: bool, lock_right: bool) {
-    edit_chrome(window, |c| {
-        c.lock_left = lock_left;
-        c.lock_right = lock_right;
+/// Which edges start a resize: all of them while floating; while docked only the edge facing the
+/// document (the docking engine turns that into a new panel width, §6.3), and only its outer half
+/// band, so the collapse grip drawn on that edge keeps the rest; none while collapsed or maximized.
+pub fn set_resize_edges(window: WindowId, edges: ResizeEdges) {
+    edit_chrome(window, |c| c.edges = edges);
+}
+
+/// What a title-bar double-click and the system's "maximize" command (Win+↑, Alt+Space) do: the
+/// panel's own maximize, not Windows' — a frameless window maximized by Windows reaches past the
+/// screen, and a docked one must be detached first. `handler(false)` toggles, `handler(true)`
+/// asks for maximized. It runs inside the window procedure, so it should only schedule the work.
+pub fn set_maximize_handler(window: WindowId, handler: impl Fn(bool) + 'static) {
+    let key = hwnd_of(window).0 as isize;
+    ON_MAXIMIZE.with(|m| {
+        m.borrow_mut().insert(key, std::rc::Rc::new(handler));
     });
+}
+
+/// Run the window's maximize handler; false when it has none.
+fn maximize_requested(hwnd: HWND, maximize: bool) -> bool {
+    let handler = ON_MAXIMIZE.with(|m| m.borrow().get(&(hwnd.0 as isize)).cloned());
+    match handler {
+        Some(h) => {
+            h(maximize);
+            true
+        }
+        None => false,
+    }
 }
 
 /// The smallest size (dip) the window may be resized to.
@@ -112,6 +135,9 @@ fn clear_chrome(window: WindowId) {
     let key = hwnd_of(window).0 as isize;
     CHROME.with(|c| {
         c.borrow_mut().remove(&key);
+    });
+    ON_MAXIMIZE.with(|m| {
+        m.borrow_mut().remove(&key);
     });
 }
 
@@ -222,30 +248,32 @@ unsafe extern "system" fn subclass_proc(
             );
             let border = sizing_border(hwnd);
             let chrome = with_chrome(hwnd, |c| *c);
-            let left = x < r.left + border && !chrome.lock_left;
-            let right = x >= r.right - border && !chrome.lock_right;
-            let top = y < r.top + border;
-            let bottom = y >= r.bottom - border;
-            let ht = match (top, bottom, left, right) {
-                (true, _, true, _) => HTTOPLEFT,
-                (true, _, _, true) => HTTOPRIGHT,
-                (_, true, true, _) => HTBOTTOMLEFT,
-                (_, true, _, true) => HTBOTTOMRIGHT,
-                (true, ..) => HTTOP,
-                (_, true, ..) => HTBOTTOM,
-                (_, _, true, _) => HTLEFT,
-                (_, _, _, true) => HTRIGHT,
-                // Not on an edge: the title bar drags the window, the rest is ordinary content.
-                _ if chrome.band.is_some_and(|b| {
-                    let (cx, cy) = (x - r.left, y - r.top);
-                    cx >= b.left && cx < b.right && cy >= b.top && cy < b.bottom
-                }) =>
-                {
-                    HTCAPTION
-                }
-                _ => HTCLIENT,
+            let band = chrome.band.map(|b| (b.left, b.top, b.right, b.bottom));
+            let ht = match hit_test(
+                (r.left, r.top, r.right, r.bottom),
+                (x, y),
+                border,
+                chrome.edges,
+                band,
+            ) {
+                Hit::TopLeft => HTTOPLEFT,
+                Hit::TopRight => HTTOPRIGHT,
+                Hit::BottomLeft => HTBOTTOMLEFT,
+                Hit::BottomRight => HTBOTTOMRIGHT,
+                Hit::Top => HTTOP,
+                Hit::Bottom => HTBOTTOM,
+                Hit::Left => HTLEFT,
+                Hit::Right => HTRIGHT,
+                Hit::Caption => HTCAPTION,
+                Hit::Client => HTCLIENT,
             };
             LRESULT(ht as isize)
+        }
+        // A double-click on the title bar maximizes / restores the panel our way (see
+        // `set_maximize_handler`), as does the system's maximize command.
+        WM_NCLBUTTONDBLCLK if wparam.0 == HTCAPTION as usize && maximize_requested(hwnd, false) => LRESULT(0),
+        WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_MAXIMIZE as usize && maximize_requested(hwnd, true) => {
+            LRESULT(0)
         }
         // Minimum track size: whatever winit reports, never smaller than the panel's layout needs.
         WM_GETMINMAXINFO => {

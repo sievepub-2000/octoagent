@@ -94,6 +94,10 @@ export global ShellVM {
     callback model-menu(x: length, y: length);
     callback toggle-topmost();
     callback minimize();
+    // The panel fills the screen's work area (a docked one is detached first); the same button,
+    // or a double-click on the title bar, puts it back — docked again where it was (§6.3).
+    in property <bool> maximized: false;
+    callback toggle-maximize();
     callback close();
     callback about();
     callback health-clicked();

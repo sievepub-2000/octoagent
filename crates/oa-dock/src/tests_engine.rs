@@ -954,3 +954,129 @@ fn every_dockable_app_can_maximize_and_restore_beside_the_panel() {
         }
     }
 }
+
+fn maximized_events(events: &Rc<RefCell<Vec<DockEvent>>>) -> Vec<bool> {
+    events
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            DockEvent::Maximized(on) => Some(*on),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_floating_panel_maximizes_to_the_work_area_and_restores_its_rectangle() {
+    let (windows, _t, dock, events) = setup();
+    assert!(dock.toggle_maximized().expect("maximize"));
+    assert!(dock.maximized());
+    assert_eq!(windows.rect_of(PANEL), Some(r(0, 0, 1920, 1080)));
+    assert!(!dock.toggle_maximized().expect("restore"));
+    assert!(!dock.maximized());
+    assert_eq!(windows.rect_of(PANEL), Some(r(1500, 100, 360, 600)));
+    assert_eq!(maximized_events(&events), [true, false]);
+    assert_eq!(dock.state(), DockState::Floating);
+}
+
+#[test]
+fn a_docked_panel_maximizes_detached_and_docks_again_on_restore() {
+    let (windows, _t, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Left))
+        .expect("dock");
+    assert!(dock.toggle_maximized().expect("maximize"));
+    assert_eq!(dock.state(), DockState::Floating, "detached while maximized");
+    assert_eq!(windows.rect_of(PANEL), Some(r(0, 0, 1920, 1080)));
+    assert!(!dock.toggle_maximized().expect("restore"));
+    assert_eq!(
+        dock.state(),
+        DockState::Docked {
+            target: windows_wref(&windows, TARGET),
+            side: DockSide::Left
+        },
+        "same window, same side"
+    );
+    assert_eq!(windows.rect_of(PANEL), Some(r(40, 100, 360, 700)));
+}
+
+#[test]
+fn restoring_after_the_document_closed_floats_the_panel() {
+    let (windows, _t, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    let before = windows.rect_of(PANEL).expect("panel");
+    dock.toggle_maximized().expect("maximize");
+    windows.remove(TARGET);
+    dock.toggle_maximized().expect("restore");
+    assert_eq!(dock.state(), DockState::Floating);
+    assert_eq!(windows.rect_of(PANEL), Some(before));
+}
+
+#[test]
+fn moving_a_maximized_panel_ends_the_maximize_without_snapping() {
+    let (windows, tracker, dock, events) = setup();
+    dock.toggle_maximized().expect("maximize");
+    tracker.deliver_own(OwnMoveEvent::Started);
+    // Dropped right beside Word's edge: would snap if it were an ordinary move.
+    windows.move_window(PANEL, r(905, 100, 360, 600));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(905, 100, 360, 600)));
+    assert!(!dock.maximized());
+    assert_eq!(dock.state(), DockState::Floating);
+    assert_eq!(maximized_events(&events), [true, false]);
+}
+
+#[test]
+fn widening_a_docked_panel_on_its_inner_edge_narrows_the_document() {
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(windows.rect_of(PANEL), Some(r(900, 100, 360, 700)));
+    // The user drags the panel's left edge (facing Word) 100 px to the left.
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(800, 100, 460, 700));
+    tracker.deliver_own(OwnMoveEvent::Moving(r(800, 100, 460, 700)));
+    // The app reports the new width while the loop runs: it must not pull the edge back.
+    let calls = windows.frames().len();
+    dock.set_panel_width(460).expect("width");
+    assert_eq!(windows.frames().len(), calls, "nothing re-placed mid-drag");
+    tracker.deliver_own(OwnMoveEvent::Ended(r(800, 100, 460, 700)));
+    assert_eq!(dock.panel_width_dip(), 460);
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(400, 100, 400, 700)),
+        "Word gives way"
+    );
+    assert_eq!(
+        windows.rect_of(PANEL),
+        Some(r(800, 100, 460, 700)),
+        "outer edge stays"
+    );
+    assert!(matches!(dock.state(), DockState::Docked { .. }));
+
+    // Narrowing it again gives Word its width back, but never more than it had.
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(950, 100, 310, 700));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(950, 100, 310, 700)));
+    assert_eq!(windows.rect_of(TARGET), Some(r(400, 100, 500, 700)));
+    assert_eq!(
+        windows.rect_of(PANEL),
+        Some(r(900, 100, 320, 700)),
+        "flush, at the minimum width"
+    );
+
+    dock.undock();
+    assert_eq!(windows.rect_of(TARGET), Some(r(400, 100, 500, 700)));
+}
+
+#[test]
+fn widening_a_panel_docked_on_the_left_narrows_the_document_from_its_left() {
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Left))
+        .expect("dock");
+    assert_eq!(windows.rect_of(PANEL), Some(r(40, 100, 360, 700)));
+    tracker.deliver_own(OwnMoveEvent::Started);
+    windows.move_window(PANEL, r(40, 100, 420, 700));
+    tracker.deliver_own(OwnMoveEvent::Ended(r(40, 100, 420, 700)));
+    assert_eq!(windows.rect_of(TARGET), Some(r(460, 100, 440, 700)));
+    assert_eq!(windows.rect_of(PANEL), Some(r(40, 100, 420, 700)));
+}

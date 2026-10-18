@@ -107,6 +107,8 @@ pub enum DockEvent {
     State(DockState),
     /// One follow reposition completed (diagnostics; no need to render each one).
     Followed { us: u64 },
+    /// The panel was maximized (`true`) or restored (`false`), by the user or by moving it.
+    Maximized(bool),
 }
 
 /// The docking engine; one instance per panel. See the module docs for the
@@ -213,6 +215,18 @@ impl Dock {
     /// the width per process.
     pub fn set_panel_width(&self, dip: i32) -> PResult<()> {
         self.inner.borrow_mut().set_panel_width(dip)
+    }
+
+    /// Maximize the panel (a docked one is detached first), or restore it: docked again to the
+    /// same window and side when that window is still there, else floating at its old rectangle.
+    /// Returns whether it is maximized now.
+    pub fn toggle_maximized(&self) -> PResult<bool> {
+        self.inner.borrow_mut().toggle_panel_maximized()
+    }
+
+    /// True while the panel is maximized.
+    pub fn maximized(&self) -> bool {
+        self.inner.borrow().panel_maximized()
     }
 
     /// Fold the panel away beside the target so only its grip shows, or bring it back (搂7.4).

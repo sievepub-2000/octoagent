@@ -1176,6 +1176,8 @@ impl Controller {
             }
         });
         let this = Rc::clone(self);
+        vm.on_toggle_maximize(move || this.toggle_maximize(None));
+        let this = Rc::clone(self);
         vm.on_close(move || this.close_panel());
         let this = Rc::clone(self);
         vm.on_main_menu(move |x, y| this.open_main_menu(x, y));
@@ -1267,6 +1269,17 @@ impl Controller {
                     tracing::debug!("initial panel width: {e}");
                 }
                 *self.dock.borrow_mut() = Some(dock);
+                // A title-bar double-click and Win+Up maximize the panel the same way the button
+                // does. They arrive inside the window procedure: the work runs right after it.
+                let weak = Rc::downgrade(self);
+                oa_platform_windows::set_maximize_handler(panel, move |maximize| {
+                    let weak = weak.clone();
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                        if let Some(this) = weak.upgrade() {
+                            this.toggle_maximize(maximize.then_some(true));
+                        }
+                    });
+                });
                 tracing::info!(width, "docking engine ready");
             }
             Err(e) => tracing::warn!("docking engine unavailable: {e}"),
@@ -1346,8 +1359,41 @@ impl Controller {
                 self.apply_dock_state(state);
             }
             oa_dock::DockEvent::Followed { us } => tracing::trace!(us, "followed"),
+            oa_dock::DockEvent::Maximized(on) => {
+                tracing::info!(maximized = on, "panel maximize state");
+                if let Some(app) = self.window.upgrade() {
+                    app.global::<ShellVM>().set_maximized(*on);
+                    sync_resize_edges(&app);
+                }
+            }
         }
     }
+
+    /// Maximize the panel or put it back (title-bar button, double-click, Win+Up). `want` is
+    /// `Some(true)` for "maximize only" (Win+Up on a maximized panel changes nothing), `None` for a
+    /// toggle. A docked panel is detached while maximized and docked again on restore (§6.3).
+    #[cfg(windows)]
+    fn toggle_maximize(self: &Rc<Self>, want: Option<bool>) {
+        let result = {
+            let dock = self.dock.borrow();
+            let Some(dock) = dock.as_ref() else { return };
+            if want.is_some_and(|w| w == dock.maximized()) {
+                return;
+            }
+            if let Some(app) = self.window.upgrade() {
+                app.global::<ShellVM>().set_collapsed(false);
+            }
+            dock.toggle_maximized()
+        };
+        match result {
+            Ok(on) => tracing::info!(maximized = on, "panel maximize toggled"),
+            Err(e) => tracing::warn!("maximize: {e}"),
+        }
+        self.refresh_dock();
+    }
+
+    #[cfg(not(windows))]
+    fn toggle_maximize(self: &Rc<Self>, _want: Option<bool>) {}
 
     fn apply_dock_state(self: &Rc<Self>, state: &oa_core::bus::DockState) {
         let Some(app) = self.window.upgrade() else { return };
@@ -1377,20 +1423,11 @@ impl Controller {
         let side = info.side.to_string();
         app.global::<oa_ui::DockVM>().set_info(info);
         app.global::<ShellVM>().set_docked(docked);
-        app.global::<ShellVM>()
-            .set_docked_side(SharedString::from(side.clone()));
+        app.global::<ShellVM>().set_docked_side(SharedString::from(side));
         if !docked {
             app.global::<ShellVM>().set_collapsed(false);
         }
-        // The edge flush against the document carries the collapse grip, so it must not act as a
-        // resize border (§6.3); the free edge keeps its grip. A collapsed panel is *all* grip —
-        // both of its 8 px borders would cover it, so neither resizes.
-        #[cfg(windows)]
-        if let Some(id) = panel_window_id(&app) {
-            let collapsed = app.global::<ShellVM>().get_collapsed();
-            let (left, right) = (docked && side == "right", docked && side == "left");
-            oa_platform_windows::set_locked_edges(id, collapsed || left, collapsed || right);
-        }
+        sync_resize_edges(&app);
         // Remember the side per application so the next dock reuses it.
         if let oa_core::bus::DockState::Docked { target, side } = state {
             self.remember_dock_side(&target.process, *side);
@@ -6663,12 +6700,16 @@ impl Controller {
     /// Store the size the user dragged the panel to (settings are written on quit / next change,
     /// so dragging does not hit the disk on every frame).
     fn remember_size(self: &Rc<Self>, width: i32, height: i32) {
-        // While collapsed the width is the grip's, not a size the user chose.
-        if self
-            .window
-            .upgrade()
-            .is_some_and(|a| a.global::<ShellVM>().get_collapsed())
-        {
+        // While collapsed the width is the grip's, and while maximized the screen's: neither is a
+        // size the user chose, and restoring (now or after a restart) goes back to the one before.
+        if self.window.upgrade().is_some_and(|a| {
+            let vm = a.global::<ShellVM>();
+            vm.get_collapsed() || vm.get_maximized()
+        }) {
+            if let Some(app) = self.window.upgrade() {
+                update_compact(&app);
+            }
+            self.reclip(&self.window.upgrade());
             return;
         }
         let (w, h) = (
@@ -7780,6 +7821,31 @@ fn min_content_width(ui: &oa_core::settings::UiSettings) -> u32 {
 /// docked window is this much wider than the chosen panel width, so the content keeps its full
 /// width — without it the right-hand icon rail was cut by 14 px whenever the panel was docked.
 const COLLAPSE_GRIP: u32 = 14;
+
+/// Which edges resize the panel (§6.3). Floating: every edge and corner. Docked: only the edge
+/// facing the document — the engine turns it into a new panel width and the document gives way —
+/// and only the outer part of it, so the collapse grip drawn there still folds the panel. Collapsed
+/// (the window is all grip) or maximized: none.
+#[cfg(windows)]
+fn sync_resize_edges(app: &AppWindow) {
+    use oa_platform_windows::ResizeEdges;
+    let Some(id) = panel_window_id(app) else { return };
+    let vm = app.global::<ShellVM>();
+    let edges = if vm.get_collapsed() || vm.get_maximized() {
+        ResizeEdges::None
+    } else if vm.get_docked() {
+        // Docked on the document's right, the document is on the panel's left.
+        ResizeEdges::Inner {
+            left: vm.get_docked_side() == "right",
+        }
+    } else {
+        ResizeEdges::All
+    };
+    oa_platform_windows::set_resize_edges(id, edges);
+}
+
+#[cfg(not(windows))]
+fn sync_resize_edges(_app: &AppWindow) {}
 
 /// Tell Windows the smallest size the panel may be dragged to — the same minimum the layout
 /// declares in `app.slint` (glass minimum + rails x 540 expanded, the 14 px grip while collapsed) — so the right-hand

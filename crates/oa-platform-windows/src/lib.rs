@@ -19,6 +19,8 @@ pub mod editctl;
 pub mod frame;
 /// Whether OpenGL runs on a real graphics card (renderer choice).
 pub mod gpu;
+/// The frame's hit test (edges, caption), tested on every platform.
+pub mod hit;
 #[cfg(windows)]
 pub mod hotkey;
 pub mod identity;
@@ -56,7 +58,11 @@ pub use autostart::WinAutostart;
 pub use backdrop::WinBackdrop;
 pub use classify::{classify_app, is_dockable};
 #[cfg(windows)]
-pub use frame::{install_frameless, remove_frameless, set_caption_band, set_locked_edges, set_min_size};
+pub use frame::{
+    install_frameless, remove_frameless, set_caption_band, set_maximize_handler, set_min_size,
+    set_resize_edges,
+};
+pub use hit::ResizeEdges;
 pub use identity::WinIdentity;
 #[cfg(windows)]
 pub use input::WinInput;

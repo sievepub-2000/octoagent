@@ -20,6 +20,12 @@ msgstr "浮动置顶"
 msgid "Minimize"
 msgstr "最小化"
 
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "Restore"
+msgstr "还原"
+
 msgid "Close"
 msgstr "关闭"
 

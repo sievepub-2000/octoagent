@@ -1,4 +1,4 @@
-// A · title bar (§6.3): menu, wordmark, model badge, pin, minimize, close.
+// A · title bar (§6.3): menu, wordmark, model badge, pin, minimize, maximize/restore, close.
 //
 // Dragging is done by Windows itself: the strip between the menu button and the right-hand button
 // group is reported to Rust as the window's caption (`ShellVM.caption-band`), and the platform
@@ -132,6 +132,14 @@ export component TitleBar inherits Rectangle {
                     icon: "minimize";
                     tooltip: I18n.tr("Minimize", I18n.rev);
                     clicked => { ShellVM.minimize(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: ShellVM.maximized ? "restore" : "maximize";
+                    tooltip: ShellVM.maximized ? I18n.tr("Restore", I18n.rev) : I18n.tr("Maximize", I18n.rev);
+                    clicked => { ShellVM.toggle-maximize(); }
                 }
             }
             VerticalLayout {

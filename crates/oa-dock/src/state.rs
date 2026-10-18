@@ -56,6 +56,17 @@ struct MaxPin {
     prev_was_maximized: bool,
 }
 
+/// The panel filling the work area after the user asked for it to be maximized.
+#[derive(Clone, Copy, Debug)]
+struct PanelMax {
+    /// Where the panel goes back to when it is restored floating.
+    restore: PhysRect,
+    /// The window and side it was docked to, if it was: restoring docks it there again.
+    redock: Option<(WindowId, DockSide)>,
+    /// The rectangle it was given; a move or resize away from it ends the maximized state.
+    filled: PhysRect,
+}
+
 /// Platform-independent docking engine. One instance per panel.
 ///
 /// Not `Send`/`Sync`: it must live on the thread that owns the panel window
@@ -79,6 +90,8 @@ pub(crate) struct DockInner {
     extra_dockable: Vec<String>,
     /// Panel width in logical pixels (dip), remembered per process.
     panel_width_dip: i32,
+    /// Set while the panel is maximized (title-bar button or double-click).
+    panel_max: Option<PanelMax>,
     /// Folded away next to the target: only the collapse grip stays visible (§7.4).
     collapsed: bool,
     memory: Memory,
@@ -105,6 +118,9 @@ const RAISE_FLAGS: FrameFlags = FrameFlags {
 /// Width of the collapsed panel: the grip drawn by `CollapseRail`, in dip.
 const COLLAPSED_WIDTH_DIP: i32 = 14;
 
+/// Narrowest a document window is made when the docked panel is widened into it, in dip.
+const MIN_TARGET_DIP: i32 = 320;
+
 impl DockInner {
     /// Create the engine in the `Floating` state. Watch handles are installed
     /// later via [`Self::set_watches`] by the owner (`crate::Dock`).
@@ -129,6 +145,7 @@ impl DockInner {
             drag_start: None,
             extra_dockable: Vec::new(),
             panel_width_dip,
+            panel_max: None,
             collapsed: false,
             memory: Memory::default(),
             latency_samples: Vec::new(),
@@ -486,9 +503,164 @@ impl DockInner {
     }
 
     /// Remember a new expanded panel width and re-place the panel.
+    ///
+    /// During the user's own move/size loop only the width is stored: re-placing the panel then
+    /// would pull its inner edge back under the pointer. The loop's end re-places it
+    /// ([`Self::finish_docked_resize`]).
     pub(crate) fn set_panel_width(&mut self, dip: i32) -> PResult<()> {
-        self.panel_width_dip = self.clamp_width(dip);
+        let dip = self.clamp_width(dip);
+        // 1 dip either way is the DPI rounding of a width the engine itself just applied.
+        if self.drag != Drag::None || (self.docked.is_some() && (dip - self.panel_width_dip).abs() <= 1) {
+            self.panel_width_dip = dip;
+            return Ok(());
+        }
+        self.panel_width_dip = dip;
         self.reposition()
+    }
+
+    /// True while the panel fills the work area at the user's request.
+    pub(crate) fn panel_maximized(&self) -> bool {
+        self.panel_max.is_some()
+    }
+
+    /// Maximize the panel, or restore it when it is maximized. Returns the new state.
+    pub(crate) fn toggle_panel_maximized(&mut self) -> PResult<bool> {
+        if self.panel_max.is_some() {
+            self.restore_panel()?;
+            Ok(false)
+        } else {
+            self.maximize_panel()?;
+            Ok(true)
+        }
+    }
+
+    /// Fill the work area of the panel's monitor. A docked panel is detached first (the document
+    /// gets its own size back) and docked again on restore.
+    fn maximize_panel(&mut self) -> PResult<()> {
+        if self.panel_max.is_some() {
+            return Ok(());
+        }
+        let redock = self.docked_target_side();
+        if redock.is_some() {
+            self.collapsed = false;
+            self.undock();
+        }
+        // Taken after the undock, which gives the panel its own floating size back (the docked
+        // rectangle has the document's height).
+        let restore = self.windows.frame(self.panel)?;
+        let filled = self.windows.work_area(self.panel)?;
+        self.panel_max = Some(PanelMax {
+            restore,
+            redock,
+            filled,
+        });
+        // Announced before the resize, so the size it causes is not remembered as the user's.
+        self.emit(DockEvent::Maximized(true));
+        tracing::info!(?restore, ?filled, redock = ?redock.map(|(t, s)| (t.0, s)), "panel maximized");
+        if let Err(e) = self.windows.set_frame(self.panel, filled, FrameFlags::default()) {
+            self.panel_max = None;
+            self.emit(DockEvent::Maximized(false));
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Back from maximized: docked again to the window it came from when that window is still
+    /// there, otherwise floating at the rectangle it had.
+    fn restore_panel(&mut self) -> PResult<()> {
+        let Some(max) = self.panel_max.take() else {
+            return Ok(());
+        };
+        if let Some((target, side)) = max.redock {
+            match self.dock_to(target, Some(side)) {
+                Ok(()) => {
+                    tracing::info!(target = target.0, ?side, "panel restored: docked again");
+                    self.emit(DockEvent::Maximized(false));
+                    return Ok(());
+                }
+                Err(e) => {
+                    tracing::info!(error = %e, "panel restored: the window it was docked to is gone, floating")
+                }
+            }
+        }
+        let r = self
+            .windows
+            .set_frame(self.panel, max.restore, FrameFlags::default());
+        self.emit(DockEvent::Maximized(false));
+        tracing::info!(rect = ?max.restore, "panel restored");
+        r
+    }
+
+    /// A move/size loop of a docked panel changed its size: the user dragged the edge that faces
+    /// the document (the only one that resizes while docked). The panel keeps its outer edge, the
+    /// document yields the space on its near side — or gets back what an earlier narrowing took —
+    /// and the panel is placed flush again.
+    fn finish_docked_resize(&mut self) {
+        let Some(info) = self.docked.as_ref() else { return };
+        let (target, side, squeezed_from) = (info.target.id, info.side, info.squeezed_from);
+        let (Ok(actual), Ok(t), Ok(work)) = (
+            self.windows.frame(self.panel),
+            self.windows.frame(target),
+            self.windows.work_area(target),
+        ) else {
+            return;
+        };
+        let f = self.windows.scale_factor(target).unwrap_or(1.0);
+        #[allow(clippy::cast_possible_truncation)] // window widths
+        let dip = self.clamp_width((f64::from(actual.w) / f).round() as i32);
+        self.panel_width_dip = dip;
+        let panel_w = self.panel_width_phys(target);
+        let gap = self.gap_phys(target);
+        // Where the document's near edge goes: beside the panel's new inner edge.
+        let (outer, wanted_w) = match side {
+            DockSide::Right => {
+                let outer = actual.right().min(work.right());
+                (outer, outer - panel_w - gap - t.x)
+            }
+            DockSide::Left => {
+                let outer = actual.x.max(work.x);
+                (outer, t.right() - (outer + panel_w + gap))
+            }
+        };
+        // Wider than before only up to what the window had before it was narrowed for the panel.
+        let widest = squeezed_from.map_or(t.w, |b| b.w.min(work.w)).max(t.w);
+        let narrowest = geometry::scale(MIN_TARGET_DIP, f).min(t.w);
+        let new_w = wanted_w.min(widest);
+        tracing::info!(
+            target = target.0,
+            ?side,
+            panel = ?actual,
+            window = ?t,
+            dip,
+            outer,
+            new_w,
+            "docked panel resized on its inner edge"
+        );
+        if new_w >= narrowest && new_w != t.w {
+            let fitted = PhysRect {
+                x: match side {
+                    DockSide::Right => t.x,
+                    DockSide::Left => t.right() - new_w,
+                },
+                w: new_w,
+                ..t
+            };
+            if self.windows.set_frame(target, fitted, FOLLOW_FLAGS).is_ok()
+                && let Some(info) = self.docked.as_mut()
+                && new_w < t.w
+                && info.squeezed_from.is_none()
+            {
+                info.squeezed_from = Some(t);
+            }
+        }
+        // Too narrow for the document to give way (or nothing left to give): move it instead.
+        self.make_room();
+        self.snap_back();
+        if let Ok(w) = self.windows.describe(target) {
+            self.memory
+                .width_by_app
+                .insert(w.process.to_lowercase(), self.panel_width_dip);
+        }
     }
 
     /// Re-place the panel for the current width / collapsed state.
@@ -868,7 +1040,26 @@ impl DockInner {
                     resized,
                     "panel move ended"
                 );
+                // A maximized panel moved or sized by hand is no longer maximized, and is not
+                // snapped anywhere: the user put it where it is.
+                if let Some(max) = self.panel_max
+                    && !self
+                        .windows
+                        .frame(self.panel)
+                        .is_ok_and(|f| same_rect(f, max.filled))
+                {
+                    tracing::info!("panel move: the maximized panel was moved, no longer maximized");
+                    self.panel_max = None;
+                    self.emit(DockEvent::Maximized(false));
+                    return;
+                }
+                if self.panel_max.is_some() {
+                    return;
+                }
                 match kind {
+                    // The user dragged the edge facing the document: the width changes, the pair
+                    // does not move.
+                    Drag::Docked if resized => self.finish_docked_resize(),
                     // A window narrowed from maximized fills the screen beside the panel: there is
                     // nowhere to take it, and pulling the panel off would cover it. Back in place.
                     Drag::Docked if self.target_pinned() => {
@@ -1091,6 +1282,11 @@ impl DockInner {
             self.set_state(DockState::Floating);
         }
     }
+}
+
+/// Equal up to the pixel of rounding a frame can come back with.
+fn same_rect(a: PhysRect, b: PhysRect) -> bool {
+    (a.x - b.x).abs() <= 2 && (a.y - b.y).abs() <= 2 && (a.w - b.w).abs() <= 2 && (a.h - b.h).abs() <= 2
 }
 
 /// Heuristic fullscreen test: the window covers (at least) its monitor's work

@@ -20,6 +20,12 @@ msgstr "常に手前に表示"
 msgid "Minimize"
 msgstr "最小化"
 
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "Restore"
+msgstr "元に戻す"
+
 msgid "Close"
 msgstr "閉じる"
 
