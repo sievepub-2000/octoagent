@@ -71,7 +71,6 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 base64 = "0.22"
 # native-tls = SChannel (Windows) / Security.framework (macOS): OS certificate store, no aws-lc (CMake/NASM) build deps.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "http2", "system-proxy", "charset"] }
-eventsource-stream = "0.2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 rusqlite_migration = "2"
 keyring = "4"
@@ -83,7 +82,7 @@ semver = "1"
 sys-locale = "0.3"
 parking_lot = "0.12"
 regex = "1"
-sha2 = "0.11"
+sha2 = "0.10"
 hex = "0.4"
 interprocess = "2"
 slint = { version = "=1.17.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-femtovg", "accessibility", "raw-window-handle-06", "unstable-winit-030", "system-tray"] }
@@ -134,6 +133,26 @@ codegen-units = 1
 panic = "unwind"
 strip = "symbols"
 debug = "line-tables-only"
+
+# Off the hot path (PDF and HTML reading, the JavaScript engine): built for size, not speed.
+[profile.release.package.pdf-extract]
+opt-level = "s"
+[profile.release.package.lopdf]
+opt-level = "s"
+[profile.release.package.html5ever]
+opt-level = "s"
+[profile.release.package.markup5ever]
+opt-level = "s"
+[profile.release.package.htmd]
+opt-level = "s"
+[profile.release.package.dom_smoothie]
+opt-level = "s"
+[profile.release.package.dom_query]
+opt-level = "s"
+[profile.release.package.rquickjs-core]
+opt-level = "s"
+[profile.release.package.rquickjs-sys]
+opt-level = "s"
 
 [profile.dev.package."*"]
 opt-level = 1        # keep dependencies (Slint, femtovg) usable in debug builds
