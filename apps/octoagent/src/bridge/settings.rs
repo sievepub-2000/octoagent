@@ -168,7 +168,7 @@ pub const SPECS: &[Spec] = &[
     row!(
         "general.start_hidden",
         "general",
-        "Start in the tray only",
+        "Start in the tray only at sign-in",
         "",
         Kind::Toggle
     ),

@@ -277,7 +277,7 @@ fn start(args: Args) -> Result<()> {
         crate::journal::clear(&ctl.journal_path());
     }
 
-    let start_hidden = args.start_hidden.unwrap_or(ctl.settings().general.start_hidden);
+    let start_hidden = args.starts_hidden(ctl.settings().general.start_hidden);
     if start_hidden {
         tracing::info!(
             from_args = ?args.start_hidden,

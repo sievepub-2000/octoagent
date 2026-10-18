@@ -325,8 +325,8 @@ msgstr "詳細設定と診断"
 msgid "Start with Windows"
 msgstr "Windows 起動時に開始"
 
-msgid "Start in the tray only"
-msgstr "起動時はトレイアイコンのみ表示"
+msgid "Start in the tray only at sign-in"
+msgstr "サインイン時の起動はトレイアイコンのみ表示"
 
 msgid "System notifications"
 msgstr "システム通知"

@@ -325,8 +325,8 @@ msgstr "고급 및 진단"
 msgid "Start with Windows"
 msgstr "Windows 시작 시 실행"
 
-msgid "Start in the tray only"
-msgstr "시작 시 트레이 아이콘만 표시"
+msgid "Start in the tray only at sign-in"
+msgstr "로그인 시 시작하면 트레이 아이콘만 표시"
 
 msgid "System notifications"
 msgstr "시스템 알림"

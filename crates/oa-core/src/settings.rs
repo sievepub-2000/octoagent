@@ -398,7 +398,7 @@ pub enum Renderer {
 pub struct GeneralSettings {
     /// `general.autostart` - start with the OS (default on).
     pub autostart: bool,
-    /// `general.start_hidden` - start minimized to the tray (default on).
+    /// `general.start_hidden` - when started at logon, start minimized to the tray (default on).
     pub start_hidden: bool,
     /// `general.language` - UI language: `"system"` or a BCP 47 locale of a built-in language or an
     /// installed language pack (`"zh-CN"`, `"en-US"`, `"ja-JP"` …). A string, not an enum, because

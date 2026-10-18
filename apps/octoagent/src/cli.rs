@@ -5,9 +5,9 @@ use std::path::PathBuf;
 /// Parsed command line.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
-    /// `--autostart`: started by the OS at logon (implies starting hidden).
+    /// `--autostart`: started by the OS at logon (hidden when `general.start_hidden` says so).
     pub autostart: bool,
-    /// `--start-hidden` / `--show`: override `general.start_hidden`.
+    /// `--start-hidden` / `--show`: whether to start hidden, whatever `general.start_hidden` says.
     pub start_hidden: Option<bool>,
     /// `--install-theme <file>` (also used when a `.octheme` file is opened).
     pub install_theme: Option<PathBuf>,
@@ -48,11 +48,21 @@ pub enum Print {
     Version,
 }
 
+impl Args {
+    /// Whether the panel starts hidden (tray only). `--show` / `--start-hidden` decide; else a
+    /// start at logon follows `general.start_hidden` (`setting`); any other start (setup's
+    /// "launch now" or its relaunch after an upgrade, the Start menu, Explorer) shows the panel.
+    #[must_use]
+    pub fn starts_hidden(&self, setting: bool) -> bool {
+        self.start_hidden.unwrap_or(self.autostart && setting)
+    }
+}
+
 /// Usage text (English; the CLI is not translated).
 pub const USAGE: &str = "\
 octoagent [options] [files…]
 
-  --autostart                started by Windows at logon (starts hidden)
+  --autostart                started by Windows at logon (hidden if general.start_hidden)
   --start-hidden             start with only the tray icon
   --show                     start with the panel visible
   --new-panel                open another panel in the running instance
@@ -85,10 +95,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             }
         };
         match a.as_str() {
-            "--autostart" => {
-                out.autostart = true;
-                out.start_hidden.get_or_insert(true);
-            }
+            "--autostart" => out.autostart = true,
             "--start-hidden" => out.start_hidden = Some(true),
             "--show" => out.start_hidden = Some(false),
             "--new-panel" => out.new_panel = true,
@@ -148,9 +155,22 @@ mod tests {
     fn flags_and_values() {
         let a = parse_str("--autostart --install-theme C:\\a.octheme --renderer software");
         assert!(a.autostart);
-        assert_eq!(a.start_hidden, Some(true));
+        assert_eq!(a.start_hidden, None);
         assert_eq!(a.install_theme, Some(PathBuf::from("C:\\a.octheme")));
         assert_eq!(a.renderer.as_deref(), Some("software"));
+    }
+
+    #[test]
+    fn only_a_start_at_logon_follows_the_start_hidden_setting() {
+        for setting in [true, false] {
+            // Setup's relaunch, the Start menu, Explorer: no flag.
+            assert!(!parse_str("").starts_hidden(setting));
+            assert_eq!(parse_str("--autostart").starts_hidden(setting), setting);
+            assert!(parse_str("--start-hidden").starts_hidden(setting));
+            assert!(!parse_str("--show").starts_hidden(setting));
+            assert!(!parse_str("--autostart --show").starts_hidden(setting));
+            assert!(parse_str("--autostart --start-hidden").starts_hidden(setting));
+        }
     }
 
     #[test]

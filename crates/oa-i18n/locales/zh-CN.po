@@ -325,8 +325,8 @@ msgstr "高级与诊断"
 msgid "Start with Windows"
 msgstr "开机自动启动"
 
-msgid "Start in the tray only"
-msgstr "启动时只显示托盘图标"
+msgid "Start in the tray only at sign-in"
+msgstr "开机启动时只显示托盘图标"
 
 msgid "System notifications"
 msgstr "系统通知"
