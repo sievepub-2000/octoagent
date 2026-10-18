@@ -91,7 +91,7 @@ impl BrowserConfig {
 }
 
 struct Running {
-    _child: Child,
+    child: Child,
     cdp: Cdp,
     session: String,
 }
@@ -337,11 +337,7 @@ impl Browser {
             .to_owned();
         fence::start(&cdp, &session, self.cfg.allowed_hosts.clone(), self.cfg.timeout).await?;
         tracing::info!(browser = %exe.display(), "agent browser started");
-        Ok(Running {
-            _child: child,
-            cdp,
-            session,
-        })
+        Ok(Running { child, cdp, session })
     }
 
     /// Runs `f` on the page, starting the browser first when needed.
@@ -514,11 +510,19 @@ impl Browser {
 
     /// Closes the browser (it starts again on the next call).
     pub async fn close(&self) {
-        if let Some(running) = self.state.lock().await.take() {
+        if let Some(mut running) = self.state.lock().await.take() {
             let _ = running
                 .cdp
                 .call("Browser.close", json!({}), None, Duration::from_secs(3))
                 .await;
+            // Wait for the process to end: a browser started again on the same profile while this
+            // one is still exiting hands its request over and quits (exit code 21).
+            if tokio::time::timeout(Duration::from_secs(5), running.child.wait())
+                .await
+                .is_err()
+            {
+                let _ = running.child.kill().await;
+            }
         }
     }
 
