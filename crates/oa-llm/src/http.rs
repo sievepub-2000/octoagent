@@ -202,6 +202,12 @@ where
     let secret = cfg.api_key.clone();
     let client = build_client(&cfg)?;
     let deadline = tokio::time::Instant::now() + cfg.timeout;
+    let headers = cfg.endpoint.apply(&headers, cfg.api_key.as_deref());
+    let mut body = body;
+    if crate::is_auto_model(&cfg.model) {
+        let served = crate::served_model(&cfg).await?;
+        body["model"] = serde_json::Value::String(served);
+    }
     let body_text =
         serde_json::to_string(&body).map_err(|e| LlmError::Protocol(format!("serialize request: {e}")))?;
 
@@ -407,18 +413,19 @@ async fn try_open(
     client: &reqwest::Client,
     cfg: &ModelConfig,
     url: &str,
-    headers: &[(&'static str, String)],
+    headers: &[(String, String)],
     body: &str,
     cancel: &CancellationToken,
     deadline: tokio::time::Instant,
 ) -> Result<reqwest::Response, (LlmError, Option<Duration>)> {
+    let url = cfg.endpoint.url_with_query(url);
     let mut rb = client
-        .post(url)
+        .post(url.as_str())
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(reqwest::header::ACCEPT, "text/event-stream")
         .body(body.to_string());
     for (k, v) in headers {
-        rb = rb.header(*k, v);
+        rb = rb.header(k.as_str(), v);
     }
     let first = FIRST_BYTE_TIMEOUT.min(remaining(deadline));
     if first.is_zero() {
@@ -494,6 +501,7 @@ mod tests {
             proxy,
             compat: crate::compat::Compat::default(),
             thinking: crate::compat::ThinkingLevel::Default,
+            endpoint: Default::default(),
         }
     }
 

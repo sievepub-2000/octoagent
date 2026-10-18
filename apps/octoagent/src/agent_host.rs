@@ -1723,6 +1723,11 @@ pub fn model_config(profile: &LlmProfile, llm: &LlmSettings, api_key: Option<Str
         proxy: llm.proxy.clone().filter(|p| !p.trim().is_empty()),
         compat: compat_for(&profile.preset),
         thinking: thinking_level(profile.thinking),
+        endpoint: oa_llm::Endpoint {
+            auth_header: profile.auth_header.trim().to_owned(),
+            headers: profile.headers.clone().into_iter().collect(),
+            query: profile.query.clone().into_iter().collect(),
+        },
     }
 }
 

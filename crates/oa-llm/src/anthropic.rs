@@ -265,6 +265,7 @@ mod tests {
             proxy: None,
             compat: crate::compat::Compat::default(),
             thinking: crate::compat::ThinkingLevel::Default,
+            endpoint: Default::default(),
         }
     }
 

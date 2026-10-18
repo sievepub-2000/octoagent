@@ -27,11 +27,18 @@ pub async fn embed(cfg: &ModelConfig, inputs: &[String]) -> Result<Vec<Vec<f32>>
         .map(|s| s.chars().take(MAX_INPUT_CHARS).collect())
         .collect();
     let mut request = build_client(cfg)?
-        .post(format!("{base}/embeddings"))
+        .post(cfg.endpoint.url_with_query(&format!("{base}/embeddings")))
         .timeout(cfg.timeout)
         .json(&json!({ "model": cfg.model, "input": clipped }));
-    if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.is_empty()) {
-        request = request.bearer_auth(key);
+    let protocol: Vec<(&'static str, String)> = cfg
+        .api_key
+        .as_deref()
+        .filter(|k| !k.is_empty())
+        .map(|k| ("authorization", format!("Bearer {k}")))
+        .into_iter()
+        .collect();
+    for (k, v) in cfg.endpoint.apply(&protocol, cfg.api_key.as_deref()) {
+        request = request.header(k, v);
     }
     let response = request.send().await.map_err(|e| {
         if e.is_timeout() {

@@ -28,6 +28,7 @@ async fn real_tool_calling_conversation() {
         proxy: None,
         compat: oa_llm::Compat::default(),
         thinking: oa_llm::ThinkingLevel::Default,
+        endpoint: Default::default(),
     };
     let model = client(cfg).expect("client");
     let req = ChatRequest {

@@ -365,6 +365,7 @@ mod tests {
             proxy: None,
             compat: Compat::for_provider("google"),
             thinking: ThinkingLevel::Default,
+            endpoint: Default::default(),
         }
     }
 

@@ -4824,6 +4824,7 @@ impl Controller {
                     preset: String::new(),
                     thinking: oa_core::settings::ThinkingSetting::Off,
                     key_from: String::new(),
+                    ..Default::default()
                 });
                 changed = true;
             }
@@ -4870,6 +4871,7 @@ impl Controller {
             preset: String::new(),
             thinking: oa_core::settings::ThinkingSetting::Off,
             key_from: String::new(),
+            ..Default::default()
         });
         if s.kb.embedding_cloud_profile.is_none() {
             s.kb.embedding_cloud_profile = Some(CLOUD_EMBED_PROFILE.into());

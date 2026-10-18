@@ -726,6 +726,13 @@ pub struct LlmProfile {
     /// The profile whose stored API key this one uses (empty: its own). For the same service
     /// at a second address - a wired and a wireless one - so the key is stored once.
     pub key_from: String,
+    /// Header that carries the API key when the vendor does not use its protocol's own
+    /// (`Authorization: Bearer` / `x-api-key` / `x-goog-api-key`); e.g. `api-key` for Azure.
+    pub auth_header: String,
+    /// Extra HTTP headers sent with every request (no secrets: the key has its own store).
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// Extra URL query parameters, e.g. Azure's `api-version`.
+    pub query: std::collections::BTreeMap<String, String>,
 }
 
 impl LlmProfile {
@@ -756,6 +763,9 @@ impl Default for LlmProfile {
             preset: "vllm".to_string(),
             thinking: ThinkingSetting::Off,
             key_from: String::new(),
+            auth_header: String::new(),
+            headers: std::collections::BTreeMap::new(),
+            query: std::collections::BTreeMap::new(),
         }
     }
 }

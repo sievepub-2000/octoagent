@@ -86,6 +86,7 @@ mod tests {
             proxy: None,
             compat: crate::Compat::default(),
             thinking: crate::ThinkingLevel::Default,
+            endpoint: Default::default(),
         }
     }
 

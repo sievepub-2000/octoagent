@@ -363,6 +363,7 @@ mod tests {
             proxy: None,
             compat: Compat::for_provider("openai"),
             thinking: ThinkingLevel::Default,
+            endpoint: Default::default(),
         }
     }
 

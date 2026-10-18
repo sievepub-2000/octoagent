@@ -303,6 +303,7 @@ mod tests {
             proxy: None,
             compat: crate::compat::Compat::default(),
             thinking: crate::compat::ThinkingLevel::Default,
+            endpoint: Default::default(),
         }
     }
 
@@ -606,6 +607,118 @@ mod tests {
             .await
             .expect("stream opens");
         stream.map(|d| d.expect("delta")).collect().await
+    }
+
+    /// A server like a local multi-model runtime: `/models` lists what it serves, and every
+    /// request it saw is kept (request line plus headers plus body) for the test to check.
+    fn recording_server(models: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut got = Vec::new();
+                let mut buf = [0u8; 16 * 1024];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, rest)| {
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(str::trim)
+                                    .and_then(|v| v.parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        rest.len() >= len
+                    });
+                    if n == 0 || complete {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&got).into_owned();
+                log.lock().unwrap_or_else(|e| e.into_inner()).push(text.clone());
+                let (kind, body) = if text.starts_with("GET ") {
+                    ("application/json", models.to_owned())
+                } else {
+                    (
+                        "text/event-stream",
+                        concat!(
+                            r#"data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                            "\n\n",
+                            "data: [DONE]\n\n"
+                        )
+                        .to_owned(),
+                    )
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(reply.as_bytes());
+                let _ = s.read(&mut buf);
+            }
+        });
+        (port, seen)
+    }
+
+    #[tokio::test]
+    async fn auto_model_and_vendor_endpoint_reach_the_server() {
+        let (port, seen) = recording_server(r#"{"data":[{"id":"glm53"},{"id":"qwen38-flash-next"}]}"#);
+        let mut c = cfg();
+        c.base_url = format!("http://127.0.0.1:{port}/v1");
+        c.model = crate::AUTO_MODEL.into();
+        c.api_key = Some("sk-local".into());
+        c.retries = 0;
+        c.endpoint = crate::Endpoint {
+            auth_header: "api-key".into(),
+            headers: vec![("X-Team".into(), "office".into())],
+            query: vec![("api-version".into(), "1".into())],
+        };
+        let model = std::sync::Arc::new(OpenAiModel::new(c).expect("model"));
+        let req = ChatRequest {
+            messages: vec![ChatMessage::User(vec![ContentPart::Text("hi".into())])],
+            tools: Vec::new(),
+            temperature: None,
+            max_tokens: None,
+        };
+        let stream = model
+            .stream_boxed(req, CancellationToken::new())
+            .await
+            .expect("stream opens");
+        let text: String = stream
+            .filter_map(|d| async move {
+                match d {
+                    Ok(ChatDelta::Text(t)) => Some(t),
+                    _ => None,
+                }
+            })
+            .collect()
+            .await;
+        assert_eq!(text, "ok");
+        let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        let (list, chat) = (seen[0].to_ascii_lowercase(), &seen[1]);
+        assert!(list.starts_with("get /v1/models?api-version=1 "), "{list}");
+        assert!(list.contains("api-key: sk-local"), "{list}");
+        assert!(
+            chat.starts_with("POST /v1/chat/completions?api-version=1 "),
+            "{chat}"
+        );
+        let lower = chat.to_ascii_lowercase();
+        assert!(lower.contains("api-key: sk-local"), "{chat}");
+        assert!(!lower.contains("authorization:"), "{chat}");
+        assert!(lower.contains("x-team: office"), "{chat}");
+        assert!(
+            chat.contains(r#""model":"glm53""#),
+            "the first served model: {chat}"
+        );
     }
 
     #[tokio::test]

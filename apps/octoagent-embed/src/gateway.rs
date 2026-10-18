@@ -367,6 +367,7 @@ fn model_config(
             ..oa_llm::Compat::default()
         },
         thinking: oa_llm::ThinkingLevel::Off,
+        endpoint: oa_llm::Endpoint::default(),
     }
 }
 

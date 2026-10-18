@@ -49,6 +49,7 @@ fn model_from_env() -> Option<ModelConfig> {
         proxy: None,
         compat: oa_llm::Compat::default(),
         thinking: oa_llm::ThinkingLevel::Off,
+        endpoint: Default::default(),
     })
 }
 

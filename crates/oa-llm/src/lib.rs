@@ -15,6 +15,7 @@ pub mod gemini;
 pub mod openai;
 pub mod responses;
 pub mod sse;
+pub mod vendors;
 
 #[path = "types.rs"]
 pub(crate) mod chat_types;
@@ -29,8 +30,8 @@ pub use plugin::{LlmPlugin, ModelProfile};
 
 /// Neutral chat types; re-exported at the crate root (definitions in `types.rs`).
 pub use chat_types::{
-    ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream, ModelConfig,
-    Provider, StopReason, ToolCall, ToolSpec, Usage,
+    AUTO_MODEL, ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResponse, ContentPart, DeltaStream,
+    Endpoint, ModelConfig, Provider, StopReason, ToolCall, ToolSpec, Usage,
 };
 pub(crate) use chat_types::{base64_encode, map_anthropic_stop, map_openai_finish};
 
@@ -213,17 +214,60 @@ pub struct ProbeResult {
     pub tools_ok: bool,
 }
 
+/// Whether `model` asks for whatever the server serves ([`AUTO_MODEL`] or nothing).
+pub fn is_auto_model(model: &str) -> bool {
+    let m = model.trim();
+    m.is_empty() || m.eq_ignore_ascii_case(AUTO_MODEL)
+}
+
+/// The model an [`AUTO_MODEL`] config talks to: the first one the server lists, remembered per
+/// base URL for the rest of the run.
+pub(crate) async fn served_model(cfg: &ModelConfig) -> Result<String, LlmError> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(m) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&cfg.base_url) {
+        return Ok(m.clone());
+    }
+    let first = list_models(cfg).await?.into_iter().next().ok_or_else(|| {
+        LlmError::Protocol("model \"auto\": the server lists no models; enter the model name".into())
+    })?;
+    tracing::info!(base = %cfg.base_url, model = %first, "model \"auto\" resolved");
+    seen.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cfg.base_url.clone(), first.clone());
+    Ok(first)
+}
+
+/// A `GET` to the vendor with its auth, extra headers and query parameters.
+fn vendor_get(
+    client: &reqwest::Client,
+    cfg: &ModelConfig,
+    url: &str,
+    protocol: &[(&'static str, String)],
+) -> reqwest::RequestBuilder {
+    let mut rb = client
+        .get(cfg.endpoint.url_with_query(url).as_str())
+        .timeout(cfg.timeout);
+    for (k, v) in cfg.endpoint.apply(protocol, cfg.api_key.as_deref()) {
+        rb = rb.header(k, v);
+    }
+    rb
+}
+
 /// `GET {base_url}/models` (OpenAI-compatible) or `GET {base}/models` with
 /// `x-goog-api-key` (Gemini); Anthropic has no such endpoint so an empty
-/// list is returned.
-async fn list_models(cfg: &ModelConfig) -> Result<Vec<String>, LlmError> {
+/// list is returned. Settings use it to offer the vendor's models.
+pub async fn list_models(cfg: &ModelConfig) -> Result<Vec<String>, LlmError> {
+    let key = cfg.api_key.as_deref().filter(|k| !k.is_empty());
     if cfg.provider == Provider::Gemini {
         let client = http::build_client(cfg)?;
         let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
-        let mut rb = client.get(&url).timeout(cfg.timeout);
-        if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.is_empty()) {
-            rb = rb.header("x-goog-api-key", key);
-        }
+        let protocol: Vec<(&'static str, String)> = key
+            .map(|k| ("x-goog-api-key", k.to_owned()))
+            .into_iter()
+            .collect();
+        let rb = vendor_get(&client, cfg, &url, &protocol);
         let resp = rb.send().await.map_err(|e| http::map_reqwest_error(&e))?;
         let status = resp.status().as_u16();
         if status >= 400 {
@@ -246,10 +290,11 @@ async fn list_models(cfg: &ModelConfig) -> Result<Vec<String>, LlmError> {
     if cfg.provider != Provider::Anthropic {
         let client = http::build_client(cfg)?;
         let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
-        let mut rb = client.get(&url).timeout(cfg.timeout);
-        if let Some(key) = &cfg.api_key {
-            rb = rb.bearer_auth(key);
-        }
+        let protocol: Vec<(&'static str, String)> = key
+            .map(|k| ("authorization", format!("Bearer {k}")))
+            .into_iter()
+            .collect();
+        let rb = vendor_get(&client, cfg, &url, &protocol);
         let resp = rb.send().await.map_err(|e| http::map_reqwest_error(&e))?;
         let status = resp.status().as_u16();
         if status >= 400 {
@@ -433,6 +478,7 @@ mod tests {
             proxy: None,
             compat: Compat::default(),
             thinking: ThinkingLevel::Default,
+            endpoint: Default::default(),
         };
         let m = client(cfg.clone()).expect("openai client");
         assert!(matches!(m, AnyModel::OpenAi(_)));

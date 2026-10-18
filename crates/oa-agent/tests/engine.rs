@@ -68,6 +68,7 @@ impl ChatModel for ScriptedModel {
             proxy: None,
             compat: oa_llm::Compat::default(),
             thinking: oa_llm::ThinkingLevel::Default,
+            endpoint: Default::default(),
         })
     }
 

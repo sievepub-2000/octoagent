@@ -181,6 +181,7 @@ impl DynChatModel for ScriptedModel {
             proxy: None,
             compat: oa_llm::Compat::default(),
             thinking: ThinkingLevel::Default,
+            endpoint: Default::default(),
         })
     }
 
@@ -617,5 +618,6 @@ pub fn scripted_config() -> ModelConfig {
         proxy: None,
         compat: oa_llm::Compat::default(),
         thinking: ThinkingLevel::Default,
+        endpoint: Default::default(),
     }
 }

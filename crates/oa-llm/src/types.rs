@@ -47,6 +47,83 @@ pub struct ModelConfig {
     pub compat: crate::compat::Compat,
     /// User-selected thinking level applied via `compat`.
     pub thinking: crate::compat::ThinkingLevel,
+    /// Vendor-specific auth header, extra headers and query parameters.
+    pub endpoint: Endpoint,
+}
+
+/// The model id that means "whatever the server serves": the first id its `/models` lists.
+pub const AUTO_MODEL: &str = "auto";
+
+/// How a request reaches one vendor beyond its base URL and protocol, so one configuration shape
+/// covers nearly every vendor (Azure OpenAI's `api-key` header and `api-version` query, gateways
+/// that want their own headers, ...).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Endpoint {
+    /// Header carrying the key; empty = the protocol's own (`Authorization: Bearer`, Anthropic
+    /// `x-api-key`, Gemini `x-goog-api-key`). `authorization` sends `Bearer <key>`; any other
+    /// name sends the bare key.
+    pub auth_header: String,
+    /// Extra headers sent with every request.
+    pub headers: Vec<(String, String)>,
+    /// Extra URL query parameters sent with every request.
+    pub query: Vec<(String, String)>,
+}
+
+/// Header names that carry a key in one of the built-in protocols.
+const AUTH_HEADERS: [&str; 3] = ["authorization", "x-api-key", "x-goog-api-key"];
+
+impl Endpoint {
+    /// The headers to send: the protocol's own, with its key header swapped for `auth_header`
+    /// when one is set, then the extra headers (which win over same-named protocol headers).
+    pub fn apply(&self, protocol: &[(&'static str, String)], key: Option<&str>) -> Vec<(String, String)> {
+        let custom = self.auth_header.trim().to_ascii_lowercase();
+        let mut out: Vec<(String, String)> = protocol
+            .iter()
+            .filter(|(k, _)| custom.is_empty() || !AUTH_HEADERS.contains(&k.to_ascii_lowercase().as_str()))
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        if let Some(key) = key.filter(|k| !k.is_empty())
+            && !custom.is_empty()
+        {
+            let value = if custom == "authorization" {
+                format!("Bearer {key}")
+            } else {
+                key.to_owned()
+            };
+            out.push((custom, value));
+        }
+        for (k, v) in &self.headers {
+            let name = k.trim();
+            if name.is_empty() {
+                continue;
+            }
+            out.retain(|(o, _)| !o.eq_ignore_ascii_case(name));
+            out.push((name.to_owned(), v.clone()));
+        }
+        out
+    }
+
+    /// `url` with the extra query parameters appended (unchanged when there are none or the URL
+    /// does not parse; the request then reports the bad URL itself).
+    pub fn url_with_query(&self, url: &str) -> String {
+        if self.query.is_empty() {
+            return url.to_owned();
+        }
+        match reqwest::Url::parse(url) {
+            Ok(mut u) => {
+                {
+                    let mut pairs = u.query_pairs_mut();
+                    for (k, v) in &self.query {
+                        if !k.trim().is_empty() {
+                            pairs.append_pair(k.trim(), v);
+                        }
+                    }
+                }
+                u.into()
+            }
+            Err(_) => url.to_owned(),
+        }
+    }
 }
 
 /// A piece of a user message.
