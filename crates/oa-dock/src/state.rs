@@ -583,11 +583,18 @@ impl DockInner {
                 }
             }
         }
-        let r = self
-            .windows
-            .set_frame(self.panel, max.restore, FrameFlags::default());
+        // Never back to a rectangle the user cannot see or grab (a monitor unplugged meanwhile).
+        let rect = match self.windows.work_area(self.panel) {
+            Ok(work) => {
+                let f = self.windows.scale_factor(self.panel).unwrap_or(1.0);
+                let min = geometry::scale(self.config.min_width_dip, f);
+                geometry::on_screen(max.restore, (min, min), work, geometry::scale(48, f))
+            }
+            Err(_) => max.restore,
+        };
+        let r = self.windows.set_frame(self.panel, rect, FrameFlags::default());
         self.emit(DockEvent::Maximized(false));
-        tracing::info!(rect = ?max.restore, "panel restored");
+        tracing::info!(?rect, "panel restored");
         r
     }
 

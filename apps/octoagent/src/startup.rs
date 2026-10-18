@@ -279,7 +279,11 @@ fn start(args: Args) -> Result<()> {
 
     let start_hidden = args.start_hidden.unwrap_or(ctl.settings().general.start_hidden);
     if start_hidden {
-        tracing::info!("starting hidden (tray only)");
+        tracing::info!(
+            from_args = ?args.start_hidden,
+            autostart = args.autostart,
+            "starting hidden (tray only)"
+        );
     } else {
         app.show().context("showing the panel")?;
     }
@@ -294,6 +298,8 @@ fn start(args: Args) -> Result<()> {
                 ctl2.apply_theme(&app);
                 ctl2.install_dock(&app);
                 ctl2.refresh_dock();
+                ctl2.check_panel_soon(std::time::Duration::from_millis(400));
+                ctl2.check_panel_soon(std::time::Duration::from_millis(2000));
                 // Ask the title bar to report its draggable strip: its own `init` ran before the
                 // controller connected the callback, so the first report was lost.
                 let vm = app.global::<ShellVM>();
@@ -7163,6 +7169,63 @@ impl Controller {
         }
     }
 
+    /// Check the shown panel after `delay` (see [`Self::ensure_panel_on_screen`]).
+    fn check_panel_soon(self: &Rc<Self>, delay: std::time::Duration) {
+        let weak = Rc::downgrade(self);
+        slint::Timer::single_shot(delay, move || {
+            if let Some(this) = weak.upgrade()
+                && let Some(app) = this.window.upgrade()
+            {
+                this.ensure_panel_on_screen(&app);
+            }
+        });
+    }
+
+    /// A shown floating panel the user cannot see or grab is put back: restored when it is
+    /// minimized, at least its minimum size, inside its monitor's work area. A silent upgrade
+    /// once relaunched it as a 16×16 window that looked like a tray icon only (2026-10-18).
+    #[cfg(windows)]
+    fn ensure_panel_on_screen(self: &Rc<Self>, app: &AppWindow) {
+        use oa_platform::WindowSystem as _;
+        use slint::winit_030::WinitWindowAccessor;
+        if !app.window().is_visible() {
+            return;
+        }
+        let vm = app.global::<ShellVM>();
+        if vm.get_docked() || vm.get_maximized() || vm.get_collapsed() {
+            return;
+        }
+        let Some(id) = panel_window_id(app) else { return };
+        let ws = oa_platform_windows::WinWindows;
+        if matches!(ws.state(id), Ok(oa_platform::WindowState::Minimized)) {
+            tracing::warn!("the shown panel is minimized; restoring it");
+            let _ = app.window().with_winit_window(|w| w.set_minimized(false));
+            // Its rectangle is checked once it is back.
+            self.check_panel_soon(std::time::Duration::from_millis(300));
+            return;
+        }
+        let (Ok(frame), Ok(work), Ok(f)) = (ws.frame(id), ws.work_area(id), ws.scale_factor(id)) else {
+            return;
+        };
+        let min_w = i32::try_from(min_content_width(&self.state.borrow().settings.ui)).unwrap_or(400);
+        let px = |dip: i32| oa_dock::geometry::scale(dip, f);
+        let fixed = oa_dock::geometry::on_screen(frame, (px(min_w), px(540)), work, px(48));
+        if fixed != frame {
+            tracing::warn!(
+                ?frame,
+                ?fixed,
+                ?work,
+                "the panel was too small or off screen; putting it back"
+            );
+            if let Err(e) = ws.set_frame(id, fixed, oa_platform::FrameFlags::default()) {
+                tracing::warn!("could not put the panel back: {e}");
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn ensure_panel_on_screen(self: &Rc<Self>, _app: &AppWindow) {}
+
     /// A request from another launch of the program.
     fn on_ipc(self: &Rc<Self>, req: oa_ipc::IpcRequest) {
         use oa_ipc::IpcRequest as R;
@@ -7175,6 +7238,7 @@ impl Controller {
                 if let Err(e) = app.show() {
                     tracing::warn!("could not show the panel: {e}");
                 }
+                self.check_panel_soon(std::time::Duration::from_millis(150));
             }
             R::InstallTheme { path } => {
                 let result = self.state.borrow_mut().themes.install(&path);
@@ -7209,8 +7273,11 @@ impl Controller {
             R::Toggle => {
                 if app.window().is_visible() {
                     self.close_panel();
-                } else if let Err(e) = app.show() {
-                    tracing::warn!("could not show the panel: {e}");
+                } else {
+                    if let Err(e) = app.show() {
+                        tracing::warn!("could not show the panel: {e}");
+                    }
+                    self.check_panel_soon(std::time::Duration::from_millis(150));
                 }
             }
             R::OpenPage { page } => {

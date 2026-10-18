@@ -252,6 +252,34 @@ pub fn percentile(sorted: &[u64], p: f64) -> u64 {
     sorted[idx]
 }
 
+/// Where a floating panel at `rect` must go so the user can see and reach it: at least `min`
+/// big (but never bigger than `work`), and inside `work`, the work area of its monitor. A panel
+/// with less than `reach` pixels of its top edge on screen (where the title bar is) is centred.
+/// Unchanged when it is already fine.
+///
+/// A silent upgrade once relaunched the panel as a 16×16 window that looked like a tray icon
+/// only (2026-10-18): a window the user cannot see or grab is put back like this.
+pub fn on_screen(rect: PhysRect, min: (i32, i32), work: PhysRect, reach: i32) -> PhysRect {
+    let w = rect.w.max(min.0).min(work.w).max(1);
+    let h = rect.h.max(min.1).min(work.h).max(1);
+    let visible_top = (rect.x + w).min(work.right()) - rect.x.max(work.x);
+    let top_inside = rect.y >= work.y - reach && rect.y < work.bottom() - reach;
+    if visible_top < reach || !top_inside {
+        return PhysRect {
+            x: work.x + (work.w - w) / 2,
+            y: work.y + (work.h - h) / 2,
+            w,
+            h,
+        };
+    }
+    PhysRect {
+        x: rect.x.clamp(work.x, work.right() - w),
+        y: rect.y.clamp(work.y, work.bottom() - h),
+        w,
+        h,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -545,5 +573,47 @@ mod tests {
         assert_eq!(restored_beside(None, work, 360, DockSide::Right), expect);
         let left = restored_beside(None, work, 360, DockSide::Left);
         assert_eq!(left.x, 360 + 195);
+    }
+
+    #[test]
+    fn a_panel_too_small_or_off_screen_is_put_back_where_it_can_be_seen() {
+        let work = PhysRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        let r = |x, y, w, h| PhysRect { x, y, w, h };
+        let fine = r(1500, 100, 400, 720);
+        assert_eq!(on_screen(fine, (400, 540), work, 48), fine, "left alone");
+        // The 16×16 window after the silent upgrade: back to the minimum size, where it was.
+        assert_eq!(
+            on_screen(r(300, 200, 16, 16), (400, 540), work, 48),
+            r(300, 200, 400, 540)
+        );
+        // Grown past the right edge: pulled in.
+        assert_eq!(
+            on_screen(r(1800, 100, 400, 720), (400, 540), work, 48),
+            r(1520, 100, 400, 720)
+        );
+        // On a monitor that is gone, or minimized to -32000: centred.
+        assert_eq!(
+            on_screen(r(-32000, -32000, 160, 28), (400, 540), work, 48),
+            r(760, 250, 400, 540)
+        );
+        assert_eq!(
+            on_screen(r(2500, 100, 400, 720), (400, 540), work, 48),
+            r(760, 160, 400, 720)
+        );
+        // Title bar above the screen: centred.
+        assert_eq!(
+            on_screen(r(500, -700, 400, 720), (400, 540), work, 48),
+            r(760, 160, 400, 720)
+        );
+        // Taller than the screen: as tall as it is.
+        assert_eq!(
+            on_screen(r(100, 0, 400, 1400), (400, 540), work, 48),
+            r(100, 0, 400, 1040)
+        );
     }
 }

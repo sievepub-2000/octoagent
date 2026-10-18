@@ -1080,3 +1080,13 @@ fn widening_a_panel_docked_on_the_left_narrows_the_document_from_its_left() {
     assert_eq!(windows.rect_of(TARGET), Some(r(460, 100, 440, 700)));
     assert_eq!(windows.rect_of(PANEL), Some(r(40, 100, 420, 700)));
 }
+
+#[test]
+fn restoring_never_goes_back_to_a_rectangle_off_the_screen() {
+    let (windows, _t, dock, _e) = setup();
+    // The panel sat on a second monitor that has since been unplugged.
+    windows.move_window(PANEL, r(2500, 100, 360, 600));
+    dock.toggle_maximized().expect("maximize");
+    dock.toggle_maximized().expect("restore");
+    assert_eq!(windows.rect_of(PANEL), Some(r(780, 240, 360, 600)));
+}
