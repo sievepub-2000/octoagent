@@ -84,6 +84,8 @@ component MessageRow inherits VerticalLayout {
         alignment: start;
         Bubble {
             max-width: root.bubble-max;
+            accessible-role: text;
+            accessible-label: root.item.text;
             MdView {
                 blocks: root.item.blocks;
                 streaming: root.item.streaming;

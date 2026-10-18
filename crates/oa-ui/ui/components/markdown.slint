@@ -111,16 +111,20 @@ export component MdView inherits VerticalLayout {
     }
 
     // Caret while the answer is still streaming, blinking twice a second (a timer, not
-    // `animation-tick`, which redraws every frame).
-    if root.streaming: caret := Rectangle {
-        property <bool> lit: true;
-        width: 2px;
+    // `animation-tick`, which redraws every frame). The row around it has no width of its own:
+    // a 2 px child of this column would cap the whole column, and so the bubble, at 2 px.
+    if root.streaming: Rectangle {
         height: Theme.size-body;
-        background: Theme.accent;
-        opacity: self.lit ? 1.0 : 0.0;
-        Timer {
-            interval: 500ms;
-            triggered => { caret.lit = !caret.lit; }
+        caret := Rectangle {
+            property <bool> lit: true;
+            x: 0px;
+            width: 2px;
+            background: Theme.accent;
+            opacity: self.lit ? 1.0 : 0.0;
+            Timer {
+                interval: 500ms;
+                triggered => { caret.lit = !caret.lit; }
+            }
         }
     }
 }
