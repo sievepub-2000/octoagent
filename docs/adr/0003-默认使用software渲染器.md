@@ -26,3 +26,7 @@
 - 关于页的构建信息行显示本次实际使用的渲染器和原因，方便排查。
 - 卡片、菜单和对话框的阴影不再用 `drop-shadow-blur` 实时模糊，改为预先画好的九宫格图片 `crates/oa-ui/ui/images/shadow.png`（由 `tools/ui/make_shadow.py` 生成），两种渲染器下开销都很低；图标悬停阴影去掉，悬停时仍会提亮。
 - 待设备验证：M0 记录的 femtovg 内容下移约 30 px 问题在 Slint 1.17 上是否仍存在，以及 femtovg 的内存与空闲 CPU。若下移仍在，`auto` 退回 software（只需改 `auto_renderer`）。
+
+## 再次修订（2026-10-18，设备实测后）
+- 4 号机（AMD Radeon 890M，OpenGL 4.6）上同一空闲状态实测：femtovg 875 ms CPU/分钟、工作集 118 MB、私有 226 MB、22 个线程；software 328 ms CPU/分钟、工作集 46 MB、私有 18 MB、17 个线程。
+- 因此 `auto` 改回 software；femtovg 只在用户选择 `opengl` 时使用。上面的 OpenGL 探测不再在启动时运行，`oa_platform_windows::gpu` 保留供以后诊断使用。阴影图片的改动保留。

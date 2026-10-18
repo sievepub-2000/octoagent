@@ -666,9 +666,9 @@ fn dock_refusal(e: &oa_platform::PlatformError) -> &'static str {
 /// The renderer this run uses and why, shown on the About page.
 static RENDERER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Pick the renderer (ADR-0003, revised for 0.1.22): `auto` draws with femtovg (OpenGL) when
-/// the machine has a real OpenGL 3 driver and is not a Remote Desktop session, and with the
-/// software renderer otherwise; `software` and `opengl` force one.
+/// Pick the renderer (ADR-0003): `auto` and `software` draw with the software renderer, `opengl`
+/// with femtovg. 0.1.22 measured femtovg at more than twice the idle CPU and twelve times the
+/// private memory on a machine with a real graphics card, so `auto` stays software.
 fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
     let from_settings = match settings.advanced.renderer {
         oa_core::settings::Renderer::OpenGL => "opengl",
@@ -679,7 +679,7 @@ fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
     let (renderer, why) = match choice {
         "opengl" => ("femtovg", "chosen in settings".to_owned()),
         "software" => ("software", "chosen in settings".to_owned()),
-        _ => auto_renderer(),
+        _ => ("software", "automatic".to_owned()),
     };
     let picked = match slint::BackendSelector::new()
         .renderer_name(renderer.to_owned())
@@ -703,30 +703,6 @@ fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
     };
     tracing::info!(renderer = %picked, "renderer selected");
     let _ = RENDERER.set(picked);
-}
-
-#[cfg(windows)]
-fn auto_renderer() -> (&'static str, String) {
-    use oa_platform_windows::gpu;
-    if gpu::remote_session() {
-        return ("software", "automatic: Remote Desktop".to_owned());
-    }
-    match gpu::probe_opengl() {
-        Some(gl) if gl.usable() => (
-            "femtovg",
-            format!("automatic: {}, OpenGL {}", gl.renderer, gl.version),
-        ),
-        Some(gl) => (
-            "software",
-            format!("automatic: no usable OpenGL ({}, {})", gl.renderer, gl.version),
-        ),
-        None => ("software", "automatic: no OpenGL".to_owned()),
-    }
-}
-
-#[cfg(not(windows))]
-fn auto_renderer() -> (&'static str, String) {
-    ("software", "automatic".to_owned())
 }
 
 /// A running task kept for a retry on the fallback model: instruction, images, profile, and
