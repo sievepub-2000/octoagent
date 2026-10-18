@@ -930,7 +930,8 @@ impl Default for ShortcutSettings {
             toggle_panel: "Ctrl+Shift+O".to_string(),
             dock_current_window: "Ctrl+Shift+D".to_string(),
             new_panel: "Ctrl+Shift+N".to_string(),
-            ocr_capture: "Ctrl+Shift+X".to_string(),
+            // Ctrl+Shift+X is taken by other programs on many computers (2026-10-18).
+            ocr_capture: "Ctrl+Alt+Shift+X".to_string(),
             stop_task: "Ctrl+Alt+.".to_string(),
             undo_last: "Ctrl+Alt+Z".to_string(),
             open_settings: "Ctrl+,".to_string(),
@@ -1734,7 +1735,7 @@ mod tests {
         assert_eq!(s.shortcuts.toggle_panel, "Ctrl+Shift+O");
         assert_eq!(s.shortcuts.dock_current_window, "Ctrl+Shift+D");
         assert_eq!(s.shortcuts.new_panel, "Ctrl+Shift+N");
-        assert_eq!(s.shortcuts.ocr_capture, "Ctrl+Shift+X");
+        assert_eq!(s.shortcuts.ocr_capture, "Ctrl+Alt+Shift+X");
         assert_eq!(s.shortcuts.stop_task, "Ctrl+Alt+.");
         assert_eq!(s.shortcuts.undo_last, "Ctrl+Alt+Z");
         assert_eq!(s.shortcuts.open_settings, "Ctrl+,");

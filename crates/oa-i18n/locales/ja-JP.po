@@ -1100,6 +1100,9 @@ msgstr "Agent のブラウザーウィンドウを表示"
 msgid "For troubleshooting; normally it works without a window"
 msgstr "トラブルシューティング用。通常はウィンドウを表示せずに動作します"
 
+msgid "Choose another one in Settings → Shortcuts."
+msgstr "「設定 → ショートカット」で別のキーを選んでください。"
+
 msgid "Another program already uses the shortcut"
 msgstr "このショートカットは別のプログラムが使用しています"
 

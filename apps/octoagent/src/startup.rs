@@ -2004,8 +2004,9 @@ impl Controller {
             Ok((hotkeys, taken)) => {
                 if !taken.is_empty() {
                     let note = format!(
-                        "{} {text}",
-                        self.i18n.tr("Another program already uses the shortcut")
+                        "{} {text}. {}",
+                        self.i18n.tr("Another program already uses the shortcut"),
+                        self.i18n.tr("Choose another one in Settings → Shortcuts.")
                     );
                     self.chat.borrow_mut().push_system(&note, "", "");
                 }

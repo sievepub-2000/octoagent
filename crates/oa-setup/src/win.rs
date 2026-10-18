@@ -154,7 +154,20 @@ pub fn run_elevated_wait(exe: &Path, args: &str) -> Option<u32> {
 }
 
 /// Starts a program normally (the installed OctoAgent at the end).
+/// Starts `exe` as the signed-in user: from an elevated setup through Explorer, so the program
+/// does not inherit administrator rights.
 pub fn run(exe: &Path) {
+    if is_admin() {
+        let windir =
+            std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        if std::process::Command::new(windir.join("explorer.exe"))
+            .arg(exe)
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
     let _ = std::process::Command::new(exe).spawn();
 }
 

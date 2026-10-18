@@ -1100,6 +1100,9 @@ msgstr "显示 Agent 的浏览器窗口"
 msgid "For troubleshooting; normally it works without a window"
 msgstr "排查问题时用；平时它在后台工作，不显示窗口"
 
+msgid "Choose another one in Settings → Shortcuts."
+msgstr "请在“设置 → 快捷键”里换一个。"
+
 msgid "Another program already uses the shortcut"
 msgstr "另一个程序已占用快捷键"
 

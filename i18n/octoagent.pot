@@ -1859,3 +1859,6 @@ msgstr[1] ""
 
 msgid "Not running; starts when it is used"
 msgstr ""
+
+msgid "Choose another one in Settings → Shortcuts."
+msgstr ""

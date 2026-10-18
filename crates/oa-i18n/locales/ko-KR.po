@@ -1100,6 +1100,9 @@ msgstr "Agent 브라우저 창 표시"
 msgid "For troubleshooting; normally it works without a window"
 msgstr "문제 해결용입니다. 평소에는 창 없이 동작합니다"
 
+msgid "Choose another one in Settings → Shortcuts."
+msgstr "“설정 → 단축키”에서 다른 키를 선택하세요."
+
 msgid "Another program already uses the shortcut"
 msgstr "다른 프로그램이 이미 이 단축키를 사용합니다"
 

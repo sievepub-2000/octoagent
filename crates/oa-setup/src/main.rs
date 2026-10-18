@@ -259,6 +259,10 @@ mod setup {
             if o.no_services {
                 cmd.raw_arg("OA_SERVICES=0");
             }
+            // `stop_running` closed OctoAgent already. Restart Manager would otherwise close it
+            // again and start it from the elevated installer, so it ran as administrator
+            // (2026-10-18).
+            cmd.raw_arg("MSIRESTARTMANAGERCONTROL=Disable");
         }
         let status = cmd
             .status()
