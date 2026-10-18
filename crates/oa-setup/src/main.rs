@@ -298,11 +298,13 @@ mod setup {
         Ok(())
     }
 
-    /// Ask a running OctoAgent and its guard to quit and wait (at most 20 s) until they did.
+    /// Ask a running OctoAgent and its guard to quit and wait (at most 20 s) until they did;
+    /// whatever is still running then is ended.
     fn stop_running() {
         let images = [
             "octoagent.exe",
             "octoagent-guard.exe",
+            "octoagent-embed.exe",
             "WeKnora-lite.exe",
             "llama-server.exe",
         ];
@@ -329,6 +331,26 @@ mod setup {
         // The guard stops its services as it quits; their files are in use until they are gone.
         while std::time::Instant::now() < deadline && images.iter().any(|i| running(i)) {
             std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if !images.iter().any(|i| running(i)) {
+            return;
+        }
+        // Still running: an older guard that leaves a service behind, or one that did not answer.
+        // Windows Installer cannot replace their files ("Error writing to file", 2026-10-18), so
+        // end them. llama-server.exe is a common name: only the one under OctoAgent's services.
+        {
+            use std::os::windows::process::CommandExt as _;
+            let script = "Get-Process -Name octoagent,octoagent-guard,octoagent-embed,WeKnora-lite,llama-server \
+                -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -ne 'llama-server' -or \
+                ($_.Path -like '*\\extensions\\services\\*') } | Stop-Process -Force";
+            let _ = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && images.iter().any(|i| running(i)) {
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
 
