@@ -17,15 +17,15 @@ use windows::Win32::System::Registry::{
     RegOpenKeyExW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GetMessageW, GetSystemMetrics, GetWindowTextLengthW,
     GetWindowTextW, HMENU, IDCANCEL, IDOK, IsDialogMessageW, MSG, NONCLIENTMETRICSW, PostQuitMessage,
     RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS, SW_SHOW, SWP_NOSIZE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WA_ACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
     WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows_core::{HSTRING, PCWSTR, PWSTR, w};
@@ -38,7 +38,13 @@ const ID_BROWSE: i32 = 101;
 struct Page {
     edit: HWND,
     chosen: Option<PathBuf>,
+    /// Enter does not install before this: the window may have come up while the user was
+    /// typing elsewhere, and their next Enter was meant for that program (2026-10-18).
+    enter_from: Option<std::time::Instant>,
 }
+
+/// How long after the window becomes active Enter is ignored.
+const ENTER_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
 
 thread_local! {
     static PAGE: RefCell<Page> = RefCell::new(Page::default());
@@ -200,10 +206,17 @@ pub fn choose_install_dir(version: &str, initial: &Path) -> Option<PathBuf> {
             IDCANCEL.0,
             (412, 224, 84, 30),
         ));
-        PAGE.with(|p| *p.borrow_mut() = Page { edit, chosen: None });
+        PAGE.with(|p| {
+            *p.borrow_mut() = Page {
+                edit,
+                chosen: None,
+                enter_from: None,
+            }
+        });
 
+        // Not pulled to the front: Windows activates it when the user started the setup, and
+        // otherwise it waits on the taskbar instead of taking the keyboard from another program.
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(edit));
         let mut msg = MSG::default();
         while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
@@ -260,8 +273,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     // are that window's own controls.
     unsafe {
         match msg {
+            // Activated by the keyboard or by Windows (not by a click): Enter waits a moment.
+            WM_ACTIVATE => {
+                if wparam.0 & 0xFFFF == WA_ACTIVE as usize {
+                    PAGE.with(|p| {
+                        p.borrow_mut().enter_from = Some(std::time::Instant::now() + ENTER_DELAY);
+                    });
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_COMMAND => {
                 let id = i32::try_from(wparam.0 & 0xFFFF).unwrap_or(0);
+                // The Enter key (not a click on 安装) right after the window became active.
+                if id == IDOK.0
+                    && GetKeyState(i32::from(VK_RETURN.0)) < 0
+                    && PAGE
+                        .with(|p| p.borrow().enter_from)
+                        .is_some_and(|t| std::time::Instant::now() < t)
+                {
+                    return LRESULT(0);
+                }
                 let edit = PAGE.with(|p| p.borrow().edit);
                 if id == ID_BROWSE {
                     if let Some(picked) = crate::win::pick_folder() {
