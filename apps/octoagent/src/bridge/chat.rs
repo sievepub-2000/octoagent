@@ -395,6 +395,21 @@ impl ChatModel {
         });
     }
 
+    /// The task a restart interrupted, waiting for the user to say whether to continue it
+    /// (buttons "resume-yes" / "resume-no"; see `Controller::resume_task`).
+    pub fn push_resume(&mut self, id: &str, title: &str, what: &str) {
+        self.close_bubble();
+        self.push(ChatItem {
+            id: id.into(),
+            kind: "resume".into(),
+            title: title.into(),
+            subtitle: what.into(),
+            status: "pending".into(),
+            time: time_label().into(),
+            ..Default::default()
+        });
+    }
+
     /// A saved note.
     pub fn restore_system(&mut self, text: &str, time: &str) {
         self.close_bubble();

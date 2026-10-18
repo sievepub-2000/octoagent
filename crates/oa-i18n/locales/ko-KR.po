@@ -3534,3 +3534,18 @@ msgstr "언어 팩"
 
 msgid "Themes"
 msgstr "테마"
+
+msgid "OctoAgent was restarted before this task was finished. Continue it?"
+msgstr "이 작업이 끝나기 전에 OctoAgent가 다시 시작되었습니다. 계속할까요?"
+
+msgid "Don't continue"
+msgstr "계속하지 않음"
+
+msgid "Continued"
+msgstr "계속함"
+
+msgid "Not continued"
+msgstr "계속하지 않음"
+
+msgid "{} (your request does not mention {})"
+msgstr "{}(요청에 {}이(가) 언급되지 않았습니다)"

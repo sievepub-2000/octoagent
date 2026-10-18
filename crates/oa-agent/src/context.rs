@@ -68,12 +68,24 @@ pub static SAFETY: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
 - Do not save, overwrite or delete anything the user did not ask for. A new document the user named is saved under that name (document.create does this).",
 };
 
+/// The rules while the panel is docked to Notepad / WordPad (`prompts\agent\plain-editor.md`).
+pub static PLAIN_EDITOR: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
+    name: "agent/plain-editor",
+    about: "停靠记事本、写字板时：直接写进窗口 / docked to Notepad or WordPad: write straight into it",
+    default: "The panel is docked to a plain text editor (Notepad, WordPad…); its window is the document, and the user watches it. \
+Write what the user asks for straight into that window: editor.read to see what is there, then editor.edit (append, or replace the lines you were asked to change). \
+A writing request (an article, a letter, a list, a poem) is written by you and put into the editor in one or two editor.edit calls: it needs no research. \
+Do not search the knowledge base, memory, notes or files, and do not open or create other documents, unless the request asks for that. \
+Never answer with the text only in the chat: the result belongs in the editor. When it is in, reply with one short sentence.",
+};
+
 /// Every editable prompt of this crate.
 #[must_use]
 pub fn prompts() -> Vec<&'static oa_core::prompts::Prompt> {
     vec![
         &SYSTEM,
         &SAFETY,
+        &PLAIN_EDITOR,
         &GOAL,
         &ABANDONED,
         &crate::engine::COMPACT,
@@ -190,6 +202,14 @@ fn system_head(p: &PromptInputs<'_>) -> String {
         }
     }
     match p.doc_label {
+        // Notepad, WordPad…: no object model, its window is the document (`editor.*`).
+        _ if p.app == Some(oa_core::AppKind::TextEditor) => {
+            s.push_str(&oa_core::prompts::text(&PLAIN_EDITOR));
+            s.push('\n');
+            if let Some(label) = p.doc_label {
+                s.push_str(&format!("Docked editor: {label}.\n"));
+            }
+        }
         Some(label) => {
             s.push_str(&format!("Attached document: {label}.\n"));
         }
@@ -210,7 +230,6 @@ a new document with document.create.\n",
         s.push_str(extra.trim());
         s.push('\n');
     }
-    let _ = p.app; // app selection affects the tool list, not the prompt text
     s
 }
 
@@ -540,6 +559,19 @@ mod tests {
         assert!(p.contains("Reply language: zh-CN"));
         assert!(p.contains("No document is attached"));
         assert!(p.chars().count() <= 3500);
+    }
+
+    #[test]
+    fn a_docked_plain_editor_is_written_into_directly() {
+        let mut i = inputs();
+        i.app = Some(oa_core::AppKind::TextEditor);
+        i.doc_label = Some("无标题 - 记事本");
+        let p = system_prompt(&i);
+        assert!(p.contains("then editor.edit"), "{p}");
+        assert!(p.contains("it needs no research"), "{p}");
+        assert!(p.contains("Docked editor: 无标题 - 记事本."), "{p}");
+        assert!(!p.contains("No document is attached"), "{p}");
+        assert!(p.chars().count() <= 4500, "{}", p.chars().count());
     }
 
     #[test]

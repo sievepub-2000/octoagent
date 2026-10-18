@@ -3534,3 +3534,18 @@ msgstr "语言包"
 
 msgid "Themes"
 msgstr "主题"
+
+msgid "OctoAgent was restarted before this task was finished. Continue it?"
+msgstr "OctoAgent 重启时这项任务还没完成，要继续吗？"
+
+msgid "Don't continue"
+msgstr "不继续"
+
+msgid "Continued"
+msgstr "已继续"
+
+msgid "Not continued"
+msgstr "未继续"
+
+msgid "{} (your request does not mention {})"
+msgstr "{}（你的请求里没有提到 {}）"

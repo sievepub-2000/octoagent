@@ -3534,3 +3534,18 @@ msgstr "言語パック"
 
 msgid "Themes"
 msgstr "テーマ"
+
+msgid "OctoAgent was restarted before this task was finished. Continue it?"
+msgstr "このタスクが終わる前に OctoAgent が再起動しました。続けますか？"
+
+msgid "Don't continue"
+msgstr "続けない"
+
+msgid "Continued"
+msgstr "続行しました"
+
+msgid "Not continued"
+msgstr "続行しませんでした"
+
+msgid "{} (your request does not mention {})"
+msgstr "{}（依頼には {} が含まれていません）"

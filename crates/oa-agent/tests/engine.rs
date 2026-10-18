@@ -316,6 +316,16 @@ impl Harness {
         result
     }
 
+    async fn run_input(&mut self, input: TaskInput) -> AgentRunResult {
+        let result = self
+            .conv
+            .run_task(input, &self.deps, self.cancel.clone(), self.tx.clone())
+            .await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        result
+    }
+
     fn drain(&self) -> Vec<AgentEvent> {
         let mut log = self.rx.lock().unwrap();
         std::mem::take(&mut *log)
@@ -2272,4 +2282,133 @@ async fn a_correction_records_the_previous_answer_as_rejected() {
         e.approach.contains("A: 三段") && e.reason.contains("太长了"),
         "{e:?}"
     );
+}
+
+/// `file.read`-like: looks at the path in `text`.
+struct LookTool(Arc<FakeTool>);
+
+impl Tool for LookTool {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn description(&self) -> &'static str {
+        self.0.description()
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.0.schema()
+    }
+    fn apps(&self) -> AppMask {
+        self.0.apps()
+    }
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        self.0.risk(args)
+    }
+    fn title(&self, args: &serde_json::Value) -> String {
+        self.0.title(args)
+    }
+    fn looks_at(&self, args: &serde_json::Value) -> Vec<String> {
+        args["text"].as_str().map(str::to_owned).into_iter().collect()
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>> {
+        self.0.run(ctx, args)
+    }
+}
+
+/// 2026-10-18: a resumed task read files of an unrelated project in the user's Documents. A look
+/// at a folder the conversation never mentioned asks first; the agent's own folder does not.
+#[tokio::test]
+async fn looking_at_files_the_user_never_mentioned_asks_first() {
+    let fake = FakeTool::new("file.read", AppMask::ALWAYS, Risk::Read, vec![], false);
+    let tool: Arc<dyn Tool> = Arc::new(LookTool(fake.clone()));
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "file.read".into(),
+            args: r#"{"text":"C:\\Users\\FPP\\Documents\\Codex\\CONTINUE-1.md"}"#.into(),
+        },
+        Turn::Tool {
+            name: "file.read".into(),
+            args: r#"{"text":"notes.md"}"#.into(),
+        },
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    let broker = h.deps.broker.clone();
+    let log = h.rx.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let snapshot: Vec<AgentEvent> = log.lock().unwrap().clone();
+            if let Some(AgentEvent::ApprovalNeeded {
+                request_id, title, ..
+            }) = snapshot
+                .iter()
+                .find(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
+            {
+                assert!(title.contains("CONTINUE-1.md"), "{title}");
+                broker.resolve(*request_id, oa_core::bus::ApprovalDecision::Deny);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    });
+    let result = h.run().await;
+    handle.await.expect("join");
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(fake.call_count(), 1, "only the agent's own folder was read");
+    assert!(tool_result_of(&h, 2).contains("The user denied this action"));
+    let approvals = h
+        .drain()
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
+        .count();
+    assert_eq!(approvals, 1);
+}
+
+/// 2026-10-18: "write a 100-character article" in a docked Notepad searched the knowledge base
+/// and OneNote. With a plain editor docked, the model sees the editor's tools (not those of every
+/// program) and the rule to write straight into the window.
+#[tokio::test]
+async fn a_writing_request_in_a_docked_notepad_goes_to_the_editor() {
+    let edit = FakeTool::new("editor.edit", AppMask::OTHER, Risk::EditDoc, vec![], false);
+    let kb = FakeTool::new("kb.search", AppMask::ALWAYS, Risk::Read, vec![], false);
+    let onenote = FakeTool::new("onenote.list", AppMask::OTHER, Risk::Read, vec![], false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "editor.edit".into(),
+            args: r#"{"text":"春天来了……"}"#.into(),
+        },
+        Turn::Text(vec!["已写进记事本。".into()]),
+    ]);
+    let tools: Vec<Arc<dyn Tool>> = vec![edit.clone(), kb.clone(), onenote.clone()];
+    let mut h = Harness::new(model, tools, AgentConfig::default());
+    let input = TaskInput {
+        text: "用记事本写一篇100字的文章".into(),
+        app: Some(oa_core::AppKind::TextEditor),
+        doc_label: Some("无标题 - 记事本".into()),
+        scope: "notepad".into(),
+        ..Harness::input()
+    };
+    let result = h.run_input(input).await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(edit.call_count(), 1);
+    assert_eq!(kb.call_count() + onenote.call_count(), 0);
+    let request = h.last_request();
+    let offered: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(offered.contains(&"editor.edit"), "{offered:?}");
+    assert!(
+        !offered.contains(&"kb.search") && !offered.contains(&"onenote.list"),
+        "{offered:?}"
+    );
+    let system = request
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            ChatMessage::System(s) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("system prompt");
+    assert!(system.contains("then editor.edit"), "{system}");
 }

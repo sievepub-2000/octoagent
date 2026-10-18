@@ -405,6 +405,9 @@ impl Tool for FileList {
     fn apps(&self) -> AppMask {
         AppMask::ALWAYS
     }
+    fn looks_at(&self, args: &serde_json::Value) -> Vec<String> {
+        args["folder"].as_str().map(str::to_owned).into_iter().collect()
+    }
     fn risk(&self, _args: &serde_json::Value) -> Risk {
         Risk::Read
     }

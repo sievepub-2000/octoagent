@@ -271,6 +271,25 @@ component MessageRow inherits VerticalLayout {
         }
     }
 
+    // ── a task a restart interrupted: continue it only when the user says so ──
+    if root.item.kind == "resume": Card {
+        VerticalLayout {
+            spacing: Theme.space-s;
+            Text { text: root.item.title; font-size: Theme.size-body; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
+            if root.item.subtitle != "": Text { text: root.item.subtitle; font-size: Theme.size-small; color: Theme.text-secondary; wrap: word-wrap; }
+            if root.item.status == "pending": HorizontalLayout {
+                spacing: Theme.space-s;
+                Button { text: I18n.tr("Continue", I18n.rev); variant: "primary"; clicked => { ChatVM.item-action(root.item.id, "resume-yes"); } }
+                Button { text: I18n.tr("Don't continue", I18n.rev); variant: "ghost"; clicked => { ChatVM.item-action(root.item.id, "resume-no"); } }
+            }
+            if root.item.status != "pending": Text {
+                text: root.item.status == "continued" ? I18n.tr("Continued", I18n.rev) : I18n.tr("Not continued", I18n.rev);
+                font-size: Theme.size-small;
+                color: Theme.text-muted;
+            }
+        }
+    }
+
     // ── plan card ─────────────────────────────────────────────────────
     if root.item.kind == "plan": Card {
         VerticalLayout {

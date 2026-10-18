@@ -633,6 +633,8 @@ pub(crate) struct Gate {
     offered: std::collections::HashSet<&'static str>,
     /// Denied calls go into the conversation's ledger.
     recorder: Option<Recorder>,
+    /// What the user wrote in this conversation (`focus::unasked`).
+    asked: String,
 }
 
 impl Gate {
@@ -702,12 +704,29 @@ impl Gate {
         // A call the tool wants confirmed every time asks under every policy but full access,
         // and an earlier "allow for this conversation" does not cover it.
         let every_time = tool.always_confirm(args) && self.policy != ApprovalPolicy::FullAccess;
-        if every_time || decide(self.policy, risk, self.grants.is_granted(risk, &scope)) == Decision::Ask {
+        // A look at files the user never mentioned, outside the agent's own folder (`focus`):
+        // asked about per folder, under every policy but full access.
+        let unasked = crate::focus::unasked(&tool.looks_at(args), &self.asked);
+        let look_scope = unasked
+            .first()
+            .filter(|_| self.policy != ApprovalPolicy::FullAccess)
+            .map(|p| format!("{}#look:{}", self.scope_base, crate::focus::folder_of(p)))
+            .filter(|s| !self.grants.is_granted(crate::Risk::Read, s));
+        let ask_title = match unasked.first() {
+            Some(p) if look_scope.is_some() => {
+                oa_i18n::tf("{} (your request does not mention {})", &[&title, p])
+            }
+            _ => title.clone(),
+        };
+        if every_time
+            || look_scope.is_some()
+            || decide(self.policy, risk, self.grants.is_granted(risk, &scope)) == Decision::Ask
+        {
             let (request_id, rx) = self.broker.request();
             let _ = self.events.send(AgentEvent::ApprovalNeeded {
                 request_id,
                 step,
-                title: title.clone(),
+                title: ask_title,
                 detail: compact_args_json(args),
                 risk,
             });
@@ -715,6 +734,9 @@ impl Gate {
                 Ok(oa_core::bus::ApprovalDecision::AllowOnce) => {}
                 Ok(oa_core::bus::ApprovalDecision::AllowForSession) if !every_time => {
                     self.grants.grant(risk, &scope);
+                    if let Some(look) = &look_scope {
+                        self.grants.grant(crate::Risk::Read, look);
+                    }
                 }
                 Ok(oa_core::bus::ApprovalDecision::AllowForSession) => {}
                 // A dropped request (`cancel_all`) counts as a denial, as the broker documents.
@@ -920,10 +942,32 @@ impl Conversation {
             recorder: Some(recorder.clone()),
             tainted: Arc::clone(&tainted),
         });
-        let tools: Vec<Arc<dyn pa_agent::types::AgentTool>> = deps
+        // With a plain editor docked, other sources only when the request names them (see `focus`).
+        let offered: Vec<Arc<dyn crate::Tool>> = deps
             .registry
             .available(input.app)
             .into_iter()
+            .filter(|t| crate::focus::keep_tool(input.app, t.name(), &input.text))
+            .collect();
+        // What the user wrote in this conversation: the files they named may be looked at.
+        let asked: String = self
+            .history
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                ChatMessage::User(parts) => Some(parts),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|p| match p {
+                ContentPart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tools: Vec<Arc<dyn pa_agent::types::AgentTool>> = offered
+            .iter()
+            .cloned()
             .map(|t| {
                 Arc::new(crate::pa_bridge::ToolAdapter::new(t, Arc::clone(&run), input.app))
                     as Arc<dyn pa_agent::types::AgentTool>
@@ -960,7 +1004,7 @@ impl Conversation {
 
         // ── unknown tools: name the available ones; three in a row stop the task ──
         {
-            let mut names = deps.registry.names(input.app);
+            let mut names: Vec<&'static str> = offered.iter().map(|t| t.name()).collect();
             if !names.is_empty() {
                 names.push(crate::script::SCRIPT_TOOL);
                 if cfg.goal_tools {
@@ -990,12 +1034,8 @@ impl Conversation {
             events: events.clone(),
             policy: cfg.policy,
             scope_base: input.scope.clone(),
-            offered: deps
-                .registry
-                .available(input.app)
-                .iter()
-                .map(|t| t.name())
-                .collect(),
+            offered: offered.iter().map(|t| t.name()).collect(),
+            asked,
             recorder: Some(recorder.clone()),
         });
         {

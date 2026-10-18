@@ -854,6 +854,9 @@ pub struct Controller {
     queued_task: RefCell<Option<(String, Vec<Vec<u8>>)>>,
     /// The interrupted task continues once the first agent is ready.
     resume_when_ready: std::cell::Cell<bool>,
+    /// The task a restart interrupted, shown with "continue?" and run only when the user says so
+    /// (2026-10-18: an auto-resumed task wandered through unrelated files).
+    resume_offer: RefCell<Option<crate::journal::TaskJournal>>,
     /// Drains the agent's messages on the UI thread.
     agent_timer: RefCell<Option<slint::Timer>>,
     /// When agent messages last arrived or a task last ran (see `pace_agent`).
@@ -1075,6 +1078,7 @@ impl Controller {
             agent_starting: std::cell::Cell::new(agent_starting),
             queued_task: RefCell::new(None),
             resume_when_ready: std::cell::Cell::new(false),
+            resume_offer: RefCell::new(None),
             agent_timer: RefCell::new(None),
             agent_fast_at: std::cell::Cell::new(None),
             kb_search_timer: slint::Timer::default(),
@@ -2537,6 +2541,11 @@ impl Controller {
             }
             return;
         }
+        // A new instruction instead of continuing the interrupted task: that one is dropped (the
+        // journal now records this task).
+        if self.resume_offer.borrow_mut().take().is_some() {
+            self.chat.borrow_mut().set_status(RESUME_ITEM, "dropped");
+        }
         *self.task_title.borrow_mut() = crate::history::title_of(&text);
         // A plugin's slash command ("/battlecard ACME") becomes its full instructions.
         let expanded = {
@@ -2776,7 +2785,12 @@ impl Controller {
             text: text.to_owned(),
             images_png,
             app: doc.as_ref().map(|d| d.app).or(target.map(|t| t.app)),
-            doc_label: doc.as_ref().map(|d| d.label.clone()),
+            // A plain editor has no attached document: its window title names it.
+            doc_label: doc.as_ref().map(|d| d.label.clone()).or_else(|| {
+                target
+                    .filter(|t| t.app == oa_core::AppKind::TextEditor)
+                    .map(|t| t.title.clone())
+            }),
             doc_summary: doc.as_ref().and(summary),
             scope: doc
                 .as_ref()
@@ -6112,6 +6126,10 @@ impl Controller {
             }
             return;
         }
+        if id == RESUME_ITEM {
+            self.resume_answered(action == "resume-yes");
+            return;
+        }
         if action == "undo" {
             let token = self.undo_tokens.borrow_mut().remove(id);
             if let (Some(agent), Some(token)) = (self.agent.borrow().as_ref(), token) {
@@ -6499,8 +6517,9 @@ impl Controller {
         crate::journal::path(&self.paths.data_dir)
     }
 
-    /// Started with `--resume` by the guard: continue the task of the journal (D4) - in the same
-    /// document window when it is still open - unless it was resumed too often already.
+    /// Started with `--resume` by the guard: offer to continue the task of the journal (D4) - in
+    /// the same document window when it is still open - unless it was resumed too often already.
+    /// It runs only when the user says so ("resume-yes"); nothing runs on its own after a restart.
     fn resume_task(self: &Rc<Self>) {
         if self.agent_starting.get() && self.agent.borrow().is_none() {
             self.resume_when_ready.set(true);
@@ -6525,19 +6544,52 @@ impl Controller {
             }
             return;
         }
-        crate::journal::write(&path, &journal);
         // The conversation it belongs to comes back (chat, agent context, goal), so the resumed
         // run's text and steps are saved with it.
         if let Some(sid) = journal.session.clone() {
             self.open_session(&sid);
         }
-        let note = tr1(
-            &self.i18n,
-            "OctoAgent was restarted during a task and continues it: {0}",
-            &what,
+        let title = self
+            .i18n
+            .tr("OctoAgent was restarted before this task was finished. Continue it?");
+        self.chat.borrow_mut().push_resume(RESUME_ITEM, &title, &what);
+        tracing::info!(
+            attempts = journal.attempts,
+            "a task interrupted by a restart waits for the user"
         );
-        self.chat.borrow_mut().push_system(&note, "", "");
-        self.log.borrow_mut().system(&note);
+        *self.resume_offer.borrow_mut() = Some(journal);
+    }
+
+    /// The user answered the "continue?" of `resume_task`.
+    fn resume_answered(self: &Rc<Self>, go: bool) {
+        let Some(journal) = self.resume_offer.borrow_mut().take() else {
+            return;
+        };
+        let path = self.journal_path();
+        self.chat
+            .borrow_mut()
+            .set_status(RESUME_ITEM, if go { "continued" } else { "dropped" });
+        if !go {
+            crate::journal::clear(&path);
+            tracing::info!("the user did not continue the interrupted task");
+            return;
+        }
+        if self
+            .agent
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::agent_host::AgentHost::busy)
+        {
+            let note = self
+                .i18n
+                .tr("The agent is still working — stop it first or wait for it to finish.");
+            self.chat.borrow_mut().push_system(&note, "", "");
+            *self.resume_offer.borrow_mut() = Some(journal);
+            self.chat.borrow_mut().set_status(RESUME_ITEM, "pending");
+            return;
+        }
+        // `resume_task` counted this attempt already.
+        crate::journal::write(&path, &journal);
         tracing::info!(
             attempt = journal.attempts,
             "continuing the task interrupted by a restart"

@@ -13,6 +13,7 @@ mod coerce;
 pub mod context;
 pub mod contract;
 pub mod engine;
+pub mod focus;
 pub mod goal_tool;
 pub mod guard;
 mod oplog;
@@ -262,6 +263,12 @@ pub trait Tool: Send + Sync {
     /// a class, such as a raw object-model call (`office.invoke`).
     fn always_confirm(&self, _args: &serde_json::Value) -> bool {
         false
+    }
+    /// Files or folders this call only looks at (`file.read`, `file.list`…). Looking at one
+    /// outside the agent's own folder that the conversation never mentioned asks the user first
+    /// ([`focus::unasked`]): the agent does not browse the user's folders on its own.
+    fn looks_at(&self, _args: &serde_json::Value) -> Vec<String> {
+        Vec::new()
     }
 }
 
