@@ -590,6 +590,9 @@ thread_local! {
 /// Inbox ids of notes waiting for confirmation.
 const MEMORY_INBOX_PREFIX: &str = "memory:";
 
+/// The chat item asking whether to continue the task a restart interrupted (`resume_task`).
+const RESUME_ITEM: &str = "resume:interrupted";
+
 /// English label of a memory kind (translated where shown).
 fn memory_kind_label(kind: oa_memory::MemoryKind) -> &'static str {
     match kind {
