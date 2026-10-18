@@ -2181,6 +2181,27 @@ msgstr "{0}：このコンピューターにはインストールされていま
 msgid "{0} is not installed on this computer."
 msgstr "このコンピューターには {0} がインストールされていません。"
 
+msgid "{0}: not installed on this computer. Click to install it."
+msgstr "{0}：このPCにはインストールされていません。クリックでインストール"
+
+msgid "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}"
+msgstr "{0} はこのPCにインストールされていません。Microsoft のライセンスが必要なため、自動ではインストールできません。公式ページから入手してください：{1}"
+
+msgid "{0} is being installed. Please wait a moment."
+msgstr "{0} をインストールしています。しばらくお待ちください。"
+
+msgid "{0} is not installed on this computer. I need to install {1} first, please wait a moment. If Windows asks for permission, choose Yes."
+msgstr "{0} はこのPCにインストールされていません。先に {1} をインストールします。しばらくお待ちください。Windows が許可を求めたら「はい」を選んでください。"
+
+msgid "{0} is installed. Opening it now."
+msgstr "{0} をインストールしました。開いています。"
+
+msgid "Installing {0} did not work ({1})."
+msgstr "{0} のインストールに失敗しました（{1}）。"
+
+msgid "You can install it from the official page: {0}"
+msgstr "公式ページから手動でインストールできます：{0}"
+
 msgid "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here."
 msgstr "新しい Outlook のみがインストールされており、自動操作できません。ここで使うにはクラシック Outlook をインストールしてください。"
 

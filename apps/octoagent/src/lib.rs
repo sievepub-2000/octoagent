@@ -21,6 +21,7 @@ pub mod knowledge;
 pub mod maintain;
 pub mod memory;
 pub mod model_watch;
+pub mod provision;
 pub mod reading;
 pub mod startup;
 pub mod templates;

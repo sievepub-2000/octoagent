@@ -32,14 +32,13 @@ component Tile inherits Rectangle {
         : root.id == "markdown" ? #2d3748
         : root.id == "paint" ? #c05621
         : Theme.tile-ocr;
-    // Not installed: greyed out, no hover, no clicks (the label says why for screen readers).
+    // Not installed: greyed out; a click says so in the conversation and installs it.
     opacity: root.missing ? 0.38 : 1.0;
     accessible-role: button;
     accessible-label: root.missing
-        ? I18n.trf("{0}: not installed on this computer", root.label, I18n.rev)
+        ? I18n.trf("{0}: not installed on this computer. Click to install it.", root.label, I18n.rev)
         : I18n.trf("{0}: new or open document", root.label, I18n.rev);
-    accessible-enabled: !root.missing;
-    accessible-action-default => { if (!root.missing) { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); } }
+    accessible-action-default => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
 
     VerticalLayout {
         spacing: 4px;
@@ -80,8 +79,7 @@ component Tile inherits Rectangle {
         }
     }
     ta := TouchArea {
-        enabled: !root.missing;
-        mouse-cursor: root.missing ? MouseCursor.not-allowed : MouseCursor.pointer;
+        mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
@@ -89,11 +87,9 @@ component Tile inherits Rectangle {
             }
         }
     }
-    // The TouchArea is disabled for a missing program, so hover is read from a passive one.
-    hover := TouchArea { enabled: !ta.enabled; }
     HoverTip {
-        text: root.missing ? I18n.trf("{0}: not installed on this computer", root.label, I18n.rev) : root.label;
-        hovered: ta.has-hover || hover.has-hover;
+        text: root.missing ? I18n.trf("{0}: not installed on this computer. Click to install it.", root.label, I18n.rev) : root.label;
+        hovered: ta.has-hover;
         host-width: root.width;
         host-height: root.height;
     }

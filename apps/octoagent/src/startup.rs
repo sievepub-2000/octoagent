@@ -404,7 +404,7 @@ fn new_agent_host(
                 settings.office.preferred_suite,
                 oa_core::settings::PreferredSuite::Wps
             ),
-            crate::installed::installed(),
+            &crate::installed::installed(),
         );
         let cells = settings.office.excel_snapshot_limit;
         Some(Arc::new(move |mode| match mode {
@@ -787,6 +787,8 @@ pub struct Controller {
     /// Results of file work done off the UI thread (attachments read, templates extracted).
     bg_tx: std::sync::mpsc::Sender<Bg>,
     bg_rx: std::sync::mpsc::Receiver<Bg>,
+    /// Tiles whose program is being installed right now (see `provide_program`).
+    installing: RefCell<std::collections::HashSet<String>>,
     /// Skills, plugins, MCP servers (Manage).
     ext: crate::extensions::Extensions,
     /// Result of the last "Test" per MCP server id.
@@ -876,6 +878,14 @@ enum Bg {
     OcrText(Result<Option<String>, String>),
     /// The background services were asked whether they answer (in their listed order).
     ServicesChecked(Vec<Option<bool>>),
+    /// Installing the program behind a tile ended (see `provide_program`).
+    #[cfg(windows)]
+    Provisioned {
+        tile: String,
+        name: &'static str,
+        page: Option<&'static str>,
+        result: Result<(), String>,
+    },
 }
 
 /// Seconds without an answer from the resident guard before the program shows its own tray icon.
@@ -950,6 +960,7 @@ impl Controller {
             active_template: RefCell::new(None),
             bg_tx,
             bg_rx,
+            installing: RefCell::new(std::collections::HashSet::new()),
             ext,
             mcp_status: RefCell::new(std::collections::HashMap::new()),
             reload_pending: std::cell::Cell::new(false),
@@ -1391,34 +1402,118 @@ impl Controller {
     fn install_tiles(self: &Rc<Self>, app: &AppWindow) {
         // What is installed decides which tiles work; the rest are greyed out.
         #[cfg(windows)]
-        {
-            let tiles = crate::installed::tiles(crate::installed::installed());
-            app.global::<oa_ui::TilesVM>()
-                .set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
-        }
+        Self::show_tiles(app);
         let this = Rc::clone(self);
         app.global::<oa_ui::TilesVM>()
             .on_tile_clicked(move |id, _x, _y| this.tile_activated(&id));
     }
 
+    /// The user clicked the tile of a program this computer does not have: say so in the
+    /// conversation, then install it from its official source in the background (licensed
+    /// Microsoft programs only get their official page).
+    #[cfg(windows)]
+    fn provide_program(self: &Rc<Self>, id: &str) {
+        use crate::provision::{Plan, install_with, plan_for, run_hidden};
+        let found = crate::installed::installed();
+        let label = crate::installed::tiles(&found)
+            .into_iter()
+            .find(|t| t.id == id)
+            .map_or_else(|| id.to_owned(), |t| t.label.to_string());
+        let note = if id == "outlook" && found.has(oa_platform_windows::installed::Software::NewOutlook) {
+            self.i18n.tr(
+                "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here.",
+            )
+        } else {
+            match plan_for(id) {
+                None => tr1(&self.i18n, "{0} is not installed on this computer.", &label),
+                Some(Plan::Licensed { page, .. }) => tr2(
+                    &self.i18n,
+                    "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}",
+                    &label,
+                    page,
+                ),
+                Some(Plan::Install { .. }) if self.installing.borrow().contains(id) => tr1(
+                    &self.i18n,
+                    "{0} is being installed. Please wait a moment.",
+                    &label,
+                ),
+                Some(Plan::Install { name, sources, page }) => {
+                    self.installing.borrow_mut().insert(id.to_owned());
+                    let (tx, tile) = (self.bg_tx.clone(), id.to_owned());
+                    std::thread::spawn(move || {
+                        let result = install_with(&sources, run_hidden, || {
+                            !crate::installed::tile_missing(&tile, &crate::installed::redetect())
+                        });
+                        tracing::info!(%tile, name, ok = result.is_ok(), "program installed from its tile");
+                        let _ = tx.send(Bg::Provisioned {
+                            tile,
+                            name,
+                            page,
+                            result,
+                        });
+                    });
+                    tr2(
+                        &self.i18n,
+                        "{0} is not installed on this computer. I need to install {1} first, please wait a moment. If Windows asks for permission, choose Yes.",
+                        &label,
+                        name,
+                    )
+                }
+            }
+        };
+        let mut chat = self.chat.borrow_mut();
+        chat.push_system(&note, "", "");
+        chat.flush();
+    }
+
+    /// Installing from a tile ended: show the tiles as they are now and open the program.
+    #[cfg(windows)]
+    fn provisioned(self: &Rc<Self>, tile: &str, name: &str, page: Option<&str>, result: Result<(), String>) {
+        self.installing.borrow_mut().remove(tile);
+        if let Some(app) = self.window.upgrade() {
+            Self::show_tiles(&app);
+        }
+        let note = match &result {
+            Ok(()) => tr1(&self.i18n, "{0} is installed. Opening it now.", name),
+            Err(e) => {
+                let failed = tr2(&self.i18n, "Installing {0} did not work ({1}).", name, e);
+                match page {
+                    Some(page) => format!(
+                        "{failed} {}",
+                        tr1(&self.i18n, "You can install it from the official page: {0}", page)
+                    ),
+                    None => failed,
+                }
+            }
+        };
+        {
+            let mut chat = self.chat.borrow_mut();
+            chat.push_system(&note, "", "");
+            chat.flush();
+        }
+        if result.is_ok() {
+            // The agent's tools follow what is installed (WPS for Office documents, the tools of
+            // a program like OneNote): it starts again with them, after a task in flight.
+            self.refresh_office_apps();
+            self.reload_agent();
+            self.tile_activated(tile);
+        }
+    }
+
+    /// The tile row, greyed where the program is missing.
+    #[cfg(windows)]
+    fn show_tiles(app: &AppWindow) {
+        let tiles = crate::installed::tiles(&crate::installed::installed());
+        app.global::<oa_ui::TilesVM>()
+            .set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
+    }
+
     fn tile_activated(self: &Rc<Self>, id: &str) {
         use oa_core::DocKind;
-        // The tile is greyed out and inert then; this covers keyboard / accessibility activation.
+        // The program is not there: say so in the conversation and install it (2026-10-18).
         #[cfg(windows)]
-        if crate::installed::tile_missing(id, crate::installed::installed()) {
-            let found = crate::installed::installed();
-            let note = if id == "outlook" && found.has(oa_platform_windows::installed::Software::NewOutlook) {
-                self.i18n.tr(
-                    "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here.",
-                )
-            } else {
-                let label = crate::installed::tiles(found)
-                    .into_iter()
-                    .find(|t| t.id == id)
-                    .map_or_else(|| id.to_owned(), |t| t.label.to_string());
-                tr1(&self.i18n, "{0} is not installed on this computer.", &label)
-            };
-            self.chat.borrow_mut().push_system(&note, "", "");
+        if crate::installed::tile_missing(id, &crate::installed::installed()) {
+            self.provide_program(id);
             return;
         }
         #[cfg(windows)]
@@ -1472,7 +1567,7 @@ impl Controller {
                 self.state.borrow().settings.office.preferred_suite,
                 oa_core::settings::PreferredSuite::Wps
             ),
-            crate::installed::installed(),
+            &crate::installed::installed(),
         );
         let driver = oa_office_com::ComDriver::new(timeout_s.saturating_mul(1000), prefer_wps);
         // Windows that already exist: anything new belongs to the document we are creating.
@@ -3224,6 +3319,13 @@ impl Controller {
                 Bg::Hotkey(HOTKEY_OCR) => self.ocr_capture(),
                 Bg::Hotkey(_) => {}
                 Bg::OcrText(result) => self.ocr_captured(result),
+                #[cfg(windows)]
+                Bg::Provisioned {
+                    tile,
+                    name,
+                    page,
+                    result,
+                } => self.provisioned(&tile, name, page, result),
                 Bg::Template(Ok(name)) => {
                     if let Some(app) = self.window.upgrade() {
                         app.global::<ManageVM>().set_extracting(SharedString::new());
@@ -4842,7 +4944,7 @@ impl Controller {
         let Some(app) = self.window.upgrade() else { return };
         #[cfg(windows)]
         let rows = crate::bridge::manage::app_rows(
-            &crate::installed::ext_apps(crate::installed::installed()),
+            &crate::installed::ext_apps(&crate::installed::installed()),
             &self.settings().extensions.disabled_apps,
             &Tr(Arc::clone(&self.i18n)),
         );
@@ -4905,7 +5007,7 @@ impl Controller {
         // Only installed programs count: a missing one is neither on nor off.
         #[cfg(windows)]
         let apps = {
-            let installed = crate::installed::ext_apps(crate::installed::installed());
+            let installed = crate::installed::ext_apps(&crate::installed::installed());
             let disabled = self.settings().extensions.disabled_apps.clone();
             let on = installed
                 .iter()

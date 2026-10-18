@@ -2181,6 +2181,27 @@ msgstr "{0}: 이 컴퓨터에 설치되어 있지 않음"
 msgid "{0} is not installed on this computer."
 msgstr "이 컴퓨터에는 {0}이(가) 설치되어 있지 않습니다."
 
+msgid "{0}: not installed on this computer. Click to install it."
+msgstr "{0}: 이 PC에 설치되어 있지 않음. 클릭하여 설치"
+
+msgid "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}"
+msgstr "{0}이(가) 이 PC에 설치되어 있지 않습니다. Microsoft 라이선스가 필요해 자동으로 설치할 수 없습니다. 공식 페이지에서 받으세요: {1}"
+
+msgid "{0} is being installed. Please wait a moment."
+msgstr "{0}을(를) 설치하는 중입니다. 잠시 기다려 주세요."
+
+msgid "{0} is not installed on this computer. I need to install {1} first, please wait a moment. If Windows asks for permission, choose Yes."
+msgstr "{0}이(가) 이 PC에 설치되어 있지 않습니다. 먼저 {1}을(를) 설치합니다. 잠시 기다려 주세요. Windows가 권한을 요청하면 '예'를 선택하세요."
+
+msgid "{0} is installed. Opening it now."
+msgstr "{0} 설치가 끝났습니다. 지금 엽니다."
+
+msgid "Installing {0} did not work ({1})."
+msgstr "{0} 설치에 실패했습니다({1})."
+
+msgid "You can install it from the official page: {0}"
+msgstr "공식 페이지에서 직접 설치할 수 있습니다: {0}"
+
 msgid "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here."
 msgstr "새 Outlook만 설치되어 있으며 자동화할 수 없습니다. 여기에서 사용하려면 클래식 Outlook을 설치하세요."
 

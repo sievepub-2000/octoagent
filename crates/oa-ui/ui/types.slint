@@ -80,7 +80,8 @@ export struct DockInfo {
 
 export struct DocDetails { labels: [string], values: [string] /* same length */ }
 
-// `missing`: the program is not installed on this computer; the tile is greyed out and inert.
+// `missing`: the program is not installed on this computer; the tile is greyed out, and a click
+// installs it (or says where to get it).
 export struct Tile { id: string, label: string, glyph: string, windows: int, active: bool, visible: bool, missing: bool }
 
 export struct MenuEntry {

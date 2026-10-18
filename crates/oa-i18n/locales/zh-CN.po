@@ -2181,6 +2181,27 @@ msgstr "{0}：本机未安装"
 msgid "{0} is not installed on this computer."
 msgstr "本机没有安装 {0}。"
 
+msgid "{0}: not installed on this computer. Click to install it."
+msgstr "{0}：本机未安装，点击安装"
+
+msgid "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}"
+msgstr "当前主机没有安装 {0}。它需要微软的授权许可，我没法替你安装，请从官方页面获取：{1}"
+
+msgid "{0} is being installed. Please wait a moment."
+msgstr "正在安装 {0}，请稍等一下。"
+
+msgid "{0} is not installed on this computer. I need to install {1} first, please wait a moment. If Windows asks for permission, choose Yes."
+msgstr "当前主机没有安装 {0}，我需要先安装 {1}，请稍等一下。如果 Windows 请求权限，请点“是”。"
+
+msgid "{0} is installed. Opening it now."
+msgstr "{0} 已安装好，正在打开。"
+
+msgid "Installing {0} did not work ({1})."
+msgstr "安装 {0} 没有成功（{1}）。"
+
+msgid "You can install it from the official page: {0}"
+msgstr "可以从官方页面手动安装：{0}"
+
 msgid "Only the new Outlook is installed, and it cannot be automated. Install classic Outlook to use it here."
 msgstr "本机只装了新版 Outlook，它不支持自动化。要在这里使用，请安装经典版 Outlook。"
 

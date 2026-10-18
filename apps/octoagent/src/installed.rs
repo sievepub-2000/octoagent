@@ -2,17 +2,30 @@
 //!
 //! The tiles grey out what is missing (a click would only fail), the Word / Excel / PowerPoint
 //! tiles fall back to WPS (and the other way round) when the preferred suite is not there, and
-//! the agent is offered the tools of the other Office programs that are installed.
+//! the agent is offered the tools of the other Office programs that are installed. A program
+//! installed from its tile (see [`crate::provision`]) is detected again right away.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use oa_office_com::apps::{AppHost, ExtApp};
 use oa_platform_windows::installed::{Installed, Software};
 
-/// The programs found at start-up (detected on first use, then kept for the whole run).
-pub fn installed() -> &'static Installed {
-    static FOUND: OnceLock<Installed> = OnceLock::new();
-    FOUND.get_or_init(oa_platform_windows::installed::detect)
+/// The programs found at start-up (detected on first use, then kept until [`redetect`]).
+pub fn installed() -> Arc<Installed> {
+    let found = found().read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(&found)
+}
+
+/// Look again, after a program was installed from a tile.
+pub fn redetect() -> Arc<Installed> {
+    let fresh = Arc::new(oa_platform_windows::installed::detect());
+    *found().write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&fresh);
+    fresh
+}
+
+fn found() -> &'static RwLock<Arc<Installed>> {
+    static FOUND: OnceLock<RwLock<Arc<Installed>>> = OnceLock::new();
+    FOUND.get_or_init(|| RwLock::new(Arc::new(oa_platform_windows::installed::detect())))
 }
 
 /// The STA host shared by the app tools and the app tiles. Created on first use with that
@@ -66,7 +79,7 @@ pub type ToolSet = (Vec<Arc<dyn oa_agent::Tool>>, Vec<(String, String)>);
 
 /// The app tools and skill-index lines for the agent.
 pub fn agent_tools(timeout_ms: u32, disabled: &[String]) -> ToolSet {
-    let apps: Vec<ExtApp> = ext_apps(installed())
+    let apps: Vec<ExtApp> = ext_apps(&installed())
         .into_iter()
         .filter(|a| !disabled.iter().any(|d| d.eq_ignore_ascii_case(a.key())))
         .collect();
