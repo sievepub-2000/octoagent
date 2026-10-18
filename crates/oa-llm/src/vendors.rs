@@ -205,6 +205,90 @@ pub fn vendor_of(preset: &str) -> Vendor {
     all.iter().find(|v| v.id == preset).unwrap_or(&all[other]).clone()
 }
 
+/// The settings protocol for a wire protocol.
+pub fn provider_kind(p: &Provider) -> oa_core::settings::ProviderKind {
+    use oa_core::settings::ProviderKind;
+    match p {
+        Provider::OpenAiCompatible => ProviderKind::OpenAiCompatible,
+        Provider::Anthropic => ProviderKind::Anthropic,
+        Provider::Gemini => ProviderKind::Gemini,
+        Provider::OpenAiResponses => ProviderKind::OpenAiResponses,
+    }
+}
+
+/// Lines of `name<sep>value` (headers `Name: value`, query `name=value`) as a map; blank lines and
+/// lines without a name are skipped, spaces around both parts trimmed.
+pub fn parse_pairs(text: &str, sep: char) -> std::collections::BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once(sep)?;
+            let k = k.trim();
+            (!k.is_empty()).then(|| (k.to_owned(), v.trim().to_owned()))
+        })
+        .collect()
+}
+
+/// The map back as lines for the editor (`sep` between name and value).
+pub fn format_pairs(map: &std::collections::BTreeMap<String, String>, sep: &str) -> String {
+    map.iter()
+        .map(|(k, v)| format!("{k}{sep}{v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A new profile for `vendor`, with what the user typed (an empty model means "auto").
+pub fn profile_for(
+    vendor: &Vendor,
+    id: &str,
+    name: &str,
+    base_url: &str,
+    model: &str,
+) -> oa_core::settings::LlmProfile {
+    use oa_core::settings::{LlmProfile, ThinkingSetting};
+    let model = model.trim();
+    LlmProfile {
+        id: id.to_owned(),
+        name: name.trim().to_owned(),
+        provider: provider_kind(&vendor.protocol),
+        base_url: base_url.trim().trim_end_matches('/').to_owned(),
+        model: if model.is_empty() {
+            crate::AUTO_MODEL.to_owned()
+        } else {
+            model.to_owned()
+        },
+        preset: vendor.id.to_owned(),
+        // A local runtime left to itself writes its chain of thought into the answer.
+        thinking: if vendor.local {
+            ThinkingSetting::Off
+        } else {
+            ThinkingSetting::Default
+        },
+        auth_header: vendor.auth_header.to_owned(),
+        query: vendor
+            .query
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        context_tokens: 131_072,
+        ..LlmProfile::default()
+    }
+}
+
+/// A profile id not in `taken`, from the vendor id.
+pub fn new_profile_id(vendor: &Vendor, taken: &[&str]) -> String {
+    let stem = if vendor.id.is_empty() { "custom" } else { vendor.id };
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                stem.to_owned()
+            } else {
+                format!("{stem}-{n}")
+            }
+        })
+        .find(|id| !taken.contains(&id.as_str()))
+        .unwrap_or_else(|| stem.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +379,43 @@ mod tests {
             [("authorization".to_owned(), "Bearer k".to_owned())]
         );
         assert!(crate::is_auto_model("auto") && crate::is_auto_model(" ") && !crate::is_auto_model("glm53"));
+    }
+
+    #[test]
+    fn editor_lines_round_trip_and_new_profiles_take_the_vendor_defaults() {
+        let h = parse_pairs(
+            "X-Team: office\n\n: no name\nBroken line\n Accept : text/plain ",
+            ':',
+        );
+        assert_eq!(h.len(), 2);
+        assert_eq!(h["Accept"], "text/plain");
+        assert_eq!(parse_pairs(&format_pairs(&h, ": "), ':'), h);
+        let q = parse_pairs("api-version=2024-10-21", '=');
+        assert_eq!(format_pairs(&q, "="), "api-version=2024-10-21");
+
+        let azure = vendor_of("azure");
+        let p = profile_for(
+            &azure,
+            "azure",
+            " Work ",
+            "https://r.openai.azure.com/openai/deployments/d/",
+            "",
+        );
+        assert_eq!(p.model, crate::AUTO_MODEL);
+        assert_eq!(p.base_url, "https://r.openai.azure.com/openai/deployments/d");
+        assert_eq!(p.auth_header, "api-key");
+        assert_eq!(p.query["api-version"], "2024-10-21");
+        assert_eq!(p.name, "Work");
+        let local = profile_for(
+            &vendor_of("vllm"),
+            "vllm",
+            "4号机",
+            "http://2.2.2.2:8000/v1",
+            "glm53",
+        );
+        assert_eq!(local.thinking, oa_core::settings::ThinkingSetting::Off);
+        assert_eq!(local.preset, "vllm");
+        assert_eq!(new_profile_id(&vendor_of("vllm"), &["vllm", "vllm-2"]), "vllm-3");
+        assert_eq!(new_profile_id(&vendor_of(""), &[]), "custom");
     }
 }

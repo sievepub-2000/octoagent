@@ -2187,6 +2187,9 @@ msgstr "{0}: 이 PC에 설치되어 있지 않음. 클릭하여 설치"
 msgid "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}"
 msgstr "{0}이(가) 이 PC에 설치되어 있지 않습니다. Microsoft 라이선스가 필요해 자동으로 설치할 수 없습니다. 공식 페이지에서 받으세요: {1}"
 
+msgid "{0} is not installed on this computer, and there is no official package I can install it from. Install it from the official page: {1}"
+msgstr "{0}이(가) 이 PC에 설치되어 있지 않고, 자동으로 설치할 수 있는 공식 패키지도 없습니다. 공식 페이지에서 설치하세요: {1}"
+
 msgid "{0} is being installed. Please wait a moment."
 msgstr "{0}을(를) 설치하는 중입니다. 잠시 기다려 주세요."
 
@@ -3405,3 +3408,84 @@ msgstr "문서를 닫는 중"
 
 msgid "Closed {}"
 msgstr "{} 닫음"
+
+msgid "API key"
+msgstr "API 키"
+
+msgid "Add a model"
+msgstr "모델 추가"
+
+msgid "Advanced"
+msgstr "고급"
+
+msgid "Asking the server for its models…"
+msgstr "서버에 모델 목록을 요청하는 중…"
+
+msgid "Base URL"
+msgstr "기본 URL"
+
+msgid "Choose a vendor"
+msgstr "공급업체 선택"
+
+msgid "Connected:"
+msgstr "연결됨:"
+
+msgid "Edit"
+msgstr "편집"
+
+msgid "Extra headers, one \"Name: value\" per line"
+msgstr "추가 헤더, 한 줄에 하나씩 \"이름: 값\""
+
+msgid "Extra query parameters, one \"name=value\" per line"
+msgstr "추가 쿼리 매개변수, 한 줄에 하나씩 \"이름=값\""
+
+msgid "Failed:"
+msgstr "실패:"
+
+msgid "Get the list"
+msgstr "목록 가져오기"
+
+msgid "Hide advanced"
+msgstr "고급 숨기기"
+
+msgid "Key header (empty = the protocol's own; api-key for Azure)"
+msgstr "키 헤더(비우면 프로토콜 기본값, Azure는 api-key)"
+
+msgid "Make default"
+msgstr "기본값으로 설정"
+
+msgid "Model (auto = the model the server runs)"
+msgstr "모델(auto = 서버가 실행 중인 모델)"
+
+msgid "Name"
+msgstr "이름"
+
+msgid "Not needed for most local servers"
+msgstr "대부분의 로컬 서버에는 필요 없음"
+
+msgid "Other (OpenAI-compatible)"
+msgstr "기타(OpenAI 호환)"
+
+msgid "Other"
+msgstr "기타"
+
+msgid "Required by this vendor"
+msgstr "이 공급업체는 필수"
+
+msgid "Saved. Leave empty to keep it."
+msgstr "저장됨. 비워 두면 그대로 유지됩니다."
+
+msgid "Testing…"
+msgstr "테스트 중…"
+
+msgid "The server lists no models: type the model name."
+msgstr "서버가 모델을 나열하지 않습니다. 모델 이름을 입력하세요."
+
+msgid "Vendor"
+msgstr "공급업체"
+
+msgid "tool calls did not come back"
+msgstr "도구 호출이 돌아오지 않음"
+
+msgid "tool calls work"
+msgstr "도구 호출 정상"

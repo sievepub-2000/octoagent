@@ -4,12 +4,12 @@
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { SettingItem, SettingGroup } from "../types.slint";
-import { Nav, SettingsVM } from "../vm.slint";
+import { Nav, ProfilesVM, SettingsVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
 import { TabGrid, TabCell } from "../components/tabs.slint";
 import {
     Button, Card, Chip, Divider, IconButton, OaSlider, PageHeader, SectionHeader,
-    Select, TextField, Toggle,
+    Select, TextArea, TextField, Toggle,
 } from "../components/basics.slint";
 
 // One configuration row; also used by the knowledge-base page.
@@ -286,6 +286,152 @@ component LanguageList inherits VerticalLayout {
     }
 }
 
+// A caption over one field of the model editor.
+component FieldLabel inherits Text {
+    font-size: Theme.size-small;
+    color: Theme.text-secondary;
+}
+
+// Settings → Models: every profile, and one form that sets up any vendor (§6.11.5).
+component ModelProfiles inherits VerticalLayout {
+    spacing: Theme.space-s;
+    property <bool> more: ProfilesVM.auth-header != "" || ProfilesVM.headers != "" || ProfilesVM.query != "";
+
+    for p in ProfilesVM.rows: HorizontalLayout {
+        spacing: Theme.space-s;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: p.is-default ? I18n.trf("{0} (default)", p.name, I18n.rev) : p.name;
+                font-size: Theme.size-body;
+                font-weight: p.is-default ? 700 : 400;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            Text {
+                text: p.vendor + " · " + p.model + " · " + p.base-url;
+                font-size: Theme.size-small;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if !p.is-default: Button {
+            text: I18n.tr("Make default", I18n.rev);
+            variant: "ghost";
+            clicked => { ProfilesVM.make-default(p.id); }
+        }
+        Button {
+            text: I18n.tr("Edit", I18n.rev);
+            variant: "ghost";
+            clicked => { ProfilesVM.edit(p.id); }
+        }
+        if !p.is-default: Button {
+            icon: "trash";
+            variant: "ghost";
+            clicked => { ProfilesVM.remove(p.id); }
+        }
+    }
+
+    if !ProfilesVM.editing: HorizontalLayout {
+        alignment: start;
+        Button {
+            icon: "plus";
+            text: I18n.tr("Add a model", I18n.rev);
+            clicked => { ProfilesVM.add(); }
+        }
+    }
+
+    if ProfilesVM.editing: Rectangle {
+        border-radius: Theme.radius-card;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        VerticalLayout {
+            padding: Theme.space-m;
+            spacing: 6px;
+            FieldLabel { text: I18n.tr("Vendor", I18n.rev); }
+            Select {
+                options: ProfilesVM.vendors;
+                index: ProfilesVM.vendor-index;
+                placeholder: I18n.tr("Choose a vendor", I18n.rev);
+                selected(i) => { ProfilesVM.vendor-chosen(i); }
+            }
+            FieldLabel { text: I18n.tr("Name", I18n.rev); }
+            TextField { text <=> ProfilesVM.name; }
+            FieldLabel { text: I18n.tr("Base URL", I18n.rev); }
+            TextField { text <=> ProfilesVM.base-url; placeholder: "https://…/v1"; }
+            FieldLabel { text: I18n.tr("Model (auto = the model the server runs)", I18n.rev); }
+            HorizontalLayout {
+                spacing: 6px;
+                TextField { text <=> ProfilesVM.model; horizontal-stretch: 1; }
+                Button {
+                    text: I18n.tr("Get the list", I18n.rev);
+                    busy: ProfilesVM.busy;
+                    clicked => { ProfilesVM.fetch-models(); }
+                }
+            }
+            if ProfilesVM.models.length > 0: Select {
+                options: ProfilesVM.models;
+                index: -1;
+                placeholder: I18n.trf("Pick one of the {0} models the server lists", ProfilesVM.models.length, I18n.rev);
+                selected(i) => { ProfilesVM.model = ProfilesVM.models[i]; }
+            }
+            FieldLabel { text: I18n.tr("API key", I18n.rev); }
+            TextField {
+                text <=> ProfilesVM.api-key;
+                password: true;
+                placeholder: ProfilesVM.has-key
+                    ? I18n.tr("Saved. Leave empty to keep it.", I18n.rev)
+                    : (ProfilesVM.needs-key ? I18n.tr("Required by this vendor", I18n.rev) : I18n.tr("Not needed for most local servers", I18n.rev));
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: root.more ? I18n.tr("Hide advanced", I18n.rev) : I18n.tr("Advanced", I18n.rev);
+                    variant: "ghost";
+                    clicked => { root.more = !root.more; }
+                }
+            }
+            if root.more: VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: I18n.tr("Key header (empty = the protocol's own; api-key for Azure)", I18n.rev); }
+                TextField { text <=> ProfilesVM.auth-header; }
+                FieldLabel { text: I18n.tr("Extra headers, one \"Name: value\" per line", I18n.rev); }
+                TextArea { text <=> ProfilesVM.headers; min-h: 48px; max-h: 120px; }
+                FieldLabel { text: I18n.tr("Extra query parameters, one \"name=value\" per line", I18n.rev); }
+                TextArea { text <=> ProfilesVM.query; min-h: 48px; max-h: 120px; }
+            }
+            if ProfilesVM.status != "": Text {
+                text: ProfilesVM.status;
+                font-size: Theme.size-small;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 6px;
+                Button {
+                    text: I18n.tr("Test connection", I18n.rev);
+                    busy: ProfilesVM.busy;
+                    clicked => { ProfilesVM.test(); }
+                }
+                Button {
+                    text: I18n.tr("Cancel", I18n.rev);
+                    variant: "ghost";
+                    clicked => { ProfilesVM.cancel(); }
+                }
+                Button {
+                    icon: "check";
+                    text: I18n.tr("Save", I18n.rev);
+                    variant: "primary";
+                    enabled: ProfilesVM.name != "" && ProfilesVM.base-url != "";
+                    clicked => { ProfilesVM.save(); }
+                }
+            }
+        }
+    }
+}
+
 export component SettingsView inherits VerticalLayout {
     spacing: Theme.space-s;
 
@@ -366,6 +512,7 @@ export component SettingsView inherits VerticalLayout {
                         }
                         if g.id == "appearance": ThemeGrid { }
                         if g.id == "general": LanguageList { }
+                        if g.id == "models": ModelProfiles { }
                         for item in g.items: SettingRow { item: item; }
                         Divider { }
                         HorizontalLayout {

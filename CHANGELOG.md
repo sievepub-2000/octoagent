@@ -15,7 +15,8 @@
 
 ### 新功能
 
-- **点到本机没装的程序会帮你装**：顶栏里灰色（未安装）的图标现在可以点。点了之后对话栏会说明"当前主机没有安装 X，我需要先安装，请稍等"，然后只从官方安装源安装：WPS Office（Word / Excel / PPT 都没有时）、OneNote 走 winget 官方源，记事本、画图走微软商店，写字板和商店装不上时走 Windows 可选功能（会弹一次管理员确认）。装好后图标变亮、助手换上对应的工具并直接打开程序；装不上时说明原因并给官方下载页。Access、Publisher、Project、Visio、经典 Outlook 需要微软授权，不自动安装，只给官方页面。
+- **点到本机没装的程序会帮你装**：顶栏里灰色（未安装）的图标现在可以点。点了之后对话栏会说明"当前主机没有安装 X，我需要先安装，请稍等"，然后只从官方安装源安装：WPS Office（Word / Excel / PPT 都没有时）走 winget 官方源，记事本、画图走微软商店，写字板和商店装不上时走 Windows 可选功能（会弹一次管理员确认）。装好后图标变亮、助手换上对应的工具并直接打开程序；装不上时说明原因并给官方下载页。Access、Publisher、Project、Visio、经典 Outlook 需要微软授权，不自动安装，只给官方页面；OneNote 桌面版没有官方安装包可用，也只给官方下载页。
+- **设置 → 模型：一个界面配置所有厂商**：可以添加、编辑、删除模型并设为默认。选厂商（OpenAI、Anthropic、Google Gemini、Azure OpenAI、DeepSeek、智谱、Kimi、通义千问、火山方舟、硅基流动、文心、混元、MiniMax、阶跃星辰、xAI、Mistral、Groq、OpenRouter、Together、Fireworks，以及本机的 Ollama、LM Studio、vLLM、SGLang、llama.cpp）后自动填好协议和接口地址；其他兼容 OpenAI 的服务选“其他”。模型可以填 `auto`（用服务器当前运行的模型），或点“获取列表”从服务器选；“测试连接”会实际调用一次并检查工具调用。高级里可设密钥请求头（如 Azure 的 `api-key`）、附加请求头和查询参数。API 密钥只存在系统凭据库里，不写进配置文件。
 
 ### 修复
 

@@ -8,6 +8,7 @@ import {
     GoalView, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView, MdBlock,
     SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem, ManageEntry,
+    ProfileRow,
 } from "types.slint";
 
 // Page routing inside the main (glass) area.
@@ -231,6 +232,38 @@ export global SettingsVM {
     callback select-language(locale: string);
     callback install-language();
     callback uninstall-language(locale: string);
+}
+
+// Settings → Models: the model profiles and the editor for one of them. One form for every
+// vendor: picking a vendor fills the protocol, base URL and model; the key is stored in the
+// credential store, never in the settings file.
+export global ProfilesVM {
+    in property <[ProfileRow]> rows;
+    in property <[string]> vendors;                 // display names, "Other" last
+    in-out property <bool> editing;
+    in-out property <string> edit-id;               // "" while adding a new profile
+    in-out property <int> vendor-index: -1;
+    in-out property <string> name;
+    in-out property <string> base-url;
+    in-out property <string> model;                 // "auto" = whatever the server runs
+    in-out property <string> api-key;               // empty = keep the stored key
+    in property <bool> has-key;
+    in property <bool> needs-key;
+    in-out property <string> auth-header;
+    in-out property <string> headers;               // "Name: value" per line
+    in-out property <string> query;                 // "name=value" per line
+    in property <[string]> models;                  // what the server lists
+    in property <string> status;
+    in property <bool> busy;
+    callback add();
+    callback edit(id: string);
+    callback remove(id: string);
+    callback make-default(id: string);
+    callback vendor-chosen(index: int);
+    callback fetch-models();
+    callback test();
+    callback save();
+    callback cancel();
 }
 
 // Quick settings overlay (⚙ on the rail) — mirrors a few settings for one-click access.

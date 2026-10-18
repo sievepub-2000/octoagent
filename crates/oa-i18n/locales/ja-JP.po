@@ -2187,6 +2187,9 @@ msgstr "{0}：このPCにはインストールされていません。クリッ�
 msgid "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}"
 msgstr "{0} はこのPCにインストールされていません。Microsoft のライセンスが必要なため、自動ではインストールできません。公式ページから入手してください：{1}"
 
+msgid "{0} is not installed on this computer, and there is no official package I can install it from. Install it from the official page: {1}"
+msgstr "{0} はこのPCにインストールされていません。自動でインストールできる公式パッケージもありません。公式ページからインストールしてください：{1}"
+
 msgid "{0} is being installed. Please wait a moment."
 msgstr "{0} をインストールしています。しばらくお待ちください。"
 
@@ -3405,3 +3408,84 @@ msgstr "ドキュメントを閉じています"
 
 msgid "Closed {}"
 msgstr "{} を閉じました"
+
+msgid "API key"
+msgstr "API キー"
+
+msgid "Add a model"
+msgstr "モデルを追加"
+
+msgid "Advanced"
+msgstr "詳細設定"
+
+msgid "Asking the server for its models…"
+msgstr "サーバーにモデル一覧を問い合わせています…"
+
+msgid "Base URL"
+msgstr "ベース URL"
+
+msgid "Choose a vendor"
+msgstr "ベンダーを選択"
+
+msgid "Connected:"
+msgstr "接続しました："
+
+msgid "Edit"
+msgstr "編集"
+
+msgid "Extra headers, one \"Name: value\" per line"
+msgstr "追加ヘッダー（1 行に 1 つ \"名前: 値\"）"
+
+msgid "Extra query parameters, one \"name=value\" per line"
+msgstr "追加クエリパラメーター（1 行に 1 つ \"名前=値\"）"
+
+msgid "Failed:"
+msgstr "失敗しました："
+
+msgid "Get the list"
+msgstr "一覧を取得"
+
+msgid "Hide advanced"
+msgstr "詳細設定を隠す"
+
+msgid "Key header (empty = the protocol's own; api-key for Azure)"
+msgstr "キーのヘッダー（空 = プロトコル既定、Azure は api-key）"
+
+msgid "Make default"
+msgstr "既定にする"
+
+msgid "Model (auto = the model the server runs)"
+msgstr "モデル（auto = サーバーが実行中のモデル）"
+
+msgid "Name"
+msgstr "名前"
+
+msgid "Not needed for most local servers"
+msgstr "ほとんどのローカルサーバーでは不要"
+
+msgid "Other (OpenAI-compatible)"
+msgstr "その他（OpenAI 互換）"
+
+msgid "Other"
+msgstr "その他"
+
+msgid "Required by this vendor"
+msgstr "このベンダーでは必須"
+
+msgid "Saved. Leave empty to keep it."
+msgstr "保存済み。空のままなら変更しません。"
+
+msgid "Testing…"
+msgstr "テスト中…"
+
+msgid "The server lists no models: type the model name."
+msgstr "サーバーがモデルを返しませんでした。モデル名を入力してください。"
+
+msgid "Vendor"
+msgstr "ベンダー"
+
+msgid "tool calls did not come back"
+msgstr "ツール呼び出しが返りませんでした"
+
+msgid "tool calls work"
+msgstr "ツール呼び出しは正常"

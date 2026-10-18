@@ -10,11 +10,12 @@ import {
     MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
     SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
-    GoalView,
+    GoalView, ProfileRow,
 } from "types.slint";
 import {
     Nav, ShellVM, MenuVM, DockVM, TilesVM, ChatVM, ComposerVM, SettingsVM, QuickVM, KbVM,
     HistoryVM, InboxVM, MemoryVM, ManageVM, SearchVM, FilesVM, SkillsVM, AboutVM, ToastVM, DialogVM,
+    ProfilesVM,
 } from "vm.slint";
 import { TitleBar } from "shell/titlebar.slint";
 import { DockStrip } from "shell/dockstrip.slint";
@@ -49,7 +50,7 @@ export {
     MdBlock, ChatItem, Suggestion, Attachment, ModelBadge, DockInfo, DocDetails, Tile, MenuEntry, RailItem,
     SettingItem, SettingGroup, ThemeCard, LangRow, KbRow, KbSourceRow, KbPageRow, KbLintRow, KbProfileView,
     SessionRow, InboxRow, MemoryRow, TaskRow, ConnRow, SearchRow, FileRow, SkillRow, Toast, ConfirmDialog, AttachmentRow, TemplateRow, SkillItem, McpItem, PluginItem,
-    GoalView,
+    GoalView, ProfileRow, ProfilesVM,
 }
 
 export component AppWindow inherits Window {

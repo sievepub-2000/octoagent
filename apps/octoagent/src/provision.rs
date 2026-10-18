@@ -28,6 +28,8 @@ pub enum Plan {
     },
     /// Needs a licence: point to the official page.
     Licensed { name: &'static str, page: &'static str },
+    /// Free, but with no official package to install it from: point to the official page.
+    Manual { name: &'static str, page: &'static str },
 }
 
 /// Where the Windows Package Manager comes from, for computers without `winget`.
@@ -68,11 +70,11 @@ pub fn plan_for(id: &str) -> Option<Plan> {
             sources: vec![Capability("Microsoft.Windows.WordPad~~~~0.0.1.0")],
             page: None,
         },
-        // The desktop OneNote is free.
-        "onenote" => Plan::Install {
+        // The desktop OneNote is free, but neither winget nor the Store carries it (the Store's
+        // OneNote is the app without an object model; checked 2026-10-18).
+        "onenote" => Plan::Manual {
             name: "OneNote",
-            sources: vec![Winget("Microsoft.OneNote")],
-            page: Some("https://www.onenote.com/download"),
+            page: "https://www.onenote.com/download",
         },
         "outlook" => Plan::Licensed {
             name: "Outlook",
@@ -238,7 +240,7 @@ mod tests {
                         }
                     }
                 }
-                Plan::Licensed { page, .. } => page,
+                Plan::Licensed { page, .. } | Plan::Manual { page, .. } => page,
             };
             assert!(page.starts_with("https://"), "{id}: {page}");
         }

@@ -148,3 +148,6 @@ export struct SkillRow { id: string, name: string, description: string, source: 
 // ── toast / dialogs ───────────────────────────────────────────────────
 export struct Toast { id: string, kind: string /* "info" | "success" | "warning" | "error" */, text: string, action: string }
 export struct ConfirmDialog { visible: bool, title: string, body: string, ok: string, cancel: string, danger: bool, token: string }
+
+// One model profile on the Models settings card.
+export struct ProfileRow { id: string, name: string, vendor: string, model: string, base-url: string, is-default: bool }

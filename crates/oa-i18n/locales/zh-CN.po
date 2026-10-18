@@ -2187,6 +2187,9 @@ msgstr "{0}：本机未安装，点击安装"
 msgid "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}"
 msgstr "当前主机没有安装 {0}。它需要微软的授权许可，我没法替你安装，请从官方页面获取：{1}"
 
+msgid "{0} is not installed on this computer, and there is no official package I can install it from. Install it from the official page: {1}"
+msgstr "当前主机没有安装 {0}，也没有可以自动安装的官方安装包。请从官方页面安装：{1}"
+
 msgid "{0} is being installed. Please wait a moment."
 msgstr "正在安装 {0}，请稍等一下。"
 
@@ -3405,3 +3408,84 @@ msgstr "正在关闭文档"
 
 msgid "Closed {}"
 msgstr "已关闭 {}"
+
+msgid "API key"
+msgstr "API 密钥"
+
+msgid "Add a model"
+msgstr "添加模型"
+
+msgid "Advanced"
+msgstr "高级"
+
+msgid "Asking the server for its models…"
+msgstr "正在向服务器获取模型列表…"
+
+msgid "Base URL"
+msgstr "接口地址（Base URL）"
+
+msgid "Choose a vendor"
+msgstr "选择厂商"
+
+msgid "Connected:"
+msgstr "已连接："
+
+msgid "Edit"
+msgstr "编辑"
+
+msgid "Extra headers, one \"Name: value\" per line"
+msgstr "附加请求头，每行一个 \"名称: 值\""
+
+msgid "Extra query parameters, one \"name=value\" per line"
+msgstr "附加查询参数，每行一个 \"名称=值\""
+
+msgid "Failed:"
+msgstr "失败："
+
+msgid "Get the list"
+msgstr "获取列表"
+
+msgid "Hide advanced"
+msgstr "收起高级"
+
+msgid "Key header (empty = the protocol's own; api-key for Azure)"
+msgstr "密钥请求头（留空 = 协议默认；Azure 填 api-key）"
+
+msgid "Make default"
+msgstr "设为默认"
+
+msgid "Model (auto = the model the server runs)"
+msgstr "模型（auto = 使用服务器当前运行的模型）"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Not needed for most local servers"
+msgstr "大多数本地服务不需要"
+
+msgid "Other (OpenAI-compatible)"
+msgstr "其他（兼容 OpenAI）"
+
+msgid "Other"
+msgstr "其他"
+
+msgid "Required by this vendor"
+msgstr "该厂商必须填写"
+
+msgid "Saved. Leave empty to keep it."
+msgstr "已保存。留空则保持不变。"
+
+msgid "Testing…"
+msgstr "正在测试…"
+
+msgid "The server lists no models: type the model name."
+msgstr "服务器没有列出模型：请手动输入模型名称。"
+
+msgid "Vendor"
+msgstr "厂商"
+
+msgid "tool calls did not come back"
+msgstr "工具调用未返回"
+
+msgid "tool calls work"
+msgstr "工具调用正常"

@@ -878,6 +878,10 @@ enum Bg {
     OcrText(Result<Option<String>, String>),
     /// The background services were asked whether they answer (in their listed order).
     ServicesChecked(Vec<Option<bool>>),
+    /// The models a vendor's server lists (Settings → Models editor).
+    ProfileModels(Result<Vec<String>, String>),
+    /// A "Test connection" of the Models editor ended (the line to show).
+    ProfileTested(String),
     /// Installing the program behind a tile ended (see `provide_program`).
     #[cfg(windows)]
     Provisioned {
@@ -1012,6 +1016,7 @@ impl Controller {
         self.install_chat(app);
         self.install_tiles(app);
         self.install_settings_page(app);
+        self.install_profiles(app);
         self.apply_theme(app);
         self.refresh_settings(app);
     }
@@ -1429,6 +1434,12 @@ impl Controller {
                 Some(Plan::Licensed { page, .. }) => tr2(
                     &self.i18n,
                     "{0} is not installed on this computer. It needs a Microsoft licence, so I cannot install it for you. Get it from the official page: {1}",
+                    &label,
+                    page,
+                ),
+                Some(Plan::Manual { page, .. }) => tr2(
+                    &self.i18n,
+                    "{0} is not installed on this computer, and there is no official package I can install it from. Install it from the official page: {1}",
                     &label,
                     page,
                 ),
@@ -3319,6 +3330,14 @@ impl Controller {
                 Bg::Hotkey(HOTKEY_OCR) => self.ocr_capture(),
                 Bg::Hotkey(_) => {}
                 Bg::OcrText(result) => self.ocr_captured(result),
+                Bg::ProfileModels(result) => self.profile_models(result),
+                Bg::ProfileTested(line) => {
+                    if let Some(app) = self.window.upgrade() {
+                        let vm = app.global::<oa_ui::ProfilesVM>();
+                        vm.set_busy(false);
+                        vm.set_status(line.into());
+                    }
+                }
                 #[cfg(windows)]
                 Bg::Provisioned {
                     tile,
@@ -6815,6 +6834,349 @@ impl Controller {
             .insert("update.current", env!("CARGO_PKG_VERSION").to_owned());
         let groups = settings_ui::build_groups(&st.settings, &tr, &query, &extras);
         vm.set_groups(ModelRc::from(Rc::new(VecModel::from(groups))));
+    }
+
+    // ── Settings → Models: one editor for every vendor ───────────────────────────────────────
+
+    fn install_profiles(self: &Rc<Self>, app: &AppWindow) {
+        let vm = app.global::<oa_ui::ProfilesVM>();
+        let names: Vec<SharedString> = oa_llm::vendors::vendors()
+            .iter()
+            .map(|v| {
+                if v.id == oa_llm::vendors::OTHER {
+                    self.i18n.tr("Other (OpenAI-compatible)").into()
+                } else {
+                    SharedString::from(v.name)
+                }
+            })
+            .collect();
+        vm.set_vendors(ModelRc::from(Rc::new(VecModel::from(names))));
+        let this = Rc::clone(self);
+        vm.on_add(move || this.profile_open(None));
+        let this = Rc::clone(self);
+        vm.on_edit(move |id| this.profile_open(Some(id.as_str())));
+        let this = Rc::clone(self);
+        vm.on_cancel(move || {
+            if let Some(app) = this.window.upgrade() {
+                app.global::<oa_ui::ProfilesVM>().set_editing(false);
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_vendor_chosen(move |i| this.profile_vendor_chosen(i));
+        let this = Rc::clone(self);
+        vm.on_fetch_models(move || this.profile_probe(false));
+        let this = Rc::clone(self);
+        vm.on_test(move || this.profile_probe(true));
+        let this = Rc::clone(self);
+        vm.on_save(move || this.profile_save());
+        let this = Rc::clone(self);
+        vm.on_make_default(move |id| {
+            let mut next = this.settings().clone();
+            next.llm.default_profile = id.to_string();
+            this.replace_settings(next);
+            this.refresh_profiles();
+            this.reload_agent();
+        });
+        let this = Rc::clone(self);
+        vm.on_remove(move |id| {
+            let mut next = this.settings().clone();
+            if next.llm.default_profile == id.as_str() {
+                return;
+            }
+            next.llm.profiles.retain(|p| p.id != id.as_str());
+            this.replace_settings(next);
+            this.refresh_profiles();
+        });
+        // The list row of the schema page opens the editor on the default model.
+        let this = Rc::clone(self);
+        app.global::<SettingsVM>().on_edit_list(move |key| {
+            if key.as_str() == "llm.profiles" {
+                let id = this.settings().llm.default_profile.clone();
+                this.profile_open(Some(&id));
+            }
+        });
+        self.refresh_profiles();
+    }
+
+    /// The profile rows of the Models card.
+    fn refresh_profiles(&self) {
+        let Some(app) = self.window.upgrade() else { return };
+        let s = self.settings();
+        let rows: Vec<oa_ui::ProfileRow> = s
+            .llm
+            .profiles
+            .iter()
+            .map(|p| {
+                let vendor = oa_llm::vendors::vendor_of(&p.preset);
+                oa_ui::ProfileRow {
+                    id: p.id.clone().into(),
+                    name: p.name.clone().into(),
+                    vendor: if vendor.id == oa_llm::vendors::OTHER {
+                        self.i18n.tr("Other").into()
+                    } else {
+                        vendor.name.into()
+                    },
+                    model: p.model.clone().into(),
+                    base_url: p.base_url.clone().into(),
+                    is_default: p.id == s.llm.default_profile,
+                }
+            })
+            .collect();
+        app.global::<oa_ui::ProfilesVM>()
+            .set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    /// Open the editor on a profile (`None`: a new one, starting as "Other").
+    fn profile_open(&self, id: Option<&str>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<oa_ui::ProfilesVM>();
+        let vendors = oa_llm::vendors::vendors();
+        let s = self.settings();
+        let profile = id.and_then(|id| s.llm.profiles.iter().find(|p| p.id == id));
+        let preset = profile.map_or(oa_llm::vendors::OTHER, |p| p.preset.as_str());
+        let vendor = oa_llm::vendors::vendor_of(preset);
+        let index = vendors
+            .iter()
+            .position(|v| v.id == vendor.id)
+            .unwrap_or(vendors.len() - 1);
+        vm.set_vendor_index(i32::try_from(index).unwrap_or(-1));
+        vm.set_needs_key(vendor.needs_key);
+        vm.set_api_key(SharedString::new());
+        vm.set_models(ModelRc::default());
+        vm.set_status(SharedString::new());
+        vm.set_busy(false);
+        match profile {
+            Some(p) => {
+                vm.set_edit_id(p.id.clone().into());
+                vm.set_name(p.name.clone().into());
+                vm.set_base_url(p.base_url.clone().into());
+                vm.set_model(p.model.clone().into());
+                vm.set_auth_header(p.auth_header.clone().into());
+                vm.set_headers(oa_llm::vendors::format_pairs(&p.headers, ": ").into());
+                vm.set_query(oa_llm::vendors::format_pairs(&p.query, "=").into());
+                let has = oa_config::Secrets::get(&oa_config::Secrets::llm_account(p.key_id()))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|k| !k.is_empty());
+                vm.set_has_key(has);
+            }
+            None => {
+                vm.set_edit_id(SharedString::new());
+                vm.set_name(SharedString::new());
+                vm.set_base_url(SharedString::new());
+                vm.set_model(oa_llm::AUTO_MODEL.into());
+                vm.set_auth_header(SharedString::new());
+                vm.set_headers(SharedString::new());
+                vm.set_query(SharedString::new());
+                vm.set_has_key(false);
+            }
+        }
+        vm.set_editing(true);
+    }
+
+    /// A vendor was picked: fill in its protocol details, keeping what the user typed where the
+    /// vendor has no opinion.
+    fn profile_vendor_chosen(&self, index: i32) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<oa_ui::ProfilesVM>();
+        let vendors = oa_llm::vendors::vendors();
+        let Some(vendor) = usize::try_from(index).ok().and_then(|i| vendors.get(i)) else {
+            return;
+        };
+        let previous = usize::try_from(vm.get_vendor_index())
+            .ok()
+            .and_then(|i| vendors.get(i))
+            .cloned();
+        vm.set_vendor_index(index);
+        vm.set_needs_key(vendor.needs_key);
+        vm.set_models(ModelRc::default());
+        vm.set_status(SharedString::new());
+        if vendor.id != oa_llm::vendors::OTHER {
+            vm.set_base_url(vendor.base_url.into());
+            vm.set_auth_header(vendor.auth_header.into());
+            let query: std::collections::BTreeMap<String, String> = vendor
+                .query
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            vm.set_query(oa_llm::vendors::format_pairs(&query, "=").into());
+        }
+        // The model and name follow the vendor unless the user typed their own.
+        let model = vm.get_model().to_string();
+        if model.is_empty()
+            || oa_llm::is_auto_model(&model)
+            || previous.as_ref().is_some_and(|p| p.model_hint == model)
+        {
+            vm.set_model(
+                if vendor.model_hint.is_empty() {
+                    oa_llm::AUTO_MODEL
+                } else {
+                    vendor.model_hint
+                }
+                .into(),
+            );
+        }
+        let name = vm.get_name().to_string();
+        if name.is_empty() || previous.as_ref().is_some_and(|p| p.name == name) {
+            vm.set_name(vendor.name.into());
+        }
+    }
+
+    /// The profile the editor describes now (not saved): `(profile, key to store if any)`.
+    fn profile_from_form(&self) -> Option<(oa_core::settings::LlmProfile, Option<String>)> {
+        let app = self.window.upgrade()?;
+        let vm = app.global::<oa_ui::ProfilesVM>();
+        let vendors = oa_llm::vendors::vendors();
+        let vendor = usize::try_from(vm.get_vendor_index())
+            .ok()
+            .and_then(|i| vendors.get(i))
+            .cloned()
+            .unwrap_or_else(|| oa_llm::vendors::vendor_of(oa_llm::vendors::OTHER));
+        let s = self.settings();
+        let edit_id = vm.get_edit_id().to_string();
+        let existing = s.llm.profiles.iter().find(|p| p.id == edit_id);
+        let id = match existing {
+            Some(p) => p.id.clone(),
+            None => {
+                let taken: Vec<&str> = s.llm.profiles.iter().map(|p| p.id.as_str()).collect();
+                oa_llm::vendors::new_profile_id(&vendor, &taken)
+            }
+        };
+        let mut p =
+            oa_llm::vendors::profile_for(&vendor, &id, &vm.get_name(), &vm.get_base_url(), &vm.get_model());
+        if let Some(old) = existing {
+            // What the form does not show stays as it was.
+            p = oa_core::settings::LlmProfile {
+                provider: if old.preset == p.preset {
+                    old.provider
+                } else {
+                    p.provider
+                },
+                thinking: if old.preset == p.preset {
+                    old.thinking
+                } else {
+                    p.thinking
+                },
+                context_tokens: old.context_tokens,
+                max_output_tokens: old.max_output_tokens,
+                temperature: old.temperature,
+                supports_tools: old.supports_tools,
+                supports_vision: old.supports_vision,
+                timeout_s: old.timeout_s,
+                key_from: old.key_from.clone(),
+                ..p
+            };
+        }
+        p.auth_header = vm.get_auth_header().trim().to_owned();
+        p.headers = oa_llm::vendors::parse_pairs(&vm.get_headers(), ':');
+        p.query = oa_llm::vendors::parse_pairs(&vm.get_query(), '=');
+        let key = Some(vm.get_api_key().trim().to_owned()).filter(|k| !k.is_empty());
+        Some((p, key))
+    }
+
+    /// "Get the list" (`test` false) or "Test connection" (`test` true), off the UI thread.
+    fn profile_probe(&self, test: bool) {
+        let Some((profile, typed)) = self.profile_from_form() else {
+            return;
+        };
+        let key = typed.or_else(|| {
+            oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile.key_id()))
+                .ok()
+                .flatten()
+        });
+        let mut cfg = crate::agent_host::model_config(&profile, &self.settings().llm, key);
+        cfg.timeout = std::time::Duration::from_secs(30);
+        cfg.retries = 0;
+        if let Some(app) = self.window.upgrade() {
+            let vm = app.global::<oa_ui::ProfilesVM>();
+            vm.set_busy(true);
+            let note = if test {
+                self.i18n.tr("Testing…")
+            } else {
+                self.i18n.tr("Asking the server for its models…")
+            };
+            vm.set_status(note.into());
+        }
+        let tx = self.bg_tx.clone();
+        let i18n = Arc::clone(&self.i18n);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let rt = match rt {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = tx.send(Bg::ProfileTested(e.to_string()));
+                    return;
+                }
+            };
+            if !test {
+                let got = rt.block_on(oa_llm::list_models(&cfg)).map_err(|e| e.to_string());
+                let _ = tx.send(Bg::ProfileModels(got));
+                return;
+            }
+            let line = rt.block_on(async {
+                let model = oa_llm::client(cfg)?;
+                oa_llm::probe(&model).await
+            });
+            let line = match line {
+                Ok(r) => {
+                    let tools = if r.tools_ok {
+                        i18n.tr("tool calls work")
+                    } else {
+                        i18n.tr("tool calls did not come back")
+                    };
+                    format!("{} {} ms · {tools}", i18n.tr("Connected:"), r.latency_ms)
+                }
+                Err(e) => format!("{} {e}", i18n.tr("Failed:")),
+            };
+            let _ = tx.send(Bg::ProfileTested(line));
+        });
+    }
+
+    fn profile_models(&self, result: Result<Vec<String>, String>) {
+        let Some(app) = self.window.upgrade() else { return };
+        let vm = app.global::<oa_ui::ProfilesVM>();
+        vm.set_busy(false);
+        match result {
+            Ok(models) if !models.is_empty() => {
+                vm.set_status(SharedString::new());
+                let list: Vec<SharedString> = models.into_iter().map(SharedString::from).collect();
+                vm.set_models(ModelRc::from(Rc::new(VecModel::from(list))));
+            }
+            Ok(_) => vm.set_status(
+                self.i18n
+                    .tr("The server lists no models: type the model name.")
+                    .into(),
+            ),
+            Err(e) => vm.set_status(format!("{} {e}", self.i18n.tr("Failed:")).into()),
+        }
+    }
+
+    /// Save the editor: the profile into the settings, the key into the credential store.
+    fn profile_save(self: &Rc<Self>) {
+        let Some((profile, key)) = self.profile_from_form() else {
+            return;
+        };
+        if let Some(key) = key
+            && let Err(e) = oa_config::Secrets::set(&oa_config::Secrets::llm_account(profile.key_id()), &key)
+        {
+            if let Some(app) = self.window.upgrade() {
+                app.global::<oa_ui::ProfilesVM>()
+                    .set_status(format!("{} {e}", self.i18n.tr("Failed:")).into());
+            }
+            return;
+        }
+        let mut next = self.settings().clone();
+        match next.llm.profiles.iter_mut().find(|p| p.id == profile.id) {
+            Some(slot) => *slot = profile,
+            None => next.llm.profiles.push(profile),
+        }
+        self.replace_settings(next);
+        if let Some(app) = self.window.upgrade() {
+            app.global::<oa_ui::ProfilesVM>().set_editing(false);
+        }
+        self.refresh_profiles();
+        // The agent holds its model client from when it started.
+        self.reload_agent();
     }
 
     /// Re-fill the models a page needs when it is opened.
