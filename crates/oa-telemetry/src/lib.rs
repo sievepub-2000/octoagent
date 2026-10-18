@@ -267,6 +267,60 @@ pub fn prune_logs(logs_dir: &Path, retain_days: usize, today: (i32, u32, u32)) -
     Ok(deleted)
 }
 
+/// The line the main program logs first, with its process id (`pid=N` among its fields).
+pub const STARTING: &str = "OctoAgent starting";
+
+/// The last `lines` lines that process `pid` wrote to the `prefix.YYYY-MM-DD.log` files in
+/// `logs_dir` (for a crash record): from its [`STARTING`] line on, across the daily files it
+/// wrote. `None` when no file has that line (it logged elsewhere, or an older version without
+/// the pid): a record then must not quote another process's lines.
+pub fn process_log_tail(logs_dir: &Path, prefix: &str, pid: u32, lines: usize) -> Option<String> {
+    let mut files: Vec<((i32, u32, u32), PathBuf)> = std::fs::read_dir(logs_dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // `octoagent.` and not `octoagent-guard.`: the prefix up to the date, exactly.
+            let (head, _) = name.strip_suffix(".log")?.rsplit_once('.')?;
+            (head == prefix).then(|| parse_log_date(&name).map(|d| (d, e.path())))?
+        })
+        .collect();
+    files.sort();
+    // Newest first, a few days back at most (a process rarely runs longer).
+    let texts: Vec<String> = files
+        .iter()
+        .rev()
+        .take(7)
+        .map(|(_, p)| {
+            std::fs::read(p)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    tail_of_process(&texts, pid, lines)
+}
+
+/// [`process_log_tail`] over the files' texts, newest first.
+fn tail_of_process(newest_first: &[String], pid: u32, lines: usize) -> Option<String> {
+    let token = format!("pid={pid}");
+    let started = |line: &str| line.contains(STARTING) && line.split_whitespace().any(|w| w == token);
+    let mut ours: Vec<&str> = Vec::new();
+    for text in newest_first {
+        let all: Vec<&str> = text.lines().collect();
+        if let Some(at) = all.iter().rposition(|l| started(l)) {
+            let mut lines_out: Vec<&str> = all[at..].to_vec();
+            lines_out.append(&mut ours);
+            let from = lines_out.len().saturating_sub(lines);
+            return Some(lines_out[from..].join("\n"));
+        }
+        // Not started in this file: an older file may hold its start (it ran past midnight).
+        let mut newer = std::mem::take(&mut ours);
+        ours = all;
+        ours.append(&mut newer);
+    }
+    None
+}
+
 /// Home-directory prefix used by [`redact_path`], resolved once.
 fn home_prefix() -> Option<&'static str> {
     static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -434,6 +488,62 @@ impl MetricsWriter {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_crash_record_quotes_only_the_crashed_process() {
+        let today = [
+            "2026-10-18T19:40:00.000Z  INFO octoagent::startup: OctoAgent starting version=0.1.25 pid=10664",
+            "2026-10-18T19:41:00.000Z  INFO opening the PDF picker",
+            "2026-10-18T19:47:00.000Z  WARN last words",
+        ]
+        .join("\n");
+        let older = [
+            "2026-10-18T16:35:00.000Z  INFO octoagent::startup: OctoAgent starting version=0.1.24 pid=9000",
+            "2026-10-18T16:41:00.000Z  INFO 处理修改",
+        ]
+        .join("\n");
+        let texts = [today.clone(), older.clone()];
+        let tail = tail_of_process(&texts, 10664, 200).expect("found");
+        assert!(
+            tail.starts_with("2026-10-18T19:40") && tail.ends_with("last words"),
+            "{tail}"
+        );
+        assert!(!tail.contains("16:41"));
+        assert_eq!(
+            tail_of_process(&texts, 10664, 1).as_deref(),
+            Some("2026-10-18T19:47:00.000Z  WARN last words")
+        );
+        // `pid=1066` is not `pid=10664`.
+        assert_eq!(tail_of_process(&texts, 1066, 200), None);
+        // Started yesterday, still running today: both files, oldest line first.
+        let tail = tail_of_process(&[String::from("today line"), older], 9000, 200).expect("found");
+        assert!(
+            tail.contains("pid=9000") && tail.ends_with("today line"),
+            "{tail}"
+        );
+        assert_eq!(tail_of_process(&[], 1, 200), None);
+    }
+
+    #[test]
+    fn the_log_tail_reads_this_prefix_only() {
+        let dir = std::env::temp_dir().join(format!("oa-tail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("octoagent.2026-10-18.log"),
+            "x OctoAgent starting pid=7\n中文行\n",
+        )
+        .expect("w");
+        std::fs::write(
+            dir.join("octoagent-guard.2026-10-19.log"),
+            "OctoAgent starting pid=7\nguard\n",
+        )
+        .expect("w");
+        let tail = process_log_tail(&dir, "octoagent", 7, 200).expect("found");
+        assert!(tail.ends_with("中文行"), "{tail}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

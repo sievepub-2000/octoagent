@@ -450,23 +450,17 @@ mod guard {
             }
         }
 
-        /// The latest lines of the main program's log, for a crash record.
-        fn log_tail(&self, lines: usize) -> String {
-            let newest = std::fs::read_dir(&self.paths.logs_dir)
-                .ok()
-                .into_iter()
-                .flat_map(|rd| rd.flatten())
-                .filter(|e| {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    n.starts_with("octoagent.") && n.ends_with(".log")
-                })
-                .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-            let Some(entry) = newest else { return String::new() };
-            let text = std::fs::read(entry.path())
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
-            let all: Vec<&str> = text.lines().collect();
-            all[all.len().saturating_sub(lines)..].join("\n")
+        /// The latest lines process `pid` wrote to the main program's log, for a crash record;
+        /// a note instead when none are found (never another, earlier process's lines).
+        fn log_tail(&self, pid: u32, lines: usize) -> String {
+            oa_telemetry::process_log_tail(&self.paths.logs_dir, "octoagent", pid, lines).unwrap_or_else(
+                || {
+                    format!(
+                        "(no log lines of pid {pid} in {}: it may have logged elsewhere)",
+                        self.paths.logs_dir.display()
+                    )
+                },
+            )
         }
 
         fn record_crash(&self, pid: u32, reason: Reason) {
@@ -480,9 +474,12 @@ mod guard {
             let body = format!(
                 "OctoAgent {version} (pid {pid}) stopped: {reason:?}\n\nLast lines of its log:\n{tail}\n",
                 version = env!("CARGO_PKG_VERSION"),
-                tail = self.log_tail(200),
+                tail = self.log_tail(pid, 200),
             );
-            match std::fs::create_dir_all(&self.paths.crashes_dir).and_then(|()| std::fs::write(&path, body))
+            // UTF-8 with a byte order mark: Notepad and PowerShell 5 then read the Chinese log
+            // lines as UTF-8, not as the ANSI code page (GBK).
+            let bytes = [&b"\xEF\xBB\xBF"[..], body.as_bytes()].concat();
+            match std::fs::create_dir_all(&self.paths.crashes_dir).and_then(|()| std::fs::write(&path, bytes))
             {
                 Ok(()) => {
                     tracing::warn!(?reason, pid, file = %path.display(), "OctoAgent stopped; record written")

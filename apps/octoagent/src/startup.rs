@@ -213,7 +213,14 @@ fn start(args: Args) -> Result<()> {
     for note in &migrated {
         tracing::info!("migrated from the per-user folders: {note}");
     }
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), data = %paths.data_dir.display(), "OctoAgent starting");
+    // `pid=` lets the guard's crash record quote this process's lines only.
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        data = %paths.data_dir.display(),
+        pid = std::process::id(),
+        "{}",
+        oa_telemetry::STARTING
+    );
     #[cfg(windows)]
     if oa_platform_windows::windows_sys::process_is_elevated() {
         tracing::warn!(
