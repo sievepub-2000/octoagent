@@ -147,7 +147,7 @@ impl Tool for FileInfo {
         AppMask::ALWAYS
     }
     fn looks_at(&self, args: &serde_json::Value) -> Vec<String> {
-        args["path"].as_str().map(str::to_owned).into_iter().collect()
+        crate::file_ops::looks_at(args["path"].as_str())
     }
     fn risk(&self, _args: &serde_json::Value) -> Risk {
         Risk::Read
@@ -316,7 +316,7 @@ impl Tool for FileRead {
         AppMask::ALWAYS
     }
     fn looks_at(&self, args: &serde_json::Value) -> Vec<String> {
-        args["path"].as_str().map(str::to_owned).into_iter().collect()
+        crate::file_ops::looks_at(args["path"].as_str())
     }
     fn risk(&self, _args: &serde_json::Value) -> Risk {
         Risk::Read

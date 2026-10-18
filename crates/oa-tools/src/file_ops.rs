@@ -96,6 +96,18 @@ pub(crate) fn resolve(ctx: &ToolContext, raw: &str) -> Result<PathBuf, ToolError
     )))
 }
 
+/// What a reading call looks at (`Tool::looks_at`), less a path in the Desktop: that is the
+/// agent's own folder in front of the user, as bare names are, so reading back a file it wrote
+/// there by its full path does not ask (`oa_agent::focus::unasked`).
+pub(crate) fn looks_at(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw.map(|r| r.trim().trim_matches('"')).filter(|r| !r.is_empty()) else {
+        return Vec::new();
+    };
+    let own = normalise(Path::new(&expand_env(raw)))
+        .is_ok_and(|p| p.is_absolute() && inside(&p, &crate::document::desktop()));
+    if own { Vec::new() } else { vec![raw.to_owned()] }
+}
+
 /// Expand `%NAME%` environment variables (as in `%USERPROFILE%\Documents`).
 pub fn expand_env(s: &str) -> String {
     let mut out = String::new();
@@ -406,7 +418,7 @@ impl Tool for FileList {
         AppMask::ALWAYS
     }
     fn looks_at(&self, args: &serde_json::Value) -> Vec<String> {
-        args["folder"].as_str().map(str::to_owned).into_iter().collect()
+        looks_at(args["folder"].as_str())
     }
     fn risk(&self, _args: &serde_json::Value) -> Risk {
         Risk::Read
@@ -453,6 +465,19 @@ impl Tool for FileList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_in_the_desktop_is_the_agents_own() {
+        let mine = crate::document::desktop().join("out.md");
+        assert!(looks_at(Some(&mine.display().to_string())).is_empty());
+        assert!(looks_at(None).is_empty() && looks_at(Some(" ")).is_empty());
+        let other = if cfg!(windows) {
+            r"D:\elsewhere\a.md"
+        } else {
+            "/elsewhere/a.md"
+        };
+        assert_eq!(looks_at(Some(other)), vec![other.to_owned()]);
+    }
 
     #[test]
     fn climbing_out_is_refused_and_env_vars_expand() {
