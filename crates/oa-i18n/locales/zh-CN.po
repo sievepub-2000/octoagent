@@ -3627,3 +3627,6 @@ msgstr "已追加，下一步会读到"
 
 msgid "Not sent: the task was stopped"
 msgstr "未发送：任务已停止"
+
+msgid "({} was closed during the task.)"
+msgstr "（{}在任务进行中已被关闭。）"

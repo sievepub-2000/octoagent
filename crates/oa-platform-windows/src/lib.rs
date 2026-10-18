@@ -59,7 +59,7 @@ pub mod windows_sys;
 pub use autostart::WinAutostart;
 #[cfg(windows)]
 pub use backdrop::WinBackdrop;
-pub use classify::{classify_app, is_dockable};
+pub use classify::{classify_app, is_dockable, pdf_open_switches};
 #[cfg(windows)]
 pub use frame::{
     install_frameless, remove_frameless, set_caption_band, set_maximize_handler, set_min_size,

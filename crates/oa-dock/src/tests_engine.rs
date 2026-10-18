@@ -1090,3 +1090,24 @@ fn restoring_never_goes_back_to_a_rectangle_off_the_screen() {
     dock.toggle_maximized().expect("restore");
     assert_eq!(windows.rect_of(PANEL), Some(r(780, 240, 360, 600)));
 }
+
+#[test]
+fn a_browser_window_opened_for_a_pdf_is_dockable_only_once_allowed() {
+    let (windows, _t, dock, _e) = setup();
+    const EDGE: u64 = 7;
+    windows.add_app(
+        EDGE,
+        "msedge.exe",
+        oa_core::AppKind::Browser,
+        r(300, 100, 800, 800),
+    );
+    assert!(
+        dock.dock_to(WindowId(EDGE), None).is_err(),
+        "browsers are no dock target"
+    );
+    assert!(!dock.candidates().iter().any(|w| w.id == WindowId(EDGE)));
+    dock.allow_window(WindowId(EDGE));
+    assert!(dock.candidates().iter().any(|w| w.id == WindowId(EDGE)));
+    dock.dock_to(WindowId(EDGE), Some(DockSide::Right)).expect("dock");
+    assert!(matches!(dock.state(), DockState::Docked { .. }));
+}

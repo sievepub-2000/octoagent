@@ -792,6 +792,35 @@ pub fn process_is_elevated() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool()
 }
 
+/// The program Windows opens files with this extension (".pdf") with: what a double-click in
+/// Explorer would start. `None` when there is no association or it is not a plain program (a
+/// Store app's handler).
+pub fn associated_program(ext: &str) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::{
+        ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
+    };
+    let ext = windows_core::HSTRING::from(ext);
+    let mut buf = vec![0u16; 1024];
+    let mut len = u32::try_from(buf.len()).unwrap_or(1024);
+    // SAFETY: `buf` holds `len` UTF-16 units and outlives the call, which writes at most that many.
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NOTRUNCATE | ASSOCF_INIT_IGNOREUNKNOWN,
+            ASSOCSTR_EXECUTABLE,
+            &ext,
+            windows_core::PCWSTR::null(),
+            Some(windows_core::PWSTR(buf.as_mut_ptr())),
+            &raw mut len,
+        )
+    };
+    if hr.is_err() {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+    path.is_file().then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

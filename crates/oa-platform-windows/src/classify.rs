@@ -48,9 +48,31 @@ pub fn is_dockable(app: AppKind) -> bool {
     app.is_dockable()
 }
 
+/// Switches that make `exe` (the file name of the program Windows opens PDFs with) show a file in
+/// a window of its own, put before the file: a browser would otherwise open it as a tab in a
+/// window that is already there, and no new window would appear for the panel to dock to
+/// (0.1.25: the PDF tile opened in a Chrome tab and the panel never docked).
+#[must_use]
+pub fn pdf_open_switches(exe: &str) -> &'static [&'static str] {
+    match exe.to_ascii_lowercase().as_str() {
+        "chrome.exe" | "msedge.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" => &["--new-window"],
+        "firefox.exe" => &["-new-window"],
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdf_opened_in_a_browser_gets_a_window_of_its_own() {
+        assert_eq!(pdf_open_switches("chrome.exe"), ["--new-window"]);
+        assert_eq!(pdf_open_switches("MSEDGE.EXE"), ["--new-window"]);
+        assert_eq!(pdf_open_switches("firefox.exe"), ["-new-window"]);
+        assert!(pdf_open_switches("AcroRd32.exe").is_empty());
+        assert!(pdf_open_switches("SumatraPDF.exe").is_empty());
+    }
 
     #[test]
     fn office_processes() {

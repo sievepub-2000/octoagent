@@ -171,6 +171,12 @@ impl Dock {
         self.inner.borrow_mut().dock_to(target, side)
     }
 
+    /// Allow docking to this one window although its program is no dock target: a window
+    /// OctoAgent opened for the user itself, such as a PDF shown in the browser.
+    pub fn allow_window(&self, id: WindowId) {
+        self.inner.borrow_mut().allow_window(id);
+    }
+
     /// Process names (any case) the user allows as dock targets besides the supported document
     /// apps (`dock.custom_apps`).
     pub fn set_extra_dockable(&self, processes: Vec<String>) {

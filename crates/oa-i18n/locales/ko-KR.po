@@ -3627,3 +3627,6 @@ msgstr "추가됨: 다음 단계에서 읽습니다"
 
 msgid "Not sent: the task was stopped"
 msgstr "보내지 않음: 작업이 중지되었습니다"
+
+msgid "({} was closed during the task.)"
+msgstr "({}은(는) 작업 중에 닫혔습니다.)"

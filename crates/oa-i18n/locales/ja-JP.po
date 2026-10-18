@@ -3627,3 +3627,6 @@ msgstr "追加済み：次のステップで読まれます"
 
 msgid "Not sent: the task was stopped"
 msgstr "未送信：タスクは停止されました"
+
+msgid "({} was closed during the task.)"
+msgstr "（{} はタスクの途中で閉じられました。）"

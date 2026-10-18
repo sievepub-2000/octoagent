@@ -90,6 +90,7 @@ pub fn prompts() -> Vec<&'static oa_core::prompts::Prompt> {
         &ABANDONED,
         &crate::engine::COMPACT,
         &crate::engine::WRAP_UP,
+        &crate::engine::CLOSED_WINDOW,
     ]
 }
 

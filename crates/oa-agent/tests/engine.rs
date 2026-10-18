@@ -2527,3 +2527,81 @@ fn the_steering_queue_counts_what_waits_to_be_read() {
     assert_eq!(s.drain(), ["also add a title", "and a date"]);
     assert!(s.is_empty(), "read messages leave the queue");
 }
+
+#[tokio::test]
+async fn after_the_user_closed_the_held_window_the_answer_does_not_call_it_open() {
+    let tool = FakeTool::new("editor.insert", AppMask::ALWAYS, Risk::Read, vec!["text"], false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "editor.insert".into(),
+            args: r#"{"text":"夜色"}"#.into(),
+        },
+        // Written from what the model remembers, not from what is true now.
+        Turn::Text(vec!["已在记事本中打开《晚归.txt》，并写好了短文。".into()]),
+        // The correction turn.
+        Turn::Text(vec![
+            "短文已写好；《晚归.txt》的记事本窗口在任务中被你关闭了。".into(),
+        ]),
+    ]);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let hold = h.deps.hold.clone();
+    let closed = oa_core::WindowRef {
+        id: oa_core::WindowId(3),
+        pid: 1,
+        app: oa_core::AppKind::TextEditor,
+        title: "晚归.txt - 记事本".into(),
+        process: "notepad.exe".into(),
+        class: "Notepad".into(),
+    };
+    let note = oa_agent::interrupt::resume_note(
+        &oa_agent::interrupt::Interruption::Closed { from: closed },
+        &oa_agent::interrupt::Choice::Steer("写完就好".into()),
+    );
+    hold.hold("晚归.txt - 记事本 was closed");
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        hold.resume(note);
+    });
+    let result = h.run().await;
+    assert!(result.ok, "{result:?}");
+    assert_eq!(
+        result.text,
+        "短文已写好；《晚归.txt》的记事本窗口在任务中被你关闭了。"
+    );
+    let requests = h.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3, "one more turn, to correct the answer");
+    assert!(requests[2].tools.is_empty(), "the correction turn calls no tools");
+    assert!(format!("{:?}", requests[2].messages).contains("it is not open now"));
+}
+
+#[tokio::test]
+async fn an_answer_that_still_calls_the_closed_window_open_gets_the_fact_added() {
+    let tool = FakeTool::new("editor.insert", AppMask::ALWAYS, Risk::Read, vec!["text"], false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "editor.insert".into(),
+            args: r#"{"text":"夜色"}"#.into(),
+        },
+        Turn::Text(vec!["已在记事本中打开《晚归.txt》。".into()]),
+        Turn::Text(vec!["《晚归.txt》已经打开。".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let hold = h.deps.hold.clone();
+    hold.hold("closed");
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        hold.resume("Not run: the task was paused because the user closed \"晚归.txt - 记事本\". The user chose to continue.");
+    });
+    let result = h.run().await;
+    assert!(result.ok, "{result:?}");
+    assert!(
+        result.text.starts_with("已在记事本中打开《晚归.txt》。"),
+        "{}",
+        result.text
+    );
+    assert!(
+        result.text.contains("was closed during the task") || result.text.contains("已被关闭"),
+        "{}",
+        result.text
+    );
+}

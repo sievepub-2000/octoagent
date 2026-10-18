@@ -88,6 +88,9 @@ pub(crate) struct DockInner {
     drag_start: Option<PhysRect>,
     /// Extra process names (lowercase) the user allowed as dock targets (`dock.custom_apps`).
     extra_dockable: Vec<String>,
+    /// Single windows OctoAgent opened for the user and may dock to although their program is
+    /// not a dock target (a PDF shown in the browser, see [`Self::allow_window`]).
+    extra_windows: Vec<WindowId>,
     /// Panel width in logical pixels (dip), remembered per process.
     panel_width_dip: i32,
     /// Set while the panel is maximized (title-bar button or double-click).
@@ -144,6 +147,7 @@ impl DockInner {
             drag: Drag::None,
             drag_start: None,
             extra_dockable: Vec::new(),
+            extra_windows: Vec::new(),
             panel_width_dip,
             panel_max: None,
             collapsed: false,
@@ -226,12 +230,25 @@ impl DockInner {
             .collect();
     }
 
+    /// Let the panel dock to this one window although its program is no dock target. Window ids
+    /// die with their window; the list stays short (the oldest go first).
+    pub(crate) fn allow_window(&mut self, id: WindowId) {
+        if !self.extra_windows.contains(&id) {
+            if self.extra_windows.len() >= 16 {
+                self.extra_windows.remove(0);
+            }
+            self.extra_windows.push(id);
+        }
+    }
+
     /// Whether the panel may dock to `w`: a document window of a supported app, or one the user
     /// listed. Anything else (browsers, chat apps, IDEs…) is never a target — docking makes the
     /// two windows move as one, so a wrong target drags an unrelated app around.
     pub(crate) fn admissible(&self, w: &WindowRef) -> bool {
         w.id != self.panel
-            && (w.app.is_dockable() || self.extra_dockable.iter().any(|p| *p == w.process.to_lowercase()))
+            && (w.app.is_dockable()
+                || self.extra_windows.contains(&w.id)
+                || self.extra_dockable.iter().any(|p| *p == w.process.to_lowercase()))
     }
 
     /// Admissible snap targets: supported document windows other than our own panel.

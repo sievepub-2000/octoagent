@@ -115,7 +115,60 @@ pub fn resume_note(why: &Interruption, choice: &Choice) -> String {
         ),
         Choice::Steer(_) => "The user wrote a message instead; read it and do what it says.".to_owned(),
     };
-    format!("Not run: the task was paused because {}. {then}", why.reason())
+    let gone = match why {
+        Interruption::Closed { from } => format!(
+            " \"{}\" is closed now: do not say in your answer that it is open.",
+            window_name(from)
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "Not run: the task was paused because {}.{gone} {then}",
+        why.reason()
+    )
+}
+
+/// The windows the user closed while the task ran, from the notes its held calls were answered
+/// with (see [`resume_note`]).
+pub fn closed_during<'a>(results: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    const MARK: &str = "because the user closed \"";
+    let mut out: Vec<String> = Vec::new();
+    for r in results {
+        if let Some(at) = r.find(MARK)
+            && let Some(len) = r[at + MARK.len()..].find('"')
+        {
+            let name = r[at + MARK.len()..at + MARK.len() + len].to_owned();
+            if !name.is_empty() && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the final `answer` says the window `closed` (its title) is open: it names the file
+/// the window showed together with an "open" word, and says nothing about it being closed
+/// (0.1.25: after the user closed the held Notepad window the answer still read
+/// "已在记事本中打开《晚归.txt》").
+pub fn claims_open(answer: &str, closed: &str) -> bool {
+    let answer = answer.to_lowercase();
+    // "晚归.txt - 记事本" → "晚归.txt" and "晚归"; an unsaved title starts with '*'.
+    let file = closed
+        .split(" - ")
+        .next()
+        .unwrap_or(closed)
+        .trim()
+        .trim_start_matches('*')
+        .trim()
+        .to_lowercase();
+    let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_owned();
+    let names = [file.as_str(), stem.as_str()];
+    let named = names.iter().any(|n| n.chars().count() >= 2 && answer.contains(n));
+    let open = ["打开", "开着", "open"].iter().any(|w| answer.contains(w));
+    let says_closed = ["关闭", "关掉", "关了", "closed"]
+        .iter()
+        .any(|w| answer.contains(w));
+    named && open && !says_closed
 }
 
 /// The window's name for people: its title, else its program.
@@ -379,7 +432,16 @@ mod tests {
         let closed = Interruption::Closed {
             from: notepad.clone(),
         };
-        assert!(resume_note(&closed, &Choice::Steer("换个标题".into())).contains("wrote a message"));
+        let note = resume_note(&closed, &Choice::Steer("换个标题".into()));
+        assert!(note.contains("wrote a message"), "{note}");
+        assert!(
+            note.contains("do not say in your answer that it is open"),
+            "{note}"
+        );
+        assert_eq!(
+            closed_during([note.as_str(), "wrote 12 characters"]),
+            ["notes.txt - 记事本"]
+        );
         let hidden = Interruption::Hidden { from: word };
         assert!(resume_note(&hidden, &Choice::ContinueOld).contains("Read its current state again"));
         let t = |s: &str| s.to_owned();
@@ -388,6 +450,26 @@ mod tests {
             "notes.txt - 记事本 was closed, the task is paused. What next?"
         );
         assert_eq!(switched.new_target(), Some(&excel));
+    }
+
+    #[test]
+    fn an_answer_that_calls_a_closed_window_open_is_caught() {
+        let closed = "晚归.txt - 记事本";
+        assert!(claims_open(
+            "已在记事本中打开《晚归.txt》，并写好了 100 字的短文。",
+            closed
+        ));
+        assert!(claims_open(
+            "The story is in 晚归.txt, which is open in Notepad.",
+            closed
+        ));
+        assert!(!claims_open(
+            "短文已写好，不过《晚归.txt》的窗口已被你关闭，内容没有保存。",
+            closed
+        ));
+        assert!(!claims_open("已打开《春天.txt》并写好。", closed), "another file");
+        assert!(!claims_open("短文写好了。", closed));
+        assert!(claims_open("已打开 报告 并写好。", "*报告.docx - Word"));
     }
 
     #[test]

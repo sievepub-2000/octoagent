@@ -46,6 +46,16 @@ may be called. Answer directly from what you have; if the task is unfinished, sa
 and what remains.",
 };
 
+/// One more tool-less turn when the final answer says a window is open that the user closed
+/// while the task was held (`prompts\agent\closed_window.md`; `{window}` is its title).
+pub static CLOSED_WINDOW: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
+    name: "agent/closed_window",
+    about: "回答里说已关闭的窗口还开着时的更正 / correcting an answer that calls a closed window open",
+    default: "[System] The user closed \"{window}\" while the task ran; it is not open now. Your \
+answer says it is open. Write your final answer again without saying it is open: say what was \
+done, and that the window was closed where that matters. Do not call tools.",
+};
+
 /// Tunables for one [`Conversation`].
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -1467,7 +1477,79 @@ impl Conversation {
             Some(ChatMessage::Assistant { text, tool_calls }) if tool_calls.is_empty() => text.clone(),
             _ => String::new(),
         };
+        let text = self
+            .unclaim_closed(text, task_start, &live.current(), deps, &cfg, &cancel, &events)
+            .await;
         self.answered(&events, text, steps)
+    }
+
+    /// The final answer must not say a window is open that the user closed while the task was
+    /// held (0.1.25: "已在记事本中打开《晚归.txt》" after the user had closed it). The model writes it
+    /// once more; when that fails, or still claims it, a line saying it was closed is added.
+    #[allow(clippy::too_many_arguments)] // the task's whole state; bundling it would only rename it
+    async fn unclaim_closed<M: ChatModel>(
+        &mut self,
+        text: String,
+        task_start: usize,
+        system: &str,
+        deps: &TaskDeps<M>,
+        cfg: &AgentConfig,
+        cancel: &CancellationToken,
+        events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    ) -> String {
+        let results = self
+            .history
+            .messages
+            .get(task_start..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|m| match m {
+                ChatMessage::Tool { content, .. } => Some(content.as_str()),
+                _ => None,
+            });
+        let closed = crate::interrupt::closed_during(results);
+        let Some(window) = closed
+            .iter()
+            .find(|w| crate::interrupt::claims_open(&text, w))
+            .cloned()
+        else {
+            return text;
+        };
+        tracing::info!(%window, "the answer calls a window open that the user closed; asking again");
+        let mut messages = Vec::with_capacity(self.history.messages.len() + 2);
+        messages.push(ChatMessage::System(system.to_owned()));
+        messages.extend(self.history.messages.iter().cloned());
+        messages.push(ChatMessage::User(vec![ContentPart::Text(
+            oa_core::prompts::text(&CLOSED_WINDOW).replace("{window}", &window),
+        )]));
+        let req = ChatRequest {
+            messages,
+            tools: Vec::new(),
+            temperature: cfg.temperature,
+            max_tokens: cfg.max_output_tokens,
+        };
+        let again = match deps.model.stream(req, cancel.child_token()).await {
+            Ok(stream) => collect_stream_with_events(stream, cancel, events).await.ok(),
+            Err(_) => None,
+        };
+        if let Some(resp) = &again {
+            let _ = events.send(AgentEvent::Usage {
+                prompt_tokens: resp.usage.prompt_tokens,
+                completion_tokens: resp.usage.completion_tokens,
+                ttft_ms: resp.ttft_ms,
+            });
+        }
+        match again {
+            Some(resp)
+                if !resp.text.trim().is_empty() && !crate::interrupt::claims_open(&resp.text, &window) =>
+            {
+                resp.text
+            }
+            _ => format!(
+                "{text}\n\n{}",
+                oa_i18n::tf("({} was closed during the task.)", &[&window])
+            ),
+        }
     }
 
     /// The final, tool-less turn after the step limit (§10.9).

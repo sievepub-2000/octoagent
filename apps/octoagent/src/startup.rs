@@ -1940,7 +1940,12 @@ impl Controller {
         use oa_platform_windows::installed::Software;
         use oa_tools::files::{FileKind, kind_of};
         let found = crate::installed::installed();
-        let program = match kind_of(path) {
+        let kind = kind_of(path);
+        if kind == FileKind::Pdf {
+            self.show_pdf(path);
+            return;
+        }
+        let program = match kind {
             FileKind::Text | FileKind::Markdown if found.has(Software::Notepad) => Some("notepad.exe"),
             FileKind::Rtf if found.has(Software::WordPad) => Some("write.exe"),
             FileKind::Image if found.has(Software::Paint) => Some("mspaint.exe"),
@@ -1957,7 +1962,46 @@ impl Controller {
             |n| n.to_string_lossy().into_owned(),
         );
         let note = tr1(&self.i18n, "Opening {0}…", &name);
+        tracing::info!(file = %path.display(), program = program.unwrap_or("explorer.exe"), "opening a file to dock to");
         self.launch_and_dock(cmd, program.unwrap_or("explorer.exe"), &note);
+    }
+
+    /// A PDF: in the program Windows has for it, in a window of its own (a browser would put it in
+    /// a tab of a window already open), and the panel docks to that window like to any reader —
+    /// a browser window only because OctoAgent opened it for this file (0.1.25: the PDF tile
+    /// opened a Chrome tab, the panel never docked and nothing was logged).
+    #[cfg(windows)]
+    fn show_pdf(self: &Rc<Self>, path: &std::path::Path) {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let note = tr1(&self.i18n, "Opening {0}…", &name);
+        let program = oa_platform_windows::windows_sys::associated_program(".pdf");
+        let exe = program
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map_or_else(|| "explorer.exe".to_owned(), |n| n.to_string_lossy().into_owned());
+        let switches = oa_platform_windows::pdf_open_switches(&exe);
+        tracing::info!(file = %path.display(), program = ?program, ?switches, "opening a PDF to dock to");
+        let mut cmd = match &program {
+            Some(p) => std::process::Command::new(p),
+            None => std::process::Command::new("explorer.exe"),
+        };
+        cmd.args(switches).arg(path);
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        self.launch_and_dock_with(
+            cmd,
+            &exe,
+            &note,
+            Some(PdfWindow {
+                exe: exe.to_lowercase(),
+                stem,
+            }),
+        );
     }
 
     #[cfg(not(windows))]
@@ -1989,8 +2033,27 @@ impl Controller {
 
     /// Start `cmd`, then dock to the first dockable window that appears.
     #[cfg(windows)]
-    fn launch_and_dock(self: &Rc<Self>, mut cmd: std::process::Command, exe: &str, note: &str) {
+    fn launch_and_dock(self: &Rc<Self>, cmd: std::process::Command, exe: &str, note: &str) {
+        self.launch_and_dock_with(cmd, exe, note, None);
+    }
+
+    /// [`Self::launch_and_dock`]; for a PDF (`pdf`) also a window of the program it was opened in
+    /// that is no dock target of its own (a browser): a new one of that program, or, when none
+    /// appears (a reader that shows every file in one window), the one whose title names the file.
+    #[cfg(windows)]
+    fn launch_and_dock_with(
+        self: &Rc<Self>,
+        mut cmd: std::process::Command,
+        exe: &str,
+        note: &str,
+        pdf: Option<PdfWindow>,
+    ) {
         let before = self.dockable_ids();
+        let before_all = if pdf.is_some() {
+            all_window_ids()
+        } else {
+            Vec::new()
+        };
         // WordPad ships as `wordpad.exe` on the PATH on every supported Windows; Notepad likewise.
         // A failure here is almost always "the program was removed from this edition of Windows".
         if let Err(e) = cmd.spawn() {
@@ -2011,11 +2074,25 @@ impl Controller {
             move || {
                 if let Some(id) = this.dockable_ids().into_iter().find(|id| !before.contains(id)) {
                     this.new_doc_timer.borrow_mut().take();
+                    tracing::info!(window = id, "docking to the window the program opened");
                     this.dock_to_id(id);
                     return;
                 }
+                if let Some(pdf) = &pdf {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if let Some(w) = pdf.find(&before_all, remaining < std::time::Duration::from_secs(17)) {
+                        this.new_doc_timer.borrow_mut().take();
+                        tracing::info!(window = w.id.0, process = %w.process, title = %w.title, "docking to the PDF's window");
+                        if let Some(d) = this.dock.borrow().as_ref() {
+                            d.allow_window(w.id);
+                        }
+                        this.dock_to_id(w.id.0);
+                        return;
+                    }
+                }
                 if std::time::Instant::now() > deadline {
                     this.new_doc_timer.borrow_mut().take();
+                    tracing::warn!("no window to dock to appeared for the opened file");
                     let note = this.i18n.tr("The application did not answer in time.");
                     this.chat.borrow_mut().push_system(&note, "", "");
                 }
@@ -8289,6 +8366,61 @@ fn sync_min_size(app: &AppWindow) {
 
 #[cfg(not(windows))]
 fn sync_min_size(_app: &AppWindow) {}
+
+/// The window a PDF was opened in (see `Controller::show_pdf`).
+#[cfg(windows)]
+struct PdfWindow {
+    /// File name of the program, lowercase.
+    exe: String,
+    /// The PDF's file name without extension, lowercase.
+    stem: String,
+}
+
+#[cfg(windows)]
+impl PdfWindow {
+    /// A window that appeared since `before` in the PDF's program (or any PDF reader or browser
+    /// when Explorer chose the program); with `by_title`, also one that was already there and
+    /// whose title names the file.
+    fn find(&self, before: &[u64], by_title: bool) -> Option<oa_core::WindowRef> {
+        use oa_core::AppKind;
+        let fits = |w: &oa_core::WindowRef| {
+            let process = w.process.to_lowercase();
+            process == self.exe
+                || (self.exe == "explorer.exe" && matches!(w.app, AppKind::PdfViewer | AppKind::Browser))
+        };
+        let windows = other_windows();
+        windows
+            .iter()
+            .find(|w| fits(w) && !before.contains(&w.id.0))
+            .or_else(|| {
+                windows.iter().find(|w| {
+                    by_title
+                        && !self.stem.is_empty()
+                        && fits(w)
+                        && w.title.to_lowercase().contains(&self.stem)
+                })
+            })
+            .cloned()
+    }
+}
+
+/// Every visible top-level window of other programs.
+#[cfg(windows)]
+fn other_windows() -> Vec<oa_core::WindowRef> {
+    use oa_platform::WindowSystem as _;
+    let ws = oa_platform_windows::WinWindows;
+    let filter = oa_platform::WindowFilter {
+        exclude_pid: Some(ws.current_pid()),
+        min_size: 100,
+        ..Default::default()
+    };
+    ws.enumerate(&filter).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn all_window_ids() -> Vec<u64> {
+    other_windows().iter().map(|w| w.id.0).collect()
+}
 
 /// The panel's HWND, once the event loop has created the window.
 #[cfg(windows)]
