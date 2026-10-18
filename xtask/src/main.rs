@@ -183,7 +183,15 @@ fn with_gateway(services: Vec<msipkg::ServiceFile>, exe: &Path) -> Result<Vec<ms
     let service_toml = exe.with_file_name("embedding-service.toml");
     std::fs::write(&service_toml, oa_services::embed::service_toml())
         .map_err(|e| format!("{}: {e}", service_toml.display()))?;
-    msipkg::with_gateway(services, exe, &service_toml)
+    let services = msipkg::with_gateway(services, exe, &service_toml)?;
+    // WeKnora starts when the agent first uses it and stops when idle.
+    if !services.iter().any(|f| f.rel.starts_with("weknora/")) {
+        return Ok(services);
+    }
+    let weknora_toml = exe.with_file_name("weknora-service.toml");
+    std::fs::write(&weknora_toml, oa_services::weknora::service_toml())
+        .map_err(|e| format!("{}: {e}", weknora_toml.display()))?;
+    msipkg::with_file(services, "weknora/service.toml", &weknora_toml)
 }
 
 /// The background services to package (S8): `--services <stage>`, `OA_SERVICES_DIR`, or

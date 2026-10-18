@@ -1108,6 +1108,21 @@ pub(crate) fn with_gateway(
     Ok(out)
 }
 
+/// `files` with `rel` taken from `path` (replacing what the stage had there).
+pub(crate) fn with_file(files: Vec<ServiceFile>, rel: &str, path: &Path) -> Result<Vec<ServiceFile>, String> {
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    let mut out: Vec<ServiceFile> = files.into_iter().filter(|f| f.rel != rel).collect();
+    out.push(ServiceFile {
+        rel: rel.to_owned(),
+        path: path.to_path_buf(),
+        len,
+    });
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

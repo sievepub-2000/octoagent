@@ -1856,3 +1856,6 @@ msgid "{n} page"
 msgid_plural "{n} pages"
 msgstr[0] ""
 msgstr[1] ""
+
+msgid "Not running; starts when it is used"
+msgstr ""

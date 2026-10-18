@@ -6018,6 +6018,7 @@ impl Controller {
 
     /// Start the link to the resident guard and the timer that keeps it informed.
     fn start_guard_link(self: &Rc<Self>, app_id: &str, data_dir: Option<std::path::PathBuf>) {
+        crate::guard_link::set_services_dir(self.services_dir());
         *self.guard.borrow_mut() = Some(crate::guard_link::GuardLink::start(app_id, data_dir));
         let this = Rc::clone(self);
         let timer = slint::Timer::default();

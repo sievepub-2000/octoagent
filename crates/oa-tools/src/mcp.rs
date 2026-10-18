@@ -25,6 +25,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 const PROTOCOL: &str = "2025-06-18";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a server whose background service was asked to start is waited for (WeKnora takes
+/// up to about two minutes from cold).
+const ON_DEMAND_WAIT: Duration = Duration::from_secs(180);
 /// Characters of a tool result returned to the model.
 const MAX_RESULT: usize = 24_000;
 
@@ -477,11 +480,16 @@ fn command_for(spec: &ServerSpec) -> Command {
     cmd
 }
 
+/// Told the name of each server about to be used; `true` when a background service of that name
+/// was asked to start (then a server on this computer that does not answer yet is waited for).
+pub type OnUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The servers of one agent, started on demand.
 pub struct McpHub {
     specs: Vec<ServerSpec>,
     /// One lock per server: a slow call to one server does not hold up another.
     conns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Conn>>>>>,
+    on_use: Option<OnUse>,
 }
 
 impl McpHub {
@@ -489,7 +497,51 @@ impl McpHub {
         McpHub {
             specs,
             conns: std::sync::Mutex::new(HashMap::new()),
+            on_use: None,
         }
+    }
+
+    /// Report every use of a server to `on_use` (OctoAgent: to the guard, which starts and stops
+    /// background services as they are needed).
+    #[must_use]
+    pub fn with_on_use(mut self, on_use: OnUse) -> McpHub {
+        self.on_use = Some(on_use);
+        self
+    }
+
+    fn used(&self, name: &str) -> bool {
+        self.on_use.as_ref().is_some_and(|f| f(name))
+    }
+
+    /// Connect to `spec`. A server on this computer whose background service is being started is
+    /// tried again for up to [`ON_DEMAND_WAIT`].
+    async fn connect(&self, spec: &ServerSpec) -> Result<Conn, String> {
+        let starting = self.used(&spec.name);
+        let mut last = Conn::start(spec).await;
+        let local = spec
+            .url
+            .as_deref()
+            .and_then(|u| reqwest::Url::parse(u).ok())
+            .is_some_and(|u| u.host_str().is_some_and(is_local_host));
+        if last.is_ok() || !starting || !local {
+            return last;
+        }
+        tracing::info!(server = %spec.name, "waiting for its background service to start");
+        let deadline = tokio::time::Instant::now() + ON_DEMAND_WAIT;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            self.used(&spec.name);
+            last = Conn::start(spec).await;
+            if last.is_ok() {
+                return last;
+            }
+        }
+        last.map_err(|e| {
+            format!(
+                "{e} (its background service was started but did not answer within {}s)",
+                ON_DEMAND_WAIT.as_secs()
+            )
+        })
     }
 
     /// The connection slot of `name`.
@@ -540,7 +592,9 @@ impl McpHub {
         let slot = self.slot(&spec.name);
         let mut conn = slot.lock().await;
         if conn.is_none() {
-            *conn = Some(Conn::start(&spec).await?);
+            *conn = Some(self.connect(&spec).await?);
+        } else {
+            self.used(&spec.name);
         }
         Ok(conn.as_ref().map(|c| c.tools.clone()).unwrap_or_default())
     }
@@ -556,7 +610,9 @@ impl McpHub {
         let slot = self.slot(&spec.name);
         let mut guard = slot.lock().await;
         if guard.is_none() {
-            *guard = Some(Conn::start(&spec).await?);
+            *guard = Some(self.connect(&spec).await?);
+        } else {
+            self.used(&spec.name);
         }
         let conn = guard.as_mut().ok_or("not connected")?;
         let params = serde_json::json!({ "name": tool, "arguments": arguments });
@@ -1068,8 +1124,14 @@ mod tests {
     /// `tools/list` answers as an event stream (after a ping), `tools/call` echoes; a request with
     /// a session other than the current one gets 404, as an expired session does.
     fn http_server(sessions: &'static [&'static str]) -> (String, Seen) {
+        http_server_on(
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind"),
+            sessions,
+        )
+    }
+
+    fn http_server_on(listener: std::net::TcpListener, sessions: &'static [&'static str]) -> (String, Seen) {
         use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let url = format!(
             "http://127.0.0.1:{}/mcp",
             listener.local_addr().expect("addr").port()
@@ -1164,6 +1226,48 @@ mod tests {
             }
         });
         (url, seen)
+    }
+
+    #[test]
+    fn a_server_whose_service_is_starting_is_waited_for() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("port")
+            .port();
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        // Not a service: the failure comes at once.
+        let hub = McpHub::new(vec![ServerSpec::from_command_line("kb", &url).expect("spec")])
+            .with_on_use(Arc::new(|_| false));
+        let t0 = std::time::Instant::now();
+        assert!(rt.block_on(hub.tools("kb")).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(10), "not waited for");
+        // A service being started: answered once it is up.
+        let uses = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&uses);
+        let hub = McpHub::new(vec![ServerSpec::from_command_line("kb", &url).expect("spec")]).with_on_use(
+            Arc::new(move |name| {
+                assert_eq!(name, "kb");
+                counted.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        );
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("bind again");
+            let _ = http_server_on(listener, &["s-1"]);
+        });
+        let tools = rt.block_on(hub.tools("kb")).expect("waited for");
+        assert_eq!(tools[0].name, "echo");
+        let before = uses.load(Ordering::SeqCst);
+        assert!(before >= 2, "asked again while waiting: {before}");
+        rt.block_on(hub.call("kb", "echo", serde_json::json!({ "text": "x" })))
+            .expect("call");
+        assert_eq!(uses.load(Ordering::SeqCst), before + 1, "each use is reported");
     }
 
     #[test]

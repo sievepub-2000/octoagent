@@ -21,6 +21,35 @@ pub const KB_NAME: &str = "OctoAgent 知识库";
 pub const ACCOUNT_EMAIL: &str = "octoagent@localhost.test";
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Minutes without use after which the guard stops WeKnora (it uses about 240 MB while idle).
+pub const IDLE_STOP_MIN: u32 = 20;
+
+/// WeKnora's `service.toml`, as packaged: started when the agent first uses it (about two minutes
+/// from cold), stopped after [`IDLE_STOP_MIN`] minutes without use.
+#[must_use]
+pub fn service_toml() -> String {
+    format!(
+        "# WeKnora Lite (Tencent, MIT): knowledge base with document parsing, keyword + vector search\n\
+         # and an MCP server (Streamable HTTP) that OctoAgent uses. Only reachable from this computer.\n\
+         name = \"weknora\"\n\
+         description = \"WeKnora knowledge base at {url} (MCP: /mcp/<endpoint>)\"\n\
+         command = \"WeKnora-lite.exe\"\n\
+         env_file = \".env.lite\"\n\
+         health = \"{url}/health\"\n\
+         after = [\"embedding\"]\n\
+         # Started when OctoAgent first uses it, stopped after {idle} minutes without use.\n\
+         on_demand = true\n\
+         idle_stop_min = {idle}\n\
+         \n\
+         [env]\n\
+         NO_PROXY = \"127.0.0.1,localhost\"\n\
+         # WeKnora refuses model addresses on this computer unless listed: the local embedding service.\n\
+         SSRF_WHITELIST_EXTRA = \"127.0.0.1\"\n",
+        url = crate::WEKNORA_URL,
+        idle = IDLE_STOP_MIN,
+    )
+}
+
 /// The local account.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
@@ -490,6 +519,17 @@ fn run(ctx: &Ctx, state: &mut State) -> Result<Report, ProvisionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weknora_starts_when_needed_and_stops_when_idle() {
+        let t = service_toml();
+        let m: toml::Table = toml::from_str(&t).unwrap_or_else(|e| panic!("{e}: {t}"));
+        assert_eq!(m["command"].as_str(), Some("WeKnora-lite.exe"));
+        assert_eq!(m["health"].as_str(), Some("http://127.0.0.1:8080/health"));
+        assert_eq!(m["on_demand"].as_bool(), Some(true));
+        assert_eq!(m["idle_stop_min"].as_integer(), Some(20));
+        assert_eq!(m["env"]["SSRF_WHITELIST_EXTRA"].as_str(), Some("127.0.0.1"));
+    }
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
 

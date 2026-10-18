@@ -456,7 +456,10 @@ impl AgentHost {
                     "MCP server - see its tools with mcp.list, run one with mcp.call".into(),
                 ));
             }
-            let mcp = Arc::new(oa_tools::mcp::McpHub::new(opts.mcp.clone()));
+            let mcp = Arc::new(
+                oa_tools::mcp::McpHub::new(opts.mcp.clone())
+                    .with_on_use(Arc::new(crate::guard_link::service_used)),
+            );
             ctx.plugin(tools_plugin(
                 "mcp",
                 vec![

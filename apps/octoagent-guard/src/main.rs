@@ -542,7 +542,16 @@ mod guard {
         loop {
             match rx.recv_timeout(TICK) {
                 Ok(Command::Ipc(req)) => match req {
-                    IpcRequest::Heartbeat(beat) => sup.on_heartbeat(beat, Instant::now()),
+                    IpcRequest::Heartbeat(beat) => {
+                        // The services its agent used lately: started when they wait to be needed.
+                        let now = Instant::now();
+                        let mut events = Vec::new();
+                        for name in &beat.services {
+                            events.extend(services.want(name, now));
+                        }
+                        notify_services(&ctx, tray, events);
+                        sup.on_heartbeat(beat, now);
+                    }
                     IpcRequest::Bye { pid } => sup.on_bye(pid),
                     IpcRequest::Notify { title, text } => {
                         if ctx.settings.guard.notifications {
@@ -799,6 +808,13 @@ mod guard {
             // Changes on disk (D15): OctoAgent reloads what changed.
             if now.duration_since(last_watch) >= Duration::from_secs(5) {
                 last_watch = now;
+                // WeKnora waiting to be needed is started for its first setup (or a repair).
+                if !provisioning && now >= next_provision && provision_pending(&ctx.paths.extensions_dir) {
+                    for name in ["embedding", "weknora"] {
+                        let events = services.want(name, now);
+                        notify_services(&ctx, tray, events);
+                    }
+                }
                 let events = services.tick(now);
                 notify_services(&ctx, tray, events);
                 if !provisioning
@@ -932,9 +948,11 @@ mod guard {
                 .iter()
                 .any(|(n, s)| n == name && matches!(s, services::State::Running | services::State::External))
         };
-        if !(up("weknora") && up("embedding")) {
-            return false;
-        }
+        up("weknora") && up("embedding") && provision_pending(extensions)
+    }
+
+    /// WeKnora is not (fully) set up for OctoAgent, or its last setup failed.
+    fn provision_pending(extensions: &std::path::Path) -> bool {
         let ctx = oa_services::weknora::Ctx::under(extensions);
         let state = oa_services::weknora::State::load(&ctx.state_path());
         !state.complete() || state.last_error.is_some() || !ctx.server_json().is_file()

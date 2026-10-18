@@ -2927,6 +2927,9 @@ msgstr "没有其他 Office 程序"
 msgid "None yet"
 msgstr "暂无"
 
+msgid "Not running; starts when it is used"
+msgstr "未运行，用到时自动启动"
+
 msgid "Not answering; see its log"
 msgstr "没有响应，请查看日志"
 

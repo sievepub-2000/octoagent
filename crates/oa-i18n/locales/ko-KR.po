@@ -2927,6 +2927,9 @@ msgstr "다른 Office 프로그램 없음"
 msgid "None yet"
 msgstr "아직 없음"
 
+msgid "Not running; starts when it is used"
+msgstr "실행 중 아님, 사용할 때 자동으로 시작됨"
+
 msgid "Not answering; see its log"
 msgstr "응답 없음, 로그를 확인하세요"
 

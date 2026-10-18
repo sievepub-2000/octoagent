@@ -2927,6 +2927,9 @@ msgstr "ほかの Office プログラムはありません"
 msgid "None yet"
 msgstr "まだありません"
 
+msgid "Not running; starts when it is used"
+msgstr "停止中（使うときに自動で起動します）"
+
 msgid "Not answering; see its log"
 msgstr "応答なし（ログを確認してください）"
 

@@ -14,6 +14,8 @@
 //! health = "http://127.0.0.1:8080/health"   # answered when it is up
 //! after = ["ollama"]                # started after these
 //! enabled = true
+//! on_demand = true                  # started when OctoAgent first uses it, not with the guard
+//! idle_stop_min = 20                # stopped after this many minutes without use (0: never)
 //! [env]                             # more variables
 //! NO_PROXY = "127.0.0.1,localhost"
 //! ```
@@ -23,6 +25,9 @@
 //! exits is started again, at most three times in ten minutes; after that it is left stopped and
 //! reported. The guard stops what it started when it quits. Output goes to
 //! `logs\service-<name>.log`.
+//!
+//! OctoAgent names the services its agent used in the last minute in each heartbeat
+//! (2026-10-18): that starts an on-demand service and keeps an idle-stopping one running.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -58,6 +63,10 @@ struct Manifest {
     after: Vec<String>,
     #[serde(default = "yes")]
     enabled: bool,
+    #[serde(default)]
+    on_demand: bool,
+    #[serde(default)]
+    idle_stop_min: u32,
 }
 
 fn yes() -> bool {
@@ -75,6 +84,10 @@ pub(crate) struct ServiceSpec {
     pub(crate) env: Vec<(String, String)>,
     pub(crate) health: Option<String>,
     pub(crate) after: Vec<String>,
+    /// Started when first used, not with the guard.
+    pub(crate) on_demand: bool,
+    /// Stopped after this long without use (`None`: kept running).
+    pub(crate) idle_stop: Option<Duration>,
 }
 
 /// `KEY=VALUE` lines; `#` comments, blank lines and an `export ` prefix are allowed, values may
@@ -137,6 +150,8 @@ fn read_service(dir: &Path, folder: &str) -> Result<Option<ServiceSpec>, String>
         env,
         health: m.health.filter(|h| !h.trim().is_empty()),
         after: m.after,
+        on_demand: m.on_demand,
+        idle_stop: (m.idle_stop_min > 0).then(|| Duration::from_secs(u64::from(m.idle_stop_min) * 60)),
     }))
 }
 
@@ -247,6 +262,8 @@ pub(crate) enum State {
     GaveUp,
     /// Could not be started at all.
     Failed,
+    /// Not running until it is needed (on demand, or stopped as idle).
+    Waiting,
 }
 
 /// Something to tell the user.
@@ -264,6 +281,8 @@ struct Managed {
     state: State,
     /// Health checks in a row an external service did not answer.
     missed: u8,
+    /// Last time OctoAgent used it (or it was started).
+    used: Instant,
 }
 
 /// Unanswered health checks after which the guard starts an external service itself.
@@ -298,10 +317,14 @@ impl Services {
                 restarts: VecDeque::new(),
                 state: State::Running,
                 missed: 0,
+                used: Instant::now(),
             };
             if healthy(&m.spec) == Some(true) {
                 tracing::info!(service = %m.spec.name, "already running; left alone");
                 m.state = State::External;
+            } else if m.spec.on_demand {
+                tracing::info!(service = %m.spec.name, "started when it is needed");
+                m.state = State::Waiting;
             } else {
                 match services.spawn(&m.spec) {
                     Ok(child) => {
@@ -351,6 +374,24 @@ impl Services {
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Event> {
         let mut events = Vec::new();
         for i in 0..self.managed.len() {
+            if self.managed[i].state == State::Waiting {
+                continue;
+            }
+            if self.managed[i].state == State::Running
+                && self.managed[i].child.is_some()
+                && let Some(idle) = self.managed[i].spec.idle_stop
+                && now.saturating_duration_since(self.managed[i].used) >= idle
+            {
+                let m = &mut self.managed[i];
+                if let Some(mut child) = m.child.take() {
+                    kill_tree(child.id());
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                m.state = State::Waiting;
+                tracing::info!(service = %m.spec.name, "stopped after being idle");
+                continue;
+            }
             if self.managed[i].state == State::External {
                 if healthy(&self.managed[i].spec) == Some(false) {
                     self.managed[i].missed += 1;
@@ -411,6 +452,40 @@ impl Services {
             }
         }
         events
+    }
+
+    /// OctoAgent uses the service `name` (case-insensitive; other names are ignored): start it if
+    /// it waits to be needed, and count it as used.
+    pub(crate) fn want(&mut self, name: &str, now: Instant) -> Vec<Event> {
+        let Some(i) = self
+            .managed
+            .iter()
+            .position(|m| m.spec.name.eq_ignore_ascii_case(name))
+        else {
+            return Vec::new();
+        };
+        self.managed[i].used = now;
+        if self.managed[i].state != State::Waiting {
+            return Vec::new();
+        }
+        let spec = self.managed[i].spec.clone();
+        if healthy(&spec) == Some(true) {
+            self.managed[i].state = State::External;
+            return Vec::new();
+        }
+        match self.spawn(&spec) {
+            Ok(child) => {
+                tracing::info!(service = %spec.name, pid = child.id(), "service started on demand");
+                self.managed[i].child = Some(child);
+                self.managed[i].restarts.clear();
+                self.managed[i].state = State::Running;
+                Vec::new()
+            }
+            Err(why) => {
+                self.managed[i].state = State::Failed;
+                vec![Event::StartFailed { name: spec.name, why }]
+            }
+        }
     }
 
     /// Stop what the guard started, with the processes they started (a model runner).
@@ -524,6 +599,8 @@ mod tests {
             env: Vec::new(),
             health: None,
             after: vec![after.into()],
+            on_demand: false,
+            idle_stop: None,
         };
         assert!(start_order(&[spec("a", "b"), spec("b", "a")]).is_err());
         assert_eq!(start_order(&[spec("a", "b"), spec("b", "c")]), Ok(vec![1, 0]));
@@ -558,6 +635,36 @@ mod tests {
         assert!(seen.contains(&Event::GaveUp("flaky".into())), "{seen:?}");
         assert_eq!(services.states(), vec![("flaky".to_owned(), State::GaveUp)]);
         assert!(logs.join("service-flaky.log").is_file());
+        drop(services);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_on_demand_service_starts_when_used_and_stops_when_idle() {
+        let root = dir("on-demand");
+        // `ping -n 60` keeps running for a minute.
+        write(
+            &root,
+            "kb",
+            "command = \"ping.exe\"\nargs = [\"-n\", \"60\", \"127.0.0.1\"]\non_demand = true\nidle_stop_min = 20\n",
+        );
+        let (mut services, events, _) = Services::start(&root, &root.join("logs"));
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(services.states(), vec![("kb".to_owned(), State::Waiting)]);
+        let t0 = Instant::now();
+        assert!(services.tick(t0).is_empty());
+        assert!(services.want("other", t0).is_empty(), "not a service");
+        assert!(services.want("KB", t0).is_empty());
+        assert_eq!(services.states(), vec![("kb".to_owned(), State::Running)]);
+        // Used again after 15 minutes: still running at 30.
+        services.want("kb", t0 + Duration::from_secs(15 * 60));
+        assert!(services.tick(t0 + Duration::from_secs(30 * 60)).is_empty());
+        assert_eq!(services.states(), vec![("kb".to_owned(), State::Running)]);
+        // 20 minutes after the last use it is stopped, and started again when used.
+        assert!(services.tick(t0 + Duration::from_secs(35 * 60)).is_empty());
+        assert_eq!(services.states(), vec![("kb".to_owned(), State::Waiting)]);
+        services.want("kb", t0 + Duration::from_secs(36 * 60));
+        assert_eq!(services.states(), vec![("kb".to_owned(), State::Running)]);
         drop(services);
         let _ = std::fs::remove_dir_all(&root);
     }

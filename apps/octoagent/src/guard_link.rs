@@ -7,6 +7,7 @@
 //! hides its own. When the guard stops answering, the program starts it again (at most once a
 //! minute) and shows its own icon meanwhile.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,6 +38,44 @@ fn guard_exe() -> Option<PathBuf> {
 pub fn upkeep_elsewhere(settings: &oa_core::settings::Settings) -> bool {
     settings.guard.enabled && !DISABLED.load(Ordering::SeqCst) && guard_exe().is_some()
 }
+/// The guard answered the last heartbeat.
+static UP: AtomicBool = AtomicBool::new(false);
+/// `extensions\services`: an MCP server of the same name as a folder there is that service.
+static SERVICES_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Background services the agent used, and when.
+static IN_USE: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+/// How long one use keeps a service listed in the heartbeat (and so from stopping as idle).
+const IN_USE_FOR: Duration = Duration::from_secs(60);
+
+/// Where the background services are (once, at start).
+pub fn set_services_dir(dir: PathBuf) {
+    let _ = SERVICES_DIR.set(dir);
+}
+
+/// The agent is about to use the MCP server `name`. When it is one of the background services,
+/// the next heartbeats ask the guard to start it (one waiting to be needed) and keep it running;
+/// `true` when the guard is there to do that.
+pub fn service_used(name: &str) -> bool {
+    let Some(dir) = SERVICES_DIR.get() else {
+        return false;
+    };
+    if name.contains(['/', '\\', '.']) || !dir.join(name).join("service.toml").is_file() {
+        return false;
+    }
+    IN_USE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name.to_lowercase(), Instant::now());
+    UP.load(Ordering::SeqCst)
+}
+
+/// The services used within [`IN_USE_FOR`].
+fn services_in_use() -> Vec<String> {
+    let mut used = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+    used.retain(|_, at| at.elapsed() < IN_USE_FOR);
+    used.keys().cloned().collect()
+}
+
 /// Time between two starts of the guard.
 const RESPAWN_EVERY: Duration = Duration::from_secs(60);
 
@@ -93,6 +132,7 @@ impl GuardLink {
                     }
                     last_round = Instant::now();
                     let mut beat = state.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    beat.services = services_in_use();
                     // The UI thread ticks every 30 ms; more than a beat behind means it is stuck.
                     let behind = now_ms().saturating_sub(ui_tick.load(Ordering::SeqCst));
                     beat.ui_stall_ms = if behind > BEAT.as_millis() as u64 {
@@ -102,6 +142,7 @@ impl GuardLink {
                     };
                     let delivered = matches!(oa_ipc::send(&guard_id, &IpcRequest::Heartbeat(beat)), Ok(true));
                     up.store(delivered, Ordering::SeqCst);
+                    UP.store(delivered, Ordering::SeqCst);
                     misses = if delivered { 0 } else { misses + 1 };
                     // Not there (first start, or it stopped): start it, at most once a minute.
                     if misses >= 1 && last_spawn.is_none_or(|t| t.elapsed() >= RESPAWN_EVERY) {

@@ -224,6 +224,8 @@ pub struct Service {
     pub description: String,
     pub health: Option<String>,
     pub enabled: bool,
+    /// Started by the guard when the agent first uses it.
+    pub on_demand: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -236,6 +238,8 @@ struct Manifest {
     health: Option<String>,
     #[serde(default = "yes")]
     enabled: bool,
+    #[serde(default)]
+    on_demand: bool,
 }
 
 fn yes() -> bool {
@@ -260,6 +264,7 @@ pub fn services_in(root: &Path) -> Vec<Service> {
                     description: m.description,
                     health: m.health,
                     enabled: m.enabled,
+                    on_demand: m.on_demand,
                 },
                 Err(e) => Service {
                     name: id.clone(),
@@ -267,6 +272,7 @@ pub fn services_in(root: &Path) -> Vec<Service> {
                     description: format!("service.toml: {}", e.message()),
                     health: None,
                     enabled: false,
+                    on_demand: false,
                 },
             }
         })
@@ -291,6 +297,7 @@ pub fn service_rows(
             } else {
                 match answers.get(i).copied().flatten() {
                     Some(true) => tr.tr("Running"),
+                    Some(false) if s.on_demand => tr.tr("Not running; starts when it is used"),
                     Some(false) => tr.tr("Not answering; see its log"),
                     None => tr.tr("No health address to check"),
                 }

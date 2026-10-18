@@ -54,6 +54,9 @@ pub struct Heartbeat {
     /// Milliseconds since the window last handled its events (0 when it is responsive): the
     /// heartbeat comes from its own thread, so a frozen window still reports.
     pub ui_stall_ms: u64,
+    /// Background services (`extensions\services\<name>`) the agent used in the last minute:
+    /// the guard starts one that waits to be needed and keeps it from stopping as idle.
+    pub services: Vec<String>,
 }
 
 /// A request one instance sends to the already-running primary instance.
@@ -531,6 +534,7 @@ mod tests {
             doc: "Word · 周报.docx".into(),
             visible: true,
             ui_stall_ms: 0,
+            services: vec!["weknora".into()],
         });
         assert!(send(&id, &beat).expect("send"));
         assert!(

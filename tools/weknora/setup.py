@@ -131,6 +131,9 @@ command = "WeKnora-lite.exe"
 env_file = ".env.lite"
 health = "{WEKNORA}/health"
 after = ["embedding"]
+# Started when OctoAgent first uses it, stopped after 20 minutes without use.
+on_demand = true
+idle_stop_min = 20
 
 [env]
 NO_PROXY = "127.0.0.1,localhost"
