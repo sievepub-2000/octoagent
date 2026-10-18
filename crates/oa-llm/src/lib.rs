@@ -25,7 +25,7 @@ mod plugin;
 pub(crate) mod think;
 
 pub use compat::{Compat, MaxTokensField, ThinkingLevel, ThinkingWire};
-pub use error::LlmError;
+pub use error::{LlmError, says_unavailable};
 pub use plugin::{LlmPlugin, ModelProfile};
 
 /// Neutral chat types; re-exported at the crate root (definitions in `types.rs`).

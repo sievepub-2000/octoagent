@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oa_core::settings::{LlmProfile, LlmSettings};
 
@@ -18,6 +18,29 @@ struct Watch {
 }
 
 static WATCH: OnceLock<Watch> = OnceLock::new();
+
+/// Services that answered "unavailable for now" (`oa_llm::LlmError::Unavailable`), by base URL,
+/// with when to try them again. The port answers, so the reachability watch cannot see it.
+static UNAVAILABLE: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// How long a service that said it is out of capacity is passed over for the fallback.
+pub const UNAVAILABLE_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// The service of `url` said it cannot answer for now: tasks use the fallback until `until`.
+pub fn mark_unavailable(url: &str, until: Instant) {
+    let mut list = UNAVAILABLE.lock().unwrap_or_else(PoisonError::into_inner);
+    list.retain(|(u, _)| u != url);
+    list.push((url.to_owned(), until));
+}
+
+/// Whether the service of `url` said lately that it cannot answer for now.
+#[must_use]
+pub fn unavailable(url: &str) -> bool {
+    let mut list = UNAVAILABLE.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    list.retain(|(_, until)| *until > now);
+    list.iter().any(|(u, _)| u == url)
+}
 
 /// Whether the service of `url` answers; `None` when the address cannot be read.
 #[must_use]
@@ -75,14 +98,15 @@ pub fn follow(llm: &LlmSettings) {
     }
 }
 
-/// The profile a task should use instead of `profile`, when its service is known to be down and
-/// a different, reachable fallback is configured.
+/// The profile a task should use instead of `profile`, when its service is known to be down (or
+/// said it is unavailable for now) and a different, reachable fallback is configured.
 #[must_use]
 pub fn fallback_for<'a>(llm: &'a LlmSettings, profile: &LlmProfile) -> Option<&'a LlmProfile> {
-    let down = WATCH.get().is_some_and(|w| {
-        !w.reachable.load(Ordering::SeqCst)
-            && *w.url.lock().unwrap_or_else(PoisonError::into_inner) == profile.base_url
-    });
+    let down = unavailable(&profile.base_url)
+        || WATCH.get().is_some_and(|w| {
+            !w.reachable.load(Ordering::SeqCst)
+                && *w.url.lock().unwrap_or_else(PoisonError::into_inner) == profile.base_url
+        });
     if !down {
         return None;
     }
@@ -101,6 +125,26 @@ mod tests {
         assert_eq!(reachable("no scheme"), None);
         assert_eq!(reachable("http:///v1"), None);
         assert_eq!(reachable("http://127.0.0.1:1/v1"), Some(false));
+    }
+
+    #[test]
+    fn an_unavailable_service_hands_tasks_to_the_fallback_until_its_time_is_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let mut llm = LlmSettings::default();
+        let mut busy = llm.profiles[0].clone();
+        busy.id = "busy".into();
+        busy.base_url = "http://127.0.0.1:9/v1-busy".into();
+        let mut spare = busy.clone();
+        spare.id = "spare".into();
+        spare.base_url = format!("http://127.0.0.1:{port}/v1");
+        llm.profiles = vec![busy.clone(), spare];
+        llm.fallback_profile = Some("spare".into());
+        assert!(fallback_for(&llm, &busy).is_none(), "nothing said yet");
+        mark_unavailable(&busy.base_url, Instant::now() + Duration::from_secs(60));
+        assert_eq!(fallback_for(&llm, &busy).map(|p| p.id.as_str()), Some("spare"));
+        mark_unavailable(&busy.base_url, Instant::now());
+        assert!(!unavailable(&busy.base_url), "time is up");
     }
 
     #[test]

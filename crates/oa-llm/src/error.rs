@@ -30,6 +30,11 @@ pub enum LlmError {
     /// SSE stream or JSON payload did not match the expected protocol.
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// The service answers but has nothing to answer with for a while (it asks to wait longer
+    /// than is worth waiting in a request: e.g. ds-free-api when every DeepSeek account is
+    /// limited or muted). Not retried: the task fails at once and a fallback model can take over.
+    #[error("service unavailable: {0}")]
+    Unavailable(String),
     /// The provider rejected our credentials (401/403).
     #[error("unauthorized: api key missing or rejected")]
     Unauthorized,
@@ -42,7 +47,7 @@ impl LlmError {
         match self {
             Self::Network(_) | Self::Timeout => true,
             Self::Http { status, .. } => *status == 429 || *status >= 500,
-            Self::Protocol(_) | Self::Cancelled | Self::Unauthorized => false,
+            Self::Protocol(_) | Self::Cancelled | Self::Unauthorized | Self::Unavailable(_) => false,
         }
     }
 
@@ -62,10 +67,17 @@ impl LlmError {
     }
 }
 
+/// Whether an error text (an [`LlmError`] shown as text, maybe inside a longer message) says the
+/// service is unavailable for now (see [`LlmError::Unavailable`]).
+#[must_use]
+pub fn says_unavailable(text: &str) -> bool {
+    text.contains("service unavailable: ")
+}
+
 impl HasErrorCode for LlmError {
     fn code(&self) -> ErrorCode {
         match self {
-            Self::Network(_) | Self::Timeout => ErrorCode::new(ErrorDomain::Llm, 1),
+            Self::Network(_) | Self::Timeout | Self::Unavailable(_) => ErrorCode::new(ErrorDomain::Llm, 1),
             Self::Http { status, .. } if *status == 401 || *status == 403 => {
                 ErrorCode::new(ErrorDomain::Llm, 3)
             }

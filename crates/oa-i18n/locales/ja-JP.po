@@ -3510,3 +3510,15 @@ msgstr "メモを編集"
 
 msgid "Instruction"
 msgstr "指示"
+
+msgid "{0} cannot answer for now; this task uses {1}."
+msgstr "{0} は現在応答できないため、このタスクは {1} を使います。"
+
+msgid "The DeepSeek account cannot be used for now ({0}): DeepSeek has limited or muted it. The ds-free-api admin page shows until when."
+msgstr "DeepSeek アカウントは現在使えません（{0}）。DeepSeek により制限またはミュートされています。いつまでかは ds-free-api の管理ページで確認できます。"
+
+msgid "{0} cannot answer for now ({1})."
+msgstr "{0} は現在応答できません（{1}）。"
+
+msgid "Set a fallback model (Settings → Models) to have tasks use it meanwhile."
+msgstr "「設定 → モデル」で予備のモデルを設定すると、その間のタスクはそれを使います。"

@@ -19,6 +19,10 @@ const BACKOFF: [Duration; 3] = [
 /// Longest wait a `Retry-After` header is honoured for; longer ones wait this long.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// A rate limit asking for a longer wait than this is not waited out inside a request: the
+/// service is out of capacity for a while (see [`LlmError::Unavailable`]).
+const MAX_INLINE_WAIT: Duration = Duration::from_secs(10);
+
 /// First-byte (response headers) deadline.
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -445,12 +449,28 @@ async fn try_open(
     if status >= 400 {
         let asked = retry_after(resp.headers());
         let body_text = read_error_body(resp).await;
-        return Err((
-            LlmError::from_status(status, &body_text, cfg.api_key.as_deref()),
-            asked,
-        ));
+        let error = LlmError::from_status(status, &body_text, cfg.api_key.as_deref());
+        if matches!(status, 429 | 503)
+            && let Some(wait) = asked.filter(|w| *w > MAX_INLINE_WAIT)
+        {
+            return Err((LlmError::Unavailable(unavailable_reason(&error, wait)), None));
+        }
+        return Err((error, asked));
     }
     Ok(resp)
+}
+
+/// What an unavailable service said, for people: the `error.message` of a JSON body (else the
+/// body) and the wait it asked for.
+fn unavailable_reason(error: &LlmError, wait: Duration) -> String {
+    let said = match error {
+        LlmError::Http { status, body } => serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("http status {status}: {body}")),
+        other => other.to_string(),
+    };
+    format!("{said} (retry after {} s)", wait.as_secs())
 }
 
 /// The wait a rate-limited answer asks for: `retry-after-ms` (OpenAI) or `Retry-After` in
@@ -585,6 +605,46 @@ mod tests {
         let waited = started.elapsed();
         assert!(opened.is_ok(), "{:?}", opened.err());
         assert!(waited < Duration::from_millis(450), "waited {waited:?}");
+        server.join().expect("server");
+    }
+
+    /// ds-free-api with every DeepSeek account muted answers 429 "service overloaded" with
+    /// `Retry-After: 30`: that fails at once as unavailable, without waiting or asking again.
+    #[test]
+    fn a_service_out_of_capacity_fails_at_once() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let body = r#"{"error":{"message":"service overloaded","type":"server_error","param":null,"code":"overloaded"}}"#;
+            let answer = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nretry-after: 30\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 8192];
+            let _ = sock.read(&mut buf);
+            let _ = sock.write_all(answer.as_bytes());
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let started = std::time::Instant::now();
+        let opened = rt.block_on(stream_deltas(
+            cfg_with(None),
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            Vec::new(),
+            serde_json::json!({}),
+            CancellationToken::new(),
+            |_| Ok(Vec::new()),
+        ));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let error = opened.err().expect("unavailable");
+        assert!(matches!(error, LlmError::Unavailable(_)), "{error:?}");
+        let text = format!("Model error: {error}");
+        assert!(crate::says_unavailable(&text), "{text}");
+        assert!(text.contains("service overloaded (retry after 30 s)"), "{text}");
         server.join().expect("server");
     }
 

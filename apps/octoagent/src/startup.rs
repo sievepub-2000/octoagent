@@ -814,6 +814,9 @@ pub struct Controller {
     /// An instruction waiting for the agent to connect to the docked document: it is sent once
     /// the document is attached, never to whatever document was attached before.
     pending_send: RefCell<Option<(String, Vec<Vec<u8>>)>>,
+    /// The task running now, to run it again on the fallback model when its model's service says
+    /// it is unavailable: instruction, images, profile, and whether that was the fallback already.
+    last_task: RefCell<Option<(String, Vec<Vec<u8>>, String, bool)>>,
     /// The resident guard (heartbeats, notifications), when `guard.enabled`.
     guard: RefCell<Option<crate::guard_link::GuardLink>>,
     /// Keeps the guard bookkeeping timer alive.
@@ -981,6 +984,7 @@ impl Controller {
             next_inbox: std::cell::Cell::new(1),
             task_title: RefCell::new(String::new()),
             pending_send: RefCell::new(None),
+            last_task: RefCell::new(None),
             guard: RefCell::new(None),
             guard_timer: RefCell::new(None),
             guard_args: RefCell::new(None),
@@ -2404,6 +2408,60 @@ impl Controller {
         self.run_agent(&task_text, images, target.as_ref());
     }
 
+    /// The task failed because its model's service cannot answer for now (e.g. ds-free-api with
+    /// every DeepSeek account limited): say so plainly, pass that service over for a while, and run
+    /// the task again on the fallback model when one is set and reachable.
+    fn model_unavailable(self: &Rc<Self>, text: &str) {
+        let Some((task, images, used, was_fallback)) = self.last_task.borrow_mut().take() else {
+            self.chat.borrow_mut().push_system(text, "", "");
+            return;
+        };
+        let reason = text
+            .split_once("service unavailable: ")
+            .map_or(text, |(_, why)| why)
+            .trim()
+            .to_owned();
+        let (note, rerun) = {
+            let s = self.settings();
+            let profile = s.llm.profiles.iter().find(|p| p.id == used);
+            if let Some(p) = profile {
+                crate::model_watch::mark_unavailable(
+                    &p.base_url,
+                    std::time::Instant::now() + crate::model_watch::UNAVAILABLE_FOR,
+                );
+            }
+            let name = profile.map_or(used.as_str(), |p| p.name.as_str());
+            let note = if profile.is_some_and(|p| p.preset == "deepseek-web") {
+                tr1(
+                    &self.i18n,
+                    "The DeepSeek account cannot be used for now ({0}): DeepSeek has limited or muted it. The ds-free-api admin page shows until when.",
+                    &reason,
+                )
+            } else {
+                tr2(&self.i18n, "{0} cannot answer for now ({1}).", name, &reason)
+            };
+            let rerun = !was_fallback
+                && profile.is_some_and(|p| crate::model_watch::fallback_for(&s.llm, p).is_some());
+            (note, rerun)
+        };
+        tracing::warn!(profile = %used, %reason, rerun, "the model service is unavailable for now");
+        self.chat.borrow_mut().push_system(&note, "", "");
+        self.log.borrow_mut().system(&note);
+        if rerun {
+            let this = Rc::clone(self);
+            // After this drain: `run_agent` borrows the agent again.
+            slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
+                let target = this.docked_target();
+                this.run_agent(&task, images, target.as_ref());
+            });
+        } else if !was_fallback {
+            let hint = self
+                .i18n
+                .tr("Set a fallback model (Settings → Models) to have tasks use it meanwhile.");
+            self.chat.borrow_mut().push_system(&hint, "", "");
+        }
+    }
+
     /// Hand the message to the agent loop.
     fn run_agent(self: &Rc<Self>, text: &str, images_png: Vec<Vec<u8>>, target: Option<&oa_core::WindowRef>) {
         // The first answer shows without waiting for the idle pace.
@@ -2434,15 +2492,26 @@ impl Controller {
             let llm = &st.settings.llm;
             // The default model's service is down and a fallback is configured (D10): this task
             // uses the fallback, and says so.
+            let mut on_fallback = false;
             let profile = crate::agent_host::chat_profile(llm).map(|profile| {
                 match crate::model_watch::fallback_for(llm, profile) {
                     Some(fallback) => {
-                        let note = tr2(
-                            &self.i18n,
-                            "The model service of {0} cannot be reached; this task uses {1}.",
-                            &profile.name,
-                            &fallback.name,
-                        );
+                        on_fallback = true;
+                        let note = if crate::model_watch::unavailable(&profile.base_url) {
+                            tr2(
+                                &self.i18n,
+                                "{0} cannot answer for now; this task uses {1}.",
+                                &profile.name,
+                                &fallback.name,
+                            )
+                        } else {
+                            tr2(
+                                &self.i18n,
+                                "The model service of {0} cannot be reached; this task uses {1}.",
+                                &profile.name,
+                                &fallback.name,
+                            )
+                        };
                         self.chat.borrow_mut().push_system(&note, "", "");
                         tracing::warn!(from = %profile.id, to = %fallback.id, "model service unreachable; using the fallback");
                         fallback
@@ -2451,6 +2520,12 @@ impl Controller {
                 }
             });
             profile.map(|profile| {
+                *self.last_task.borrow_mut() = Some((
+                    text.to_owned(),
+                    images_png.clone(),
+                    profile.id.clone(),
+                    on_fallback,
+                ));
                 let key = oa_config::Secrets::get(&oa_config::Secrets::llm_account(profile.key_id()))
                     .unwrap_or_else(|e| {
                         tracing::warn!("reading the API key: {e}");
@@ -2652,7 +2727,9 @@ impl Controller {
                         }
                         oa_agent::AgentEvent::Plan(steps) => Some(Event::PlanProposed { task, steps }),
                         oa_agent::AgentEvent::Finished { ok, text, reason } => {
-                            if !ok && !text.is_empty() {
+                            if !ok && oa_llm::says_unavailable(&text) {
+                                self.model_unavailable(&text);
+                            } else if !ok && !text.is_empty() {
                                 self.chat.borrow_mut().push_system(&text, "", "");
                                 self.log.borrow_mut().system(&text);
                             } else if reason == oa_agent::FinishReason::Cancelled {

@@ -3510,3 +3510,15 @@ msgstr "메모 편집"
 
 msgid "Instruction"
 msgstr "지시"
+
+msgid "{0} cannot answer for now; this task uses {1}."
+msgstr "{0}이(가) 지금은 응답할 수 없어 이 작업은 {1}을(를) 사용합니다."
+
+msgid "The DeepSeek account cannot be used for now ({0}): DeepSeek has limited or muted it. The ds-free-api admin page shows until when."
+msgstr "DeepSeek 계정을 지금은 사용할 수 없습니다({0}). DeepSeek가 제한하거나 음소거했습니다. 언제까지인지는 ds-free-api 관리 페이지에서 확인할 수 있습니다."
+
+msgid "{0} cannot answer for now ({1})."
+msgstr "{0}이(가) 지금은 응답할 수 없습니다({1})."
+
+msgid "Set a fallback model (Settings → Models) to have tasks use it meanwhile."
+msgstr "\"설정 → 모델\"에서 예비 모델을 설정하면 그동안 작업이 그 모델을 사용합니다."
