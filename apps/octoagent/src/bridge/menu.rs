@@ -82,6 +82,34 @@ pub fn main_menu(
     out
 }
 
+/// Menu ids of the model menu's rows start with this, followed by the profile id.
+pub const MODEL_PREFIX: &str = "model:";
+
+/// The model menu (title-bar chip and composer chip): every configured profile, the one tasks
+/// use checked, then the model settings.
+pub fn model_menu(settings: &Settings, tr: &dyn oa_ui::i18n::Translator) -> Vec<MenuEntry> {
+    let active = crate::agent_host::chat_profile(&settings.llm).map(|p| p.id.as_str());
+    let mut out = vec![header(tr.tr("Model"))];
+    for p in &settings.llm.profiles {
+        let label = if p.name.is_empty() {
+            p.model.clone()
+        } else {
+            p.name.clone()
+        };
+        out.push(MenuEntry {
+            id: format!("{MODEL_PREFIX}{}", p.id).into(),
+            label: label.into(),
+            kind: "check".into(),
+            checked: Some(p.id.as_str()) == active,
+            enabled: true,
+            ..Default::default()
+        });
+    }
+    out.push(separator());
+    out.push(entry("page:settings", tr.tr("Settings"), "item"));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +168,27 @@ mod tests {
         assert!(
             !slider.enabled,
             "the theme supplies the value, so the slider cannot change it"
+        );
+    }
+
+    #[test]
+    fn the_model_menu_checks_the_profile_tasks_use() {
+        let mut s = Settings::default();
+        let first = s.llm.profiles.first().cloned().expect("a default profile");
+        let mut other = first.clone();
+        other.id = "other".into();
+        other.name = String::new();
+        other.model = "other-model".into();
+        s.llm.profiles.push(other);
+        s.llm.default_profile = "other".into();
+        s.llm.role_mapping.chat = None;
+        let menu = model_menu(&s, &Id);
+        let checked: Vec<&str> = menu.iter().filter(|e| e.checked).map(|e| e.id.as_str()).collect();
+        assert_eq!(checked, ["model:other"]);
+        // A profile without a name is shown by its model.
+        assert!(
+            menu.iter()
+                .any(|e| e.id == "model:other" && e.label == "other-model")
         );
     }
 }

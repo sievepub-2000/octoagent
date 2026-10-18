@@ -248,6 +248,23 @@ fn start(args: Args) -> Result<()> {
         }
     }
     crate::model_watch::start(&ctl.settings().llm);
+    // The title-bar chip shows whether the chat model answers: refresh it when that changes.
+    {
+        let weak = app.as_weak();
+        crate::model_watch::on_change(move |up| {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = weak.upgrade() {
+                    let vm = app.global::<ShellVM>();
+                    let mut badge = vm.get_model();
+                    if !badge.name.is_empty() {
+                        badge.health = health_word(up).into();
+                        vm.set_model(badge);
+                    }
+                }
+            });
+        });
+    }
     // Installs set up before the embedding gateway get its cloud profile and settings file.
     if ctl.add_cloud_embed_profile() {
         ctl.save_settings_now();
@@ -640,6 +657,36 @@ fn output_dir(settings: &Settings) -> std::path::PathBuf {
             u8::from(today.month()),
             today.day()
         ))
+}
+
+/// The chip's dot: green while the chat model's service answers, red when it does not.
+fn health_word(up: bool) -> &'static str {
+    if up { "ok" } else { "down" }
+}
+
+/// The model chips (title bar and composer): the profile tasks use and whether it answers.
+fn fill_model_chips(app: &AppWindow, settings: &Settings) {
+    let profile = crate::agent_host::chat_profile(&settings.llm);
+    let name = profile.map_or_else(String::new, |p| {
+        if p.name.is_empty() {
+            p.model.clone()
+        } else {
+            p.name.clone()
+        }
+    });
+    let shell = app.global::<ShellVM>();
+    shell.set_show_model_badge(settings.ui.title_show_model_badge);
+    shell.set_model(oa_ui::ModelBadge {
+        health: if profile.is_some() {
+            health_word(crate::model_watch::chat_up())
+        } else {
+            "unknown"
+        }
+        .into(),
+        name: name.clone().into(),
+        busy: false,
+    });
+    app.global::<ComposerVM>().set_model_short(name.into());
 }
 
 /// The OCR shortcut's default before 0.1.22, however it was spelled.
@@ -1125,6 +1172,12 @@ impl Controller {
         vm.on_close(move || this.close_panel());
         let this = Rc::clone(self);
         vm.on_main_menu(move |x, y| this.open_main_menu(x, y));
+        // The model chips (title bar and composer) open the same menu.
+        let this = Rc::clone(self);
+        vm.on_model_menu(move |x, y| this.open_model_menu(x, y));
+        let this = Rc::clone(self);
+        app.global::<ComposerVM>()
+            .on_model_menu(move |x, y| this.open_model_menu(x, y));
         let this = Rc::clone(self);
         vm.on_toggle_topmost(move || {
             let next = !this.state.borrow().settings.ui.floating_topmost;
@@ -2029,6 +2082,30 @@ impl Controller {
         vm.set_open(true);
     }
 
+    fn open_model_menu(self: &Rc<Self>, x: f32, y: f32) {
+        let Some(app) = self.window.upgrade() else { return };
+        let entries = crate::bridge::menu::model_menu(&self.settings(), &Tr(Arc::clone(&self.i18n)));
+        let vm = app.global::<oa_ui::MenuVM>();
+        vm.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
+        vm.set_x(x);
+        vm.set_y(y);
+        vm.set_open(true);
+    }
+
+    /// A profile was picked in the model menu: tasks use it from now on.
+    fn use_model(self: &Rc<Self>, id: &str) {
+        let mut next = self.settings().clone();
+        if !next.llm.profiles.iter().any(|p| p.id == id) {
+            return;
+        }
+        next.llm.default_profile = id.to_owned();
+        // A chat override would still win over the default: it follows the choice too.
+        if next.llm.role_mapping.chat.is_some() {
+            next.llm.role_mapping.chat = Some(id.to_owned());
+        }
+        self.replace_settings(next);
+    }
+
     /// A slider inside the menu moved. The menu stays open so the change can be seen while
     /// dragging, and the value is persisted like any other setting.
     fn on_menu_slider(self: &Rc<Self>, id: &str, value: i32) {
@@ -2150,6 +2227,10 @@ impl Controller {
                 self.dock_to_id(window);
                 return;
             }
+        }
+        if let Some(profile) = id.strip_prefix(crate::bridge::menu::MODEL_PREFIX) {
+            self.use_model(profile);
+            return;
         }
         if let Some(theme) = id.strip_prefix("theme:") {
             if theme != "transparency" {
@@ -4378,6 +4459,7 @@ impl Controller {
     }
 
     fn fill_quick(&self, app: &AppWindow) {
+        fill_model_chips(app, &self.settings());
         let st = self.state.borrow();
         let vm = app.global::<oa_ui::QuickVM>();
         vm.set_opacity(f32::from(st.settings.theme.glass_opacity));

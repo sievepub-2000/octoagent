@@ -19,6 +19,9 @@ struct Watch {
 
 static WATCH: OnceLock<Watch> = OnceLock::new();
 
+/// Told (on the watch thread) when the chat model's service starts or stops answering.
+static ON_CHANGE: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+
 /// Services that answered "unavailable for now" (`oa_llm::LlmError::Unavailable`), by base URL,
 /// with when to try them again. The port answers, so the reachability watch cannot see it.
 static UNAVAILABLE: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
@@ -76,6 +79,9 @@ pub fn start(llm: &LlmSettings) {
                 let up = reachable(&url).unwrap_or(true);
                 if w.reachable.swap(up, Ordering::SeqCst) != up {
                     tracing::warn!(%url, up, "model service reachability changed");
+                    if let Some(f) = ON_CHANGE.get() {
+                        f(up);
+                    }
                 }
                 std::thread::sleep(EVERY);
             }
@@ -83,6 +89,17 @@ pub fn start(llm: &LlmSettings) {
     if let Err(e) = spawned {
         tracing::warn!("model watch thread: {e}");
     }
+}
+
+/// Call `f` (on the watch thread) whenever the chat model's service starts or stops answering.
+pub fn on_change(f: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = ON_CHANGE.set(Box::new(f));
+}
+
+/// Whether the chat model's service answered at the last check (`true` until it is checked).
+#[must_use]
+pub fn chat_up() -> bool {
+    !WATCH.get().is_some_and(|w| !w.reachable.load(Ordering::SeqCst))
 }
 
 /// The settings changed: watch the (possibly new) chat model.
