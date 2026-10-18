@@ -234,7 +234,7 @@ mod setup {
         let log = std::env::temp_dir().join(format!("OctoAgent-install-{version}.log"));
         // A running OctoAgent, its guard and the services the guard runs hold their files open:
         // ask them to quit first (the guard stops its services as it goes).
-        stop_running();
+        stop_running(o);
 
         let system =
             std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
@@ -299,15 +299,9 @@ mod setup {
     }
 
     /// Ask a running OctoAgent and its guard to quit and wait (at most 20 s) until they did;
-    /// whatever is still running then is ended.
-    fn stop_running() {
-        let images = [
-            "octoagent.exe",
-            "octoagent-guard.exe",
-            "octoagent-embed.exe",
-            "WeKnora-lite.exe",
-            "llama-server.exe",
-        ];
+    /// whatever is still running then is ended, with administrator rights when it needs them.
+    fn stop_running(o: &Options) {
+        let images = running_images(o);
         let running = |image: &str| {
             use std::os::windows::process::CommandExt as _;
             // CREATE_NO_WINDOW: this program has no console, so each call would flash one.
@@ -322,36 +316,101 @@ mod setup {
                 })
                 .unwrap_or(false)
         };
-        if !images[..2].iter().any(|i| running(i)) {
+        let left = || images.iter().filter(|i| running(i)).cloned().collect::<Vec<_>>();
+        if left().is_empty() {
             return;
         }
         let _ = oa_ipc::send(&oa_ipc::guard_app_id("OctoAgent"), &oa_ipc::IpcRequest::Quit);
         let _ = oa_ipc::send("OctoAgent", &oa_ipc::IpcRequest::Quit);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let wait = |secs: u64| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+            while std::time::Instant::now() < deadline && !left().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        };
         // The guard stops its services as it quits; their files are in use until they are gone.
-        while std::time::Instant::now() < deadline && images.iter().any(|i| running(i)) {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
-        if !images.iter().any(|i| running(i)) {
+        wait(20);
+        // Still running: an older guard that left a service behind, or one that did not answer.
+        // Windows Installer cannot replace their files ("Error writing to file", 2026-10-18), so
+        // end them with their child processes (a model runner a gateway started).
+        let still = left();
+        if still.is_empty() {
             return;
         }
-        // Still running: an older guard that leaves a service behind, or one that did not answer.
-        // Windows Installer cannot replace their files ("Error writing to file", 2026-10-18), so
-        // end them. llama-server.exe is a common name: only the one under OctoAgent's services.
+        let args = std::iter::once("/F /T".to_owned())
+            .chain(still.iter().map(|i| format!("/IM \"{i}\"")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let system =
+            std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let taskkill = system.join("System32").join("taskkill.exe");
         {
             use std::os::windows::process::CommandExt as _;
-            let script = "Get-Process -Name octoagent,octoagent-guard,octoagent-embed,WeKnora-lite,llama-server \
-                -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -ne 'llama-server' -or \
-                ($_.Path -like '*\\extensions\\services\\*') } | Stop-Process -Force";
-            let _ = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            let _ = std::process::Command::new(&taskkill)
+                .raw_arg(&args)
                 .creation_flags(0x0800_0000)
                 .status();
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline && images.iter().any(|i| running(i)) {
-            std::thread::sleep(std::time::Duration::from_millis(250));
+        wait(5);
+        // A program started as administrator (0.1.20 ran elevated) can only be ended as one; the
+        // window-mode install runs this program without those rights.
+        if !left().is_empty() && !win::is_admin() {
+            let _ = win::run_elevated_wait(&taskkill, &args);
+            wait(5);
         }
+    }
+
+    /// Program names other software uses too: never ended by name.
+    const SHARED_NAMES: [&str; 8] = [
+        "llama-server.exe",
+        "node.exe",
+        "python.exe",
+        "pythonw.exe",
+        "java.exe",
+        "javaw.exe",
+        "cmd.exe",
+        "powershell.exe",
+    ];
+
+    /// The programs an installation runs: OctoAgent, its guard, and each service's program
+    /// (`extensions\services\<name>\*.exe` of the target and the default folder). One whose name
+    /// other software uses too ([`SHARED_NAMES`], a model runner) ends with the service that
+    /// started it.
+    fn running_images(o: &Options) -> Vec<String> {
+        let mut images: Vec<String> = [
+            "octoagent.exe",
+            "octoagent-guard.exe",
+            "octoagent-embed.exe",
+            "WeKnora-lite.exe",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let default = layout::default_dir(Path::new(r"D:\").exists(), program_files.as_deref());
+        for dir in o.dir.iter().chain(std::iter::once(&default)) {
+            let Ok(services) = std::fs::read_dir(dir.join("extensions").join("services")) else {
+                continue;
+            };
+            for service in services.flatten() {
+                let Ok(files) = std::fs::read_dir(service.path()) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    let name = file.file_name().to_string_lossy().into_owned();
+                    let exe = Path::new(&name)
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+                    if exe
+                        && !SHARED_NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name))
+                        && !images.iter().any(|i| i.eq_ignore_ascii_case(&name))
+                    {
+                        images.push(name);
+                    }
+                }
+            }
+        }
+        images
     }
 
     /// Removes an installation made by the old setup program: exactly the files its record

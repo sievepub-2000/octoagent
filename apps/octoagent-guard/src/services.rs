@@ -20,11 +20,18 @@
 //! NO_PROXY = "127.0.0.1,localhost"
 //! ```
 //!
-//! The guard starts them (in `after` order) when it starts; a service whose health address
-//! already answers is left alone (started by hand, or still running from before). One that
+//! The guard starts them (in `after` order) when it starts. A copy of the service's own program
+//! still running (left by an earlier guard) is ended first, so the guard owns what runs; a
+//! service whose health address still answers is left alone (another program, or one this
+//! guard may not end). One that
 //! exits is started again, at most three times in ten minutes; after that it is left stopped and
 //! reported. The guard stops what it started when it quits. Output goes to
 //! `logs\service-<name>.log`.
+//!
+//! Every service runs in one Job Object that ends its processes when the guard's handle to it
+//! closes (2026-10-18): a guard that quits, crashes or is ended takes the whole tree with it (a
+//! model runner a gateway started included). Before, an embedding gateway and the DeepSeek web
+//! service outlived their guard and blocked the next upgrade.
 //!
 //! OctoAgent names the services its agent used in the last minute in each heartbeat
 //! (2026-10-18): that starts an on-demand service and keeps an idle-stopping one running.
@@ -292,6 +299,8 @@ const EXTERNAL_MISSES: u8 = 2;
 pub(crate) struct Services {
     managed: Vec<Managed>,
     logs_dir: PathBuf,
+    /// Dropped after `Drop::drop` has stopped the services; ends whatever is left.
+    job: Option<crate::win::Job>,
 }
 
 /// Whether the health address of `spec` answers (a service without one: unknown, `None`).
@@ -308,6 +317,9 @@ impl Services {
         let mut services = Services {
             managed: Vec::new(),
             logs_dir: logs_dir.to_path_buf(),
+            job: crate::win::Job::new()
+                .inspect_err(|e| tracing::warn!("no job for the services; they may outlive the guard: {e}"))
+                .ok(),
         };
         let mut events = Vec::new();
         for spec in specs {
@@ -319,6 +331,7 @@ impl Services {
                 missed: 0,
                 used: Instant::now(),
             };
+            end_leftovers(&m.spec);
             if healthy(&m.spec) == Some(true) {
                 tracing::info!(service = %m.spec.name, "already running; left alone");
                 m.state = State::External;
@@ -366,6 +379,13 @@ impl Services {
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .spawn()
             .map_err(|e| format!("{}: {e}", spec.program.display()))
+            .inspect(|child| {
+                if let Some(job) = &self.job
+                    && let Err(e) = job.assign(child)
+                {
+                    tracing::warn!(service = %spec.name, "not in the services' job: {e}");
+                }
+            })
     }
 
     /// Restart services that exited (call every few seconds). A service someone else started (one
@@ -516,6 +536,28 @@ impl Drop for Services {
     }
 }
 
+/// End processes running `spec`'s own program (an absolute path in its folder): what an earlier
+/// guard left behind. One this guard may not end (started as administrator) stays and is then
+/// treated as started by someone else.
+fn end_leftovers(spec: &ServiceSpec) {
+    if !spec.program.is_absolute() {
+        return;
+    }
+    let pids = crate::win::pids_running(&spec.program);
+    if pids.is_empty() {
+        return;
+    }
+    for &pid in &pids {
+        kill_tree(pid);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !crate::win::pids_running(&spec.program).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let left = crate::win::pids_running(&spec.program);
+    tracing::info!(service = %spec.name, ?pids, ?left, "ended what an earlier guard left running");
+}
+
 fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("taskkill")
@@ -535,6 +577,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("dir");
         d
+    }
+
+    /// A copy of the service's program left running by an earlier guard is ended, the guard
+    /// starts its own, and that one ends with the guard's job.
+    #[test]
+    fn a_leftover_is_ended_and_the_new_service_ends_with_the_job() {
+        let root = dir("leftover");
+        write(
+            &root,
+            "svc",
+            "command = \"leftover-ping.exe\"\nargs = [\"-n\", \"60\", \"127.0.0.1\"]\n",
+        );
+        let program = root.join("svc").join("leftover-ping.exe");
+        let system =
+            std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        std::fs::copy(system.join("System32").join("PING.EXE"), &program).expect("copy ping");
+        let mut old = std::process::Command::new(&program)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("leftover");
+        let (mut services, _, problems) = Services::start(&root, &root.join("logs"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(old.try_wait().expect("wait").is_some(), "the leftover was ended");
+        let running = crate::win::pids_running(&program);
+        assert_eq!(running.len(), 1, "the guard's own copy runs: {running:?}");
+        // The guard going away closes the job: its service ends with it.
+        drop(services.job.take());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::win::pids_running(&program).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            crate::win::pids_running(&program).is_empty(),
+            "the service ended with the job"
+        );
+        drop(services);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn write(root: &Path, folder: &str, manifest: &str) {

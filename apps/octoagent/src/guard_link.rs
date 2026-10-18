@@ -206,7 +206,8 @@ impl GuardLink {
         );
     }
 
-    /// The guard was switched off: stop the heartbeat, say goodbye and ask the guard to leave.
+    /// Quitting, or the guard was switched off: stop the heartbeat, say goodbye and ask the guard
+    /// to leave (it stops its services as it goes).
     pub fn close(&self) {
         self.bye();
         let _ = oa_ipc::send(&self.guard_id, &IpcRequest::Quit);

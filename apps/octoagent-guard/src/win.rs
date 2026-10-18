@@ -1,6 +1,6 @@
 //! The Win32 side of the guard: the notification-area icon with its menu and notifications,
-//! handles of the watched process, memory figures, keeping the computer awake, the Run entry
-//! and opening folders. Every `unsafe` block of the program is here.
+//! handles of the watched process, memory figures, keeping the computer awake, the Run entry,
+//! opening folders, and the job the services run in. Every `unsafe` block of the program is here.
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
@@ -659,4 +659,99 @@ pub(crate) fn run_tray(
         TRAY.with(|c| *c.borrow_mut() = None);
     }
     Ok(())
+}
+
+/// Processes whose program file is `program` (compared ignoring case), this one excluded.
+pub(crate) fn pids_running(program: &Path) -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::EnumProcesses;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let want = program.to_string_lossy().to_lowercase();
+    let mut pids = vec![0u32; 4096];
+    let mut bytes = 0u32;
+    // SAFETY: the buffer and its size in bytes describe `pids`; `bytes` receives the bytes used.
+    let listed = unsafe {
+        EnumProcesses(
+            pids.as_mut_ptr(),
+            u32::try_from(pids.len() * 4).unwrap_or(u32::MAX),
+            &raw mut bytes,
+        )
+    };
+    if listed.is_err() {
+        return Vec::new();
+    }
+    pids.truncate(bytes as usize / 4);
+    let me = std::process::id();
+    pids.into_iter()
+        .filter(|&pid| pid != 0 && pid != me)
+        .filter(|&pid| {
+            // SAFETY: the handle is closed below; the call writes at most `len` characters into
+            // `buf` and sets `len` to the number written.
+            unsafe {
+                let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                    return false;
+                };
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_FORMAT(0),
+                    windows_core::PWSTR(buf.as_mut_ptr()),
+                    &raw mut len,
+                )
+                .is_ok();
+                let _ = CloseHandle(handle);
+                ok && String::from_utf16_lossy(&buf[..len as usize]).to_lowercase() == want
+            }
+        })
+        .collect()
+}
+
+/// A Job Object whose processes end when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+/// The handle is not inherited, so only the guard holds it.
+pub(crate) struct Job(windows::Win32::Foundation::HANDLE);
+
+impl Job {
+    pub(crate) fn new() -> Result<Job, String> {
+        use windows::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        // SAFETY: an unnamed job with default security; the handle is owned by the result.
+        let job = Job(unsafe { CreateJobObjectW(None, windows_core::PCWSTR::null()) }
+            .map_err(|e| format!("CreateJobObject: {e}"))?);
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `info` is the structure this information class takes, alive for the call.
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&info).cast(),
+                u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap_or(0),
+            )
+        }
+        .map_err(|e| format!("SetInformationJobObject: {e}"))?;
+        Ok(job)
+    }
+
+    /// Put `child` (and what it starts from now on) into the job.
+    pub(crate) fn assign(&self, child: &std::process::Child) -> Result<(), String> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+        let process = windows::Win32::Foundation::HANDLE(child.as_raw_handle());
+        // SAFETY: both handles are valid for the call; `child` keeps its own handle open.
+        unsafe { AssignProcessToJobObject(self.0, process) }.map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle created in `new`; closing it ends the job's processes.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
 }

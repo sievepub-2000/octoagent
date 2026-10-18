@@ -6414,9 +6414,10 @@ impl Controller {
     }
 
     fn quit(self: &Rc<Self>) {
-        // On purpose: the guard must not start the program again.
+        // On purpose: the guard must not start the program again, and it leaves too, stopping
+        // the services it runs, so quitting ends every OctoAgent process (2026-10-18).
         if let Some(g) = self.guard.borrow().as_ref() {
-            g.bye();
+            g.close();
         }
         self.end_event_loop();
     }
