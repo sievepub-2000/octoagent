@@ -120,24 +120,49 @@ export component Composer inherits Rectangle {
             frame := VerticalLayout {
                 spacing: Theme.space-s;
 
-                input := TextArea {
-                    // A fixed name: the placeholder changes with the mode.
-                    a11y-label: I18n.tr("Instruction", I18n.rev);
-                    text <=> ComposerVM.text;
-                    placeholder: ComposerVM.reading
-                        ? I18n.tr("Reading the document — one moment…", I18n.rev)
-                        : ComposerVM.work-mode == "background"
-                            ? I18n.tr("Describe the files to produce — several at once is fine…", I18n.rev)
-                            : I18n.tr("Type an instruction…", I18n.rev);
-                    enabled: ComposerVM.enabled && !ComposerVM.reading;
-                    min-h: 44px;
-                    max-h: 140px;
-                    key(t, m) => { return root.handle-key(t, m); }
+                // The button sits inside the box, at its bottom-right corner (as in Claude): Send,
+                // and red Stop while a task runs. It is placed over the box, never in the tool row,
+                // so no chip can push it away; the text keeps clear of it.
+                Rectangle {
+                    height: input.height;
+                    input := TextArea {
+                        width: parent.width;
+                        // A fixed name: the placeholder changes with the mode.
+                        a11y-label: I18n.tr("Instruction", I18n.rev);
+                        text <=> ComposerVM.text;
+                        placeholder: ComposerVM.reading
+                            ? I18n.tr("Reading the document — one moment…", I18n.rev)
+                            : ComposerVM.work-mode == "background"
+                                ? I18n.tr("Describe the files to produce — several at once is fine…", I18n.rev)
+                                : I18n.tr("Type an instruction…", I18n.rev);
+                        enabled: ComposerVM.enabled && !ComposerVM.reading;
+                        min-h: 44px;
+                        reserve-right: ChatVM.running && root.can-send ? 2 * send-btn.width + 10px : send-btn.width + 6px;
+                        max-h: 140px;
+                        key(t, m) => { return root.handle-key(t, m); }
+                    }
+                    // While a task runs and something is typed: the small arrow that adds it to the
+                    // task, beside Stop.
+                    if ChatVM.running && root.can-send: SendButton {
+                        x: send-btn.x - self.width - 4px;
+                        y: send-btn.y;
+                        icon: "send";
+                        label: I18n.tr("Add to the running task", I18n.rev);
+                        clicked => { root.send(); }
+                    }
+                    send-btn := SendButton {
+                        x: parent.width - self.width - 6px;
+                        y: parent.height - self.height - 6px;
+                        icon: ChatVM.running ? "stop" : "send";
+                        label: ChatVM.running ? I18n.tr("Stop", I18n.rev) : I18n.tr("Send", I18n.rev);
+                        danger: ChatVM.running;
+                        active: ChatVM.running || root.can-send;
+                        clicked => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
+                    }
                 }
 
-                // The chips may run out of room (long model name, background mode); they are cut
-                // off on the right, while send / stop keeps its own column and always shows (0.1.24:
-                // the model chip pushed it out of the panel).
+                // The chips may run out of room (long model name, background mode): they are cut
+                // off on the right (0.1.24: the model chip pushed Send out of the panel).
                 tools := HorizontalLayout {
                     spacing: 4px;
                     height: 36px;
@@ -223,30 +248,6 @@ export component Composer inherits Rectangle {
                                     icon: "chevron-down";
                                     clicked => { ComposerVM.model-menu(self.absolute-position.x, self.absolute-position.y); }
                                 }
-                            }
-                        }
-                    }
-                    // Send / stop, always in view. While a task runs the input stays open: what is
-                    // typed joins the running task (Enter or the small send arrow), and Stop stays.
-                    HorizontalLayout {
-                        spacing: 4px;
-                        if ChatVM.running && root.can-send: VerticalLayout {
-                            alignment: center;
-                            SendButton {
-                                icon: "send";
-                                label: I18n.tr("Add to the running task", I18n.rev);
-                                active: true;
-                                clicked => { root.send(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            send-btn := SendButton {
-                                icon: ChatVM.running ? "stop" : "send";
-                                label: ChatVM.running ? I18n.tr("Stop", I18n.rev) : I18n.tr("Send", I18n.rev);
-                                danger: ChatVM.running;
-                                active: ChatVM.running || root.can-send;
-                                clicked => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
                             }
                         }
                     }

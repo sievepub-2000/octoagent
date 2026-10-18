@@ -1,5 +1,6 @@
-//! The composer's send / stop buttons (2026-10-18): the model chip pushed "Send" out of a narrow
-//! panel, and a running task refused new messages. Send and Stop must always be inside the panel:
+//! The composer's send / stop button (2026-10-18): the model chip pushed "Send" out of a narrow
+//! panel, and a running task refused new messages. One button, in the input box's bottom-right
+//! corner, is Send, and Stop while a task runs; it must always be inside the panel:
 //! at the narrowest width, with every chip shown and the longest names, idle and running, in every
 //! built-in language, at normal and compact density and the largest font. Headless, on Slint's
 //! testing backend.
@@ -97,23 +98,47 @@ impl Case {
         e
     }
 
-    /// The rightmost button sits flush with the input box's right edge (2026-10-18: "at the far
-    /// right of the composer").
-    fn flush_right(&self, e: &ElementHandle) {
+    /// The button sits inside the input box, at its bottom-right corner (2026-10-18: "at the
+    /// far right of the composer", one button that turns into Stop), and is square.
+    fn in_the_box(&self, e: &ElementHandle) {
         let input = self.inside("Instruction");
-        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+        let (b, bs) = (e.absolute_position(), e.size());
+        let (i, is) = (input.absolute_position(), input.size());
+        let gap_right = (i.x + is.width) - (b.x + bs.width);
+        let gap_bottom = (i.y + is.height) - (b.y + bs.height);
         assert!(
-            (right(e) - right(&input)).abs() <= 0.5,
-            "{:?} ends at {}, the input at {} ({})",
+            b.x >= i.x && b.y >= i.y && (0.0..=8.0).contains(&gap_right) && (0.0..=8.0).contains(&gap_bottom),
+            "{:?} at ({}, {}) {}x{} sits in the input's bottom-right corner ({}, {}) {}x{} ({})",
             e.accessible_label(),
-            right(e),
-            right(&input),
+            b.x,
+            b.y,
+            bs.width,
+            bs.height,
+            i.x,
+            i.y,
+            is.width,
+            is.height,
             self.what
         );
-        let size = e.size();
         assert!(
-            (size.width - size.height).abs() <= 0.5,
+            (bs.width - bs.height).abs() <= 0.5,
             "a square button ({})",
+            self.what
+        );
+    }
+
+    /// Inside the input box's rectangle.
+    fn within_the_box(&self, e: &ElementHandle) {
+        let input = self.inside("Instruction");
+        let (b, bs) = (e.absolute_position(), e.size());
+        let (i, is) = (input.absolute_position(), input.size());
+        assert!(
+            b.x >= i.x
+                && b.y >= i.y
+                && b.x + bs.width <= i.x + is.width
+                && b.y + bs.height <= i.y + is.height,
+            "{:?} lies inside the input box ({})",
+            e.accessible_label(),
             self.what
         );
     }
@@ -124,7 +149,7 @@ impl Case {
 }
 
 #[test]
-fn send_and_stop_are_always_inside_the_panel_and_a_running_task_takes_more_messages() {
+fn one_send_stop_button_sits_in_the_input_box_and_a_running_task_takes_more_messages() {
     i_slint_backend_testing::init_no_event_loop();
     let normal = ApplyOptions::default();
     let tight = ApplyOptions {
@@ -147,22 +172,25 @@ fn send_and_stop_are_always_inside_the_panel_and_a_running_task_takes_more_messa
                 let composer = case.app.global::<oa_ui::ComposerVM>();
                 let chat = case.app.global::<oa_ui::ChatVM>();
 
-                // Idle: Send, with and without text, at the far right.
-                case.flush_right(&case.inside("Send"));
+                // Idle: Send, with and without text, in the box's corner.
+                case.in_the_box(&case.inside("Send"));
                 composer.set_text("write a short note".into());
-                case.flush_right(&case.inside("Send"));
+                case.in_the_box(&case.inside("Send"));
                 composer.set_text("".into());
 
-                // Running: Stop; with text typed, Stop and the button that adds it to the task.
+                // Running: the same button is Stop; with text typed, a small arrow beside it adds
+                // the text to the task, and Stop stays.
                 let sent = Rc::new(RefCell::new(Vec::<String>::new()));
                 let log = Rc::clone(&sent);
                 composer.on_send(move |t| log.borrow_mut().push(t.to_string()));
                 chat.set_running(true);
-                case.flush_right(&case.inside("Stop"));
+                case.in_the_box(&case.inside("Stop"));
+                assert_eq!(case.count("Send"), 0, "Send became Stop ({})", case.what);
                 assert_eq!(case.count("Add to the running task"), 0, "nothing to add yet");
                 composer.set_text("also add a date".into());
-                case.flush_right(&case.inside("Stop"));
+                case.in_the_box(&case.inside("Stop"));
                 let add = case.inside("Add to the running task");
+                case.within_the_box(&add);
                 add.invoke_accessible_default_action();
                 assert_eq!(
                     *sent.borrow(),
@@ -171,6 +199,7 @@ fn send_and_stop_are_always_inside_the_panel_and_a_running_task_takes_more_messa
                     case.what
                 );
                 assert_eq!(composer.get_text(), "", "the input is cleared");
+                case.in_the_box(&case.inside("Stop"));
                 chat.set_running(false);
                 case.app.hide().expect("hide");
             }

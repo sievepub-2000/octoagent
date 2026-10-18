@@ -721,6 +721,8 @@ export component TextArea inherits Rectangle {
     in property <bool> enabled: true;
     // Accessibility name; the placeholder unless the field's label says it better.
     in property <string> a11y-label: root.placeholder;
+    // Room kept free on the right for a button drawn inside the box (the composer's send).
+    in property <length> reserve-right: 0px;
     callback edited(string);
     // Raised for keys the parent handles (Enter to send, arrows for history…): return true to
     // swallow the key. `modifiers` is packed as shift=1, control=2, alt=4, meta=8.
@@ -741,7 +743,7 @@ export component TextArea inherits Rectangle {
 
     flick := Flickable {
         x: Theme.space-s; y: 6px;
-        width: parent.width - 2 * Theme.space-s;
+        width: parent.width - 2 * Theme.space-s - root.reserve-right;
         height: parent.height - 12px;
         viewport-height: max(self.height, input.preferred-height);
         input := TextInput {

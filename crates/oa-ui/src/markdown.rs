@@ -87,8 +87,12 @@ pub fn to_blocks(md: &str) -> Vec<MdBlock> {
             Event::Start(tag) => {
                 if depth == 0 {
                     match tag {
-                        Tag::Paragraph | Tag::List(_) => {
+                        Tag::Paragraph => {
                             kind = Some("para");
+                            start = range.start;
+                        }
+                        Tag::List(_) => {
+                            kind = Some("list");
                             start = range.start;
                         }
                         Tag::BlockQuote(_) => {
@@ -175,14 +179,15 @@ pub fn to_blocks(md: &str) -> Vec<MdBlock> {
 
 fn build(kind: &str, source: &str, lang: &str, cells: &[String], cols: usize) -> MdBlock {
     match kind {
-        "para" | "quote" => {
-            let body = if kind == "quote" {
-                strip_quote_markers(source)
-            } else {
-                source.to_owned()
+        "para" | "quote" | "list" => {
+            let body = match kind {
+                "quote" => strip_quote_markers(source),
+                "list" => tighten_list(source),
+                _ => source.to_owned(),
             };
             MdBlock {
-                kind: kind.into(),
+                // Lists are drawn as paragraphs.
+                kind: if kind == "quote" { "quote" } else { "para" }.into(),
                 styled: styled(&body),
                 text: body.as_str().into(),
                 ..empty()
@@ -209,6 +214,35 @@ fn build(kind: &str, source: &str, lang: &str, cells: &[String], cols: usize) ->
             ..empty()
         },
     }
+}
+
+/// A list without the blank lines between its items. In a "loose" list (items separated by
+/// blank lines, as models often write long numbered answers) every item holds a paragraph, and
+/// `StyledText` starts a new line for it after the item's number: "18." stood alone above
+/// "**南京**…" (2026-10-18). Blank lines inside fenced code are kept.
+fn tighten_list(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut fence: Option<&str> = None;
+    for line in source.split_inclusive('\n') {
+        let t = line.trim_start();
+        let marker = if t.starts_with("```") {
+            Some("```")
+        } else if t.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        match (fence, marker) {
+            (None, Some(m)) => fence = Some(m),
+            (Some(open), Some(m)) if open == m => fence = None,
+            _ => {}
+        }
+        if fence.is_none() && marker.is_none() && line.trim().is_empty() {
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 /// Remove the leading `>` of every quoted line.
@@ -306,5 +340,49 @@ mod tests {
     #[test]
     fn empty_input_has_no_blocks() {
         assert!(to_blocks("").is_empty());
+    }
+
+    /// The text `StyledText` lays out, one line per paragraph (from its debug form).
+    fn lines(block: &MdBlock) -> Vec<String> {
+        let debug = format!("{:?}", block.styled);
+        debug
+            .split("text: \"")
+            .skip(1)
+            .map(|rest| rest.split("\", formatting").next().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_list_item_starts_on_the_line_of_its_number() {
+        // Loose (blank lines between items), bold-leading, two-digit numbers.
+        let md =
+            "17. **杭州**（约1252万）：数字经济\n\n18. **南京**（约954万）：六朝古都\n\n19. 武汉：九省通衢\n";
+        let blocks = to_blocks(md);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].kind.as_str(), "para");
+        let numbered = lines(&blocks[0]);
+        assert_eq!(numbered.len(), 3, "{numbered:?}");
+        assert!(numbered[0].starts_with("17. 杭州"), "{numbered:?}");
+        assert!(numbered[1].starts_with("18. 南京（约954万）"), "{numbered:?}");
+        assert!(numbered[2].starts_with("19. 武汉"), "{numbered:?}");
+
+        // Bullets, loose, bold-leading.
+        let bullets = to_blocks("- **甲**：一\n\n- **乙**：二\n");
+        let bulleted = lines(&bullets[0]);
+        assert_eq!(bulleted.len(), 2, "{bulleted:?}");
+        assert!(
+            bulleted.iter().all(|l| l.contains('甲') || l.contains('乙')),
+            "no line holds only a bullet: {bulleted:?}"
+        );
+
+        // A tight list stays as it was.
+        let tight = to_blocks("1. **a**\n2. b\n");
+        assert_eq!(lines(&tight[0]).len(), 2);
+    }
+
+    #[test]
+    fn tightening_keeps_blank_lines_inside_code() {
+        let src = "1. a\n\n   ```\n   x\n\n   y\n   ```\n\n2. b\n";
+        assert_eq!(tighten_list(src), "1. a\n   ```\n   x\n\n   y\n   ```\n2. b\n");
     }
 }
