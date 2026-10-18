@@ -84,6 +84,11 @@ fn windows_wref(w: &FakeWindows, id: u64) -> oa_core::WindowRef {
 #[test]
 fn dock_flips_to_left_when_no_room_on_right() {
     let (windows, _t, dock, _e) = setup();
+    // Overlay mode leaves the window where it is: the panel takes the other side.
+    dock.set_config(DockConfig {
+        maximized: MaximizedBehavior::Overlay,
+        ..DockConfig::default()
+    });
     windows.move_window(TARGET, r(1620, 100, 300, 700)); // hugs the right edge
     dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
         .expect("dock");
@@ -1110,4 +1115,30 @@ fn a_browser_window_opened_for_a_pdf_is_dockable_only_once_allowed() {
     assert!(dock.candidates().iter().any(|w| w.id == WindowId(EDGE)));
     dock.dock_to(WindowId(EDGE), Some(DockSide::Right)).expect("dock");
     assert!(matches!(dock.state(), DockState::Docked { .. }));
+}
+
+#[test]
+fn a_window_without_room_beside_it_moves_aside_before_it_is_narrowed() {
+    let (windows, _t, dock, _e) = setup();
+    // Chrome near the right edge (0.1.25: it was narrowed to 332 px instead of moved).
+    windows.move_window(TARGET, r(1100, 100, 700, 800));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(860, 100, 700, 800)),
+        "moved left, same width"
+    );
+    assert_eq!(windows.rect_of(PANEL), Some(r(1560, 100, 360, 800)));
+    dock.undock();
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(1100, 100, 700, 800)),
+        "put back on undock"
+    );
+    // Wider than the space beside the panel: moved to the edge and narrowed by the rest only.
+    windows.move_window(TARGET, r(300, 100, 1700, 800));
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 100, 1560, 800)));
 }

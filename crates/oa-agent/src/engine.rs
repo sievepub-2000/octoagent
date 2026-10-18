@@ -1002,6 +1002,11 @@ impl Conversation {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        // The docked document is the user's choice too (a PDF's label carries its path).
+        let asked = match &input.doc_label {
+            Some(label) => format!("{asked}\n{label}"),
+            None => asked,
+        };
         let tools: Vec<Arc<dyn pa_agent::types::AgentTool>> = offered
             .iter()
             .cloned()

@@ -46,6 +46,28 @@ pub enum Channel {
     Ocr,
 }
 
+/// The text of the PDF at `path`, its pages one after another, cut at `limit` characters.
+fn pdf_file_text(path: &std::path::Path, limit: usize) -> Result<(String, bool), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pages = oa_tools::files::pdf::page_texts(&bytes)?;
+    Ok(join_pages(&pages, limit))
+}
+
+/// Pages separated by a blank line, at most `limit` characters; true when cut.
+fn join_pages(pages: &[String], limit: usize) -> (String, bool) {
+    let all = pages
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if all.chars().count() > limit {
+        (all.chars().take(limit).collect(), true)
+    } else {
+        (all, false)
+    }
+}
+
 /// Pick the reading channel for an application (§8.1: object model first, OCR last).
 pub fn channel_for(app: AppKind) -> Channel {
     match app {
@@ -159,6 +181,7 @@ pub fn start(
     reader: Arc<dyn AccessibilityReader>,
     target: oa_core::WindowRef,
     office: OfficeAccess,
+    file: Option<std::path::PathBuf>,
 ) -> (Reading, std::sync::mpsc::Receiver<ReadEvent>) {
     let app = target.app;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -185,6 +208,18 @@ pub fn start(
             // Connecting is the slow, unmeasurable part (COM activation, UIA bootstrap): show
             // movement so the bar is not frozen at zero while it happens.
             emit(ReadEvent::Progress(0.15));
+            // A PDF OctoAgent opened itself: its file is known, so it is read, not the window
+            // (a browser's window said "无标题, 39 字" for it, 0.1.25).
+            if let Some(path) = file {
+                match pdf_file_text(&path, READ_LIMIT_CHARS) {
+                    Ok((text, truncated)) => {
+                        emit(ReadEvent::Progress(1.0));
+                        emit(ReadEvent::Done { text, truncated });
+                    }
+                    Err(why) => emit(ReadEvent::Failed(why)),
+                }
+                return;
+            }
             match channel_for(app) {
                 Channel::Accessibility => {
                     emit(ReadEvent::Progress(0.4));
@@ -242,6 +277,14 @@ mod tests {
         assert_eq!(channel_for(AppKind::TextEditor), Channel::Accessibility);
         assert_eq!(channel_for(AppKind::Other), Channel::Accessibility);
         assert_eq!(channel_for(AppKind::PdfViewer), Channel::Ocr);
+    }
+
+    #[test]
+    fn a_pdf_file_reads_as_its_pages() {
+        let pages = vec!["第一页".to_owned(), "  ".to_owned(), "第二页\n".to_owned()];
+        assert_eq!(join_pages(&pages, 100), ("第一页\n\n第二页".to_owned(), false));
+        assert_eq!(join_pages(&pages, 4), ("第一页\n".to_owned(), true));
+        assert!(pdf_file_text(std::path::Path::new("no-such.pdf"), 10).is_err());
     }
 
     #[test]

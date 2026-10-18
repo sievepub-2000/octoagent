@@ -382,17 +382,22 @@ impl DockInner {
                         prev_was_maximized: false,
                     });
                 }
-                let base = if was_maximized { work } else { before };
-                let new_w = (base.w - panel_w - gap).max(1);
-                let new_x = match side.unwrap_or(DockSide::Right) {
-                    DockSide::Right => base.x,
-                    DockSide::Left => base.right() - new_w,
-                };
-                let squeezed = PhysRect {
-                    x: new_x,
-                    y: base.y,
-                    w: new_w,
-                    h: base.h,
+                let squeezed = if was_maximized {
+                    let new_w = (work.w - panel_w - gap).max(1);
+                    PhysRect {
+                        x: match side.unwrap_or(DockSide::Right) {
+                            DockSide::Right => work.x,
+                            DockSide::Left => work.right() - new_w,
+                        },
+                        y: work.y,
+                        w: new_w,
+                        h: work.h,
+                    }
+                } else {
+                    // A window that is not maximized moves aside first and is narrowed only by
+                    // what moving cannot free (0.1.25: Chrome near the right edge was narrowed to
+                    // 332 px where moving it left would have left it its width).
+                    geometry::fit_beside(before, work, panel_w + gap, side.unwrap_or(DockSide::Right))
                 };
                 tracing::info!(
                     target = target.0,
@@ -702,21 +707,20 @@ impl DockInner {
                     unreachable!("checked above")
                 };
                 // A window that was maximized reaches past the work area: stay within it.
-                let base = if before.x <= work.x && before.right() >= work.right() {
-                    work
+                let squeezed = if before.x <= work.x && before.right() >= work.right() {
+                    let new_w = (work.w - panel_w - gap).max(1);
+                    PhysRect {
+                        x: match side {
+                            DockSide::Right => work.x,
+                            DockSide::Left => work.right() - new_w,
+                        },
+                        y: work.y,
+                        w: new_w,
+                        h: work.h,
+                    }
                 } else {
-                    before
-                };
-                let new_w = (base.w - panel_w - gap).max(1);
-                let new_x = match side {
-                    DockSide::Right => base.x,
-                    DockSide::Left => base.right() - new_w,
-                };
-                let squeezed = PhysRect {
-                    x: new_x,
-                    y: base.y,
-                    w: new_w,
-                    h: base.h,
+                    // Moved aside first, narrowed only by what moving cannot free (as on docking).
+                    geometry::fit_beside(before, work, panel_w + gap, side)
                 };
                 tracing::info!(
                     target = target.0,

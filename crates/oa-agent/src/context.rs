@@ -211,6 +211,19 @@ fn system_head(p: &PromptInputs<'_>) -> String {
                 s.push_str(&format!("Docked editor: {label}.\n"));
             }
         }
+        // A PDF shown in a reader or a browser: a viewer, never typed into.
+        Some(label)
+            if matches!(
+                p.app,
+                Some(oa_core::AppKind::PdfViewer | oa_core::AppKind::Browser)
+            ) =>
+        {
+            s.push_str(&format!(
+                "Docked PDF: {label}. The window only shows it: read the file with file.read; \
+never type into that window. Put what you write into a new document (document.create) or the \
+reply, as the user asks.\n"
+            ));
+        }
         Some(label) => {
             s.push_str(&format!("Attached document: {label}.\n"));
         }
@@ -573,6 +586,20 @@ mod tests {
         assert!(p.contains("Docked editor: 无标题 - 记事本."), "{p}");
         assert!(!p.contains("No document is attached"), "{p}");
         assert!(p.chars().count() <= 4500, "{}", p.chars().count());
+    }
+
+    #[test]
+    fn a_docked_pdf_is_read_from_its_file_and_never_typed_into() {
+        let mut i = inputs();
+        i.app = Some(oa_core::AppKind::Browser);
+        i.doc_label = Some(r"interrupt-test.pdf (C:\Users\u\Desktop\interrupt-test.pdf)");
+        let p = system_prompt(&i);
+        assert!(
+            p.contains(r"Docked PDF: interrupt-test.pdf (C:\Users\u\Desktop\interrupt-test.pdf)."),
+            "{p}"
+        );
+        assert!(p.contains("never type into that window"), "{p}");
+        assert!(!p.contains("Attached document"), "{p}");
     }
 
     #[test]

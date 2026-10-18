@@ -881,6 +881,9 @@ pub struct Controller {
     /// The task a restart interrupted, shown with "continue?" and run only when the user says so
     /// (2026-10-18: an auto-resumed task wandered through unrelated files).
     resume_offer: RefCell<Option<crate::journal::TaskJournal>>,
+    /// Windows OctoAgent opened a PDF in, with that PDF: the agent and the read on docking use
+    /// the file, not the window (a browser's says little about it).
+    pdf_windows: RefCell<std::collections::HashMap<u64, std::path::PathBuf>>,
     /// Drains the agent's messages on the UI thread.
     agent_timer: RefCell<Option<slint::Timer>>,
     /// When agent messages last arrived or a task last ran (see `pace_agent`).
@@ -1111,6 +1114,7 @@ impl Controller {
             steered: RefCell::new(Vec::new()),
             resume_when_ready: std::cell::Cell::new(false),
             resume_offer: RefCell::new(None),
+            pdf_windows: RefCell::new(std::collections::HashMap::new()),
             agent_timer: RefCell::new(None),
             agent_fast_at: std::cell::Cell::new(None),
             kb_search_timer: slint::Timer::default(),
@@ -1497,7 +1501,11 @@ impl Controller {
         }
         self.stop_reading();
         let Some(app) = self.window.upgrade() else { return };
-        let name = crate::bridge::dock::document_name(target);
+        let pdf = self.pdf_windows.borrow().get(&target.id.0).cloned();
+        let name = pdf.as_ref().and_then(|p| p.file_name()).map_or_else(
+            || crate::bridge::dock::document_name(target),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let vm = app.global::<oa_ui::ComposerVM>();
         vm.set_reading(true);
         vm.set_read_progress(0.0);
@@ -1517,6 +1525,7 @@ impl Controller {
             Arc::clone(&oa_platform_windows::platform().reader),
             target.clone(),
             office,
+            pdf,
         );
         // Drain the worker's channel on the UI thread. 50 ms keeps the bar smooth without
         // spinning; the timer stops itself once the read has finished or failed.
@@ -2000,6 +2009,7 @@ impl Controller {
             Some(PdfWindow {
                 exe: exe.to_lowercase(),
                 stem,
+                path: path.to_path_buf(),
             }),
         );
     }
@@ -2075,6 +2085,9 @@ impl Controller {
                 if let Some(id) = this.dockable_ids().into_iter().find(|id| !before.contains(id)) {
                     this.new_doc_timer.borrow_mut().take();
                     tracing::info!(window = id, "docking to the window the program opened");
+                    if let Some(pdf) = &pdf {
+                        this.pdf_windows.borrow_mut().insert(id, pdf.path.clone());
+                    }
                     this.dock_to_id(id);
                     return;
                 }
@@ -2086,6 +2099,7 @@ impl Controller {
                         if let Some(d) = this.dock.borrow().as_ref() {
                             d.allow_window(w.id);
                         }
+                        this.pdf_windows.borrow_mut().insert(w.id.0, pdf.path.clone());
                         this.dock_to_id(w.id.0);
                         return;
                     }
@@ -2811,19 +2825,15 @@ impl Controller {
                 self.refresh_history();
             }
         }
-        // Notepad, WordPad and other plain editors go through the agent too: it reads the window
-        // and types its changes there live (editor.read / editor.edit), beside the user's own
-        // edits. Other windows without an object model keep the keyboard channel: the message is
-        // typed into them as written.
+        // Every message is an instruction for the agent, whatever the panel is docked to: Notepad
+        // (it types its changes there itself), a PDF in a reader or a browser (it reads the file).
+        // Only "/type …" types its text into the docked window as written (§9.2 keyboard
+        // channel); a plain message once was, into the user's browser (0.1.25).
         let target = self.docked_target();
-        if target
-            .as_ref()
-            .is_some_and(|t| !t.app.has_object_model() && t.app != oa_core::AppKind::TextEditor)
-        {
-            self.write_into_target(&text);
-            return;
+        match send_route(&text, target.as_ref()) {
+            SendRoute::Type(typed) => self.write_into_target(typed),
+            SendRoute::Agent => self.run_agent(&task_text, images, target.as_ref()),
         }
-        self.run_agent(&task_text, images, target.as_ref());
     }
 
     /// Add `text` to the running task: shown at once, marked until the model has read it.
@@ -3067,11 +3077,21 @@ impl Controller {
             text: text.to_owned(),
             images_png,
             app: doc.as_ref().map(|d| d.app).or(target.map(|t| t.app)),
-            // A plain editor has no attached document: its window title names it.
+            // A plain editor has no attached document: its window title names it. A PDF window
+            // OctoAgent opened names its file, which the agent reads.
             doc_label: doc.as_ref().map(|d| d.label.clone()).or_else(|| {
-                target
-                    .filter(|t| t.app == oa_core::AppKind::TextEditor)
-                    .map(|t| t.title.clone())
+                let pdf = target.and_then(|t| self.pdf_windows.borrow().get(&t.id.0).cloned());
+                match pdf {
+                    Some(path) => Some(format!(
+                        "{} ({})",
+                        path.file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                        path.display()
+                    )),
+                    None => target
+                        .filter(|t| t.app == oa_core::AppKind::TextEditor)
+                        .map(|t| t.title.clone()),
+                }
             }),
             doc_summary: doc.as_ref().and(summary),
             scope: doc
@@ -8367,6 +8387,28 @@ fn sync_min_size(app: &AppWindow) {
 #[cfg(not(windows))]
 fn sync_min_size(_app: &AppWindow) {}
 
+/// What a chat message does.
+#[derive(Debug, PartialEq, Eq)]
+enum SendRoute<'a> {
+    /// An instruction for the agent: the normal case, whatever window the panel is docked to.
+    Agent,
+    /// "/type …" while docked: the text is typed into the docked window as written.
+    Type(&'a str),
+}
+
+/// Where a chat message goes (see `Controller::send_message`).
+fn send_route<'a>(text: &'a str, docked: Option<&oa_core::WindowRef>) -> SendRoute<'a> {
+    let typed = ["/type ", "/输入 "]
+        .iter()
+        .find_map(|p| text.strip_prefix(p))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match (typed, docked) {
+        (Some(t), Some(_)) => SendRoute::Type(t),
+        _ => SendRoute::Agent,
+    }
+}
+
 /// The window a PDF was opened in (see `Controller::show_pdf`).
 #[cfg(windows)]
 struct PdfWindow {
@@ -8374,6 +8416,8 @@ struct PdfWindow {
     exe: String,
     /// The PDF's file name without extension, lowercase.
     stem: String,
+    /// The file itself: what the agent and the read on docking use, not the window.
+    path: std::path::PathBuf,
 }
 
 #[cfg(windows)]
@@ -8610,5 +8654,53 @@ mod goal_command_tests {
         );
         assert_eq!(parse_goal_command("/goalkeeper"), None);
         assert_eq!(parse_goal_command("goal 写书"), None);
+    }
+}
+
+#[cfg(test)]
+mod send_route_tests {
+    use super::{SendRoute, send_route};
+    use oa_core::AppKind;
+
+    fn window(app: AppKind, title: &str, process: &str) -> oa_core::WindowRef {
+        oa_core::WindowRef {
+            id: oa_core::WindowId(7),
+            pid: 1,
+            app,
+            title: title.into(),
+            process: process.into(),
+            class: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_message_sent_while_docked_to_a_browser_or_pdf_window_starts_an_agent_task() {
+        let ask = "把这个PDF的内容整理成三条要点，写到一个新的Word文档里。";
+        for w in [
+            window(AppKind::Browser, "无标题 - Google Chrome", "chrome.exe"),
+            window(AppKind::PdfViewer, "a.pdf - Adobe Acrobat Reader", "AcroRd32.exe"),
+            window(AppKind::TextEditor, "无标题 - 记事本", "notepad.exe"),
+            window(AppKind::Other, "MyEditor", "myeditor.exe"),
+            window(AppKind::Word, "报告.docx - Word", "WINWORD.EXE"),
+        ] {
+            assert_eq!(send_route(ask, Some(&w)), SendRoute::Agent, "{}", w.process);
+        }
+        assert_eq!(send_route(ask, None), SendRoute::Agent);
+    }
+
+    #[test]
+    fn only_an_explicit_type_command_types_into_the_docked_window() {
+        let w = window(AppKind::Other, "MyEditor", "myeditor.exe");
+        assert_eq!(
+            send_route("/type 你好，世界", Some(&w)),
+            SendRoute::Type("你好，世界")
+        );
+        assert_eq!(send_route("/输入 第一段", Some(&w)), SendRoute::Type("第一段"));
+        assert_eq!(
+            send_route("/type   ", Some(&w)),
+            SendRoute::Agent,
+            "nothing to type"
+        );
+        assert_eq!(send_route("/type 你好", None), SendRoute::Agent, "not docked");
     }
 }
