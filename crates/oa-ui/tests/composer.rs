@@ -97,6 +97,23 @@ impl Case {
         e
     }
 
+    /// The rightmost button sits flush with the input box's right edge (2026-10-18: "at the far
+    /// right of the composer").
+    fn flush_right(&self, e: &ElementHandle) {
+        let input = self.inside("Instruction");
+        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+        assert!(
+            (right(e) - right(&input)).abs() <= 0.5,
+            "{:?} ends at {}, the input at {} ({})",
+            e.accessible_label(),
+            right(e),
+            right(&input),
+            self.what
+        );
+        let size = e.size();
+        assert!((size.width - size.height).abs() <= 0.5, "a square button ({})", self.what);
+    }
+
     fn count(&self, msgid: &str) -> usize {
         ElementHandle::find_by_accessible_label(&self.app, &self.i18n.tr(msgid)).count()
     }
@@ -126,10 +143,10 @@ fn send_and_stop_are_always_inside_the_panel_and_a_running_task_takes_more_messa
                 let composer = case.app.global::<oa_ui::ComposerVM>();
                 let chat = case.app.global::<oa_ui::ChatVM>();
 
-                // Idle: Send, with and without text.
-                case.inside("Send");
+                // Idle: Send, with and without text, at the far right.
+                case.flush_right(&case.inside("Send"));
                 composer.set_text("write a short note".into());
-                case.inside("Send");
+                case.flush_right(&case.inside("Send"));
                 composer.set_text("".into());
 
                 // Running: Stop; with text typed, Stop and the button that adds it to the task.
@@ -137,10 +154,10 @@ fn send_and_stop_are_always_inside_the_panel_and_a_running_task_takes_more_messa
                 let log = Rc::clone(&sent);
                 composer.on_send(move |t| log.borrow_mut().push(t.to_string()));
                 chat.set_running(true);
-                case.inside("Stop");
+                case.flush_right(&case.inside("Stop"));
                 assert_eq!(case.count("Add to the running task"), 0, "nothing to add yet");
                 composer.set_text("also add a date".into());
-                case.inside("Stop");
+                case.flush_right(&case.inside("Stop"));
                 let add = case.inside("Add to the running task");
                 add.invoke_accessible_default_action();
                 assert_eq!(

@@ -6,17 +6,17 @@ import { ChatVM, ComposerVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
 import { Chip, HoverTip, IconButton, ProgressBar, TextArea } from "../components/basics.slint";
 
-// The round send / stop button: an icon, a name for screen readers, a tooltip.
-component RoundButton inherits Rectangle {
+// The send / stop button, a rounded square: an icon, a name for screen readers, a tooltip.
+component SendButton inherits Rectangle {
     in property <string> icon;
     in property <string> label;
     in property <bool> danger;
     in property <bool> active: true;
-    in property <length> size: 36px;
+    in property <length> size: 32px;
     callback clicked();
     width: root.size;
     height: root.size;
-    border-radius: root.size / 2;
+    border-radius: Theme.radius-control;
     background: root.danger ? Theme.status-danger
         : (ta.has-hover && root.active ? Theme.accent-hover : Theme.accent);
     opacity: root.active ? 1.0 : 0.4;
@@ -232,9 +232,8 @@ export component Composer inherits Rectangle {
                         spacing: 4px;
                         if ChatVM.running && root.can-send: VerticalLayout {
                             alignment: center;
-                            RoundButton {
+                            SendButton {
                                 icon: "send";
-                                size: 30px;
                                 label: I18n.tr("Add to the running task", I18n.rev);
                                 active: true;
                                 clicked => { root.send(); }
@@ -242,7 +241,7 @@ export component Composer inherits Rectangle {
                         }
                         VerticalLayout {
                             alignment: center;
-                            send-btn := RoundButton {
+                            send-btn := SendButton {
                                 icon: ChatVM.running ? "stop" : "send";
                                 label: ChatVM.running ? I18n.tr("Stop", I18n.rev) : I18n.tr("Send", I18n.rev);
                                 danger: ChatVM.running;
