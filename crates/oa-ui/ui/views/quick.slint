@@ -4,7 +4,7 @@
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { Nav, QuickVM, SettingsVM, ComposerVM } from "../vm.slint";
-import { Button, IconButton, OaSlider, Toggle } from "../components/basics.slint";
+import { Button, CardShadow, IconButton, OaSlider, Toggle } from "../components/basics.slint";
 
 component Line inherits HorizontalLayout {
     in property <string> label;
@@ -26,6 +26,10 @@ export component QuickSettings inherits Rectangle {
     background: #00000040;
     TouchArea { clicked => { Nav.overlay = ""; } }
 
+    CardShadow {
+        card-x: card.x; card-y: card.y; card-width: card.width; card-height: card.height;
+    }
+
     card := Rectangle {
         width: min(parent.width - 24px, 360px);
         x: parent.width - self.width - 12px;
@@ -35,8 +39,6 @@ export component QuickSettings inherits Rectangle {
         background: Theme.surface-sidebar;
         border-width: 1px;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 18px;
-        drop-shadow-color: #00000066;
         TouchArea { }
         body := VerticalLayout {
             padding: 14px;

@@ -52,8 +52,6 @@ component Tile inherits Rectangle {
                 background: root.missing ? Theme.text-muted : ta.has-hover ? root.tint.brighter(0.18) : root.tint;
                 border-width: root.active ? 2px : 0px;
                 border-color: Theme.accent;
-                drop-shadow-blur: ta.has-hover ? 10px : 0px;
-                drop-shadow-color: root.tint.transparentize(0.5);
                 animate background { duration: Theme.motion-fast; }
                 Text {
                     text: root.glyph;

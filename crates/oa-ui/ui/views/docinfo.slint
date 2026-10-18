@@ -4,13 +4,17 @@
 import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { Nav, DockVM } from "../vm.slint";
-import { IconButton } from "../components/basics.slint";
+import { CardShadow, IconButton } from "../components/basics.slint";
 
 export component DocInfoOverlay inherits Rectangle {
     width: 100%;
     height: 100%;
     background: #00000055;
     TouchArea { clicked => { Nav.overlay = ""; } }
+
+    CardShadow {
+        card-x: card.x; card-y: card.y; card-width: card.width; card-height: card.height;
+    }
 
     card := Rectangle {
         x: 12px;
@@ -21,8 +25,6 @@ export component DocInfoOverlay inherits Rectangle {
         background: Theme.surface-sidebar;
         border-width: 1px;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 18px;
-        drop-shadow-color: #00000066;
         TouchArea { }   // clicks on the card do not close it
         body := VerticalLayout {
             padding: 12px;

@@ -4,7 +4,7 @@ import { Theme } from "../theme.slint";
 import { MenuEntry } from "../types.slint";
 import { MenuVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Divider, SectionHeader, OaSlider } from "basics.slint";
+import { CardShadow, Divider, SectionHeader, OaSlider } from "basics.slint";
 
 export component PopupMenuLayer inherits Rectangle {
     // Sits above the pages; only takes input while a menu is open.
@@ -30,6 +30,11 @@ export component PopupMenuLayer inherits Rectangle {
         }
     }
 
+    CardShadow {
+        card-x: card.x; card-y: card.y; card-width: card.width; card-height: card.height;
+        opacity: 0.85;
+    }
+
     card := Rectangle {
         x: root.menu-x;
         y: root.menu-y;
@@ -39,8 +44,6 @@ export component PopupMenuLayer inherits Rectangle {
         border-radius: Theme.radius-card;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 24px;
-        drop-shadow-color: #00000059;   // shadow tint, not a themed surface
         clip: true;
 
         Flickable {

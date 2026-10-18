@@ -50,6 +50,23 @@ export component Divider inherits Rectangle {
     background: Theme.border-subtle;
 }
 
+// A soft shadow under a floating card. The shadow is a prepared picture stretched with
+// nine-slice scaling, so it costs no blur work while the app runs. Give it the card's
+// geometry and put it just before the card, so it is drawn underneath.
+export component CardShadow inherits Image {
+    in property <length> card-x;
+    in property <length> card-y;
+    in property <length> card-width;
+    in property <length> card-height;
+    x: self.card-x - 24px;
+    y: self.card-y - 24px;
+    width: self.card-width + 48px;
+    height: self.card-height + 48px;
+    source: @image-url("../images/shadow.png", nine-slice(36));
+    image-fit: fill;
+    accessible-role: none;
+}
+
 export component SectionHeader inherits Text {
     in property <string> label;
     text: root.label;
@@ -812,8 +829,6 @@ export component Select inherits Rectangle {
             border-radius: Theme.radius-card;
             border-width: 1px;
             border-color: Theme.border-strong;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000059;   // shadow color is not a themed surface
             Flickable {
                 x: 4px; y: 4px;
                 width: parent.width - 8px;

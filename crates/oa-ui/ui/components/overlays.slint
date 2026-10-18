@@ -4,7 +4,7 @@ import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { ToastVM, DialogVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
-import { Button } from "basics.slint";
+import { Button, CardShadow } from "basics.slint";
 
 export component ToastLayer inherits Rectangle {
     // Transparent and click-through: only the cards themselves have touch areas.
@@ -23,8 +23,6 @@ export component ToastLayer inherits Rectangle {
                 : t.kind == "warning" ? Theme.status-warning
                 : t.kind == "success" ? Theme.status-success
                 : Theme.border-strong;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000047;   // shadow tint, not a themed surface
             row := HorizontalLayout {
                 padding: Theme.space-s;
                 spacing: Theme.space-s;
@@ -74,7 +72,11 @@ export component ConfirmLayer inherits Rectangle {
 
     TouchArea { }   // block everything behind the dialog
 
-    Rectangle {
+    CardShadow {
+        card-x: dialog.x; card-y: dialog.y; card-width: dialog.width; card-height: dialog.height;
+    }
+
+    dialog := Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(parent.width - 32px, 320px);
@@ -83,8 +85,6 @@ export component ConfirmLayer inherits Rectangle {
         border-radius: Theme.radius-card;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 28px;
-        drop-shadow-color: #00000066;
 
         body := VerticalLayout {
             padding: Theme.space-l;
