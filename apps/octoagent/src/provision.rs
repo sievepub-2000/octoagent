@@ -146,11 +146,7 @@ pub fn command(source: Source) -> (&'static str, Vec<String>) {
 
 /// Whether an installer's exit code means success (DISM: 3010 = done, restart pending).
 pub fn succeeded(source: Source, code: Option<i32>) -> bool {
-    match (source, code) {
-        (_, Some(0)) => true,
-        (Source::Capability(_), Some(3010)) => true,
-        _ => false,
-    }
+    matches!((source, code), (_, Some(0)) | (Source::Capability(_), Some(3010)))
 }
 
 /// Install with each source in turn until `present()` says the program is there.
