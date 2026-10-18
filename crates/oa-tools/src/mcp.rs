@@ -615,6 +615,11 @@ impl McpHub {
             self.used(&spec.name);
         }
         let conn = guard.as_mut().ok_or("not connected")?;
+        // A tool the server does not have: say which it has, so the model can correct itself
+        // (2026-10-18: "list_tools" and "search" on WeKnora, whose tools are search_knowledge …).
+        if let Some(e) = unknown_tool(&spec.name, tool, &conn.tools) {
+            return Err(e);
+        }
         let params = serde_json::json!({ "name": tool, "arguments": arguments });
         let result = match tokio::time::timeout(CALL_TIMEOUT, conn.request("tools/call", params)).await {
             Ok(r) => r,
@@ -645,6 +650,51 @@ impl McpHub {
     pub async fn probe(spec: &ServerSpec) -> Result<Vec<McpTool>, String> {
         Conn::start(spec).await.map(|c| c.tools)
     }
+}
+
+/// The error for a tool `server` does not offer, naming the tools it does (closest first); `None`
+/// when it has `tool`, or when it listed no tools at all (nothing to check against). No other
+/// tool is run in its place: the user approved this call by its tool's name.
+fn unknown_tool(server: &str, tool: &str, tools: &[McpTool]) -> Option<String> {
+    if tools.is_empty() || tools.iter().any(|t| t.name == tool) {
+        return None;
+    }
+    let want = tool.trim().to_ascii_lowercase();
+    if let Some(t) = tools.iter().find(|t| t.name.to_ascii_lowercase() == want) {
+        return Some(format!(
+            "{server} has no tool {tool:?}; the name is case-sensitive: use {:?}",
+            t.name
+        ));
+    }
+    let words = |s: &str| {
+        s.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let wanted = words(tool);
+    let mut close: Vec<&str> = tools
+        .iter()
+        .filter(|t| {
+            let have = words(&t.name);
+            let lower = t.name.to_ascii_lowercase();
+            wanted.iter().any(|w| w.len() >= 3 && have.contains(w))
+                || (want.len() >= 3 && (lower.contains(&want) || want.contains(&lower)))
+        })
+        .map(|t| t.name.as_str())
+        .collect();
+    close.sort_unstable();
+    let all: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    let mut msg = format!("{server} has no tool {tool:?}.");
+    if !close.is_empty() {
+        msg.push_str(&format!(" Did you mean: {}?", close.join(", ")));
+    }
+    msg.push_str(&format!(
+        " Its tools: {}. Use a name exactly as listed (mcp.list with {{\"server\":\"{server}\"}} shows each tool's arguments).",
+        all.join(", ")
+    ));
+    Some(msg)
 }
 
 /// The text parts of a `tools/call` result (other parts are named, not inlined).
@@ -908,6 +958,7 @@ impl Tool for McpCall {
     }
     fn description(&self) -> &'static str {
         "Run one tool of an MCP server (an external program; the user approves each call). \
+         `tool` must be a name exactly as mcp.list {\"server\":…} lists it; do not guess names. \
          Example: {\"server\":\"notion\",\"tool\":\"search\",\"arguments\":{\"query\":\"roadmap\"}}"
     }
     fn schema(&self) -> serde_json::Value {
@@ -982,6 +1033,40 @@ impl Tool for McpCall {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unknown_tool_is_answered_with_the_real_names() {
+        let tool = |name: &str| super::McpTool {
+            name: name.into(),
+            description: String::new(),
+            input_schema: serde_json::Value::Null,
+        };
+        let tools = [
+            tool("search_knowledge"),
+            tool("list_knowledge_bases"),
+            tool("grep_chunks"),
+            tool("read_document"),
+        ];
+        assert_eq!(super::unknown_tool("weknora", "search_knowledge", &tools), None);
+        assert_eq!(
+            super::unknown_tool("weknora", "anything", &[]),
+            None,
+            "nothing to check against"
+        );
+        let e = super::unknown_tool("weknora", "search", &tools).unwrap_or_default();
+        assert!(e.contains("Did you mean: search_knowledge?"), "{e}");
+        assert!(e.contains("read_document") && e.contains("grep_chunks"), "{e}");
+        let e = super::unknown_tool("weknora", "list_tools", &tools).unwrap_or_default();
+        assert!(
+            e.contains("list_knowledge_bases") && e.contains("Its tools:"),
+            "{e}"
+        );
+        let e = super::unknown_tool("weknora", "Read_Document", &tools).unwrap_or_default();
+        assert!(
+            e.contains("case-sensitive") && e.contains("\"read_document\""),
+            "{e}"
+        );
+    }
+
     #[test]
     fn allowing_one_server_for_the_conversation_does_not_allow_another() {
         use oa_agent::Tool;
