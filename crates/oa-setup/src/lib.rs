@@ -19,6 +19,8 @@ pub mod layout;
 pub mod payload;
 
 #[cfg(windows)]
+pub mod folder_page;
+#[cfg(windows)]
 pub mod win;
 
 /// Registry key name and Start-menu shortcut name.

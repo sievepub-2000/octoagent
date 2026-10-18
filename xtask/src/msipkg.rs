@@ -17,7 +17,8 @@
 //!
 //! The install folder defaults to `D:\Program Files\OctoAgent` when `D:\Program Files` exists
 //! (AppSearch), else `<Program Files>\OctoAgent`; `msiexec /i … INSTALLDIR=<folder>` overrides it.
-//! No dialogs are authored, so Windows shows its basic progress window (`/qn` for silent).
+//! No dialogs are authored: the setup program asks for the folder in its own window, then
+//! Windows shows its basic progress window (`/qn` for silent).
 #![allow(unsafe_code)] // msi.dll is a C API; every call says why it is sound.
 
 use std::io::{Cursor, Write};

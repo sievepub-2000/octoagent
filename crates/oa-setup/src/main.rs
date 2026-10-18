@@ -32,7 +32,7 @@ mod setup {
     use oa_setup::win::{self, Answer};
     use oa_setup::{MAIN_EXE, UNINSTALL_EXE, layout, payload};
 
-    #[derive(Debug, Default)]
+    #[derive(Clone, Debug, Default)]
     pub(crate) struct Options {
         pub(crate) silent: bool,
         dir: Option<PathBuf>,
@@ -232,6 +232,25 @@ mod setup {
         let msi = temp.join(msi_name);
         std::fs::write(&msi, &bytes).map_err(|e| format!("{}: {e}", msi.display()))?;
         let log = std::env::temp_dir().join(format!("OctoAgent-install-{version}.log"));
+        // The install folder, chosen in the installer's window (the first, unelevated run): the
+        // current installation's, else the given or default one (2026-10-18).
+        let mut dir = o.dir.clone();
+        if !o.silent && !o.elevated {
+            let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+            let initial = o
+                .dir
+                .clone()
+                .or_else(oa_setup::folder_page::installed_dir)
+                .unwrap_or_else(|| layout::default_dir(Path::new(r"D:\").exists(), program_files.as_deref()));
+            match oa_setup::folder_page::choose_install_dir(version, &initial) {
+                Some(chosen) => dir = Some(chosen),
+                None => {
+                    let _ = std::fs::remove_dir_all(&temp);
+                    return Ok(());
+                }
+            }
+        }
+        let o = &Options { dir, ..o.clone() };
         // A running OctoAgent, its guard and the services the guard runs hold their files open:
         // ask them to quit first (the guard stops its services as it goes).
         stop_running(o);
