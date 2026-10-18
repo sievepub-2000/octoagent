@@ -36,7 +36,7 @@ export component InboxView inherits Rectangle {
                 clicked => { InboxVM.open(r.id); }
                 VerticalLayout {
                     alignment: center;
-                    Button { icon: "close"; variant: "ghost"; clicked => { InboxVM.action(r.id, "dismiss"); } }
+                    Button { icon: "close"; tooltip: I18n.tr("Dismiss", I18n.rev); variant: "ghost"; clicked => { InboxVM.action(r.id, "dismiss"); } }
                 }
             }
         }

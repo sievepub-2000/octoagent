@@ -16,7 +16,7 @@ export component KbView inherits Rectangle {
             back-label: Nav.return-to == "manage" ? I18n.tr("Back to Manage", I18n.rev) : I18n.tr("Back to the conversation", I18n.rev);
             title: I18n.tr("Knowledge base", I18n.rev);
             back => { Nav.back(); }
-            Button { icon: "folder"; variant: "ghost"; clicked => { KbVM.open-folder(); } }
+            Button { icon: "folder"; tooltip: I18n.tr("Open folder", I18n.rev); variant: "ghost"; clicked => { KbVM.open-folder(); } }
         }
         WrapTabs {
             items: [

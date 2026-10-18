@@ -3489,3 +3489,24 @@ msgstr "工具调用未返回"
 
 msgid "tool calls work"
 msgstr "工具调用正常"
+
+msgid "Open log"
+msgstr "打开日志"
+
+msgid "Forget"
+msgstr "忘记"
+
+msgid "Confirm"
+msgstr "确认"
+
+msgid "Reject"
+msgstr "拒绝"
+
+msgid "Review"
+msgstr "查看"
+
+msgid "Edit note"
+msgstr "编辑记忆"
+
+msgid "Instruction"
+msgstr "指令"

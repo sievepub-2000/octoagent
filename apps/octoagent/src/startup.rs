@@ -214,6 +214,13 @@ fn start(args: Args) -> Result<()> {
         tracing::info!("migrated from the per-user folders: {note}");
     }
     tracing::info!(version = env!("CARGO_PKG_VERSION"), data = %paths.data_dir.display(), "OctoAgent starting");
+    #[cfg(windows)]
+    if oa_platform_windows::windows_sys::process_is_elevated() {
+        tracing::warn!(
+            "running as administrator: UI Automation clients that are not elevated (inspect.exe, \
+             test scripts, screen readers) cannot see the panel's controls"
+        );
+    }
 
     let i18n = Arc::new(I18n::new(paths.languages_dir.clone()));
     // Tool step titles and library messages translate through the global translator.

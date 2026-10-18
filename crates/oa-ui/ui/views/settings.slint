@@ -53,11 +53,13 @@ export component SettingRow inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             if root.item.kind == "toggle": Toggle {
+                a11y-label: root.item.label;
                 checked: root.item.value-bool;
                 enabled: root.item.enabled;
                 toggled(v) => { SettingsVM.set-bool(root.item.key, v); }
             }
             if root.item.kind == "choice": Select {
+                a11y-label: root.item.label;
                 options: root.item.options;
                 index: root.item.option-index;
                 enabled: root.item.enabled;
@@ -67,6 +69,7 @@ export component SettingRow inherits VerticalLayout {
             if root.item.kind == "number": HorizontalLayout {
                 spacing: 4px;
                 TextField {
+                    a11y-label: root.item.label;
                     width: 88px;
                     text: root.item.value-text;
                     enabled: root.item.enabled;
@@ -122,6 +125,7 @@ export component SettingRow inherits VerticalLayout {
     if root.item.kind == "slider": HorizontalLayout {
         spacing: Theme.space-s;
         OaSlider {
+            a11y-label: root.item.label;
             horizontal-stretch: 1;
             value: root.item.value-num;
             minimum: root.item.min;
@@ -140,6 +144,7 @@ export component SettingRow inherits VerticalLayout {
         }
     }
     if root.item.kind == "text" || root.item.kind == "secret": TextField {
+        a11y-label: root.item.label;
         text: root.item.value-text;
         password: root.item.kind == "secret";
         enabled: root.item.enabled;
@@ -351,19 +356,20 @@ component ModelProfiles inherits VerticalLayout {
             spacing: 6px;
             FieldLabel { text: I18n.tr("Vendor", I18n.rev); }
             Select {
+                a11y-label: I18n.tr("Vendor", I18n.rev);
                 options: ProfilesVM.vendors;
                 index: ProfilesVM.vendor-index;
                 placeholder: I18n.tr("Choose a vendor", I18n.rev);
                 selected(i) => { ProfilesVM.vendor-chosen(i); }
             }
             FieldLabel { text: I18n.tr("Name", I18n.rev); }
-            TextField { text <=> ProfilesVM.name; }
+            TextField { text <=> ProfilesVM.name; a11y-label: I18n.tr("Name", I18n.rev); }
             FieldLabel { text: I18n.tr("Base URL", I18n.rev); }
-            TextField { text <=> ProfilesVM.base-url; placeholder: "https://…/v1"; }
+            TextField { text <=> ProfilesVM.base-url; placeholder: "https://…/v1"; a11y-label: I18n.tr("Base URL", I18n.rev); }
             FieldLabel { text: I18n.tr("Model (auto = the model the server runs)", I18n.rev); }
             HorizontalLayout {
                 spacing: 6px;
-                TextField { text <=> ProfilesVM.model; horizontal-stretch: 1; }
+                TextField { text <=> ProfilesVM.model; horizontal-stretch: 1; a11y-label: I18n.tr("Model (auto = the model the server runs)", I18n.rev); }
                 Button {
                     text: I18n.tr("Get the list", I18n.rev);
                     busy: ProfilesVM.busy;
@@ -371,6 +377,7 @@ component ModelProfiles inherits VerticalLayout {
                 }
             }
             if ProfilesVM.models.length > 0: Select {
+                a11y-label: I18n.tr("Model (auto = the model the server runs)", I18n.rev);
                 options: ProfilesVM.models;
                 index: -1;
                 placeholder: I18n.trf("Pick one of the {0} models the server lists", ProfilesVM.models.length, I18n.rev);
@@ -378,6 +385,7 @@ component ModelProfiles inherits VerticalLayout {
             }
             FieldLabel { text: I18n.tr("API key", I18n.rev); }
             TextField {
+                a11y-label: I18n.tr("API key", I18n.rev);
                 text <=> ProfilesVM.api-key;
                 password: true;
                 placeholder: ProfilesVM.has-key
@@ -395,11 +403,11 @@ component ModelProfiles inherits VerticalLayout {
             if root.more: VerticalLayout {
                 spacing: 6px;
                 FieldLabel { text: I18n.tr("Key header (empty = the protocol's own; api-key for Azure)", I18n.rev); }
-                TextField { text <=> ProfilesVM.auth-header; }
+                TextField { text <=> ProfilesVM.auth-header; a11y-label: I18n.tr("Key header (empty = the protocol's own; api-key for Azure)", I18n.rev); }
                 FieldLabel { text: I18n.tr("Extra headers, one \"Name: value\" per line", I18n.rev); }
-                TextArea { text <=> ProfilesVM.headers; min-h: 48px; max-h: 120px; }
+                TextArea { text <=> ProfilesVM.headers; min-h: 48px; max-h: 120px; a11y-label: I18n.tr("Extra headers, one \"Name: value\" per line", I18n.rev); }
                 FieldLabel { text: I18n.tr("Extra query parameters, one \"name=value\" per line", I18n.rev); }
-                TextArea { text <=> ProfilesVM.query; min-h: 48px; max-h: 120px; }
+                TextArea { text <=> ProfilesVM.query; min-h: 48px; max-h: 120px; a11y-label: I18n.tr("Extra query parameters, one \"name=value\" per line", I18n.rev); }
             }
             if ProfilesVM.status != "": Text {
                 text: ProfilesVM.status;

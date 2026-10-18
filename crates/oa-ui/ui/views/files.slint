@@ -36,7 +36,7 @@ export component FilesView inherits Rectangle {
                 clicked => { FilesVM.open(f.path); }
                 VerticalLayout {
                     alignment: center;
-                    Button { icon: "paperclip"; variant: "ghost"; clicked => { FilesVM.attach(f.path); } }
+                    Button { icon: "paperclip"; tooltip: I18n.tr("Attach", I18n.rev); variant: "ghost"; clicked => { FilesVM.attach(f.path); } }
                 }
             }
         }

@@ -96,6 +96,7 @@ export component PopupMenuLayer inherits Rectangle {
                             }
                         }
                         slider := OaSlider {
+                            a11y-label: entry.label;
                             value: entry.value;
                             minimum: 0;
                             maximum: 100;
@@ -104,36 +105,45 @@ export component PopupMenuLayer inherits Rectangle {
                             changed(v) => { MenuVM.slider-changed(entry.id, round(v)); }
                         }
                     }
-                    if entry.kind != "separator" && entry.kind != "header" && entry.kind != "slider": HorizontalLayout {
-                        padding-left: 8px + entry.depth * 12px;
-                        padding-right: 8px;
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            // Check column keeps labels aligned whether or not an entry is checkable.
-                            Rectangle {
-                                width: 14px;
-                                height: 14px;
-                                if entry.kind == "check" && entry.checked: Icon { name: "check"; color: Theme.accent; size: 14px; }
+                    // The selectable entry: a button for UI Automation (header and separator rows are not).
+                    if entry.kind != "separator" && entry.kind != "header" && entry.kind != "slider": Rectangle {
+                        accessible-role: button;
+                        accessible-label: entry.label;
+                        accessible-enabled: entry.enabled;
+                        accessible-checkable: entry.kind == "check";
+                        accessible-checked: entry.kind == "check" && entry.checked;
+                        accessible-action-default => { if (entry.enabled) { root.activate(i); } }
+                        HorizontalLayout {
+                            padding-left: 8px + entry.depth * 12px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                // Check column keeps labels aligned whether or not an entry is checkable.
+                                Rectangle {
+                                    width: 14px;
+                                    height: 14px;
+                                    if entry.kind == "check" && entry.checked: Icon { name: "check"; color: Theme.accent; size: 14px; }
+                                }
                             }
-                        }
-                        Text {
-                            text: entry.label;
-                            font-size: Theme.size-body;
-                            color: entry.enabled ? Theme.text-primary : Theme.text-muted;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-                        if entry.shortcut != "": Text {
-                            text: entry.shortcut;
-                            font-size: Theme.size-small;
-                            color: Theme.text-muted;
-                            vertical-alignment: center;
-                        }
-                        if entry.kind == "submenu": VerticalLayout {
-                            alignment: center;
-                            Icon { name: "chevron-right"; color: Theme.text-secondary; size: 14px; }
+                            Text {
+                                text: entry.label;
+                                font-size: Theme.size-body;
+                                color: entry.enabled ? Theme.text-primary : Theme.text-muted;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            if entry.shortcut != "": Text {
+                                text: entry.shortcut;
+                                font-size: Theme.size-small;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            if entry.kind == "submenu": VerticalLayout {
+                                alignment: center;
+                                Icon { name: "chevron-right"; color: Theme.text-secondary; size: 14px; }
+                            }
                         }
                     }
                     row-ta := TouchArea {

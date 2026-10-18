@@ -79,6 +79,8 @@ export component Composer inherits Rectangle {
                 spacing: Theme.space-s;
 
                 input := TextArea {
+                    // A fixed name: the placeholder changes with the mode.
+                    a11y-label: I18n.tr("Instruction", I18n.rev);
                     text <=> ComposerVM.text;
                     placeholder: ComposerVM.reading
                         ? I18n.tr("Reading the document — one moment…", I18n.rev)

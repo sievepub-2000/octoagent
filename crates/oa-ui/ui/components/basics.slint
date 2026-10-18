@@ -266,6 +266,8 @@ export component Button inherits Rectangle {
     in property <string> variant: "secondary";   // primary | secondary | ghost | danger
     in property <bool> enabled: true;
     in property <bool> busy: false;
+    // Name of an icon-only button: its hover tip and its accessibility name.
+    in property <string> tooltip;
     callback clicked();
 
     property <bool> is-primary: root.variant == "primary";
@@ -287,7 +289,7 @@ export component Button inherits Rectangle {
     border-color: root.is-danger ? Theme.status-danger : Theme.border-subtle;
     opacity: root.enabled && !root.busy ? 1.0 : 0.5;
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.text != "" ? root.text : root.tooltip;
     accessible-enabled: root.enabled && !root.busy;
     accessible-action-default => { if (root.enabled && !root.busy) { root.clicked(); } }
     animate background { duration: Theme.motion-fast; }
@@ -317,6 +319,12 @@ export component Button inherits Rectangle {
         enabled: root.enabled && !root.busy;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    HoverTip {
+        text: root.text == "" ? root.tooltip : "";
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
     }
     fs := FocusScope {
         width: 0px;
@@ -496,6 +504,8 @@ export component PageHeader inherits HorizontalLayout {
 export component Toggle inherits Rectangle {
     in-out property <bool> checked;
     in property <bool> enabled: true;
+    // What the switch turns on, for accessibility (UI Automation finds it by this name).
+    in property <string> a11y-label;
     callback toggled(bool);
 
     width: 36px;
@@ -506,6 +516,7 @@ export component Toggle inherits Rectangle {
     border-color: root.checked ? Theme.accent : Theme.border-subtle;
     opacity: root.enabled ? 1.0 : 0.5;
     accessible-role: switch;
+    accessible-label: root.a11y-label;
     accessible-checkable: true;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
@@ -540,17 +551,22 @@ export component OaSlider inherits Rectangle {
     in property <float> maximum: 100;
     in property <float> step: 1;
     in property <bool> enabled: true;
+    // What the slider sets, for accessibility.
+    in property <string> a11y-label;
     callback changed(float);
     callback released(float);
 
     height: 20px;
     opacity: root.enabled ? 1.0 : 0.5;
     accessible-role: slider;
+    accessible-label: root.a11y-label;
     accessible-value: root.value;
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
     accessible-enabled: root.enabled;
+    accessible-action-increment => { root.nudge(root.step); }
+    accessible-action-decrement => { root.nudge(-root.step); }
 
     property <length> track-w: root.width - 16px;
     property <float> span: max(0.0001, root.maximum - root.minimum);
@@ -623,6 +639,8 @@ export component TextField inherits Rectangle {
     in property <bool> password;
     in property <bool> enabled: true;
     in property <string> icon;
+    // Accessibility name; the placeholder unless the field's label says it better.
+    in property <string> a11y-label: root.placeholder;
     callback edited(string);
     callback accepted(string);
 
@@ -636,8 +654,10 @@ export component TextField inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.5;
     forward-focus: input;
     accessible-role: text-input;
-    accessible-label: root.placeholder;
+    accessible-label: root.a11y-label;
     accessible-value: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-set-value(v) => { if (root.enabled) { root.text = v; root.edited(v); } }
 
     HorizontalLayout {
         padding-left: Theme.space-s;
@@ -678,6 +698,8 @@ export component TextArea inherits Rectangle {
     in property <length> min-h: 60px;
     in property <length> max-h: 160px;
     in property <bool> enabled: true;
+    // Accessibility name; the placeholder unless the field's label says it better.
+    in property <string> a11y-label: root.placeholder;
     callback edited(string);
     // Raised for keys the parent handles (Enter to send, arrows for history…): return true to
     // swallow the key. `modifiers` is packed as shift=1, control=2, alt=4, meta=8.
@@ -691,8 +713,10 @@ export component TextArea inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.5;
     forward-focus: input;
     accessible-role: text-input;
-    accessible-label: root.placeholder;
+    accessible-label: root.a11y-label;
     accessible-value: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-set-value(v) => { if (root.enabled) { root.text = v; root.edited(v); } }
 
     flick := Flickable {
         x: Theme.space-s; y: 6px;
@@ -738,6 +762,8 @@ export component Select inherits Rectangle {
     in-out property <int> index;
     in property <bool> enabled: true;
     in property <string> placeholder;
+    // What is being chosen, for accessibility.
+    in property <string> a11y-label;
     callback selected(int);
 
     height: Theme.control-height;
@@ -748,6 +774,7 @@ export component Select inherits Rectangle {
     border-color: Theme.border-subtle;
     opacity: root.enabled ? 1.0 : 0.5;
     accessible-role: combobox;
+    accessible-label: root.a11y-label;
     accessible-value: root.index >= 0 && root.index < root.options.length ? root.options[root.index] : root.placeholder;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { popup.show(); } }
@@ -797,6 +824,16 @@ export component Select inherits Rectangle {
                     alignment: start;
                     for opt[i] in root.options: Rectangle {
                         height: 30px;
+                        accessible-role: list-item;
+                        accessible-label: opt;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: i == root.index;
+                        accessible-item-index: i;
+                        accessible-action-default => {
+                            root.index = i;
+                            root.selected(i);
+                            popup.close();
+                        }
                         border-radius: Theme.radius-control;
                         background: row-ta.has-hover ? Theme.surface-card-hover : transparent;
                         HorizontalLayout {

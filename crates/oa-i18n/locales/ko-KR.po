@@ -3489,3 +3489,24 @@ msgstr "도구 호출이 돌아오지 않음"
 
 msgid "tool calls work"
 msgstr "도구 호출 정상"
+
+msgid "Open log"
+msgstr "로그 열기"
+
+msgid "Forget"
+msgstr "잊기"
+
+msgid "Confirm"
+msgstr "확인"
+
+msgid "Reject"
+msgstr "거부"
+
+msgid "Review"
+msgstr "검토"
+
+msgid "Edit note"
+msgstr "메모 편집"
+
+msgid "Instruction"
+msgstr "지시"

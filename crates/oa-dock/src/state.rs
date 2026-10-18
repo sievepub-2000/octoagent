@@ -360,6 +360,16 @@ impl DockInner {
                     w: new_w,
                     h: base.h,
                 };
+                tracing::info!(
+                    target = target.0,
+                    process = %wref.process,
+                    side = ?side.unwrap_or(DockSide::Right),
+                    ?before,
+                    ?work,
+                    ?squeezed,
+                    was_maximized,
+                    "squeeze: the panel does not fit beside the window, narrowing it"
+                );
                 self.windows.set_frame(target, squeezed, FrameFlags::default())?;
                 squeezed_from = Some(before);
                 target_rect = squeezed;
@@ -371,6 +381,17 @@ impl DockInner {
             side: used_side,
             overlay,
         } = geometry::placement(target_rect, work, panel_w, side, gap);
+        tracing::info!(
+            target = target.0,
+            process = %wref.process,
+            requested = ?side,
+            side = ?used_side,
+            overlay,
+            window = ?target_rect,
+            panel = ?rect,
+            ?work,
+            "dock: panel placed beside the window"
+        );
 
         // Z-order follows the target through the owner mechanism (§7.3).
         self.windows.set_owner(self.panel, Some(target))?;
@@ -501,6 +522,13 @@ impl DockInner {
                     w: new_w,
                     h: base.h,
                 };
+                tracing::info!(
+                    target = target.0,
+                    ?side,
+                    ?before,
+                    ?squeezed,
+                    "squeeze: panel width changed, narrowing the window again"
+                );
                 self.windows.set_frame(target, squeezed, FrameFlags::default())?;
                 target_rect = squeezed;
                 if let Some(info) = self.docked.as_mut() {
@@ -725,6 +753,14 @@ impl DockInner {
             w: new_w,
             h: work.h,
         };
+        tracing::info!(
+            target = target.0,
+            ?side,
+            ?before,
+            ?work,
+            ?squeezed,
+            "squeeze: window maximized while docked, narrowing it beside the panel"
+        );
         if self
             .windows
             .set_frame(target, squeezed, FrameFlags::default())
@@ -758,6 +794,13 @@ impl DockInner {
         };
         let room = self.panel_width_phys(target) + self.gap_phys(target);
         let rect = geometry::restored_beside(pin.normal, work, room, side);
+        tracing::info!(
+            target = target.0,
+            ?side,
+            normal = ?pin.normal,
+            restored = ?rect,
+            "squeeze: maximize clicked on a narrowed window, restoring its own size"
+        );
         if let Err(e) = self.windows.set_frame(target, rect, FrameFlags::default()) {
             tracing::debug!(error = %e, "could not restore the document window");
         }
@@ -772,6 +815,10 @@ impl DockInner {
         if let Some(info) = self.docked.as_mut()
             && let Some(pin) = info.max_pin.take()
         {
+            tracing::info!(
+                target = info.target.id.0,
+                "squeeze: narrowed window resized by hand, now an ordinary window"
+            );
             info.squeezed_from = pin.prev_squeezed_from;
             info.was_maximized = pin.prev_was_maximized;
         }
@@ -824,15 +871,23 @@ impl DockInner {
                 match kind {
                     // A window narrowed from maximized fills the screen beside the panel: there is
                     // nowhere to take it, and pulling the panel off would cover it. Back in place.
-                    Drag::Docked if self.target_pinned() => self.snap_back(),
+                    Drag::Docked if self.target_pinned() => {
+                        tracing::info!("panel move: window fills the space beside the panel, snapping back");
+                        self.snap_back();
+                    }
                     Drag::Docked => {
                         // Dragging a docked panel moves the pair; it separates them only when the
                         // user asked for that behaviour (otherwise: the detach button, §7.4).
                         // Docked to a maximized window, the pair cannot move: pulling the panel
                         // clearly away detaches it, a small nudge snaps it back.
                         if self.config.undock_by_drag || self.target_maximized() {
+                            tracing::info!(
+                                undock_by_drag = self.config.undock_by_drag,
+                                "panel move: checking whether the panel was pulled away"
+                            );
                             self.check_drag_away();
                         } else {
+                            tracing::info!("panel move: pair moved, making room and snapping the panel back");
                             self.drag_pair();
                             self.make_room();
                             self.snap_back();
@@ -915,8 +970,19 @@ impl DockInner {
         let fitted = geometry::fit_beside(t, work, room, side);
         let w = fitted.w;
         if fitted == t {
+            tracing::info!(target = target.0, ?side, window = ?t, ?work, room, "make_room: window and panel already fit");
             return;
         }
+        tracing::info!(
+            target = target.0,
+            ?side,
+            window = ?t,
+            ?fitted,
+            ?work,
+            room,
+            narrowed = w < t.w,
+            "make_room: moving the window so it and the panel both fit"
+        );
         if self.windows.set_frame(target, fitted, FOLLOW_FLAGS).is_err() {
             return;
         }
@@ -932,7 +998,8 @@ impl DockInner {
     fn snap_back(&mut self) {
         let Some(info) = self.docked.as_ref() else { return };
         let target = info.target.id;
-        let _ = self.relocate(target);
+        let placed = self.relocate(target).is_some();
+        tracing::info!(target = target.0, panel = ?self.docked.as_ref().map(|i| i.panel_rect), placed, "snap_back: panel back beside the window");
     }
 
     /// User finished dragging the floating panel: find the nearest admissible
@@ -946,11 +1013,13 @@ impl DockInner {
         };
         let threshold = self.snap_threshold_phys(self.panel);
         let mut best: Option<(i32, WindowId, DockSide)> = None;
-        for cand in self.candidates() {
+        let candidates = self.candidates();
+        for cand in &candidates {
             let Ok(rect) = self.windows.frame(cand.id) else {
                 continue;
             };
             let Some(side) = geometry::snap_side(panel, rect, threshold) else {
+                tracing::debug!(target = cand.id.0, process = %cand.process, window = ?rect, "snap: window not within reach");
                 continue;
             };
             let dist = match side {
@@ -961,6 +1030,13 @@ impl DockInner {
                 best = Some((dist, cand.id, side));
             }
         }
+        tracing::info!(
+            ?panel,
+            threshold,
+            candidates = candidates.len(),
+            chosen = ?best.map(|(dist, id, side)| (id.0, side, dist)),
+            "snap after drag"
+        );
         match best {
             Some((_, id, side)) => match self.dock_to(id, Some(side)) {
                 Ok(()) => true,
@@ -986,7 +1062,16 @@ impl DockInner {
             Ok(r) => r,
             Err(_) => return false,
         };
-        if geometry::dragged_away(actual, expected, threshold) {
+        let away = geometry::dragged_away(actual, expected, threshold);
+        tracing::info!(
+            target = target.0,
+            panel = ?actual,
+            docked_at = ?expected,
+            threshold,
+            undock = away,
+            "drag away: panel pulled past the threshold undocks, otherwise it snaps back"
+        );
+        if away {
             self.restore_target();
             self.clear_docked();
             self.raise_panel();

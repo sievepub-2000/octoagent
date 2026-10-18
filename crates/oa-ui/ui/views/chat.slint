@@ -447,6 +447,9 @@ export component ChatView inherits VerticalLayout {
         }
         for s in ChatVM.suggestions: Card {
             hoverable: true;
+            accessible-role: button;
+            accessible-label: s.text;
+            accessible-action-default => { ChatVM.suggestion-clicked(s.text); }
             pad: Theme.space-s;
             clicked => { ChatVM.suggestion-clicked(s.text); }
             Text { text: s.text; font-size: Theme.size-small; color: Theme.text-secondary; wrap: word-wrap; }

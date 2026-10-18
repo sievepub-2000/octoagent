@@ -782,6 +782,16 @@ pub fn end_process(code: u32) -> ! {
     std::process::exit(code as i32)
 }
 
+/// Whether this process runs elevated (as administrator).
+///
+/// An elevated panel is invisible to UI Automation clients that are not elevated themselves
+/// (inspect.exe, test scripts, screen readers started normally): Windows blocks their
+/// `WM_GETOBJECT`, so they see the window frame and no controls (0.1.20, 2026-10-18).
+pub fn process_is_elevated() -> bool {
+    // SAFETY: a pure query of the current process token; no arguments.
+    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

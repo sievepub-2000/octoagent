@@ -194,6 +194,11 @@ export component ManageView inherits Rectangle {
                 font-weight: ManageVM.tab == "" ? 700 : 400;
                 color: ManageVM.tab == "" ? Theme.text-primary : Theme.text-muted;
                 vertical-alignment: center;
+                // The breadcrumb leads back to the Manage home from an entry's page.
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-enabled: ManageVM.tab != "";
+                accessible-action-default => { ManageVM.tab = ""; }
                 TouchArea {
                     mouse-cursor: ManageVM.tab == "" ? MouseCursor.default : MouseCursor.pointer;
                     clicked => { ManageVM.tab = ""; }
@@ -340,11 +345,11 @@ export component ManageView inherits Rectangle {
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "file"; variant: "ghost"; clicked => { ManageVM.open-template(t.id); } }
+                        Button { icon: "file"; tooltip: I18n.tr("Open", I18n.rev); variant: "ghost"; clicked => { ManageVM.open-template(t.id); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-template(t.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Delete", I18n.rev); variant: "ghost"; clicked => { ManageVM.delete-template(t.id); } }
                     }
                 }
             }
@@ -383,15 +388,15 @@ export component ManageView inherits Rectangle {
                     dim: !s.enabled;
                     VerticalLayout {
                         alignment: center;
-                        Toggle { checked: s.enabled; toggled(on) => { ManageVM.toggle-skill(s.id, on); } }
+                        Toggle { checked: s.enabled; a11y-label: s.name; toggled(on) => { ManageVM.toggle-skill(s.id, on); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "folder"; variant: "ghost"; clicked => { ManageVM.open-skill(s.id); } }
+                        Button { icon: "folder"; tooltip: I18n.tr("Open folder", I18n.rev); variant: "ghost"; clicked => { ManageVM.open-skill(s.id); } }
                     }
                     if s.source == "user": VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-skill(s.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Delete", I18n.rev); variant: "ghost"; clicked => { ManageVM.delete-skill(s.id); } }
                     }
                 }
             }
@@ -464,7 +469,7 @@ export component ManageView inherits Rectangle {
                     dim: !m.enabled;
                     VerticalLayout {
                         alignment: center;
-                        Toggle { checked: m.enabled; toggled(on) => { ManageVM.toggle-mcp(m.id, on); } }
+                        Toggle { checked: m.enabled; a11y-label: m.name; toggled(on) => { ManageVM.toggle-mcp(m.id, on); } }
                     }
                     VerticalLayout {
                         alignment: center;
@@ -474,7 +479,7 @@ export component ManageView inherits Rectangle {
                     // plugin's servers go with the plugin.
                     if m.kind != "plugin": VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-mcp(m.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Delete", I18n.rev); variant: "ghost"; clicked => { ManageVM.delete-mcp(m.id); } }
                     }
                 }
             }
@@ -513,15 +518,15 @@ export component ManageView inherits Rectangle {
                     dim: !p.enabled;
                     VerticalLayout {
                         alignment: center;
-                        Toggle { checked: p.enabled; toggled(on) => { ManageVM.toggle-plugin(p.id, on); } }
+                        Toggle { checked: p.enabled; a11y-label: p.name; toggled(on) => { ManageVM.toggle-plugin(p.id, on); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "folder"; variant: "ghost"; clicked => { ManageVM.open-plugin(p.id); } }
+                        Button { icon: "folder"; tooltip: I18n.tr("Open folder", I18n.rev); variant: "ghost"; clicked => { ManageVM.open-plugin(p.id); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-plugin(p.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Delete", I18n.rev); variant: "ghost"; clicked => { ManageVM.delete-plugin(p.id); } }
                     }
                 }
             }
@@ -560,15 +565,15 @@ export component ManageView inherits Rectangle {
                     dim: !t.enabled;
                     VerticalLayout {
                         alignment: center;
-                        Toggle { checked: t.enabled; toggled(on) => { ManageVM.toggle-tool(t.id, on); } }
+                        Toggle { checked: t.enabled; a11y-label: t.name; toggled(on) => { ManageVM.toggle-tool(t.id, on); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "folder"; variant: "ghost"; clicked => { ManageVM.open-tool(t.id); } }
+                        Button { icon: "folder"; tooltip: I18n.tr("Open folder", I18n.rev); variant: "ghost"; clicked => { ManageVM.open-tool(t.id); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-tool(t.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Delete", I18n.rev); variant: "ghost"; clicked => { ManageVM.delete-tool(t.id); } }
                     }
                 }
             }
@@ -607,15 +612,15 @@ export component ManageView inherits Rectangle {
                     dim: !h.enabled;
                     VerticalLayout {
                         alignment: center;
-                        Toggle { checked: h.enabled; toggled(on) => { ManageVM.toggle-hook(h.id, on); } }
+                        Toggle { checked: h.enabled; a11y-label: h.name; toggled(on) => { ManageVM.toggle-hook(h.id, on); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "file"; variant: "ghost"; clicked => { ManageVM.open-hook(h.id); } }
+                        Button { icon: "file"; tooltip: I18n.tr("Open", I18n.rev); variant: "ghost"; clicked => { ManageVM.open-hook(h.id); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { ManageVM.delete-hook(h.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Delete", I18n.rev); variant: "ghost"; clicked => { ManageVM.delete-hook(h.id); } }
                     }
                 }
             }
@@ -645,7 +650,7 @@ export component ManageView inherits Rectangle {
                     dim: !a.enabled;
                     VerticalLayout {
                         alignment: center;
-                        Toggle { checked: a.enabled; toggled(on) => { ManageVM.toggle-app(a.id, on); } }
+                        Toggle { checked: a.enabled; a11y-label: a.name; toggled(on) => { ManageVM.toggle-app(a.id, on); } }
                     }
                 }
             }
@@ -697,7 +702,7 @@ export component ManageView inherits Rectangle {
                     dim: !v.enabled;
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "file"; variant: "ghost"; clicked => { ManageVM.open-service-log(v.id); } }
+                        Button { icon: "file"; tooltip: I18n.tr("Open log", I18n.rev); variant: "ghost"; clicked => { ManageVM.open-service-log(v.id); } }
                     }
                 }
             }

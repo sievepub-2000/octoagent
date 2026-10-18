@@ -3489,3 +3489,24 @@ msgstr "ツール呼び出しが返りませんでした"
 
 msgid "tool calls work"
 msgstr "ツール呼び出しは正常"
+
+msgid "Open log"
+msgstr "ログを開く"
+
+msgid "Forget"
+msgstr "忘れる"
+
+msgid "Confirm"
+msgstr "確認"
+
+msgid "Reject"
+msgstr "却下"
+
+msgid "Review"
+msgstr "確認する"
+
+msgid "Edit note"
+msgstr "メモを編集"
+
+msgid "Instruction"
+msgstr "指示"

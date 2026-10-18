@@ -21,6 +21,10 @@ export component ListRow inherits Rectangle {
     border-width: 1px;
     border-color: root.highlight ? Theme.accent.with-alpha(0.5) : Theme.border-subtle;
     opacity: root.dim ? 0.62 : 1.0;
+    accessible-role: list-item;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-action-default => { if (root.clickable) { root.clicked(); } }
     animate background { duration: Theme.motion-fast; }
 
     ta := TouchArea {

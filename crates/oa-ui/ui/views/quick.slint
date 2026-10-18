@@ -60,6 +60,7 @@ export component QuickSettings inherits Rectangle {
                     Text { text: round(QuickVM.opacity) + "%"; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
                 }
                 OaSlider {
+                    a11y-label: I18n.tr("Transparency", I18n.rev);
                     value: QuickVM.opacity;
                     enabled: QuickVM.opacity-applies && !QuickVM.opacity-follow-theme;
                     changed(v) => { SettingsVM.set-num("theme.glass_opacity", v); }
@@ -67,6 +68,7 @@ export component QuickSettings inherits Rectangle {
                 Line {
                     label: I18n.tr("Use the theme's own transparency", I18n.rev);
                     Toggle {
+                        a11y-label: I18n.tr("Use the theme's own transparency", I18n.rev);
                         checked: QuickVM.opacity-follow-theme;
                         toggled(on) => { SettingsVM.set-bool("theme.glass_opacity_follow_theme", on); }
                     }

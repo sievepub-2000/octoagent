@@ -37,7 +37,7 @@ export component HistoryView inherits Rectangle {
                 clicked => { HistoryVM.open(s.id); }
                 VerticalLayout {
                     alignment: center;
-                    Button { icon: "trash"; variant: "ghost"; clicked => { HistoryVM.delete(s.id); } }
+                    Button { icon: "trash"; tooltip: I18n.tr("Delete", I18n.rev); variant: "ghost"; clicked => { HistoryVM.delete(s.id); } }
                 }
             }
         }

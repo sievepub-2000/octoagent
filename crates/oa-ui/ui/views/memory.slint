@@ -50,7 +50,7 @@ export component MemoryView inherits Rectangle {
             Intro { text: I18n.tr("What the agent remembers about you. Click a note to change it.", I18n.rev); }
             if MemoryVM.editing != "": VerticalLayout {
                 spacing: 6px;
-                TextArea { text <=> MemoryVM.edit-text; min-h: 56px; max-h: 140px; }
+                TextArea { text <=> MemoryVM.edit-text; a11y-label: I18n.tr("Edit note", I18n.rev); min-h: 56px; max-h: 140px; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 6px;
@@ -80,7 +80,7 @@ export component MemoryView inherits Rectangle {
                     clicked => { MemoryVM.edit(r.id); }
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { MemoryVM.forget(r.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Forget", I18n.rev); variant: "ghost"; clicked => { MemoryVM.forget(r.id); } }
                     }
                 }
             }
@@ -106,8 +106,8 @@ export component MemoryView inherits Rectangle {
                         alignment: center;
                         HorizontalLayout {
                             spacing: 4px;
-                            Button { icon: "check"; variant: "ghost"; clicked => { MemoryVM.confirm(r.id); } }
-                            Button { icon: "close"; variant: "ghost"; clicked => { MemoryVM.reject(r.id); } }
+                            Button { icon: "check"; tooltip: I18n.tr("Confirm", I18n.rev); variant: "ghost"; clicked => { MemoryVM.confirm(r.id); } }
+                            Button { icon: "close"; tooltip: I18n.tr("Reject", I18n.rev); variant: "ghost"; clicked => { MemoryVM.reject(r.id); } }
                         }
                     }
                 }
@@ -132,7 +132,7 @@ export component MemoryView inherits Rectangle {
                     note: r.time;
                     VerticalLayout {
                         alignment: center;
-                        Button { icon: "trash"; variant: "ghost"; clicked => { MemoryVM.forget-learned(r.id); } }
+                        Button { icon: "trash"; tooltip: I18n.tr("Forget", I18n.rev); variant: "ghost"; clicked => { MemoryVM.forget-learned(r.id); } }
                     }
                 }
             }
@@ -145,7 +145,7 @@ export component MemoryView inherits Rectangle {
             Intro { text: I18n.tr("Skills the agent drafted from habits and lessons that keep coming back. Open one to read and edit its steps; it is used only after you add it to your skills. Type /refine in a conversation to draft now.", I18n.rev); }
             if MemoryVM.editing != "": VerticalLayout {
                 spacing: 6px;
-                TextArea { text <=> MemoryVM.edit-text; min-h: 120px; max-h: 320px; }
+                TextArea { text <=> MemoryVM.edit-text; a11y-label: I18n.tr("Edit note", I18n.rev); min-h: 120px; max-h: 320px; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 6px;
@@ -183,8 +183,8 @@ export component MemoryView inherits Rectangle {
                         alignment: center;
                         HorizontalLayout {
                             spacing: 4px;
-                            Button { icon: "check"; variant: "ghost"; clicked => { MemoryVM.open-proposal(r.id); } }
-                            Button { icon: "close"; variant: "ghost"; clicked => { MemoryVM.dismiss-skill(r.id); } }
+                            Button { icon: "check"; tooltip: I18n.tr("Review", I18n.rev); variant: "ghost"; clicked => { MemoryVM.open-proposal(r.id); } }
+                            Button { icon: "close"; tooltip: I18n.tr("Dismiss", I18n.rev); variant: "ghost"; clicked => { MemoryVM.dismiss-skill(r.id); } }
                         }
                     }
                 }
