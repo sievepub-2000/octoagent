@@ -1219,7 +1219,8 @@ impl AgentHost {
             r.cancel.cancel();
         }
         // Calls waiting on a held task let go; the cancelled task runs none of them.
-        if self.interruption.borrow_mut().take().is_some() {
+        // Also while a chosen window is still being attached (no card, but still held).
+        if self.interruption.borrow_mut().take().is_some() || self.hold.is_held() {
             self.hold.resume("Not run: the user stopped the task.");
         }
     }
@@ -1337,6 +1338,8 @@ impl AgentHost {
                 match self.office().filter(|_| window.app.has_object_model()) {
                     Some(office) => {
                         let (doc, tx, hold) = (self.doc.clone(), self.tx.clone(), self.hold.clone());
+                        // Held again while attaching (the user moved on once more): that hold stays.
+                        let generation = hold.generation();
                         self.rt.spawn(async move {
                             let msg = attach_window(&office, &doc, window).await;
                             let note = match &msg {
@@ -1344,7 +1347,7 @@ impl AgentHost {
                                 Err(e) => format!("{note} (Attaching it failed: {e}.)"),
                             };
                             let _ = tx.send(UiMsg::Attached(msg));
-                            hold.resume(note);
+                            hold.resume_if(generation, note);
                         });
                     }
                     // Editors, picture editors, PDF readers…: their tools use the window itself.

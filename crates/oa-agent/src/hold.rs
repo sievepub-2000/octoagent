@@ -22,6 +22,8 @@ pub struct TaskHold {
     state: Arc<watch::Sender<State>>,
     /// What the calls that waited are answered with when the task resumes.
     note: Arc<std::sync::Mutex<String>>,
+    /// Counts the holds, so a late resume of an earlier one leaves a newer hold alone.
+    holds: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for TaskHold {
@@ -29,6 +31,7 @@ impl Default for TaskHold {
         Self {
             state: Arc::new(watch::Sender::new(State::Running)),
             note: Arc::new(std::sync::Mutex::new(String::new())),
+            holds: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 }
@@ -37,7 +40,24 @@ impl TaskHold {
     /// Hold the task: tool calls wait from now on. `reason` is for the host's own display.
     pub fn hold(&self, reason: impl Into<String>) {
         let reason = reason.into();
+        self.holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.state.send_replace(State::Held { reason });
+    }
+
+    /// The current hold, for [`Self::resume_if`].
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.holds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// [`Self::resume`], unless the task was held again since `generation` was read (a resume
+    /// that finishes late, e.g. after attaching a window, must not release a newer hold).
+    pub fn resume_if(&self, generation: u64, note: impl Into<String>) -> bool {
+        if self.generation() != generation {
+            return false;
+        }
+        self.resume(note);
+        true
     }
 
     /// Let the task go on. The calls that were waiting are not run; they are answered with
@@ -110,5 +130,17 @@ mod tests {
         );
         assert!(!hold.is_held());
         assert_eq!(hold.wait().await, None, "after resuming, new calls run");
+    }
+
+    #[test]
+    fn a_late_resume_leaves_a_newer_hold_alone() {
+        let hold = TaskHold::default();
+        hold.hold("Word closed");
+        let first = hold.generation();
+        hold.hold("Excel closed");
+        assert!(!hold.resume_if(first, "late"), "held again since");
+        assert!(hold.is_held());
+        assert!(hold.resume_if(hold.generation(), "now"));
+        assert!(!hold.is_held());
     }
 }
