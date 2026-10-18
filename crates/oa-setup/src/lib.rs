@@ -16,6 +16,7 @@
 //! Windows parts (shortcuts, registry, dialogs, elevation) are in `win`.
 
 pub mod layout;
+pub mod options;
 pub mod payload;
 
 #[cfg(windows)]

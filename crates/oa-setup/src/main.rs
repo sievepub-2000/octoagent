@@ -16,8 +16,13 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     let opts = setup::Options::parse(std::env::args().skip(1));
+    setup::note(&format!(
+        "started: {:?} -> {opts:?}",
+        std::env::args().skip(1).collect::<Vec<_>>()
+    ));
     oa_setup::win::init_com();
     if let Err(e) = setup::run(&opts) {
+        setup::note(&format!("failed: {e}"));
         if !opts.silent {
             oa_setup::win::error(&e);
         }
@@ -32,57 +37,23 @@ mod setup {
     use oa_setup::win::{self, Answer};
     use oa_setup::{MAIN_EXE, UNINSTALL_EXE, layout, payload};
 
-    #[derive(Clone, Debug, Default)]
-    pub(crate) struct Options {
-        pub(crate) silent: bool,
-        dir: Option<PathBuf>,
-        elevated: bool,
-        uninstall: bool,
-        stage2: Option<PathBuf>,
-        /// Leave the local knowledge base (WeKnora and the embedding model) out.
-        no_services: bool,
-    }
+    pub(crate) use oa_setup::options::Options;
 
-    impl Options {
-        pub(crate) fn parse(args: impl Iterator<Item = String>) -> Options {
-            let mut o = Options::default();
-            for a in args {
-                let lower = a.to_ascii_lowercase();
-                let value = |prefix: &str| PathBuf::from(a[prefix.len()..].trim_matches('"'));
-                if lower == "/s" {
-                    o.silent = true;
-                } else if lower == "/elevated" {
-                    o.elevated = true;
-                } else if lower == "/uninstall" {
-                    o.uninstall = true;
-                } else if lower == "/noservices" {
-                    o.no_services = true;
-                } else if lower.starts_with("/d=") {
-                    o.dir = Some(value("/d="));
-                } else if lower.starts_with("/stage2=") {
-                    o.stage2 = Some(value("/stage2="));
-                }
-            }
-            o
-        }
-
-        /// ` /D="<folder>"` for a restarted copy. A trailing backslash is doubled: in `"D:\"` it
-        /// would escape the closing quote and swallow the switches after it.
-        fn dir_arg(dir: &Path) -> String {
-            let d = dir.display().to_string();
-            let trailing = d.len() - d.trim_end_matches('\\').len();
-            format!(" /D=\"{d}{}\"", "\\".repeat(trailing))
-        }
-
-        fn passthrough(&self) -> String {
-            let mut s = String::new();
-            if self.silent {
-                s.push_str(" /S");
-            }
-            if self.no_services {
-                s.push_str(" /NoServices");
-            }
-            s
+    /// One line in `%TEMP%\OctoAgent-setup.log`: which switches each copy got and what it did,
+    /// so an install that went wrong can be followed through the administrator restart.
+    pub(crate) fn note(line: &str) {
+        use std::io::Write as _;
+        let path = std::env::temp_dir().join("OctoAgent-setup.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let _ = writeln!(
+                f,
+                "{secs} pid {} admin={} {line}",
+                std::process::id(),
+                win::is_admin()
+            );
         }
     }
 
@@ -145,7 +116,11 @@ mod setup {
                     dir.display()
                 ));
             }
-            let args = format!("/elevated{}{}", Options::dir_arg(&dir), o.passthrough());
+            let args = Options {
+                dir: Some(dir.clone()),
+                ..o.clone()
+            }
+            .elevated_install_args();
             return if win::run_elevated(me, &args) {
                 Ok(())
             } else {
@@ -202,9 +177,7 @@ mod setup {
     ) -> Result<(), String> {
         if let Some(old) = win::legacy_install_dir() {
             if !win::can_write(&old) && !o.elevated {
-                let dir = o.dir.as_ref().map(|d| Options::dir_arg(d)).unwrap_or_default();
-                let args = format!("/elevated{dir}{}", o.passthrough());
-                return if win::run_elevated(me, &args) {
+                return if win::run_elevated(me, &o.elevated_install_args()) {
                     Ok(())
                 } else {
                     Err("移除旧版 OctoAgent 需要管理员权限。".into())
@@ -216,8 +189,7 @@ mod setup {
         // administrator rights itself; a silent install cannot ask and fails with 1625. Ask here
         // and wait, so a script calling `/S` gets the real result.
         if o.silent && !o.elevated && !win::is_admin() {
-            let dir = o.dir.as_ref().map(|d| Options::dir_arg(d)).unwrap_or_default();
-            return match win::run_elevated_wait(me, &format!("/elevated{dir}{}", o.passthrough())) {
+            return match win::run_elevated_wait(me, &o.elevated_install_args()) {
                 Some(0) => Ok(()),
                 Some(code) => Err(format!("安装未完成（退出代码 {code}）。")),
                 None => Err("为所有用户安装 OctoAgent 需要管理员权限。".into()),
@@ -253,7 +225,7 @@ mod setup {
         let o = &Options { dir, ..o.clone() };
         // A running OctoAgent, its guard and the services the guard runs hold their files open:
         // ask them to quit first (the guard stops its services as it goes).
-        stop_running(o);
+        let was_running = stop_running(o);
 
         let system =
             std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
@@ -306,12 +278,21 @@ mod setup {
                 ));
             }
         }
-        if !o.silent {
-            let location = win::uninstall_value(&product_code, "InstallLocation").map(PathBuf::from);
-            if let Some(main) = location.map(|d| d.join(MAIN_EXE)).filter(|p| p.exists()) {
-                if win::ask("OctoAgent 已安装。现在启动吗？") {
-                    win::run(&main);
-                }
+        note(&format!(
+            "msiexec finished ({code}); silent={} was_running={was_running}",
+            o.silent
+        ));
+        let location = win::uninstall_value(&product_code, "InstallLocation").map(PathBuf::from);
+        if let Some(main) = location.map(|d| d.join(MAIN_EXE)).filter(|p| p.exists()) {
+            // Silent: never ask; an OctoAgent that was running before the upgrade comes back,
+            // started as the signed-in user, not as administrator (2026-10-18).
+            let start = if o.silent {
+                was_running
+            } else {
+                win::ask("OctoAgent 已安装。现在启动吗？")
+            };
+            if start {
+                win::run(&main);
             }
         }
         Ok(())
@@ -319,7 +300,8 @@ mod setup {
 
     /// Ask a running OctoAgent and its guard to quit and wait (at most 20 s) until they did;
     /// whatever is still running then is ended, with administrator rights when it needs them.
-    fn stop_running(o: &Options) {
+    /// True when OctoAgent itself was running.
+    fn stop_running(o: &Options) -> bool {
         let images = running_images(o);
         let running = |image: &str| {
             use std::os::windows::process::CommandExt as _;
@@ -336,8 +318,11 @@ mod setup {
                 .unwrap_or(false)
         };
         let left = || images.iter().filter(|i| running(i)).cloned().collect::<Vec<_>>();
-        if left().is_empty() {
-            return;
+        let at_start = left();
+        let was_running = at_start.iter().any(|i| i.eq_ignore_ascii_case(MAIN_EXE));
+        note(&format!("running before install: {at_start:?}"));
+        if at_start.is_empty() {
+            return false;
         }
         let _ = oa_ipc::send(&oa_ipc::guard_app_id("OctoAgent"), &oa_ipc::IpcRequest::Quit);
         let _ = oa_ipc::send("OctoAgent", &oa_ipc::IpcRequest::Quit);
@@ -354,7 +339,7 @@ mod setup {
         // end them with their child processes (a model runner a gateway started).
         let still = left();
         if still.is_empty() {
-            return;
+            return was_running;
         }
         let args = std::iter::once("/F /T".to_owned())
             .chain(still.iter().map(|i| format!("/IM \"{i}\"")))
@@ -377,6 +362,7 @@ mod setup {
             let _ = win::run_elevated_wait(&taskkill, &args);
             wait(5);
         }
+        was_running
     }
 
     /// Program names other software uses too: never ended by name.
