@@ -7,9 +7,9 @@
 //! Frames and workers of other sites run in targets of their own; auto-attach reaches them and
 //! turns interception on there too before they run.
 //!
-//! Not fenced: WebSocket connections (DevTools interception never sees them; measured with
-//! Chromium 1194, 2026-10-17), and a host's address is looked up once per browser (no DNS
-//! rebinding check).
+//! WebSocket connections never reach DevTools interception (measured with Chromium 1194,
+//! 2026-10-17); they, and every other connection, are also checked by the proxy in `gate`, which
+//! connects only to the addresses it checked.
 
 use std::collections::HashMap;
 use std::sync::Arc;

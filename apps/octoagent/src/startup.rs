@@ -488,6 +488,13 @@ fn new_agent_host(
             .map(std::path::PathBuf::from);
         cfg.headless = !settings.browser.show_window;
         cfg.allowed_hosts = settings.security.network_allowlist.clone();
+        // The browser goes through its own fencing proxy; allowed connections continue through
+        // the model proxy, else the system's, as they did before.
+        cfg.upstream_proxy = settings.llm.proxy.clone().filter(|p| !p.trim().is_empty());
+        #[cfg(windows)]
+        if cfg.upstream_proxy.is_none() {
+            cfg.upstream_proxy = oa_platform_windows::sysproxy::system_proxy();
+        }
         oa_browser::BrowserPlugin::new(cfg)
     });
     let memory = crate::memory::memory_config(settings).map(|config| {

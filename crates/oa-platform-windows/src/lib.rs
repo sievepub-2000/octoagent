@@ -32,6 +32,8 @@ pub mod ocr;
 #[cfg(windows)]
 pub mod screenclip;
 pub mod shortcut;
+/// The proxy set in Windows' Internet Options (for the agent's browser).
+pub mod sysproxy;
 // Clipboard pictures (for `screenclip`), tested on every platform.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dib;

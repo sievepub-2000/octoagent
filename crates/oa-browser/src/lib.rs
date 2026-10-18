@@ -19,6 +19,7 @@
 
 mod cdp;
 mod fence;
+mod gate;
 mod launch;
 mod page;
 mod tools;
@@ -70,6 +71,9 @@ pub struct BrowserConfig {
     /// Hosts pages may come from (`example.org` also allows its subdomains; entries may be full
     /// addresses). Empty = any.
     pub allowed_hosts: Vec<String>,
+    /// HTTP proxy the browser's allowed connections go through (`http://host:port`): the model
+    /// proxy, else the system's. `None` = direct.
+    pub upstream_proxy: Option<String>,
     /// Close the browser after this long without a call (the plugin checks every 30 s).
     pub idle_close: Option<Duration>,
 }
@@ -85,6 +89,7 @@ impl BrowserConfig {
             timeout: Duration::from_secs(30),
             max_text: 12_000,
             allowed_hosts: Vec::new(),
+            upstream_proxy: None,
             idle_close: Some(Duration::from_secs(300)),
         }
     }
@@ -94,6 +99,8 @@ struct Running {
     child: Child,
     cdp: Cdp,
     session: String,
+    /// The proxy every connection of the browser goes through; stops with the browser.
+    _gate: gate::Gate,
 }
 
 /// The agent's browser; started on first use, one page at a time.
@@ -292,11 +299,26 @@ impl Browser {
 
     async fn start(&self) -> Result<Running, BrowserError> {
         let exe = launch::find_browser(self.cfg.executable.as_deref())?;
+        let upstream = self.cfg.upstream_proxy.as_deref().and_then(|p| {
+            let u = gate::upstream(p);
+            if u.is_none() {
+                tracing::warn!(
+                    proxy = p,
+                    "agent browser: only HTTP proxies are supported; connecting directly"
+                );
+            }
+            u
+        });
+        let gate = gate::start(self.cfg.allowed_hosts.clone(), upstream)
+            .await
+            .map_err(|e| BrowserError::Launch(format!("network proxy: {e}")))?;
+        let mut args = self.cfg.extra_args.clone();
+        args.extend(gate.browser_args());
         let (child, url) = launch::launch(
             &exe,
             &self.cfg.profile_dir,
             self.cfg.headless,
-            &self.cfg.extra_args,
+            &args,
             self.cfg.timeout,
         )
         .await?;
@@ -337,7 +359,12 @@ impl Browser {
             .to_owned();
         fence::start(&cdp, &session, self.cfg.allowed_hosts.clone(), self.cfg.timeout).await?;
         tracing::info!(browser = %exe.display(), "agent browser started");
-        Ok(Running { child, cdp, session })
+        Ok(Running {
+            child,
+            cdp,
+            session,
+            _gate: gate,
+        })
     }
 
     /// Runs `f` on the page, starting the browser first when needed.

@@ -66,7 +66,9 @@ fn route(path: &str, port: u16) -> String {
         return format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>探测</title></head><body>\
              <img src=\"/own-img\"><img src=\"http://localhost:{port}/leak-img\">\
-             <script>fetch('http://localhost:{port}/leak-fetch').catch(() => {{}});</script></body></html>"
+             <script>fetch('http://localhost:{port}/leak-fetch').catch(() => {{}});\
+             try {{ new WebSocket('ws://localhost:{port}/leak-ws'); }} catch (e) {{}}\
+             try {{ new WebSocket('ws://[::1]:{port}/leak-ws6'); }} catch (e) {{}}</script></body></html>"
         );
     }
     if path.starts_with("/popup") {
