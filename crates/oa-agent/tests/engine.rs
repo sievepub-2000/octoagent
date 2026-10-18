@@ -279,6 +279,7 @@ impl Harness {
         Self {
             conv: Conversation::new(cfg),
             deps: TaskDeps {
+                hold: Default::default(),
                 model,
                 registry: Arc::new(reg),
                 grants: Arc::new(SessionGrants::new()),
@@ -2411,4 +2412,107 @@ async fn a_writing_request_in_a_docked_notepad_goes_to_the_editor() {
         })
         .expect("system prompt");
     assert!(system.contains("then editor.edit"), "{system}");
+}
+
+#[tokio::test]
+async fn a_held_task_runs_no_call_until_resumed_and_the_waiting_call_gets_the_note() {
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec!["text"], false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: r#"{"text":"a"}"#.into(),
+        },
+        Turn::Tool {
+            name: "word.write_text".into(),
+            args: r#"{"text":"a"}"#.into(),
+        },
+        Turn::Text(vec!["done".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let hold = h.deps.hold.clone();
+    // The user closed the window before the first call.
+    hold.hold("doc.docx was closed");
+    let resumer = tokio::spawn({
+        let (hold, tool) = (hold.clone(), tool.clone());
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let ran_while_held = tool.call_count();
+            hold.resume("Not run: the user closed doc.docx and chose to continue in Book1 - Excel.");
+            ran_while_held
+        }
+    });
+    let result = h.run().await;
+    assert_eq!(resumer.await.unwrap(), 0, "no tool ran while the task was held");
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(
+        tool.call_count(),
+        1,
+        "the waiting call was not run; the next turn's was"
+    );
+    let requests = h.requests.lock().unwrap();
+    assert!(
+        format!("{:?}", requests[1].messages).contains("chose to continue in Book1 - Excel"),
+        "the model read what changed"
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_held_task_runs_none_of_its_calls() {
+    let tool = FakeTool::new("editor.insert", AppMask::ALWAYS, Risk::Read, vec!["text"], false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tools2 {
+            name: "editor.insert".into(),
+            args: r#"{"text":"a"}"#.into(),
+        },
+        Turn::Text(vec!["never".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let (hold, cancel) = (h.deps.hold.clone(), h.cancel.clone());
+    hold.hold("notes.txt - 记事本 was closed");
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The host's stop: cancel, then let the waiting calls go.
+        cancel.cancel();
+        hold.resume("Not run: the user stopped the task.");
+    });
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Cancelled, "{result:?}");
+    assert_eq!(tool.call_count(), 0, "neither call of the held turn ran");
+}
+
+#[tokio::test]
+async fn several_held_turns_do_not_trip_the_failure_guards() {
+    let tool = FakeTool::new("word.write_text", AppMask::WORD, Risk::Read, vec!["text"], false);
+    // Different calls each turn (the same turn three times is a loop of its own).
+    let call = |n: u32| Turn::Tool {
+        name: "word.write_text".into(),
+        args: format!(r#"{{"text":"part {n}"}}"#),
+    };
+    let model = ScriptedModel::new(vec![
+        call(1),
+        call(2),
+        call(3),
+        call(4),
+        Turn::Text(vec!["ok".into()]),
+    ]);
+    let mut h = Harness::new(model, vec![tool.clone()], AgentConfig::default());
+    let hold = h.deps.hold.clone();
+    // The user interrupts three times in a row (Word closed, a tile opened Excel, a dialog).
+    let driver = tokio::spawn({
+        let hold = hold.clone();
+        async move {
+            for _ in 0..3 {
+                hold.hold("interrupted");
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                hold.resume("Not run: interrupted; the user chose to continue.");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+    });
+    hold.hold("interrupted");
+    let result = h.run().await;
+    driver.await.unwrap();
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.reason, FinishReason::Answered);
 }

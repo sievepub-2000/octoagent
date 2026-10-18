@@ -6,6 +6,7 @@
 //! pattern as document reading. Nothing here touches Slint, so this file has no UI types in it and
 //! the model/settings mapping is unit-testable.
 
+use oa_agent::interrupt::{Choice, Interruption, Judgement};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,45 @@ pub enum UiMsg {
     Workflow(oa_workflow::WorkflowEvent),
     /// A memory edit from the memory page finished (or failed, with why).
     MemoryChanged(Result<(), String>),
+}
+
+/// The tool that closes the task's own document.
+const CLOSE_TOOL: &str = "document.close";
+/// How long after it the window going away is its doing.
+const OWN_CLOSE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Attach `window` through the object model into `doc`: its label, or why not. A busy or hung
+/// Office must not leave the attach pending for ever (2026-10-01: it never answered, and the agent
+/// kept writing into the previous document).
+async fn attach_window(
+    office: &Arc<dyn OfficeDriver>,
+    doc: &DocSlot,
+    window: WindowRef,
+) -> Result<String, String> {
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        office.submit(OfficeRequest::Attach {
+            window: window.clone(),
+        }),
+    )
+    .await;
+    match reply {
+        Err(_) => Err("Office did not answer within 30 s".into()),
+        Ok(Ok(Ok(OfficeResponse::Attached { session, info }))) => {
+            let label = format!("{} · {}", app_label(info.kind), info.name);
+            doc.set(Some(AttachedDoc {
+                session,
+                app: info.app,
+                kind: info.kind,
+                label: label.clone(),
+                window: Some(window),
+            }));
+            Ok(label)
+        }
+        Ok(Ok(Ok(other))) => Err(format!("unexpected reply: {other:?}")),
+        Ok(Ok(Err(e))) => Err(e.to_string()),
+        Ok(Err(_)) => Err("the Office driver stopped".into()),
+    }
 }
 
 /// "N skills were drafted" for the conversation.
@@ -362,6 +402,16 @@ pub struct AgentHost {
     tx: std::sync::mpsc::Sender<UiMsg>,
     rx: std::sync::mpsc::Receiver<UiMsg>,
     running: RefCell<Option<Running>>,
+    /// Holds the running task while the user decides how to go on after taking its window away.
+    hold: oa_agent::hold::TaskHold,
+    /// What took the window away, while the task is held.
+    interruption: RefCell<Option<Interruption>>,
+    /// The agent asked to dock to a window (`DockTo` names it, `file.show` does not): the next
+    /// dock to it is the task following its document, not the user (see `oa_agent::interrupt`).
+    expected_dock: RefCell<Option<(Option<oa_core::WindowId>, std::time::Instant)>>,
+    /// When the task last started or finished closing its own document (`document.close`): the
+    /// window going away then is the task's doing.
+    closing: Arc<Mutex<Option<std::time::Instant>>>,
     allowed_dirs: Arc<Vec<PathBuf>>,
     /// A window the panel was docked to while a task ran: attached when the task ends, so the
     /// running task keeps writing into the document it started with.
@@ -609,6 +659,10 @@ impl AgentHost {
             tx,
             rx,
             running: RefCell::new(None),
+            hold: oa_agent::hold::TaskHold::default(),
+            interruption: RefCell::new(None),
+            expected_dock: RefCell::new(None),
+            closing: Arc::new(Mutex::new(None)),
             allowed_dirs: Arc::new(opts.allowed_dirs),
             pending_attach: RefCell::new(None),
             conversation_id: RefCell::new(None),
@@ -866,6 +920,10 @@ impl AgentHost {
             {
                 memory.schedule_extraction(id);
             }
+            if finished {
+                self.interruption.borrow_mut().take();
+                self.hold.resume("");
+            }
             // The task is over: now switch to the window the panel was docked to meanwhile.
             if finished {
                 // Take it out first: the borrow of an `if let` scrutinee lives through the block,
@@ -902,6 +960,10 @@ impl AgentHost {
             if !same {
                 let label = self.doc.get().map(|d| d.label).unwrap_or_default();
                 *self.pending_attach.borrow_mut() = Some(window.clone());
+                // Held: the card asks what to do instead.
+                if self.interruption.borrow().is_some() {
+                    return;
+                }
                 let _ = self.tx.send(UiMsg::Notice(format!(
                     "正在处理「{label}」，这个任务会继续写在原文档里；任务结束后再切换到「{}」。",
                     window.title
@@ -925,32 +987,7 @@ impl AgentHost {
         // The document the agent held belongs to another window: it must not be used meanwhile.
         self.doc.set(None);
         self.rt.spawn(async move {
-            // A busy or hung Office must not leave the attach pending for ever (2026-10-01: it
-            // never answered, and the agent kept writing into the previous document).
-            let reply = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                office.submit(OfficeRequest::Attach {
-                    window: window.clone(),
-                }),
-            )
-            .await;
-            let msg = match reply {
-                Err(_) => Err("Office did not answer within 30 s".into()),
-                Ok(Ok(Ok(OfficeResponse::Attached { session, info }))) => {
-                    let label = format!("{} · {}", app_label(info.kind), info.name);
-                    doc.set(Some(AttachedDoc {
-                        session,
-                        app: info.app,
-                        kind: info.kind,
-                        label: label.clone(),
-                        window: Some(window),
-                    }));
-                    Ok(label)
-                }
-                Ok(Ok(Ok(other))) => Err(format!("unexpected reply: {other:?}")),
-                Ok(Ok(Err(e))) => Err(e.to_string()),
-                Ok(Err(_)) => Err("the Office driver stopped".into()),
-            };
+            let msg = attach_window(&office, &doc, window).await;
             let _ = tx.send(UiMsg::Attached(msg));
         });
     }
@@ -974,7 +1011,11 @@ impl AgentHost {
         self.warm_embeddings();
         let task = TaskId::new();
         let (cancel, control) = (CancellationToken::new(), RunControl::new());
+        // A new task starts unheld.
+        self.hold.resume("");
+        self.interruption.borrow_mut().take();
         let deps = TaskDeps {
+            hold: self.hold.clone(),
             model: Arc::new(model),
             registry: self.registry(),
             grants: Arc::clone(&self.grants),
@@ -1017,6 +1058,7 @@ impl AgentHost {
         let request = input.text.clone();
         let program = input.app.map(|a| format!("{a:?}")).unwrap_or_default();
         let started = std::time::Instant::now();
+        let closing = Arc::clone(&self.closing);
         self.rt.spawn(async move {
             let mut end_guard = EndGuard {
                 tx: tx.clone(),
@@ -1048,9 +1090,19 @@ impl AgentHost {
                 while let Some(event) = erx.recv().await {
                     match &event {
                         oa_agent::AgentEvent::ToolStarted { step, tool, .. } => {
+                            if tool == CLOSE_TOOL
+                                && let Ok(mut at) = closing.lock()
+                            {
+                                *at = Some(std::time::Instant::now());
+                            }
                             started_tools.insert(*step, tool.clone());
                         }
                         oa_agent::AgentEvent::ToolFinished { step, ok, .. } => {
+                            if started_tools.get(step).is_some_and(|t| t == CLOSE_TOOL)
+                                && let Ok(mut at) = closing.lock()
+                            {
+                                *at = Some(std::time::Instant::now());
+                            }
                             if let Some(tool) = started_tools.remove(step) {
                                 remembered |= *ok && tool == "memory.remember";
                                 tools.push((tool, *ok));
@@ -1160,6 +1212,145 @@ impl AgentHost {
         if let Some(r) = self.running.borrow().as_ref() {
             r.control.cancel();
             r.cancel.cancel();
+        }
+        // Calls waiting on a held task let go; the cancelled task runs none of them.
+        if self.interruption.borrow_mut().take().is_some() {
+            self.hold.resume("Not run: the user stopped the task.");
+        }
+    }
+
+    /// The window the running task works in (the one docked when it started, or the one it
+    /// opened itself or the user chose to continue in).
+    pub fn task_window(&self) -> Option<WindowRef> {
+        self.services.docked.lock().ok().and_then(|d| d.clone())
+    }
+
+    /// The agent is about to dock the panel to a window it opened (`None`: whatever `file.show`
+    /// opens next).
+    pub fn expect_dock(&self, window: Option<oa_core::WindowId>) {
+        *self.expected_dock.borrow_mut() = Some((window, std::time::Instant::now()));
+    }
+
+    /// The dock engine's new state. While a task runs on a window, a change that takes that
+    /// window away holds the task and is returned (also when a held task's card should now offer
+    /// the window the panel moved to); everything else returns `None`.
+    pub fn dock_changed(&self, state: &oa_core::bus::DockState) -> Option<Interruption> {
+        if !self.busy() {
+            return None;
+        }
+        let task = self.task_window()?;
+        // Cloned out first: an `if let` scrutinee's borrow would live through the block.
+        let held = self.interruption.borrow().clone();
+        if let Some(held) = held {
+            // Held, and the panel moved on: the card offers to continue there.
+            return match state {
+                oa_core::bus::DockState::Docked { target, .. }
+                    if target.id != task.id && held.new_target().is_none_or(|t| t.id != target.id) =>
+                {
+                    let updated = Interruption::Switched {
+                        from: held.from().clone(),
+                        to: target.clone(),
+                    };
+                    *self.interruption.borrow_mut() = Some(updated.clone());
+                    Some(updated)
+                }
+                _ => None,
+            };
+        }
+        // The task closed its document itself: its window going is no interruption, and no
+        // window is the task's any more.
+        let own_close = self
+            .closing
+            .lock()
+            .ok()
+            .and_then(|at| *at)
+            .is_some_and(|at| at.elapsed() < OWN_CLOSE_FOR);
+        if own_close && matches!(state, oa_core::bus::DockState::Lost { .. }) {
+            if let Ok(mut slot) = self.services.docked.lock() {
+                *slot = None;
+            }
+            return None;
+        }
+        let expected = *self.expected_dock.borrow();
+        match oa_agent::interrupt::judge_dock(state, &task, expected.as_ref()) {
+            Judgement::Same => None,
+            Judgement::Follow(window) => {
+                tracing::info!(title = %window.title, "the task follows the window it opened");
+                self.expected_dock.borrow_mut().take();
+                if let Ok(mut slot) = self.services.docked.lock() {
+                    *slot = Some(window);
+                }
+                None
+            }
+            Judgement::Interrupt(why) => self
+                .interrupt(why)
+                .then(|| self.interruption.borrow().clone())
+                .flatten(),
+        }
+    }
+
+    /// Hold the running task for `why` (a dialog, a lost document, a dock change). False when no
+    /// task runs or it is held already.
+    pub fn interrupt(&self, why: Interruption) -> bool {
+        if !self.busy() || self.interruption.borrow().is_some() {
+            return false;
+        }
+        tracing::info!(reason = %why.reason(), "task held: the user took its window away");
+        self.hold.hold(why.reason());
+        // A write in progress (typing) pauses at its next beat.
+        if let Some(r) = self.running.borrow().as_ref() {
+            r.control.pause();
+        }
+        *self.interruption.borrow_mut() = Some(why);
+        true
+    }
+
+    /// Why the running task is held, when it is.
+    pub fn held(&self) -> Option<Interruption> {
+        self.interruption.borrow().clone()
+    }
+
+    /// The user chose how a held task goes on. The calls that waited are not run; the model is
+    /// told what changed. Continuing in another window attaches it first.
+    pub fn continue_held(&self, choice: Choice) {
+        let Some(why) = self.interruption.borrow_mut().take() else {
+            return;
+        };
+        let note = oa_agent::interrupt::resume_note(&why, &choice);
+        tracing::info!(?choice, "held task continues");
+        if let Some(r) = self.running.borrow().as_ref() {
+            r.control.resume();
+        }
+        match choice {
+            Choice::ContinueNew(window) => {
+                self.pending_attach.borrow_mut().take();
+                if let Ok(mut slot) = self.services.docked.lock() {
+                    *slot = Some(window.clone());
+                }
+                // The document of the old window must not be used any more.
+                self.doc.set(None);
+                match self.office().filter(|_| window.app.has_object_model()) {
+                    Some(office) => {
+                        let (doc, tx, hold) = (self.doc.clone(), self.tx.clone(), self.hold.clone());
+                        self.rt.spawn(async move {
+                            let msg = attach_window(&office, &doc, window).await;
+                            let note = match &msg {
+                                Ok(_) => note,
+                                Err(e) => format!("{note} (Attaching it failed: {e}.)"),
+                            };
+                            let _ = tx.send(UiMsg::Attached(msg));
+                            hold.resume(note);
+                        });
+                    }
+                    // Editors, picture editors, PDF readers…: their tools use the window itself.
+                    None => self.hold.resume(note),
+                }
+            }
+            Choice::ContinueOld => self.hold.resume(note),
+            Choice::Steer(text) => {
+                self.steering.push(text);
+                self.hold.resume(note);
+            }
         }
     }
 

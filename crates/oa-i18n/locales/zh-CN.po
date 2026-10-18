@@ -3555,3 +3555,60 @@ msgstr "未继续"
 
 msgid "{} (your request does not mention {})"
 msgstr "{}（你的请求里没有提到 {}）"
+
+msgid "{0} was closed"
+msgstr "「{0}」已关闭"
+
+msgid "{0} was switched to {1}"
+msgstr "「{0}」已切换到「{1}」"
+
+msgid "{0} was minimized"
+msgstr "「{0}」已最小化"
+
+msgid "{0} is showing “{1}”"
+msgstr "「{0}」正在显示“{1}”"
+
+msgid "The document in {0} is no longer the one the task worked on"
+msgstr "「{0}」里的文档已不是任务原来处理的那一个"
+
+msgid ", the task is paused. What next?"
+msgstr "，任务已暂停。下一步？"
+
+msgid "Waiting for your answer in the conversation"
+msgstr "在对话中等待你的回答"
+
+msgid "Paused, waiting for your instructions. Send a message to go on."
+msgstr "已暂停，等待你的指示。发送消息即可继续。"
+
+msgid "That window is not open any more."
+msgstr "那个窗口已经不在了。"
+
+msgid "Nothing is changed until you choose. You can also type what to do instead."
+msgstr "在你选择之前不会做任何修改。也可以直接输入接下来要做什么。"
+
+msgid "Continue in the new window"
+msgstr "在新窗口继续"
+
+msgid "Back to the original window"
+msgstr "回到原窗口继续"
+
+msgid "Stop the task"
+msgstr "停止任务"
+
+msgid "Continued in the new window"
+msgstr "已在新窗口继续"
+
+msgid "Continued in the original window"
+msgstr "已回到原窗口继续"
+
+msgid "Continued with your message"
+msgstr "已按你的消息继续"
+
+msgid "Paused, waiting for your instructions"
+msgstr "已暂停，等待你的指示"
+
+msgid "Task stopped"
+msgstr "任务已停止"
+
+msgid "No longer needed"
+msgstr "已不需要"

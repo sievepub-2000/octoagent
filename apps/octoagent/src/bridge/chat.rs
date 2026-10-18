@@ -410,6 +410,21 @@ impl ChatModel {
         });
     }
 
+    /// A running task held because its window was taken away: `ways` lists the buttons besides
+    /// "stop" ("new": continue in the window docked now, "old": back in the task's own window).
+    pub fn push_held(&mut self, id: &str, question: &str, ways: &str) {
+        self.close_bubble();
+        self.push(ChatItem {
+            id: id.into(),
+            kind: "held".into(),
+            title: question.into(),
+            detail: ways.into(),
+            status: "pending".into(),
+            time: time_label().into(),
+            ..Default::default()
+        });
+    }
+
     /// A saved note.
     pub fn restore_system(&mut self, text: &str, time: &str) {
         self.close_bubble();

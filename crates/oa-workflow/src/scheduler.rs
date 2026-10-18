@@ -702,6 +702,7 @@ impl Scheduler {
         tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> JobOutcome {
         let deps = TaskDeps {
+            hold: Default::default(),
             model: Arc::new(model),
             registry: Arc::clone(registry),
             grants: Arc::clone(grants),

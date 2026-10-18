@@ -127,6 +127,8 @@ pub struct TaskDeps<M: ChatModel> {
     /// Template context; `step` is replaced with a fresh [`oa_core::StepId`]
     /// for every tool call.
     pub tool_ctx: ToolContext,
+    /// Held by the host when the user interrupts the task (see [`crate::hold`]).
+    pub hold: crate::hold::TaskHold,
 }
 
 /// Why/how a task finished.
@@ -635,6 +637,8 @@ pub(crate) struct Gate {
     recorder: Option<Recorder>,
     /// What the user wrote in this conversation (`focus::unasked`).
     asked: String,
+    /// Held by the host when the user interrupts the task.
+    hold: crate::hold::TaskHold,
 }
 
 impl Gate {
@@ -651,6 +655,9 @@ impl Gate {
         name: &str,
         args: &serde_json::Value,
     ) -> Result<(Arc<dyn crate::Tool>, crate::pa_bridge::StepPlan), String> {
+        if let Some(note) = self.hold.wait().await {
+            return Err(note);
+        }
         {
             let mut st = lock_state(&self.state);
             if st.tripped.is_some() {
@@ -779,6 +786,11 @@ struct TaskState {
     turn: Option<(i64, String)>,
     /// The calls of that turn (name, arguments), for the ledger when a guard stops the task.
     last_calls: Vec<(String, String)>,
+    /// The turn whose calls waited while the task was held, and what they are answered with:
+    /// none of its calls runs, and none counts as a failure for the guards.
+    held_turn: Option<((i64, String), String)>,
+    /// Ids of the calls not run because the task was held.
+    held_calls: std::collections::HashSet<String>,
 }
 
 impl Conversation {
@@ -988,6 +1000,8 @@ impl Conversation {
             wrap_up: false,
             turn: None,
             last_calls: Vec::new(),
+            held_turn: None,
+            held_calls: std::collections::HashSet::new(),
         }));
 
         let stats = crate::pa_bridge::StreamStats::default();
@@ -1037,6 +1051,7 @@ impl Conversation {
             offered: offered.iter().map(|t| t.name()).collect(),
             asked,
             recorder: Some(recorder.clone()),
+            hold: deps.hold.clone(),
         });
         {
             let (state, gate, run) = (Arc::clone(&state), Arc::clone(&gate), Arc::clone(&run));
@@ -1049,6 +1064,33 @@ impl Conversation {
                             reason: Some(reason.to_owned()),
                         }))
                     };
+                    // Held (the user interrupted the task): this call and the rest of its turn
+                    // are not run; they are answered with what changed once the user chose.
+                    let held_key = (
+                        i64::try_from(call.context.messages.len()).unwrap_or(i64::MAX),
+                        call.assistant_message
+                            .tool_calls()
+                            .iter()
+                            .map(|c| c.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    );
+                    if let Some(note) = gate.hold.wait().await {
+                        let mut st = lock_state(&state);
+                        st.held_turn = Some((held_key, note.clone()));
+                        st.held_calls.insert(call.tool_call.id.clone());
+                        return block(&note);
+                    }
+                    {
+                        let mut st = lock_state(&state);
+                        if let Some((key, note)) = &st.held_turn
+                            && *key == held_key
+                        {
+                            let note = note.clone();
+                            st.held_calls.insert(call.tool_call.id.clone());
+                            return block(&note);
+                        }
+                    }
                     {
                         let mut st = lock_state(&state);
                         if st.tripped.is_some() {
@@ -1124,6 +1166,9 @@ impl Conversation {
             loop_cfg.after_tool_call = Some(Arc::new(move |call, _signal| {
                 let state = Arc::clone(&state);
                 Box::pin(async move {
+                    if lock_state(&state).held_calls.contains(&call.tool_call.id) {
+                        return Ok(None);
+                    }
                     let raw = crate::pa_bridge::args_text(&call.args);
                     let hint =
                         lock_state(&state)
@@ -1150,6 +1195,15 @@ impl Conversation {
                     let mut st = lock_state(&state);
                     let count = u32::try_from(turn.tool_results.len()).unwrap_or(u32::MAX);
                     let all_failed = turn.tool_results.iter().all(|r| r.is_error);
+                    // A turn the user's interruption kept from running is no failure.
+                    let held = !turn.tool_results.is_empty()
+                        && turn
+                            .tool_results
+                            .iter()
+                            .all(|r| st.held_calls.contains(&r.tool_call_id));
+                    if held {
+                        return Ok(st.tripped.is_some() || st.wrap_up || cancel.is_cancelled());
+                    }
                     if st.tripped.is_none()
                         && let Some(trip) = st.guards.on_turn_end(count, all_failed)
                     {

@@ -290,6 +290,41 @@ component MessageRow inherits VerticalLayout {
         }
     }
 
+    // ── a task held because its window was closed or switched: ask how to go on ──
+    if root.item.kind == "held": Card {
+        VerticalLayout {
+            spacing: Theme.space-s;
+            Text { text: root.item.title; font-size: Theme.size-body; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
+            if root.item.status == "pending": Text {
+                text: I18n.tr("Nothing is changed until you choose. You can also type what to do instead.", I18n.rev);
+                font-size: Theme.size-small; color: Theme.text-secondary; wrap: word-wrap;
+            }
+            if root.item.status == "pending": HorizontalLayout {
+                spacing: Theme.space-s;
+                alignment: start;
+                if root.item.detail == "new" || root.item.detail == "new,old": Button {
+                    text: I18n.tr("Continue in the new window", I18n.rev); variant: "primary";
+                    clicked => { ChatVM.item-action(root.item.id, "held-new"); }
+                }
+                if root.item.detail == "old" || root.item.detail == "new,old": Button {
+                    text: I18n.tr("Back to the original window", I18n.rev);
+                    clicked => { ChatVM.item-action(root.item.id, "held-old"); }
+                }
+                Button { text: I18n.tr("Stop the task", I18n.rev); variant: "ghost"; clicked => { ChatVM.item-action(root.item.id, "held-stop"); } }
+            }
+            if root.item.status != "pending": Text {
+                text: root.item.status == "continued-new" ? I18n.tr("Continued in the new window", I18n.rev)
+                    : root.item.status == "continued-old" ? I18n.tr("Continued in the original window", I18n.rev)
+                    : root.item.status == "steered" ? I18n.tr("Continued with your message", I18n.rev)
+                    : root.item.status == "expired" ? I18n.tr("Paused, waiting for your instructions", I18n.rev)
+                    : root.item.status == "stopped" ? I18n.tr("Task stopped", I18n.rev)
+                    : I18n.tr("No longer needed", I18n.rev);
+                font-size: Theme.size-small;
+                color: Theme.text-muted;
+            }
+        }
+    }
+
     // ── plan card ─────────────────────────────────────────────────────
     if root.item.kind == "plan": Card {
         VerticalLayout {

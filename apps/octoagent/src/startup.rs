@@ -592,6 +592,8 @@ const MEMORY_INBOX_PREFIX: &str = "memory:";
 
 /// The chat item asking whether to continue the task a restart interrupted (`resume_task`).
 const RESUME_ITEM: &str = "resume:interrupted";
+/// Id prefix of the "the window was closed, the task is paused, what next?" card.
+const HELD_ITEM: &str = "held:";
 
 /// English label of a memory kind (translated where shown).
 fn memory_kind_label(kind: oa_memory::MemoryKind) -> &'static str {
@@ -883,6 +885,13 @@ pub struct Controller {
     dialog_timer: RefCell<Option<slint::Timer>>,
     /// Dialogs already announced in the conversation (by window handle).
     seen_dialogs: RefCell<std::collections::HashSet<isize>>,
+    /// How long the task's program has shown each dialog (a dialog open 5 s holds the task).
+    dialog_watch: RefCell<oa_agent::interrupt::DialogWatch>,
+    /// The card of the held task, and its number (a later card replaces an older one).
+    held_card: RefCell<Option<String>>,
+    held_seq: std::cell::Cell<u32>,
+    /// The held task ended unanswered: its journal stays, to be continued only by choice.
+    keep_journal: std::cell::Cell<bool>,
     /// The last "document read" note, so re-reading the same document does not repeat it.
     last_read_note: RefCell<String>,
     /// Saved conversations (left rail).
@@ -1094,6 +1103,10 @@ impl Controller {
             identities: RefCell::new(std::collections::HashMap::new()),
             dialog_timer: RefCell::new(None),
             seen_dialogs: RefCell::new(std::collections::HashSet::new()),
+            dialog_watch: RefCell::new(oa_agent::interrupt::DialogWatch::default()),
+            held_card: RefCell::new(None),
+            held_seq: std::cell::Cell::new(0),
+            keep_journal: std::cell::Cell::new(false),
             last_read_note: RefCell::new(String::new()),
             log: RefCell::new(crate::history::ConversationLog::open(&paths_db)),
             attachments: RefCell::new(Vec::new()),
@@ -1428,6 +1441,11 @@ impl Controller {
             app.global::<ShellVM>().set_collapsed(false);
         }
         sync_resize_edges(&app);
+        // A running task whose window was taken away is held, and the card asks how to go on.
+        let held = self.agent.borrow().as_ref().and_then(|a| a.dock_changed(state));
+        if let Some(why) = held {
+            self.show_held(&why);
+        }
         // Remember the side per application so the next dock reuses it.
         if let oa_core::bus::DockState::Docked { target, side } = state {
             self.remember_dock_side(&target.process, *side);
@@ -2709,6 +2727,15 @@ impl Controller {
             self.chat.borrow_mut().push_system(&note, "", "");
             return;
         };
+        if agent.busy() && agent.held().is_some() && images_png.is_empty() {
+            // Typed while the task is held: that is the answer; the task reads it and goes on.
+            agent.continue_held(oa_agent::interrupt::Choice::Steer(text.to_owned()));
+            let card = self.held_card.borrow_mut().take();
+            if let Some(card) = card {
+                self.chat.borrow_mut().set_status(&card, "steered");
+            }
+            return;
+        }
         if agent.busy() {
             // Typed while the agent works: it joins the running task after the current step
             // instead of waiting (or being refused).
@@ -2927,6 +2954,17 @@ impl Controller {
                             );
                             if ok {
                                 crate::journal::step(&self.journal_path(), &summary);
+                            } else if oa_agent::interrupt::session_lost(&summary)
+                                && let Some(from) = agent.task_window()
+                            {
+                                // The document went away under the task: not the task's failure.
+                                let why = oa_agent::interrupt::Interruption::SessionLost {
+                                    from,
+                                    why: summary.clone(),
+                                };
+                                if agent.interrupt(why.clone()) {
+                                    self.show_held(&why);
+                                }
                             } else {
                                 crate::journal::failed(&self.journal_path(), &summary);
                             }
@@ -3053,7 +3091,14 @@ impl Controller {
                 UiMsg::Ended { result, .. } => {
                     tracing::info!(ok = result.ok, reason = ?result.reason, steps = result.steps, "task finished");
                     history_changed = true;
-                    crate::journal::clear(&self.journal_path());
+                    if !self.keep_journal.replace(false) {
+                        crate::journal::clear(&self.journal_path());
+                    }
+                    // A card still asking is answered by the end of the task.
+                    let card = self.held_card.borrow_mut().take();
+                    if let Some(card) = card {
+                        self.chat.borrow_mut().set_status(&card, "ended");
+                    }
                     if let Some(app) = self.window.upgrade() {
                         app.global::<ChatVM>().set_running(false);
                     }
@@ -3076,8 +3121,15 @@ impl Controller {
                         });
                     }
                 }
-                UiMsg::DockTo(window) => self.dock_to_id(window.id.0),
-                UiMsg::ShowFile(path) => self.show_file(&path),
+                UiMsg::DockTo(window) => {
+                    // The agent's own new window: the task follows it (not an interruption).
+                    agent.expect_dock(Some(window.id));
+                    self.dock_to_id(window.id.0);
+                }
+                UiMsg::ShowFile(path) => {
+                    agent.expect_dock(None);
+                    self.show_file(&path);
+                }
                 UiMsg::Attached(Ok(label)) => {
                     tracing::info!(%label, "document attached for the agent");
                     if let Some((text, images)) = self.pending_send.borrow_mut().take() {
@@ -6170,6 +6222,10 @@ impl Controller {
             self.resume_answered(action == "resume-yes");
             return;
         }
+        if id.starts_with(HELD_ITEM) {
+            self.held_answered(id, action);
+            return;
+        }
         if action == "undo" {
             let token = self.undo_tokens.borrow_mut().remove(id);
             if let (Some(agent), Some(token)) = (self.agent.borrow().as_ref(), token) {
@@ -6203,6 +6259,7 @@ impl Controller {
         let Some(app) = self.window.upgrade() else { return };
         if !app.global::<ChatVM>().get_running() {
             self.seen_dialogs.borrow_mut().clear();
+            self.dialog_watch.borrow_mut().clear();
             // Nothing to watch until the next task starts (`run_agent` restarts it).
             if let Some(timer) = self.dialog_timer.borrow().as_ref() {
                 timer.stop();
@@ -6218,7 +6275,23 @@ impl Controller {
                 .identity_of(&target)
                 .map_or_else(|| target.process.clone(), |i| i.program);
             let mut announced = false;
-            for (handle, title) in oa_platform_windows::windows_sys::dialogs_of(target.pid) {
+            let open = oa_platform_windows::windows_sys::dialogs_of(target.pid);
+            // Open for a while: the user is in the program's dialog, the task waits for them.
+            let due = self
+                .dialog_watch
+                .borrow_mut()
+                .update(&open, std::time::Instant::now());
+            if let Some(title) = due {
+                let why = self.agent.borrow().as_ref().and_then(|agent| {
+                    let from = agent.task_window()?;
+                    let why = oa_agent::interrupt::Interruption::Dialog { from, title };
+                    agent.interrupt(why.clone()).then_some(why)
+                });
+                if let Some(why) = why {
+                    self.show_held(&why);
+                }
+            }
+            for (handle, title) in open {
                 if !self.seen_dialogs.borrow_mut().insert(handle) {
                     continue;
                 }
@@ -6239,6 +6312,111 @@ impl Controller {
             if announced {
                 self.chat.borrow_mut().flush();
             }
+        }
+    }
+
+    /// The held task's card: what happened and the ways on. Ends the task after
+    /// [`oa_agent::interrupt::ANSWER_WITHIN`] without an answer.
+    fn show_held(self: &Rc<Self>, why: &oa_agent::interrupt::Interruption) {
+        let seq = self.held_seq.get() + 1;
+        self.held_seq.set(seq);
+        let id = format!("{HELD_ITEM}{seq}");
+        let i18n = Arc::clone(&self.i18n);
+        let question = why.question(&|s| i18n.tr(s));
+        // Which buttons: continue in the window docked now, back in the task's own window.
+        let mut ways = Vec::new();
+        if why.new_target().is_some() {
+            ways.push("new");
+        }
+        if self.window_alive(why.from()) {
+            ways.push("old");
+        }
+        let previous = self.held_card.borrow_mut().replace(id.clone());
+        let mut chat = self.chat.borrow_mut();
+        if let Some(previous) = previous {
+            chat.set_status(&previous, "replaced");
+        }
+        chat.push_held(&id, &question, &ways.join(","));
+        chat.flush();
+        drop(chat);
+        self.push_inbox(
+            "approval",
+            &question,
+            &self.i18n.tr("Waiting for your answer in the conversation"),
+        );
+        let this = Rc::clone(self);
+        slint::Timer::single_shot(oa_agent::interrupt::ANSWER_WITHIN, move || {
+            if this.held_card.borrow().as_deref() != Some(id.as_str()) {
+                return;
+            }
+            this.held_card.borrow_mut().take();
+            this.chat.borrow_mut().set_status(&id, "expired");
+            this.keep_journal.set(true);
+            if let Some(agent) = this.agent.borrow().as_ref() {
+                agent.stop();
+            }
+            let note = this
+                .i18n
+                .tr("Paused, waiting for your instructions. Send a message to go on.");
+            this.chat.borrow_mut().push_system(&note, "", "");
+        });
+    }
+
+    /// A button of the held task's card.
+    fn held_answered(self: &Rc<Self>, id: &str, action: &str) {
+        use oa_agent::interrupt::Choice;
+        if self.held_card.borrow().as_deref() != Some(id) {
+            return;
+        }
+        let Some(why) = self.agent.borrow().as_ref().and_then(|a| a.held()) else {
+            return;
+        };
+        let status = match action {
+            "held-new" => {
+                let Some(to) = why.new_target().cloned() else {
+                    return;
+                };
+                if let Some(agent) = self.agent.borrow().as_ref() {
+                    agent.continue_held(Choice::ContinueNew(to));
+                }
+                "continued-new"
+            }
+            "held-old" => {
+                let from = why.from().clone();
+                if !self.window_alive(&from) {
+                    let note = self.i18n.tr("That window is not open any more.");
+                    self.chat.borrow_mut().push_system(&note, "", "");
+                    return;
+                }
+                if let Some(agent) = self.agent.borrow().as_ref() {
+                    agent.continue_held(Choice::ContinueOld);
+                }
+                // Back next to it (docking the task's own window is no interruption).
+                self.dock_to_id(from.id.0);
+                "continued-old"
+            }
+            _ => {
+                self.write_action("stop");
+                if let Some(agent) = self.agent.borrow().as_ref() {
+                    agent.stop();
+                }
+                "stopped"
+            }
+        };
+        self.held_card.borrow_mut().take();
+        self.chat.borrow_mut().set_status(id, status);
+    }
+
+    /// Whether `w` is still an open window.
+    fn window_alive(&self, w: &oa_core::WindowRef) -> bool {
+        #[cfg(windows)]
+        {
+            oa_platform_windows::windows_sys::window_alive(w.id, w.pid)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = w;
+            false
         }
     }
 

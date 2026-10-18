@@ -3555,3 +3555,60 @@ msgstr "계속하지 않음"
 
 msgid "{} (your request does not mention {})"
 msgstr "{}(요청에 {}이(가) 언급되지 않았습니다)"
+
+msgid "{0} was closed"
+msgstr "「{0}」이(가) 닫혔습니다"
+
+msgid "{0} was switched to {1}"
+msgstr "「{0}」에서「{1}」(으)로 전환되었습니다"
+
+msgid "{0} was minimized"
+msgstr "「{0}」이(가) 최소화되었습니다"
+
+msgid "{0} is showing “{1}”"
+msgstr "「{0}」에 “{1}” 창이 열려 있습니다"
+
+msgid "The document in {0} is no longer the one the task worked on"
+msgstr "「{0}」의 문서가 작업하던 문서가 아닙니다"
+
+msgid ", the task is paused. What next?"
+msgstr ". 작업을 일시 중지했습니다. 다음에 어떻게 할까요?"
+
+msgid "Waiting for your answer in the conversation"
+msgstr "대화에서 답변을 기다리고 있습니다"
+
+msgid "Paused, waiting for your instructions. Send a message to go on."
+msgstr "일시 중지되었습니다. 지시를 기다립니다. 메시지를 보내면 계속합니다."
+
+msgid "That window is not open any more."
+msgstr "그 창은 더 이상 열려 있지 않습니다."
+
+msgid "Nothing is changed until you choose. You can also type what to do instead."
+msgstr "선택하기 전에는 아무것도 바꾸지 않습니다. 대신 할 일을 입력할 수도 있습니다."
+
+msgid "Continue in the new window"
+msgstr "새 창에서 계속"
+
+msgid "Back to the original window"
+msgstr "원래 창으로 돌아가 계속"
+
+msgid "Stop the task"
+msgstr "작업 중지"
+
+msgid "Continued in the new window"
+msgstr "새 창에서 계속했습니다"
+
+msgid "Continued in the original window"
+msgstr "원래 창에서 계속했습니다"
+
+msgid "Continued with your message"
+msgstr "메시지에 따라 계속했습니다"
+
+msgid "Paused, waiting for your instructions"
+msgstr "일시 중지됨, 지시 대기 중"
+
+msgid "Task stopped"
+msgstr "작업이 중지되었습니다"
+
+msgid "No longer needed"
+msgstr "더 이상 필요 없음"

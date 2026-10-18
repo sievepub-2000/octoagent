@@ -3555,3 +3555,60 @@ msgstr "続行しませんでした"
 
 msgid "{} (your request does not mention {})"
 msgstr "{}（依頼には {} が含まれていません）"
+
+msgid "{0} was closed"
+msgstr "「{0}」が閉じられました"
+
+msgid "{0} was switched to {1}"
+msgstr "「{0}」から「{1}」に切り替わりました"
+
+msgid "{0} was minimized"
+msgstr "「{0}」が最小化されました"
+
+msgid "{0} is showing “{1}”"
+msgstr "「{0}」に「{1}」が表示されています"
+
+msgid "The document in {0} is no longer the one the task worked on"
+msgstr "「{0}」の文書はタスクが作業していたものではなくなりました"
+
+msgid ", the task is paused. What next?"
+msgstr "。タスクを一時停止しました。次はどうしますか？"
+
+msgid "Waiting for your answer in the conversation"
+msgstr "会話であなたの回答を待っています"
+
+msgid "Paused, waiting for your instructions. Send a message to go on."
+msgstr "一時停止中です。指示を待っています。メッセージを送ると続行します。"
+
+msgid "That window is not open any more."
+msgstr "そのウィンドウはもう開いていません。"
+
+msgid "Nothing is changed until you choose. You can also type what to do instead."
+msgstr "選ぶまで何も変更しません。代わりに次の指示を入力することもできます。"
+
+msgid "Continue in the new window"
+msgstr "新しいウィンドウで続行"
+
+msgid "Back to the original window"
+msgstr "元のウィンドウに戻って続行"
+
+msgid "Stop the task"
+msgstr "タスクを停止"
+
+msgid "Continued in the new window"
+msgstr "新しいウィンドウで続行しました"
+
+msgid "Continued in the original window"
+msgstr "元のウィンドウで続行しました"
+
+msgid "Continued with your message"
+msgstr "メッセージに沿って続行しました"
+
+msgid "Paused, waiting for your instructions"
+msgstr "一時停止中、指示待ち"
+
+msgid "Task stopped"
+msgstr "タスクを停止しました"
+
+msgid "No longer needed"
+msgstr "不要になりました"
