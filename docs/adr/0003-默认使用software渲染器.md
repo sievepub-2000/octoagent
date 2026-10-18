@@ -19,3 +19,10 @@
 ## 后果
 - 正面：内存减半，无 GL 驱动兼容问题，布局正确。
 - 负面：大面积动画（如全屏模糊过渡）不适合；界面动效需保持克制（本来就是设计要求 §6.1）。若将来面板尺寸大幅增加，再评估 skia 渲染器。
+
+## 修订（2026-10-18，0.1.22 界面优化 S1）
+- `auto` 改为混合选择：远程桌面会话（`SM_REMOTESESSION`）或探测不到真实 OpenGL 3 驱动（无法建立上下文、`GDI Generic` 软件驱动、版本低于 3.0）时用 software；其余情况用 femtovg。femtovg 启动失败时自动退回 software。
+- `software`、`opengl` 两个强制选项和 `--renderer` 参数不变。
+- 关于页的构建信息行显示本次实际使用的渲染器和原因，方便排查。
+- 卡片、菜单和对话框的阴影不再用 `drop-shadow-blur` 实时模糊，改为预先画好的九宫格图片 `crates/oa-ui/ui/images/shadow.png`（由 `tools/ui/make_shadow.py` 生成），两种渲染器下开销都很低；图标悬停阴影去掉，悬停时仍会提亮。
+- 待设备验证：M0 记录的 femtovg 内容下移约 30 px 问题在 Slint 1.17 上是否仍存在，以及 femtovg 的内存与空闲 CPU。若下移仍在，`auto` 退回 software（只需改 `auto_renderer`）。

@@ -17,6 +17,8 @@ pub mod dialogs;
 pub mod editctl;
 #[cfg(windows)]
 pub mod frame;
+/// Whether OpenGL runs on a real graphics card (renderer choice).
+pub mod gpu;
 #[cfg(windows)]
 pub mod hotkey;
 pub mod identity;

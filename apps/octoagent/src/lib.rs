@@ -26,6 +26,7 @@ pub mod reading;
 pub mod startup;
 pub mod templates;
 pub mod trust;
+pub mod wake;
 pub mod writer;
 
 pub use startup::run;

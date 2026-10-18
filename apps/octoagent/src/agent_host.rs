@@ -381,7 +381,7 @@ impl AgentHost {
             .thread_name("oa-agent")
             .enable_all()
             .build()?;
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = crate::wake::channel("agent");
         let services = Arc::new(UiServices {
             tx: tx.clone(),
             docked: Arc::new(Mutex::new(None)),

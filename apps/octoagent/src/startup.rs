@@ -652,7 +652,12 @@ fn dock_refusal(e: &oa_platform::PlatformError) -> &'static str {
     }
 }
 
-/// Pick the renderer (ADR-0003): software by default, OpenGL only on request.
+/// The renderer this run uses and why, shown on the About page.
+static RENDERER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Pick the renderer (ADR-0003, revised for 0.1.22): `auto` draws with femtovg (OpenGL) when
+/// the machine has a real OpenGL 3 driver and is not a Remote Desktop session, and with the
+/// software renderer otherwise; `software` and `opengl` force one.
 fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
     let from_settings = match settings.advanced.renderer {
         oa_core::settings::Renderer::OpenGL => "opengl",
@@ -660,18 +665,62 @@ fn select_renderer(cli_choice: Option<&str>, settings: &Settings) {
         oa_core::settings::Renderer::Auto => "auto",
     };
     let choice = cli_choice.unwrap_or(from_settings);
-    let renderer = match choice {
-        "opengl" => "femtovg",
-        _ => "software",
+    let (renderer, why) = match choice {
+        "opengl" => ("femtovg", "chosen in settings".to_owned()),
+        "software" => ("software", "chosen in settings".to_owned()),
+        _ => auto_renderer(),
     };
-    match slint::BackendSelector::new()
+    let picked = match slint::BackendSelector::new()
         .renderer_name(renderer.to_owned())
         .select()
     {
-        Ok(()) => tracing::info!(renderer, "renderer selected"),
-        Err(e) => tracing::warn!(renderer, "renderer selection failed ({e}); using the default"),
+        Ok(()) => format!("{renderer} ({why})"),
+        Err(e) if renderer != "software" => {
+            tracing::warn!(
+                renderer,
+                "renderer selection failed ({e}); falling back to software"
+            );
+            let _ = slint::BackendSelector::new()
+                .renderer_name("software".to_owned())
+                .select();
+            format!("software ({renderer} failed to start)")
+        }
+        Err(e) => {
+            tracing::warn!(renderer, "renderer selection failed ({e}); using the default");
+            "default".to_owned()
+        }
+    };
+    tracing::info!(renderer = %picked, "renderer selected");
+    let _ = RENDERER.set(picked);
+}
+
+#[cfg(windows)]
+fn auto_renderer() -> (&'static str, String) {
+    use oa_platform_windows::gpu;
+    if gpu::remote_session() {
+        return ("software", "automatic: Remote Desktop".to_owned());
+    }
+    match gpu::probe_opengl() {
+        Some(gl) if gl.usable() => (
+            "femtovg",
+            format!("automatic: {}, OpenGL {}", gl.renderer, gl.version),
+        ),
+        Some(gl) => (
+            "software",
+            format!("automatic: no usable OpenGL ({}, {})", gl.renderer, gl.version),
+        ),
+        None => ("software", "automatic: no OpenGL".to_owned()),
     }
 }
+
+#[cfg(not(windows))]
+fn auto_renderer() -> (&'static str, String) {
+    ("software", "automatic".to_owned())
+}
+
+/// A running task kept for a retry on the fallback model: instruction, images, profile, and
+/// whether that was the fallback already.
+type LastTask = (String, Vec<Vec<u8>>, String, bool);
 
 /// Mutable application state shared by the UI callbacks (UI thread only).
 struct State {
@@ -823,7 +872,7 @@ pub struct Controller {
     pending_send: RefCell<Option<(String, Vec<Vec<u8>>)>>,
     /// The task running now, to run it again on the fallback model when its model's service says
     /// it is unavailable: instruction, images, profile, and whether that was the fallback already.
-    last_task: RefCell<Option<(String, Vec<Vec<u8>>, String, bool)>>,
+    last_task: RefCell<Option<LastTask>>,
     /// The resident guard (heartbeats, notifications), when `guard.enabled`.
     guard: RefCell<Option<crate::guard_link::GuardLink>>,
     /// Keeps the guard bookkeeping timer alive.
@@ -924,7 +973,7 @@ impl Controller {
     ) -> Rc<Controller> {
         let themes = oa_theme::ThemeRegistry::new(paths.themes_dir.clone());
         let paths_db = paths.data_dir.join("octoagent.db");
-        let (bg_tx, bg_rx) = std::sync::mpsc::channel();
+        let (bg_tx, bg_rx) = crate::wake::channel("bg");
         let chat = RefCell::new(ChatModel::new(oa_ui::markdown::to_blocks));
         let templates_dir = paths.templates_dir.clone();
         let ext = crate::extensions::Extensions::new(
@@ -2315,8 +2364,15 @@ impl Controller {
             this.change_goal(GoalChange::Status(oa_agent::pinned::GoalStatus::Working));
         });
 
-        // Agent messages arrive from worker threads; 30 ms keeps streaming text smooth, and an
-        // idle panel slows down to 250 ms (`pace_agent`).
+        // Agent messages arrive from worker threads and wake the UI thread (`crate::wake`).
+        // While text streams, a 30 ms timer batches it into smooth updates; an idle panel only
+        // keeps a 1 s safety net, which also tells the guard the window is alive (`pace_agent`).
+        let weak = Rc::downgrade(self);
+        crate::wake::set_drain(Rc::new(move || {
+            if let Some(this) = weak.upgrade() {
+                this.drain_agent();
+            }
+        }));
         let this = Rc::clone(self);
         let timer = slint::Timer::default();
         timer.start(
@@ -2473,6 +2529,11 @@ impl Controller {
     fn run_agent(self: &Rc<Self>, text: &str, images_png: Vec<Vec<u8>>, target: Option<&oa_core::WindowRef>) {
         // The first answer shows without waiting for the idle pace.
         self.pace_agent(true);
+        if let Some(timer) = self.dialog_timer.borrow().as_ref()
+            && !timer.running()
+        {
+            timer.restart();
+        }
         let agent_ref = self.agent.borrow();
         let Some(agent) = agent_ref.as_ref() else {
             let note = self
@@ -2646,6 +2707,7 @@ impl Controller {
     fn drain_agent(self: &Rc<Self>) {
         use crate::agent_host::UiMsg;
         use oa_core::bus::{Event, StepStatus};
+        crate::wake::drained();
         if let Some(g) = self.guard.borrow().as_ref() {
             g.ui_alive();
         }
@@ -2911,7 +2973,7 @@ impl Controller {
             .agent_fast_at
             .get()
             .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(2));
-        let want = std::time::Duration::from_millis(if recent { 30 } else { 250 });
+        let want = std::time::Duration::from_millis(if recent { 30 } else { 1000 });
         if let Some(timer) = self.agent_timer.borrow().as_ref()
             && timer.interval() != want
         {
@@ -4260,12 +4322,14 @@ impl Controller {
         vm.set_version(env!("CARGO_PKG_VERSION").into());
         vm.set_build(
             format!(
-                "Windows x64 · Rust · Slint · {}",
+                "Windows x64 · Rust · Slint · {} · {} {}",
                 if cfg!(debug_assertions) {
                     "debug"
                 } else {
                     "release"
-                }
+                },
+                self.i18n.tr("Renderer:"),
+                RENDERER.get().map_or("default", String::as_str)
             )
             .into(),
         );
@@ -5933,6 +5997,10 @@ impl Controller {
         let Some(app) = self.window.upgrade() else { return };
         if !app.global::<ChatVM>().get_running() {
             self.seen_dialogs.borrow_mut().clear();
+            // Nothing to watch until the next task starts (`run_agent` restarts it).
+            if let Some(timer) = self.dialog_timer.borrow().as_ref() {
+                timer.stop();
+            }
             return;
         }
         #[cfg(windows)]

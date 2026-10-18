@@ -3522,3 +3522,6 @@ msgstr "{0} は現在応答できません（{1}）。"
 
 msgid "Set a fallback model (Settings → Models) to have tasks use it meanwhile."
 msgstr "「設定 → モデル」で予備のモデルを設定すると、その間のタスクはそれを使います。"
+
+msgid "Renderer:"
+msgstr "レンダラー："

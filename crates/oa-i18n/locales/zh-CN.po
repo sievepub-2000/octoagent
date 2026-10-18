@@ -3522,3 +3522,6 @@ msgstr "{0} 暂时无法回答（{1}）。"
 
 msgid "Set a fallback model (Settings → Models) to have tasks use it meanwhile."
 msgstr "在“设置 → 模型”里设置备用模型，这段时间的任务就会改用它。"
+
+msgid "Renderer:"
+msgstr "渲染器："

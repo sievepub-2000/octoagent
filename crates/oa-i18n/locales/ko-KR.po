@@ -3522,3 +3522,6 @@ msgstr "{0}이(가) 지금은 응답할 수 없습니다({1})."
 
 msgid "Set a fallback model (Settings → Models) to have tasks use it meanwhile."
 msgstr "\"설정 → 모델\"에서 예비 모델을 설정하면 그동안 작업이 그 모델을 사용합니다."
+
+msgid "Renderer:"
+msgstr "렌더러:"
