@@ -40,8 +40,42 @@ pub fn chosen_dir(picked: &Path, non_empty: bool) -> PathBuf {
     }
 }
 
+/// Where the installed program keeps conversations, settings and the knowledge base, for the
+/// installer's window. `data_dir_env` is `OA_DATA_DIR` (it moves everything); `installed` is
+/// the current installation's folder. Installed copies use the install layout (`config\` and
+/// `data\` next to the program, see `oa_config::Paths`), so without the variable the data is
+/// in the install folder.
+#[must_use]
+pub fn data_note(data_dir_env: Option<&Path>, installed: Option<&Path>) -> String {
+    if let Some(root) = data_dir_env.filter(|r| !r.as_os_str().is_empty()) {
+        return format!(
+            "你的对话、设置和知识库保存在 {}（OA_DATA_DIR 指定），升级不会影响它们。",
+            root.display()
+        );
+    }
+    match installed {
+        Some(dir) => format!(
+            "你的对话、设置和知识库保存在当前安装文件夹 {} 的 config 和 data 子文件夹里，升级时保留。",
+            dir.display()
+        ),
+        None => "你的对话、设置和知识库将保存在安装文件夹的 config 和 data 子文件夹里。".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_data_note_names_where_the_data_really_is() {
+        let installed = std::path::Path::new(r"D:\Program Files\octoagent");
+        let note = super::data_note(None, Some(installed));
+        assert!(note.contains(r"D:\Program Files\octoagent") && note.contains("data"));
+        assert!(!note.contains("用户数据目录"));
+        assert!(super::data_note(None, None).contains("安装文件夹"));
+        let env = std::path::Path::new(r"E:\oa");
+        assert!(super::data_note(Some(env), Some(installed)).contains(r"E:\oa"));
+        assert!(super::data_note(Some(std::path::Path::new("")), None).contains("安装文件夹"));
+    }
+
     use super::*;
 
     #[test]

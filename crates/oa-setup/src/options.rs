@@ -27,14 +27,19 @@ impl Options {
     pub fn parse(args: impl Iterator<Item = String>) -> Options {
         // A folder written `"C:\a b\"` makes Windows read `\"` as a quote character, so the rest
         // of the line arrives inside that one argument: split it off and read it as switches.
+        // Only a quote followed by more switches is split there; a quote that opens the value
+        // (`/D="C:\a b"` passed on unsplit) stays and is trimmed below.
         let mut words: Vec<String> = Vec::new();
         for a in args {
-            match a.find('"') {
-                Some(i) if !a[i + 1..].trim().is_empty() => {
+            let cut = a.match_indices('"').map(|(i, _)| i).find(|&i| {
+                a[i + 1..].trim_start().starts_with('/') && a[i + 1..].starts_with(char::is_whitespace)
+            });
+            match cut {
+                Some(i) => {
                     words.push(a[..i].to_owned());
                     words.extend(a[i + 1..].split_whitespace().map(str::to_owned));
                 }
-                _ => words.push(a),
+                None => words.push(a),
             }
         }
         let mut o = Options::default();
@@ -59,8 +64,8 @@ impl Options {
                     dir.push_str(next.trim_matches('"'));
                     i += 1;
                 }
-                if !dir.trim().is_empty() {
-                    o.dir = Some(PathBuf::from(dir.trim()));
+                if let Some(dir) = clean_dir(&dir) {
+                    o.dir = Some(dir);
                 }
             } else if lower.starts_with("/stage2=") {
                 o.stage2 = Some(PathBuf::from(value("/stage2=")));
@@ -101,6 +106,20 @@ impl Options {
         let dir = self.dir.as_deref().map(Self::dir_arg).unwrap_or_default();
         format!("/elevated{silent}{services}{dir}")
     }
+}
+
+/// A folder as callers quote it: no surrounding quotes or blanks, and no trailing backslash
+/// (except a drive root's), so `"D:\a\"`, `D:\a\"` and `D:\a` are the same folder.
+fn clean_dir(raw: &str) -> Option<PathBuf> {
+    let d = raw.trim().trim_matches('"').trim();
+    let d = d.replace('"', "");
+    let trimmed = d.trim_end_matches(['\\', '/']);
+    let d = if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{trimmed}\\")
+    } else {
+        trimmed.to_owned()
+    };
+    (!d.is_empty()).then(|| PathBuf::from(d))
 }
 
 #[cfg(test)]
@@ -201,6 +220,24 @@ mod tests {
         assert_eq!(o.dir, Some(PathBuf::from(r"D:\Program Files\octoagent")));
         let o = parse(&["/s", "/noservices"]);
         assert!(o.silent && o.no_services && o.dir.is_none());
+    }
+
+    #[test]
+    fn trailing_quotes_and_backslashes_are_normalised() {
+        // 0.1.23 setup.log: the first copy kept `D:\Program Files\octoagent\"`.
+        let want = Some(PathBuf::from(r"D:\Program Files\octoagent"));
+        for raw in [
+            r#"/D=D:\Program Files\octoagent\""#,
+            r#"/D="D:\Program Files\octoagent\""#,
+            r#"/D="D:\Program Files\octoagent""#,
+            r"/D=D:\Program Files\octoagent\",
+        ] {
+            assert_eq!(parse(&[raw, "/S"]).dir, want, "{raw}");
+            assert!(parse(&[raw, "/S"]).silent, "{raw}");
+        }
+        // Split by the C runtime as Windows does, quotes inside the value included.
+        assert_eq!(parse_line(r#"/S /D="D:\Program Files\octoagent\"""#).dir, want);
+        assert_eq!(parse_line(r#"/D="D:\""#).dir, Some(PathBuf::from(r"D:\")));
     }
 
     #[test]

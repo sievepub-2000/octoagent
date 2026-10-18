@@ -175,11 +175,14 @@ pub fn choose_install_dir(version: &str, initial: &Path) -> Option<PathBuf> {
         );
         child(
             w!("STATIC"),
-            "你的对话、设置和知识库保存在用户数据目录里，不在安装文件夹中，升级或更换位置都不会影响它们。",
+            &crate::layout::data_note(
+                std::env::var_os("OA_DATA_DIR").map(PathBuf::from).as_deref(),
+                installed_dir().as_deref(),
+            ),
             0,
             WINDOW_EX_STYLE(0),
             -1,
-            (24, 162, 472, 40),
+            (24, 162, 472, 54),
         );
         child(
             w!("BUTTON"),
