@@ -883,7 +883,7 @@ pub struct Controller {
     resume_offer: RefCell<Option<crate::journal::TaskJournal>>,
     /// Windows OctoAgent opened a PDF in, with that PDF: the agent and the read on docking use
     /// the file, not the window (a browser's says little about it).
-    pdf_windows: RefCell<std::collections::HashMap<u64, std::path::PathBuf>>,
+    pdf_windows: RefCell<std::collections::HashMap<u64, PdfShown>>,
     /// Drains the agent's messages on the UI thread.
     agent_timer: RefCell<Option<slint::Timer>>,
     /// When agent messages last arrived or a task last ran (see `pace_agent`).
@@ -1501,7 +1501,7 @@ impl Controller {
         }
         self.stop_reading();
         let Some(app) = self.window.upgrade() else { return };
-        let pdf = self.pdf_windows.borrow().get(&target.id.0).cloned();
+        let pdf = self.docked_pdf(target);
         let name = pdf.as_ref().and_then(|p| p.file_name()).map_or_else(
             || crate::bridge::dock::document_name(target),
             |n| n.to_string_lossy().into_owned(),
@@ -2086,7 +2086,8 @@ impl Controller {
                     this.new_doc_timer.borrow_mut().take();
                     tracing::info!(window = id, "docking to the window the program opened");
                     if let Some(pdf) = &pdf {
-                        this.pdf_windows.borrow_mut().insert(id, pdf.path.clone());
+                        let shown = PdfShown { path: pdf.path.clone(), in_tab: false };
+                        this.pdf_windows.borrow_mut().insert(id, shown);
                     }
                     this.dock_to_id(id);
                     return;
@@ -2099,7 +2100,10 @@ impl Controller {
                         if let Some(d) = this.dock.borrow().as_ref() {
                             d.allow_window(w.id);
                         }
-                        this.pdf_windows.borrow_mut().insert(w.id.0, pdf.path.clone());
+                        // A window that was already open (a browser's new tab): the PDF is
+                        // its subject only while its title still names the file.
+                        let shown = PdfShown { path: pdf.path.clone(), in_tab: true };
+                        this.pdf_windows.borrow_mut().insert(w.id.0, shown);
                         this.dock_to_id(w.id.0);
                         return;
                     }
@@ -2836,6 +2840,13 @@ impl Controller {
         }
     }
 
+    /// The PDF OctoAgent opened in `target`, while the window still shows it.
+    fn docked_pdf(&self, target: &oa_core::WindowRef) -> Option<std::path::PathBuf> {
+        let shown = self.pdf_windows.borrow().get(&target.id.0).cloned()?;
+        let title = live_title(target.id).unwrap_or_else(|| target.title.clone());
+        shown.still_shown(&title).then_some(shown.path)
+    }
+
     /// Add `text` to the running task: shown at once, marked until the model has read it.
     fn steer(self: &Rc<Self>, text: &str) {
         // A task held because its window was taken away: the message is the card's answer, and
@@ -3080,7 +3091,7 @@ impl Controller {
             // A plain editor has no attached document: its window title names it. A PDF window
             // OctoAgent opened names its file, which the agent reads.
             doc_label: doc.as_ref().map(|d| d.label.clone()).or_else(|| {
-                let pdf = target.and_then(|t| self.pdf_windows.borrow().get(&t.id.0).cloned());
+                let pdf = target.and_then(|t| self.docked_pdf(t));
                 match pdf {
                     Some(path) => Some(format!(
                         "{} ({})",
@@ -8387,6 +8398,38 @@ fn sync_min_size(app: &AppWindow) {
 #[cfg(not(windows))]
 fn sync_min_size(_app: &AppWindow) {}
 
+/// A PDF OctoAgent opened, and how its window shows it (see `Controller::pdf_windows`).
+#[derive(Clone, Debug)]
+struct PdfShown {
+    path: std::path::PathBuf,
+    /// Opened as a tab of a window that was already there: the user can switch tabs away.
+    in_tab: bool,
+}
+
+impl PdfShown {
+    /// Whether a window titled `title` still shows the PDF: always for a window opened for it,
+    /// for a tab only while the title names the file.
+    fn still_shown(&self, title: &str) -> bool {
+        let stem = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        !self.in_tab || (!stem.is_empty() && title.to_lowercase().contains(&stem))
+    }
+}
+
+/// The current title of window `id`, when it can be read.
+#[cfg(windows)]
+fn live_title(id: oa_core::WindowId) -> Option<String> {
+    other_windows().into_iter().find(|w| w.id == id).map(|w| w.title)
+}
+
+#[cfg(not(windows))]
+fn live_title(_id: oa_core::WindowId) -> Option<String> {
+    None
+}
+
 /// What a chat message does.
 #[derive(Debug, PartialEq, Eq)]
 enum SendRoute<'a> {
@@ -8659,7 +8702,7 @@ mod goal_command_tests {
 
 #[cfg(test)]
 mod send_route_tests {
-    use super::{SendRoute, send_route};
+    use super::{PdfShown, SendRoute, send_route};
     use oa_core::AppKind;
 
     fn window(app: AppKind, title: &str, process: &str) -> oa_core::WindowRef {
@@ -8686,6 +8729,22 @@ mod send_route_tests {
             assert_eq!(send_route(ask, Some(&w)), SendRoute::Agent, "{}", w.process);
         }
         assert_eq!(send_route(ask, None), SendRoute::Agent);
+    }
+
+    #[test]
+    fn a_pdf_opened_in_a_browser_tab_stops_counting_once_the_user_switches_tabs() {
+        let path = std::path::PathBuf::from(r"C:\Users\u\Desktop\Interrupt-Test.pdf");
+        let tab = PdfShown {
+            path: path.clone(),
+            in_tab: true,
+        };
+        assert!(tab.still_shown("interrupt-test.pdf - Google Chrome"));
+        assert!(!tab.still_shown("新标签页 - Google Chrome"));
+        let own = PdfShown { path, in_tab: false };
+        assert!(
+            own.still_shown("报告标题 - Adobe Acrobat Reader"),
+            "a window opened for it"
+        );
     }
 
     #[test]
