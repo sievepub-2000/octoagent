@@ -397,6 +397,48 @@ impl WindowSystem for WinWindows {
         }
     }
 
+    fn normal_frame(&self, id: WindowId) -> PResult<Option<PhysRect>> {
+        let hwnd = hwnd_of(id);
+        alive(hwnd, id)?;
+        let mut wp = WINDOWPLACEMENT {
+            length: u32::try_from(size_of::<WINDOWPLACEMENT>()).unwrap_or(0),
+            ..Default::default()
+        };
+        // SAFETY: placement query on a live window handle into our own local with its length set.
+        unsafe { GetWindowPlacement(hwnd, &raw mut wp) }
+            .map_err(|e| PlatformError::Os(format!("GetWindowPlacement: {e}")))?;
+        // The normal position is in workspace coordinates (relative to the work area, not the
+        // screen) and covers the whole window rectangle, invisible resize borders included.
+        // SAFETY: MonitorFromWindow always returns a monitor with MONITOR_DEFAULTTONEAREST;
+        // GetMonitorInfoW fills the struct whose cbSize we set.
+        let (ox, oy) = unsafe {
+            let monitor: HMONITOR = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(40),
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &raw mut info).as_bool() {
+                (
+                    info.rcWork.left - info.rcMonitor.left,
+                    info.rcWork.top - info.rcMonitor.top,
+                )
+            } else {
+                (0, 0)
+            }
+        };
+        let window = rect_to_phys(wp.rcNormalPosition);
+        if window.w <= 0 || window.h <= 0 {
+            return Ok(None);
+        }
+        let (dx, dy, dw, dh) = frame_to_window_delta(hwnd);
+        Ok(Some(PhysRect {
+            x: window.x + ox - dx,
+            y: window.y + oy - dy,
+            w: window.w - dw,
+            h: window.h - dh,
+        }))
+    }
+
     fn set_owner(&self, panel: WindowId, owner: Option<WindowId>) -> PResult<()> {
         let hwnd = hwnd_of(panel);
         alive(hwnd, panel)?;

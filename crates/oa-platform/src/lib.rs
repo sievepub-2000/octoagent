@@ -83,6 +83,12 @@ pub trait WindowSystem: Send + Sync {
         let _ = id;
         Err(PlatformError::Unsupported("maximize"))
     }
+    /// The visible frame a maximized (or minimized) window goes back to when the user restores it
+    /// (Windows: the placement's normal position). `None` when the platform cannot tell.
+    fn normal_frame(&self, id: WindowId) -> PResult<Option<PhysRect>> {
+        let _ = id;
+        Ok(None)
+    }
     /// Keep `panel` above `owner` without being globally topmost (Windows: GWLP_HWNDPARENT). `None` clears.
     fn set_owner(&self, panel: WindowId, owner: Option<WindowId>) -> PResult<()>;
     fn show(&self, id: WindowId, visible: bool) -> PResult<()>;

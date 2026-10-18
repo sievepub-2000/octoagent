@@ -19,6 +19,9 @@ pub struct FakeWindow {
     pub rect: PhysRect,
     pub state: WindowState,
     pub visible: bool,
+    /// Where a maximized window goes back to when restored (unknown if maximized via
+    /// `set_window_state`).
+    pub normal: Option<PhysRect>,
 }
 
 /// Recorded `set_frame` call.
@@ -82,6 +85,7 @@ impl FakeWindows {
                 rect,
                 state: WindowState::Normal,
                 visible: true,
+                normal: None,
             },
         );
     }
@@ -113,6 +117,18 @@ impl FakeWindows {
     pub fn set_window_state(&self, id: u64, state: WindowState) {
         if let Some(w) = self.lock().windows.get_mut(&WindowId(id)) {
             w.state = state;
+        }
+    }
+
+    /// The user clicks the maximize button: the window fills the work area and remembers where
+    /// it was, as Windows does.
+    pub fn user_maximize(&self, id: u64) {
+        let mut inner = self.lock();
+        let work = inner.work;
+        if let Some(w) = inner.windows.get_mut(&WindowId(id)) {
+            w.normal = Some(w.rect);
+            w.state = WindowState::Maximized;
+            w.rect = work;
         }
     }
 
@@ -221,14 +237,26 @@ impl WindowSystem for FakeWindows {
             w.state = WindowState::Normal;
         }
         w.rect = rect;
+        w.normal = None;
         inner.frames.push(FrameCall { id, rect, flags });
         Ok(())
+    }
+
+    fn normal_frame(&self, id: WindowId) -> PResult<Option<PhysRect>> {
+        let inner = self.lock();
+        let w = inner.windows.get(&id).ok_or(PlatformError::WindowGone(id))?;
+        Ok(if w.state == WindowState::Maximized {
+            w.normal
+        } else {
+            Some(w.rect)
+        })
     }
 
     fn maximize(&self, id: WindowId) -> PResult<()> {
         let mut inner = self.lock();
         let work = inner.work;
         let w = inner.windows.get_mut(&id).ok_or(PlatformError::WindowGone(id))?;
+        w.normal = Some(w.rect);
         w.state = WindowState::Maximized;
         w.rect = work;
         Ok(())

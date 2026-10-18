@@ -190,6 +190,56 @@ pub fn dragged_away(actual: PhysRect, expected: PhysRect, threshold: i32) -> boo
         || (actual.bottom() - expected.bottom()).abs() > threshold
 }
 
+/// Fit `t` into the part of `work` beside a docked panel taking `room` pixels on `side`: moved,
+/// and narrowed only if it must, so the panel never covers it.
+pub fn fit_beside(t: PhysRect, work: PhysRect, room: i32, side: DockSide) -> PhysRect {
+    let w = t.w.min(work.w - room).max(1);
+    let (lo, hi) = match side {
+        DockSide::Right => (work.x, work.right() - room - w),
+        DockSide::Left => (work.x + room, work.right() - w),
+    };
+    let h = t.h.min(work.h).max(1);
+    PhysRect {
+        x: t.x.clamp(lo, hi.max(lo)),
+        y: t.y.clamp(work.y, (work.bottom() - h).max(work.y)),
+        w,
+        h,
+    }
+}
+
+/// Where a window the user "restores" goes after it was maximized beside a docked panel.
+///
+/// `normal` is the window's own restore rectangle from before the maximize. It is fitted beside
+/// the panel; when it is unknown, or would fill the space beside the panel anyway (the restore
+/// would then look like nothing happened), a window three quarters that size, centred, is used.
+pub fn restored_beside(normal: Option<PhysRect>, work: PhysRect, room: i32, side: DockSide) -> PhysRect {
+    const TOL: i32 = 16;
+    let avail = PhysRect {
+        x: match side {
+            DockSide::Right => work.x,
+            DockSide::Left => work.x + room,
+        },
+        y: work.y,
+        w: (work.w - room).max(1),
+        h: work.h.max(1),
+    };
+    let fills = |r: &PhysRect| r.w >= avail.w - TOL && r.h >= avail.h - TOL;
+    if let Some(fitted) = normal
+        .filter(|n| n.w > 0 && n.h > 0)
+        .map(|n| fit_beside(n, work, room, side))
+        .filter(|f| !fills(f))
+    {
+        return fitted;
+    }
+    let (w, h) = ((avail.w * 3 / 4).max(1), (avail.h * 3 / 4).max(1));
+    PhysRect {
+        x: avail.x + (avail.w - w) / 2,
+        y: avail.y + (avail.h - h) / 2,
+        w,
+        h,
+    }
+}
+
 /// Nearest-rank percentile over an ascending-sorted slice; empty -> 0.
 pub fn percentile(sorted: &[u64], p: f64) -> u64 {
     if sorted.is_empty() {
@@ -425,5 +475,75 @@ mod tests {
         assert_eq!(percentile(&data, 50.0), 5);
         assert_eq!(percentile(&data, 95.0), 10);
         assert_eq!(percentile(&data, 100.0), 10);
+    }
+
+    #[test]
+    fn a_restored_window_goes_back_to_its_own_size_beside_the_panel() {
+        let work = PhysRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        // Its own size fits: kept as it was.
+        let normal = PhysRect {
+            x: 200,
+            y: 100,
+            w: 1000,
+            h: 700,
+        };
+        assert_eq!(restored_beside(Some(normal), work, 360, DockSide::Right), normal);
+        // Reaching under the panel: moved left, not narrowed.
+        let wide = PhysRect {
+            x: 900,
+            y: 100,
+            w: 1000,
+            h: 700,
+        };
+        assert_eq!(
+            restored_beside(Some(wide), work, 360, DockSide::Right),
+            PhysRect {
+                x: 560,
+                y: 100,
+                w: 1000,
+                h: 700
+            }
+        );
+        // Panel on the left: kept clear of it.
+        assert_eq!(
+            restored_beside(Some(normal), work, 360, DockSide::Left),
+            PhysRect {
+                x: 360,
+                y: 100,
+                w: 1000,
+                h: 700
+            }
+        );
+    }
+
+    #[test]
+    fn a_restore_that_would_change_nothing_shrinks_the_window() {
+        let work = PhysRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        let full = PhysRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        let expect = PhysRect {
+            x: 195,
+            y: 130,
+            w: 1170,
+            h: 780,
+        };
+        assert_eq!(restored_beside(Some(full), work, 360, DockSide::Right), expect);
+        assert_eq!(restored_beside(None, work, 360, DockSide::Right), expect);
+        let left = restored_beside(None, work, 360, DockSide::Left);
+        assert_eq!(left.x, 360 + 195);
     }
 }

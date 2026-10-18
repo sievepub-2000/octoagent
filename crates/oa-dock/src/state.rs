@@ -40,6 +40,20 @@ struct DockedInfo {
     /// The target was maximized when we narrowed it: undocking maximizes it again (narrowing
     /// restores it, so putting the rectangle back alone left a full-size but un-maximized window).
     was_maximized: bool,
+    /// Set while the target fills the space beside the panel because it was maximized while
+    /// docked: Windows no longer sees it as maximized, so its maximize button reads "maximize"
+    /// again, and the next click on it (or a title-bar double-click) means "restore".
+    max_pin: Option<MaxPin>,
+}
+
+/// What restoring a target that was narrowed from maximized goes back to.
+#[derive(Clone, Copy, Debug)]
+struct MaxPin {
+    /// The window's own restore rectangle from before it was maximized.
+    normal: Option<PhysRect>,
+    /// `squeezed_from` / `was_maximized` from before the maximize, for undocking afterwards.
+    prev_squeezed_from: Option<PhysRect>,
+    prev_was_maximized: bool,
 }
 
 /// Platform-independent docking engine. One instance per panel.
@@ -295,6 +309,7 @@ impl DockInner {
             if let Some(info) = self.docked.as_mut() {
                 info.squeezed_from = None;
                 info.was_maximized = false;
+                info.max_pin = None;
             }
         }
         // Subscribe before moving anything, so no move of the target is missed. Every docking
@@ -309,6 +324,7 @@ impl DockInner {
         // Squeeze mode: narrow the target to make room, remember its rect.
         let mut squeezed_from = None;
         let mut was_maximized = false;
+        let mut max_pin = None;
         if self.config.maximized == MaximizedBehavior::Squeeze {
             let needed = match side.unwrap_or(DockSide::Right) {
                 DockSide::Right => target_rect.right() + gap + panel_w,
@@ -325,6 +341,13 @@ impl DockInner {
                     self.windows.state(target),
                     Ok(oa_platform::WindowState::Maximized)
                 );
+                if was_maximized {
+                    max_pin = Some(MaxPin {
+                        normal: self.windows.normal_frame(target).ok().flatten(),
+                        prev_squeezed_from: None,
+                        prev_was_maximized: false,
+                    });
+                }
                 let base = if was_maximized { work } else { before };
                 let new_w = (base.w - panel_w - gap).max(1);
                 let new_x = match side.unwrap_or(DockSide::Right) {
@@ -372,6 +395,7 @@ impl DockInner {
             panel_rect: rect,
             squeezed_from,
             was_maximized,
+            max_pin,
         });
         // Above the document window just brought to the front (see `raise_over_target`).
         self.raise_over_target();
@@ -548,9 +572,18 @@ impl DockInner {
                 }
                 match self.state.clone() {
                     DockState::Docked { .. } => {
-                        // Maximized while docked: make room again instead of covering its edge.
-                        if self.config.maximized == MaximizedBehavior::Squeeze && self.target_maximized() {
-                            self.squeeze_maximized(target);
+                        // Maximized while docked: make room again instead of covering its edge. Once
+                        // narrowed, Windows shows the window as not maximized, so the user's next
+                        // maximize click means "restore": without that the window could never get
+                        // its own size back (2026-10-18).
+                        if self.config.maximized == MaximizedBehavior::Squeeze {
+                            if !self.target_maximized() {
+                                self.drop_pin_if_resized();
+                            } else if self.docked.as_ref().is_some_and(|i| i.max_pin.is_some()) {
+                                self.unpin_maximized(target);
+                            } else {
+                                self.squeeze_maximized(target);
+                            }
                         }
                         if let Some(us) = self.relocate(target) {
                             self.emit(DockEvent::Followed { us });
@@ -678,6 +711,8 @@ impl DockInner {
         let (Ok(before), Ok(work)) = (self.windows.frame(target), self.windows.work_area(target)) else {
             return;
         };
+        // Read before narrowing: narrowing restores the window and overwrites it.
+        let normal = self.windows.normal_frame(target).ok().flatten();
         let panel_w = self.panel_width_phys(target);
         let gap = self.gap_phys(target);
         let new_w = (work.w - panel_w - gap).max(1);
@@ -696,10 +731,49 @@ impl DockInner {
             .is_ok()
             && let Some(info) = self.docked.as_mut()
         {
+            if info.max_pin.is_none() {
+                info.max_pin = Some(MaxPin {
+                    normal,
+                    prev_squeezed_from: info.squeezed_from,
+                    prev_was_maximized: info.was_maximized,
+                });
+            }
             info.was_maximized = true;
             if info.squeezed_from.is_none() {
                 info.squeezed_from = Some(before);
             }
+        }
+    }
+
+    /// The user maximized a target that already fills the space beside the panel: restore it to
+    /// its own size from before it was maximized, kept clear of the panel.
+    fn unpin_maximized(&mut self, target: WindowId) {
+        let Some(info) = self.docked.as_mut() else { return };
+        let Some(pin) = info.max_pin.take() else { return };
+        info.squeezed_from = pin.prev_squeezed_from;
+        info.was_maximized = pin.prev_was_maximized;
+        let side = info.side;
+        let Ok(work) = self.windows.work_area(target) else {
+            return;
+        };
+        let room = self.panel_width_phys(target) + self.gap_phys(target);
+        let rect = geometry::restored_beside(pin.normal, work, room, side);
+        if let Err(e) = self.windows.set_frame(target, rect, FrameFlags::default()) {
+            tracing::debug!(error = %e, "could not restore the document window");
+        }
+    }
+
+    /// The user resized a target narrowed from maximized by hand: it is an ordinary window again,
+    /// so the next maximize narrows it afresh and undocking leaves it as it is.
+    fn drop_pin_if_resized(&mut self) {
+        if self.docked.as_ref().is_none_or(|i| i.max_pin.is_none()) || self.target_pinned() {
+            return;
+        }
+        if let Some(info) = self.docked.as_mut()
+            && let Some(pin) = info.max_pin.take()
+        {
+            info.squeezed_from = pin.prev_squeezed_from;
+            info.was_maximized = pin.prev_was_maximized;
         }
     }
 
@@ -838,18 +912,8 @@ impl DockInner {
             return;
         };
         let room = self.panel_width_phys(target) + self.gap_phys(target);
-        let w = t.w.min(work.w - room).max(1);
-        let (lo, hi) = match side {
-            DockSide::Right => (work.x, work.right() - room - w),
-            DockSide::Left => (work.x + room, work.right() - w),
-        };
-        let h = t.h.min(work.h).max(1);
-        let fitted = PhysRect {
-            x: t.x.clamp(lo, hi.max(lo)),
-            y: t.y.clamp(work.y, (work.bottom() - h).max(work.y)),
-            w,
-            h,
-        };
+        let fitted = geometry::fit_beside(t, work, room, side);
+        let w = fitted.w;
         if fitted == t {
             return;
         }

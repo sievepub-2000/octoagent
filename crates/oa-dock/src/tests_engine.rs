@@ -755,3 +755,134 @@ fn a_window_narrowed_from_maximized_stays_beside_the_dragged_panel() {
         "back beside it"
     );
 }
+
+// ---- maximize / restore by the user while docked (2026-10-18) ----
+
+/// The user clicks Word's maximize button; the window event follows.
+fn click_maximize(windows: &FakeWindows, tracker: &FakeTracker) {
+    windows.user_maximize(TARGET);
+    tracker.deliver(WindowEvent::Moved(windows.rect_of(TARGET).expect("target")));
+}
+
+fn target_state(windows: &FakeWindows) -> Option<oa_platform::WindowState> {
+    oa_platform::WindowSystem::state(windows, WindowId(TARGET)).ok()
+}
+
+#[test]
+fn maximize_then_maximize_again_gives_the_window_its_own_size_back() {
+    // Word narrowed beside the panel after a maximize looks restored to Windows, so its next
+    // maximize click must restore it: before, it was narrowed to the same size again and the user
+    // could never change the window size from its buttons.
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    let own = r(400, 100, 500, 700);
+    click_maximize(&windows, &tracker);
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(0, 0, 1560, 1080)),
+        "fills beside the panel"
+    );
+    assert_eq!(windows.last_frame(PANEL), Some(r(1560, 0, 360, 1080)));
+    // A late event from the same maximize changes nothing.
+    tracker.deliver(WindowEvent::Moved(r(0, 0, 1560, 1080)));
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
+
+    click_maximize(&windows, &tracker);
+    assert_eq!(windows.rect_of(TARGET), Some(own), "back to its own size");
+    assert_eq!(target_state(&windows), Some(oa_platform::WindowState::Normal));
+    assert_eq!(
+        windows.last_frame(PANEL),
+        Some(r(900, 100, 360, 700)),
+        "panel beside it"
+    );
+    tracker.deliver(WindowEvent::Moved(own));
+    assert_eq!(windows.rect_of(TARGET), Some(own), "and it stays there");
+
+    // And again, as often as the user likes.
+    click_maximize(&windows, &tracker);
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
+    click_maximize(&windows, &tracker);
+    assert_eq!(windows.rect_of(TARGET), Some(own));
+    assert!(matches!(
+        dock.state(),
+        DockState::Docked {
+            side: DockSide::Right,
+            ..
+        }
+    ));
+
+    // Restored, it is an ordinary window: undocking leaves it as it is.
+    dock.undock();
+    assert_eq!(windows.rect_of(TARGET), Some(own));
+    assert_eq!(target_state(&windows), Some(oa_platform::WindowState::Normal));
+}
+
+#[test]
+fn undocking_while_maximized_beside_the_panel_maximizes_again() {
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    click_maximize(&windows, &tracker);
+    dock.undock();
+    assert_eq!(target_state(&windows), Some(oa_platform::WindowState::Maximized));
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1920, 1080)));
+}
+
+#[test]
+fn a_window_that_was_maximized_when_docked_restores_to_its_own_size() {
+    let (windows, tracker, dock, _e) = setup();
+    windows.user_maximize(TARGET); // e.g. a new document opened maximized
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    assert_eq!(windows.rect_of(TARGET), Some(r(0, 0, 1560, 1080)));
+    click_maximize(&windows, &tracker);
+    assert_eq!(windows.rect_of(TARGET), Some(r(400, 100, 500, 700)));
+    dock.undock();
+    assert_eq!(target_state(&windows), Some(oa_platform::WindowState::Normal));
+    assert_eq!(windows.rect_of(TARGET), Some(r(400, 100, 500, 700)));
+}
+
+#[test]
+fn restoring_never_puts_the_window_under_the_panel() {
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Left))
+        .expect("dock");
+    // Its own rectangle reaches where the panel sits on the left: moved clear of it.
+    windows.move_window(TARGET, r(100, 100, 500, 700));
+    click_maximize(&windows, &tracker);
+    assert_eq!(windows.rect_of(TARGET), Some(r(360, 0, 1560, 1080)));
+    click_maximize(&windows, &tracker);
+    let t = windows.rect_of(TARGET).expect("target");
+    let p = windows.last_frame(PANEL).expect("panel");
+    assert_eq!(t, r(360, 100, 500, 700));
+    assert!(p.right() <= t.x, "panel {p:?} beside window {t:?}");
+}
+
+#[test]
+fn a_window_resized_by_hand_is_narrowed_again_on_the_next_maximize() {
+    let (windows, tracker, dock, _e) = setup();
+    dock.dock_to(WindowId(TARGET), Some(DockSide::Right))
+        .expect("dock");
+    click_maximize(&windows, &tracker);
+    // The user drags the window's edge: an ordinary window again.
+    windows.move_window(TARGET, r(0, 0, 1200, 1080));
+    tracker.deliver(WindowEvent::Moved(r(0, 0, 1200, 1080)));
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(0, 0, 1200, 1080)),
+        "the user's size is kept"
+    );
+    click_maximize(&windows, &tracker);
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(0, 0, 1560, 1080)),
+        "maximize, not restore"
+    );
+    click_maximize(&windows, &tracker);
+    assert_eq!(
+        windows.rect_of(TARGET),
+        Some(r(0, 0, 1200, 1080)),
+        "back to the user's size"
+    );
+}
