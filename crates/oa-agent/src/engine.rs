@@ -1528,6 +1528,8 @@ impl Conversation {
             temperature: cfg.temperature,
             max_tokens: cfg.max_output_tokens,
         };
+        // The first answer was streamed into the chat already: it is replaced, not added to.
+        let _ = events.send(AgentEvent::AnswerRestarted);
         let again = match deps.model.stream(req, cancel.child_token()).await {
             Ok(stream) => collect_stream_with_events(stream, cancel, events).await.ok(),
             Err(_) => None,
@@ -1545,10 +1547,16 @@ impl Conversation {
             {
                 resp.text
             }
-            _ => format!(
-                "{text}\n\n{}",
-                oa_i18n::tf("({} was closed during the task.)", &[&window])
-            ),
+            _ => {
+                let fixed = format!(
+                    "{text}\n\n{}",
+                    oa_i18n::tf("({} was closed during the task.)", &[&window])
+                );
+                // Whatever the failed turn streamed goes; the chat shows the answer with the note.
+                let _ = events.send(AgentEvent::AnswerRestarted);
+                let _ = events.send(AgentEvent::Text(fixed.clone()));
+                fixed
+            }
         }
     }
 

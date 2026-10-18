@@ -2528,6 +2528,21 @@ fn the_steering_queue_counts_what_waits_to_be_read() {
     assert!(s.is_empty(), "read messages leave the queue");
 }
 
+/// What the chat bubble shows at the end: the text streamed after the last restart.
+fn shown_answer(events: &[AgentEvent]) -> String {
+    let from = events
+        .iter()
+        .rposition(|e| *e == AgentEvent::AnswerRestarted)
+        .map_or(0, |i| i + 1);
+    events[from..]
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn after_the_user_closed_the_held_window_the_answer_does_not_call_it_open() {
     let tool = FakeTool::new("editor.insert", AppMask::ALWAYS, Risk::Read, vec!["text"], false);
@@ -2568,6 +2583,11 @@ async fn after_the_user_closed_the_held_window_the_answer_does_not_call_it_open(
         result.text,
         "短文已写好；《晚归.txt》的记事本窗口在任务中被你关闭了。"
     );
+    assert_eq!(
+        shown_answer(&h.drain()),
+        result.text,
+        "the chat shows the corrected answer only"
+    );
     let requests = h.requests.lock().unwrap();
     assert_eq!(requests.len(), 3, "one more turn, to correct the answer");
     assert!(requests[2].tools.is_empty(), "the correction turn calls no tools");
@@ -2603,5 +2623,10 @@ async fn an_answer_that_still_calls_the_closed_window_open_gets_the_fact_added()
         result.text.contains("was closed during the task") || result.text.contains("已被关闭"),
         "{}",
         result.text
+    );
+    assert_eq!(
+        shown_answer(&h.drain()),
+        result.text,
+        "the chat shows the note too"
     );
 }
