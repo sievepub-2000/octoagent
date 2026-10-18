@@ -642,6 +642,17 @@ fn output_dir(settings: &Settings) -> std::path::PathBuf {
         ))
 }
 
+/// The OCR shortcut's default before 0.1.22, however it was spelled.
+fn is_old_ocr_default(text: &str) -> bool {
+    let norm = |t: &str| {
+        t.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    norm(text) == "ctrl+shift+x"
+}
+
 /// What to tell the user when a dock request was refused.
 fn dock_refusal(e: &oa_platform::PlatformError) -> &'static str {
     match e {
@@ -2206,6 +2217,17 @@ impl Controller {
             let _ = tx.send(Bg::Hotkey(id));
         }) {
             Ok((hotkeys, taken)) => {
+                // Upgraded installs keep the old default, which other programs often hold: move
+                // it to the new default (0.1.22) instead of reporting it on every start.
+                if !taken.is_empty() && is_old_ocr_default(&text) {
+                    drop(hotkeys);
+                    let new = oa_core::settings::ShortcutSettings::default().ocr_capture;
+                    tracing::info!(old = %text, %new, "the OCR shortcut is taken; using the new default");
+                    self.state.borrow_mut().settings.shortcuts.ocr_capture = new;
+                    self.save_settings_now();
+                    self.register_hotkeys();
+                    return;
+                }
                 if !taken.is_empty() {
                     let note = format!(
                         "{} {text}. {}",
@@ -7715,6 +7737,14 @@ fn open_path(path: &std::path::Path) {
 #[cfg(test)]
 mod goal_command_tests {
     use super::{GoalCommand, parse_goal_command};
+
+    #[test]
+    fn only_the_old_ocr_default_is_moved() {
+        assert!(super::is_old_ocr_default("Ctrl+Shift+X"));
+        assert!(super::is_old_ocr_default("ctrl + shift + x"));
+        assert!(!super::is_old_ocr_default("Ctrl+Alt+Shift+X"));
+        assert!(!super::is_old_ocr_default("Ctrl+Shift+Y"));
+    }
 
     #[test]
     fn goal_commands_are_read_and_others_are_left_alone() {
