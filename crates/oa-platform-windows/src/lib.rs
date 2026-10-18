@@ -10,6 +10,9 @@ pub mod autostart;
 #[cfg(windows)]
 pub mod backdrop;
 pub mod classify;
+/// Text onto the clipboard (copy buttons).
+#[cfg(windows)]
+pub mod clipboard;
 #[cfg(windows)]
 pub mod dialogs;
 #[cfg(windows)]

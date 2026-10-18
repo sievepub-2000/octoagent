@@ -2516,3 +2516,14 @@ async fn several_held_turns_do_not_trip_the_failure_guards() {
     assert!(result.ok, "{result:?}");
     assert_eq!(result.reason, FinishReason::Answered);
 }
+
+#[test]
+fn the_steering_queue_counts_what_waits_to_be_read() {
+    let s = oa_agent::engine::Steering::default();
+    assert!(s.is_empty());
+    s.push("also add a title");
+    s.clone().push("and a date");
+    assert_eq!(s.len(), 2, "clones share one queue");
+    assert_eq!(s.drain(), ["also add a title", "and a date"]);
+    assert!(s.is_empty(), "read messages leave the queue");
+}

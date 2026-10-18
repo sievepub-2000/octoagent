@@ -40,12 +40,35 @@ component MessageRow inherits VerticalLayout {
         Bubble {
             user: true;
             max-width: root.bubble-max;
-            Text {
+            // Selectable: drag over it and Ctrl+C copies part of it.
+            TextInput {
                 text: root.item.text;
+                read-only: true;
                 font-size: Theme.size-body;
                 color: Theme.text-primary;
+                selection-background-color: Theme.accent.with-alpha(0.35);
                 wrap: word-wrap;
+                accessible-label: root.item.text;
             }
+        }
+    }
+    // Typed while a task ran: added to it, read after its current step.
+    if root.item.kind == "user" && (root.item.status == "queued" || root.item.status == "unsent"): HorizontalLayout {
+        alignment: end;
+        Text {
+            text: root.item.status == "queued"
+                ? I18n.tr("Added: read at the next step", I18n.rev)
+                : I18n.tr("Not sent: the task was stopped", I18n.rev);
+            font-size: Theme.size-caption;
+            color: Theme.text-muted;
+        }
+    }
+    if root.item.kind == "user": HorizontalLayout {
+        alignment: end;
+        IconButton {
+            icon: "copy"; size: 24px; icon-size: 13px;
+            tooltip: I18n.tr("Copy", I18n.rev);
+            clicked => { ChatVM.item-action(root.item.id, "copy"); }
         }
     }
 

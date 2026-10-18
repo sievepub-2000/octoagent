@@ -3612,3 +3612,18 @@ msgstr "任务已停止"
 
 msgid "No longer needed"
 msgstr "已不需要"
+
+msgid "Copied"
+msgstr "已复制"
+
+msgid "Could not copy to the clipboard."
+msgstr "无法复制到剪贴板。"
+
+msgid "Add to the running task"
+msgstr "追加到正在运行的任务"
+
+msgid "Added: read at the next step"
+msgstr "已追加，下一步会读到"
+
+msgid "Not sent: the task was stopped"
+msgstr "未发送：任务已停止"

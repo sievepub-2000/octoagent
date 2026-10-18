@@ -365,11 +365,13 @@ export component Chip inherits Rectangle {
     in property <string> icon;
     in property <bool> selected;
     in property <bool> closable;
+    // Widest the chip may get; longer text is elided.
+    in property <length> max-w: 100000px;
     callback clicked();
     callback close();
 
     height: 24px;
-    width: row.preferred-width;
+    width: min(row.preferred-width, root.max-w);
     border-radius: Theme.radius-pill;
     background: root.selected ? Theme.rail-active-bg : (ta.has-hover ? Theme.surface-card-hover : Theme.surface-card);
     border-width: 1px;

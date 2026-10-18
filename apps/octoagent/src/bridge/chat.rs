@@ -718,6 +718,27 @@ fn step_status(s: StepStatus) -> &'static str {
     }
 }
 
+/// What a copy button puts on the clipboard: an answer's Markdown source, a message's text, a
+/// step's or request's title with its details. `None` when there is nothing to copy.
+#[must_use]
+pub fn copy_text(item: &ChatItem) -> Option<String> {
+    let text = match item.kind.as_str() {
+        "step" | "approval" | "plan" => {
+            let mut out = item.title.to_string();
+            for extra in [item.subtitle.as_str(), item.detail.as_str()] {
+                if !extra.trim().is_empty() {
+                    out.push('\n');
+                    out.push_str(extra);
+                }
+            }
+            out
+        }
+        _ => item.text.to_string(),
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1007,5 +1028,31 @@ mod tests {
         assert!(sys.error_code.starts_with("OA-"));
         c.set_status("approval-7", "denied");
         assert_eq!(c.item("approval-7").unwrap().status, "denied");
+    }
+
+    #[test]
+    fn copy_takes_the_answer_source_and_step_details() {
+        let answer = ChatItem {
+            kind: "agent".into(),
+            text: "# 报告\n\n**要点**".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::copy_text(&answer).as_deref(), Some("# 报告\n\n**要点**"));
+        let step = ChatItem {
+            kind: "step".into(),
+            title: "写入段落".into(),
+            detail: "document.write · 120 字".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::copy_text(&step).as_deref(),
+            Some("写入段落\ndocument.write · 120 字")
+        );
+        let empty = ChatItem {
+            kind: "user".into(),
+            text: "  ".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::copy_text(&empty), None);
     }
 }

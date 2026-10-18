@@ -664,6 +664,9 @@ fn output_dir(settings: &Settings) -> std::path::PathBuf {
         ))
 }
 
+/// Menu ids of a message's "Copy" row start with this, followed by the message id.
+const ITEM_COPY_PREFIX: &str = "chat:copy:";
+
 /// The chip's dot: green while the chat model's service answers, red when it does not.
 fn health_word(up: bool) -> &'static str {
     if up { "ok" } else { "down" }
@@ -857,6 +860,9 @@ pub struct Controller {
     agent_starting: std::cell::Cell<bool>,
     /// Sent before the first agent was ready: it runs once the agent is there.
     queued_task: RefCell<Option<(String, Vec<Vec<u8>>)>>,
+    /// Messages typed while a task ran and handed to it, by chat item: marked "added" until the
+    /// model has read them.
+    steered: RefCell<Vec<String>>,
     /// The interrupted task continues once the first agent is ready.
     resume_when_ready: std::cell::Cell<bool>,
     /// The task a restart interrupted, shown with "continue?" and run only when the user says so
@@ -1089,6 +1095,7 @@ impl Controller {
             agent: RefCell::new(None),
             agent_starting: std::cell::Cell::new(agent_starting),
             queued_task: RefCell::new(None),
+            steered: RefCell::new(Vec::new()),
             resume_when_ready: std::cell::Cell::new(false),
             resume_offer: RefCell::new(None),
             agent_timer: RefCell::new(None),
@@ -2154,6 +2161,64 @@ impl Controller {
         vm.set_open(true);
     }
 
+    /// The "more" menu of a message.
+    fn open_item_menu(self: &Rc<Self>, id: &str, x: f32, y: f32) {
+        let Some(app) = self.window.upgrade() else { return };
+        let entries = vec![oa_ui::MenuEntry {
+            id: format!("{ITEM_COPY_PREFIX}{id}").into(),
+            label: self.i18n.tr("Copy").into(),
+            kind: "item".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let vm = app.global::<oa_ui::MenuVM>();
+        vm.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
+        vm.set_x(x);
+        vm.set_y(y);
+        vm.set_open(true);
+    }
+
+    /// A link in an answer was clicked.
+    fn chat_link(self: &Rc<Self>, item: &str, link: &str) {
+        if let Some(code) = link.strip_prefix("copy:") {
+            self.copy_to_clipboard(code);
+        } else if link.starts_with("https://") || link.starts_with("http://") {
+            open_path(std::path::Path::new(link));
+        } else {
+            tracing::info!(item, link, "chat link kind is not handled");
+        }
+    }
+
+    /// Put `text` on the clipboard and say so briefly.
+    fn copy_to_clipboard(self: &Rc<Self>, text: &str) {
+        #[cfg(windows)]
+        let done = oa_platform_windows::clipboard::set_text(text);
+        #[cfg(not(windows))]
+        let done: Result<(), String> = Err("no clipboard on this platform".into());
+        match done {
+            Ok(()) => self.toast("success", &self.i18n.tr("Copied")),
+            Err(e) => {
+                tracing::warn!("copy: {e}");
+                self.toast("error", &self.i18n.tr("Could not copy to the clipboard."));
+            }
+        }
+    }
+
+    /// A theme was picked (≡ menu, tray, settings): saved, and the panel recoloured at once.
+    /// `theme.id` has no row in the settings table, so `edit` would ignore it (0.1.24: the
+    /// menu's theme rows did nothing).
+    fn select_theme(self: &Rc<Self>, id: &str) {
+        let known = id == "system" || self.state.borrow().themes.list().iter().any(|m| m.id == id);
+        if !known {
+            tracing::warn!(theme = id, "unknown theme picked; ignored");
+            return;
+        }
+        tracing::info!(theme = id, "theme picked");
+        let mut next = self.settings().clone();
+        next.theme.id = id.to_owned();
+        self.replace_settings(next);
+    }
+
     /// A profile was picked in the model menu: tasks use it from now on.
     fn use_model(self: &Rc<Self>, id: &str) {
         let mut next = self.settings().clone();
@@ -2290,13 +2355,17 @@ impl Controller {
                 return;
             }
         }
+        if let Some(item) = id.strip_prefix(ITEM_COPY_PREFIX) {
+            self.item_action(item, "copy");
+            return;
+        }
         if let Some(profile) = id.strip_prefix(crate::bridge::menu::MODEL_PREFIX) {
             self.use_model(profile);
             return;
         }
         if let Some(theme) = id.strip_prefix("theme:") {
             if theme != "transparency" {
-                self.edit("theme.id", settings_ui::Edit::Text(theme.to_owned()));
+                self.select_theme(theme);
             }
             return;
         }
@@ -2517,6 +2586,14 @@ impl Controller {
         let this = Rc::clone(self);
         app.global::<ChatVM>()
             .on_item_action(move |id, action| this.item_action(&id, &action));
+        // The "more" button under a message, and links in answers (a code block's copy button
+        // sends "copy:<code>").
+        let this = Rc::clone(self);
+        app.global::<ChatVM>()
+            .on_item_menu(move |id, x, y| this.open_item_menu(&id, x, y));
+        let this = Rc::clone(self);
+        app.global::<ChatVM>()
+            .on_link_clicked(move |id, link| this.chat_link(&id, &link));
         let this = Rc::clone(self);
         app.global::<ChatVM>()
             .on_resume_paused(move || this.write_action("resume"));
@@ -2599,6 +2676,17 @@ impl Controller {
             }
             return;
         }
+        // Typed while a task runs: it joins that task, read by the model after its current step
+        // (as in Claude). Attachments wait for the next task.
+        if self
+            .agent
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::agent_host::AgentHost::busy)
+        {
+            self.steer(&text);
+            return;
+        }
         // A new instruction instead of continuing the interrupted task: that one is dropped (the
         // journal now records this task).
         if self.resume_offer.borrow_mut().take().is_some() {
@@ -2646,6 +2734,25 @@ impl Controller {
             return;
         }
         self.run_agent(&task_text, images, target.as_ref());
+    }
+
+    /// Add `text` to the running task: shown at once, marked until the model has read it.
+    fn steer(self: &Rc<Self>, text: &str) {
+        let steered = self.agent.borrow().as_ref().is_some_and(|a| a.steer(text));
+        let mut chat = self.chat.borrow_mut();
+        let id = format!("user-{}", chat.len());
+        chat.push_user(&id, text, &[]);
+        if steered {
+            chat.set_status(&id, "queued");
+            self.steered.borrow_mut().push(id);
+            drop(chat);
+            self.log.borrow_mut().user(text, None, None);
+        } else {
+            let note = self
+                .i18n
+                .tr("The agent is still working — stop it first or wait for it to finish.");
+            chat.push_system(&note, "", "");
+        }
     }
 
     /// The task failed because its model's service cannot answer for now (e.g. ds-free-api with
@@ -3105,7 +3212,25 @@ impl Controller {
                     // Messages typed during the task that it ended before reading become the next
                     // instruction (unless the user stopped the task: then they wait for "send").
                     let late = agent.take_late_messages();
-                    if !late.is_empty() && result.reason != oa_agent::FinishReason::Cancelled {
+                    let stopped = result.reason == oa_agent::FinishReason::Cancelled;
+                    {
+                        // Added messages the task did not read: they start the next task, or, when
+                        // the user stopped this one, go back into the input box unsent.
+                        let mut chat = self.chat.borrow_mut();
+                        let unread = !late.is_empty();
+                        for id in self.steered.borrow_mut().drain(..) {
+                            chat.set_status(&id, if unread && stopped { "unsent" } else { "" });
+                        }
+                    }
+                    if !late.is_empty() && stopped {
+                        if let Some(app) = self.window.upgrade() {
+                            let vm = app.global::<ComposerVM>();
+                            if vm.get_text().is_empty() {
+                                vm.set_text(late.join("\n").into());
+                            }
+                        }
+                    }
+                    if !late.is_empty() && !stopped {
                         let this = Rc::clone(self);
                         let text = late.join("\n");
                         // After this drain: `run_agent` borrows the agent again.
@@ -3163,6 +3288,13 @@ impl Controller {
                     }
                     memory_changed = true;
                 }
+            }
+        }
+        // The model took the messages added to the running task: they are no longer waiting.
+        if agent.busy() && agent.steering_pending() == 0 && !self.steered.borrow().is_empty() {
+            let mut chat = self.chat.borrow_mut();
+            for id in self.steered.borrow_mut().drain(..) {
+                chat.set_status(&id, "");
             }
         }
         self.chat.borrow_mut().tick(&tr);
@@ -6226,6 +6358,18 @@ impl Controller {
             self.held_answered(id, action);
             return;
         }
+        if action == "copy" {
+            let text = self
+                .chat
+                .borrow()
+                .item(id)
+                .as_ref()
+                .and_then(crate::bridge::chat::copy_text);
+            if let Some(text) = text {
+                self.copy_to_clipboard(&text);
+            }
+            return;
+        }
         if action == "undo" {
             let token = self.undo_tokens.borrow_mut().remove(id);
             if let (Some(agent), Some(token)) = (self.agent.borrow().as_ref(), token) {
@@ -6868,7 +7012,7 @@ impl Controller {
                     let _ = app.show();
                     app.global::<Nav>().invoke_go(SharedString::from("settings"));
                 } else {
-                    self.edit("theme.id", settings_ui::Edit::Text(id.to_owned()));
+                    self.select_theme(id);
                 }
             }
             other => tracing::info!(action = other, "tray action is not implemented yet"),
@@ -7181,6 +7325,13 @@ impl Controller {
             compact: st.settings.ui.density == oa_core::settings::Density::Compact,
             reduce_motion: matches!(st.settings.ui.reduce_motion, oa_core::settings::ReduceMotion::On),
         };
+        tracing::info!(
+            setting = %t.id,
+            resolved = %resolved.id,
+            dark = resolved.dark,
+            glass = resolved.is_glass,
+            "theme applied"
+        );
         oa_ui::theme::apply(app, &resolved, &opts);
         apply_panel_size(
             app,
@@ -7271,9 +7422,7 @@ impl Controller {
         });
         let this = Rc::clone(self);
         vm.on_select_theme(move |id| {
-            let mut next = this.settings().clone();
-            next.theme.id = id.to_string();
-            this.replace_settings(next);
+            this.select_theme(&id);
             this.refresh_settings_now();
         });
         let this = Rc::clone(self);

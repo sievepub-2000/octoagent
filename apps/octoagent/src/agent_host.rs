@@ -892,6 +892,11 @@ impl AgentHost {
         true
     }
 
+    /// Messages handed to the running task that the model has not read yet.
+    pub fn steering_pending(&self) -> usize {
+        self.steering.len()
+    }
+
     /// Messages typed while the last task ran that it ended before reading.
     pub fn take_late_messages(&self) -> Vec<String> {
         self.steering.drain()

@@ -3612,3 +3612,18 @@ msgstr "タスクを停止しました"
 
 msgid "No longer needed"
 msgstr "不要になりました"
+
+msgid "Copied"
+msgstr "コピーしました"
+
+msgid "Could not copy to the clipboard."
+msgstr "クリップボードにコピーできませんでした。"
+
+msgid "Add to the running task"
+msgstr "実行中のタスクに追加"
+
+msgid "Added: read at the next step"
+msgstr "追加済み：次のステップで読まれます"
+
+msgid "Not sent: the task was stopped"
+msgstr "未送信：タスクは停止されました"

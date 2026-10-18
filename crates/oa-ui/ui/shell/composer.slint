@@ -6,6 +6,46 @@ import { ChatVM, ComposerVM } from "../vm.slint";
 import { Icon } from "../icons.slint";
 import { Chip, HoverTip, IconButton, ProgressBar, TextArea } from "../components/basics.slint";
 
+// The round send / stop button: an icon, a name for screen readers, a tooltip.
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> active: true;
+    in property <length> size: 36px;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.danger ? Theme.status-danger
+        : (ta.has-hover && root.active ? Theme.accent-hover : Theme.accent);
+    opacity: root.active ? 1.0 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.active;
+    accessible-action-default => { if (root.active) { root.clicked(); } }
+    animate background { duration: Theme.motion-fast; }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Icon { name: root.icon; color: Theme.text-on-accent; size: root.size / 2; }
+        }
+    }
+    ta := TouchArea {
+        enabled: root.active;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HoverTip {
+        text: root.label;
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
+        side: "above";
+    }
+}
+
 export component Composer inherits Rectangle {
     forward-focus: input;
     // The window cannot forward focus here (the composer sits inside a conditional element), so
@@ -30,8 +70,10 @@ export component Composer inherits Rectangle {
         if (text == "v" && mod(floor(mods / 2), 2) == 1) { return ComposerVM.paste-image(); }
         return false;
     }
+    // Text that can go out: as a new task, or (while one runs) added to it.
+    property <bool> can-send: ComposerVM.text != "" && ComposerVM.enabled && !ComposerVM.reading;
     function send() {
-        if (ComposerVM.text != "" && ComposerVM.enabled && !ComposerVM.reading && !ChatVM.running) {
+        if (root.can-send) {
             ComposerVM.send(ComposerVM.text);
             ComposerVM.text = "";
         }
@@ -93,118 +135,119 @@ export component Composer inherits Rectangle {
                     key(t, m) => { return root.handle-key(t, m); }
                 }
 
-                HorizontalLayout {
-                    spacing: 2px;
-                    height: 32px;
-                    VerticalLayout {
-                        alignment: center;
-                        attach := IconButton {
-                            icon: "paperclip";
-                            size: 28px;
-                            icon-size: 16px;
-                            tooltip: I18n.tr("Attach", I18n.rev);
-                            tip-side: "above";
-                            clicked => { ComposerVM.attach-menu(self.absolute-position.x, self.absolute-position.y); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        at := IconButton {
-                            icon: "at";
-                            size: 28px;
-                            icon-size: 16px;
-                            tooltip: I18n.tr("Reference", I18n.rev);
-                            tip-side: "above";
-                            clicked => { ComposerVM.at-menu(self.absolute-position.x, self.absolute-position.y); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        if ComposerVM.skill == "": skill-btn := IconButton {
-                            icon: "bolt";
-                            size: 28px;
-                            icon-size: 16px;
-                            tooltip: I18n.tr("Skill", I18n.rev);
-                            tip-side: "above";
-                            clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
-                        }
-                        if ComposerVM.skill != "": skill-chip := Chip {
-                            text: ComposerVM.skill;
-                            icon: "bolt";
-                            selected: true;
-                            clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
-                        }
-                    }
-                    if ChatVM.goal.text == "" && !ChatVM.goal-editing: VerticalLayout {
-                        alignment: center;
-                        Chip {
-                            text: I18n.tr("Goal", I18n.rev);
-                            icon: "pin";
-                            clicked => { ChatVM.goal-editing = true; }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        mode := Chip {
-                            text: ComposerVM.work-mode == "background" ? I18n.tr("Background", I18n.rev) : I18n.tr("Foreground", I18n.rev);
-                            icon: ComposerVM.work-mode == "background" ? "layers" : "target";
-                            selected: ComposerVM.work-mode == "background";
-                            clicked => { ComposerVM.switch-mode(); }
-                        }
-                    }
-                    if ComposerVM.work-mode == "background": VerticalLayout {
-                        alignment: center;
-                        Chip {
-                            text: ComposerVM.output-dir;
-                            icon: "folder";
-                            clicked => { ComposerVM.open-output-dir(); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        model := Chip {
-                            text: ComposerVM.model-short;
-                            icon: "chevron-down";
-                            clicked => { ComposerVM.model-menu(self.absolute-position.x, self.absolute-position.y); }
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    VerticalLayout {
-                        alignment: center;
-                        send-btn := Rectangle {
-                            width: 36px;
-                            height: 36px;
-                            border-radius: 18px;
-                            property <bool> can-send: ComposerVM.text != "" && ComposerVM.enabled && !ComposerVM.reading;
-                            background: ChatVM.running ? Theme.status-danger
-                                : (send-ta.has-hover && self.can-send ? Theme.accent-hover : Theme.accent);
-                            opacity: ChatVM.running || self.can-send ? 1.0 : 0.4;
-                            accessible-role: button;
-                            accessible-label: ChatVM.running ? I18n.tr("Stop", I18n.rev) : I18n.tr("Send", I18n.rev);
-                            accessible-action-default => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
-                            animate background { duration: Theme.motion-fast; }
+                // The chips may run out of room (long model name, background mode); they are cut
+                // off on the right, while send / stop keeps its own column and always shows (0.1.24:
+                // the model chip pushed it out of the panel).
+                tools := HorizontalLayout {
+                    spacing: 4px;
+                    height: 36px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        clip: true;
+                        HorizontalLayout {
+                            spacing: 2px;
+                            alignment: start;
                             VerticalLayout {
                                 alignment: center;
-                                HorizontalLayout {
-                                    alignment: center;
-                                    Icon {
-                                        name: ChatVM.running ? "stop" : "send";
-                                        color: Theme.text-on-accent;
-                                        size: 18px;
-                                    }
+                                attach := IconButton {
+                                    icon: "paperclip";
+                                    size: 28px;
+                                    icon-size: 16px;
+                                    tooltip: I18n.tr("Attach", I18n.rev);
+                                    tip-side: "above";
+                                    clicked => { ComposerVM.attach-menu(self.absolute-position.x, self.absolute-position.y); }
                                 }
                             }
-                            send-ta := TouchArea {
-                                enabled: ChatVM.running || send-btn.can-send;
-                                mouse-cursor: pointer;
-                                clicked => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
+                            VerticalLayout {
+                                alignment: center;
+                                at := IconButton {
+                                    icon: "at";
+                                    size: 28px;
+                                    icon-size: 16px;
+                                    tooltip: I18n.tr("Reference", I18n.rev);
+                                    tip-side: "above";
+                                    clicked => { ComposerVM.at-menu(self.absolute-position.x, self.absolute-position.y); }
+                                }
                             }
-                            HoverTip {
-                                text: send-btn.accessible-label;
-                                hovered: send-ta.has-hover;
-                                host-width: send-btn.width;
-                                host-height: send-btn.height;
-                                side: "above";
+                            VerticalLayout {
+                                alignment: center;
+                                if ComposerVM.skill == "": skill-btn := IconButton {
+                                    icon: "bolt";
+                                    size: 28px;
+                                    icon-size: 16px;
+                                    tooltip: I18n.tr("Skill", I18n.rev);
+                                    tip-side: "above";
+                                    clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
+                                }
+                                if ComposerVM.skill != "": skill-chip := Chip {
+                                    text: ComposerVM.skill;
+                                    max-w: 110px;
+                                    icon: "bolt";
+                                    selected: true;
+                                    clicked => { ComposerVM.skill-menu(self.absolute-position.x, self.absolute-position.y); }
+                                }
+                            }
+                            if ChatVM.goal.text == "" && !ChatVM.goal-editing: VerticalLayout {
+                                alignment: center;
+                                Chip {
+                                    text: I18n.tr("Goal", I18n.rev);
+                                    icon: "pin";
+                                    clicked => { ChatVM.goal-editing = true; }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                mode := Chip {
+                                    text: ComposerVM.work-mode == "background" ? I18n.tr("Background", I18n.rev) : I18n.tr("Foreground", I18n.rev);
+                                    icon: ComposerVM.work-mode == "background" ? "layers" : "target";
+                                    selected: ComposerVM.work-mode == "background";
+                                    clicked => { ComposerVM.switch-mode(); }
+                                }
+                            }
+                            if ComposerVM.work-mode == "background": VerticalLayout {
+                                alignment: center;
+                                Chip {
+                                    text: ComposerVM.output-dir;
+                                    max-w: 110px;
+                                    icon: "folder";
+                                    clicked => { ComposerVM.open-output-dir(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                model := Chip {
+                                    text: ComposerVM.model-short;
+                                    // A long profile name is cut short, never pushing the row wider.
+                                    max-w: 130px;
+                                    icon: "chevron-down";
+                                    clicked => { ComposerVM.model-menu(self.absolute-position.x, self.absolute-position.y); }
+                                }
+                            }
+                        }
+                    }
+                    // Send / stop, always in view. While a task runs the input stays open: what is
+                    // typed joins the running task (Enter or the small send arrow), and Stop stays.
+                    HorizontalLayout {
+                        spacing: 4px;
+                        if ChatVM.running && root.can-send: VerticalLayout {
+                            alignment: center;
+                            RoundButton {
+                                icon: "send";
+                                size: 30px;
+                                label: I18n.tr("Add to the running task", I18n.rev);
+                                active: true;
+                                clicked => { root.send(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            send-btn := RoundButton {
+                                icon: ChatVM.running ? "stop" : "send";
+                                label: ChatVM.running ? I18n.tr("Stop", I18n.rev) : I18n.tr("Send", I18n.rev);
+                                danger: ChatVM.running;
+                                active: ChatVM.running || root.can-send;
+                                clicked => { if (ChatVM.running) { ComposerVM.stop(); } else { root.send(); } }
                             }
                         }
                     }

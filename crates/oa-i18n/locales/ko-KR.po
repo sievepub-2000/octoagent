@@ -3612,3 +3612,18 @@ msgstr "작업이 중지되었습니다"
 
 msgid "No longer needed"
 msgstr "더 이상 필요 없음"
+
+msgid "Copied"
+msgstr "복사했습니다"
+
+msgid "Could not copy to the clipboard."
+msgstr "클립보드에 복사하지 못했습니다."
+
+msgid "Add to the running task"
+msgstr "실행 중인 작업에 추가"
+
+msgid "Added: read at the next step"
+msgstr "추가됨: 다음 단계에서 읽습니다"
+
+msgid "Not sent: the task was stopped"
+msgstr "보내지 않음: 작업이 중지되었습니다"

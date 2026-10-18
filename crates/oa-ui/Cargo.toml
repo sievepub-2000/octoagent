@@ -12,6 +12,11 @@ slint.workspace = true
 oa-theme.workspace = true
 pulldown-cmark.workspace = true
 
+[dev-dependencies]
+# Headless window and element queries for the UI tests (same version as slint).
+i-slint-backend-testing = "=1.17.1"
+oa-i18n.workspace = true
+
 [build-dependencies]
 slint-build.workspace = true
 
