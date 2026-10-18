@@ -25,9 +25,12 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",       # MoveFileExW (removing the uninstaller after reboot)
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",               # UI Automation providers (the installer window's buttons)
     "Win32_System_Registry",
     "Win32_Security",                 # RegCreateKeyExW
-    "Win32_System_Threading",         # waiting for the elevated copy (silent installs)
+    "Win32_System_Threading",
+    "Win32_System_Variant",         # waiting for the elevated copy (silent installs)
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

@@ -20,6 +20,8 @@ pub mod options;
 pub mod payload;
 
 #[cfg(windows)]
+pub mod a11y;
+#[cfg(windows)]
 pub mod folder_page;
 #[cfg(windows)]
 pub mod win;

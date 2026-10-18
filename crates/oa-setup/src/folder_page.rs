@@ -165,14 +165,14 @@ pub fn choose_install_dir(version: &str, initial: &Path) -> Option<PathBuf> {
             ID_EDIT,
             (24, 122, 380, 26),
         );
-        child(
+        crate::a11y::expose_button(child(
             w!("BUTTON"),
             "浏览(&B)…",
             WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
             WINDOW_EX_STYLE(0),
             ID_BROWSE,
             (412, 121, 84, 28),
-        );
+        ));
         child(
             w!("STATIC"),
             &crate::layout::data_note(
@@ -184,22 +184,22 @@ pub fn choose_install_dir(version: &str, initial: &Path) -> Option<PathBuf> {
             -1,
             (24, 162, 472, 54),
         );
-        child(
+        crate::a11y::expose_button(child(
             w!("BUTTON"),
             "安装(&I)",
             WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
             WINDOW_EX_STYLE(0),
             IDOK.0,
             (316, 224, 84, 30),
-        );
-        child(
+        ));
+        crate::a11y::expose_button(child(
             w!("BUTTON"),
             "取消",
             WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
             WINDOW_EX_STYLE(0),
             IDCANCEL.0,
             (412, 224, 84, 30),
-        );
+        ));
         PAGE.with(|p| *p.borrow_mut() = Page { edit, chosen: None });
 
         let _ = ShowWindow(hwnd, SW_SHOW);
