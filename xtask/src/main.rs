@@ -221,6 +221,14 @@ fn services_of(args: &[String]) -> Result<Vec<msipkg::ServiceFile>, String> {
         }
     };
     let files = msipkg::services_from(&stage)?;
+    // WeKnora panics at start without gojieba's dictionaries next to it (2026-10-18).
+    let weknora = files.iter().any(|f| f.rel.starts_with("weknora/"));
+    if weknora && !files.iter().any(|f| f.rel == "weknora/dict/jieba/jieba.dict.utf8") {
+        return Err(format!(
+            "{}: weknora\\dict\\jieba\\jieba.dict.utf8 is missing (tools/weknora/patch_jieba.py, setup.py --jieba-dict)",
+            stage.display()
+        ));
+    }
     let bytes: u64 = files.iter().map(|f| f.len).sum();
     println!(
         "services: {} files, {:.0} MB from {}",

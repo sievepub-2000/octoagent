@@ -3,6 +3,7 @@ OctoAgent to them (2026-10-03).
 
     python tools/weknora/setup.py install  --octoagent "D:\\Program Files\\OctoAgent" \\
         --weknora-exe <WeKnora-lite.exe> --weknora-src <WeKnora source tree> \\
+        --jieba-dict <gojieba deps/cppjieba/dict> \\
         --llama-dir <llama.cpp build> --model <bge-m3-Q4_K_M.gguf> --gateway <octoagent-embed.exe>
     python tools/weknora/setup.py provision --octoagent "D:\\Program Files\\OctoAgent"
 
@@ -102,6 +103,11 @@ health = "http://127.0.0.1:{EMBED_PORT}/health"
         shutil.copy2(a.weknora_exe, exe)
     src = Path(a.weknora_src)
     copy_tree(src / "migrations", wk / "migrations")
+    # gojieba's dictionaries, read from next to the program (tools/weknora/patch_jieba.py).
+    dic = Path(a.jieba_dict)
+    if not (dic / "jieba.dict.utf8").is_file():
+        sys.exit(f"--jieba-dict: no jieba.dict.utf8 in {dic} (gojieba's deps/cppjieba/dict)")
+    copy_tree(dic, wk / "dict" / "jieba")
     if not (wk / "config" / "config.yaml").exists():
         copy_tree(src / "config", wk / "config")
     cfg = wk / "config" / "config.yaml"
@@ -285,6 +291,8 @@ def main() -> None:
     i.add_argument("--octoagent", required=True)
     i.add_argument("--weknora-exe", required=True)
     i.add_argument("--weknora-src", required=True)
+    i.add_argument("--jieba-dict", required=True,
+                   help="gojieba's deps/cppjieba/dict (in `go env GOMODCACHE`)")
     i.add_argument("--llama-dir", required=True)
     i.add_argument("--gateway", help="octoagent-embed.exe (target\\release)")
     i.add_argument("--model", required=True)
