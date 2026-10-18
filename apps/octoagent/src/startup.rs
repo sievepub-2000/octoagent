@@ -2738,7 +2738,25 @@ impl Controller {
 
     /// Add `text` to the running task: shown at once, marked until the model has read it.
     fn steer(self: &Rc<Self>, text: &str) {
-        let steered = self.agent.borrow().as_ref().is_some_and(|a| a.steer(text));
+        // A task held because its window was taken away: the message is the card's answer, and
+        // the task goes on with it (ea4a61d; `send_message` comes here before `run_agent`).
+        let held = self
+            .agent
+            .borrow()
+            .as_ref()
+            .is_some_and(|a| a.held().is_some() && !text.trim().is_empty());
+        let steered = if held {
+            if let Some(agent) = self.agent.borrow().as_ref() {
+                agent.continue_held(oa_agent::interrupt::Choice::Steer(text.trim().to_owned()));
+            }
+            let card = self.held_card.borrow_mut().take();
+            if let Some(card) = card {
+                self.chat.borrow_mut().set_status(&card, "steered");
+            }
+            true
+        } else {
+            self.agent.borrow().as_ref().is_some_and(|a| a.steer(text))
+        };
         let mut chat = self.chat.borrow_mut();
         let id = format!("user-{}", chat.len());
         chat.push_user(&id, text, &[]);
