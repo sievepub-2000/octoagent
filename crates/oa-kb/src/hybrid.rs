@@ -32,6 +32,9 @@ pub struct HybridConfig {
     pub vector_threshold: f64,
     /// How long the query may take to embed before the search goes on without it.
     pub query_timeout: Duration,
+    /// The same when the embedding service has not answered for [`COLD_AFTER`]: it starts on
+    /// demand, and its first answer takes seconds (2026-10-18: warm 11-82 ms, cold over 2 s).
+    pub cold_query_timeout: Duration,
     pub fusion: FusionConfig,
     /// Retries when embedding pages (queries are embedded once, within `query_timeout`).
     pub backoff: Backoff,
@@ -43,6 +46,7 @@ impl Default for HybridConfig {
             pool: 50,
             vector_threshold: 0.15,
             query_timeout: Duration::from_secs(2),
+            cold_query_timeout: Duration::from_secs(30),
             fusion: FusionConfig::default(),
             backoff: Backoff::default(),
         }
@@ -68,7 +72,12 @@ pub struct HybridSearch {
     vectors: Arc<VectorStore>,
     embedder: Option<Arc<dyn Embedder>>,
     config: HybridConfig,
+    /// When the embedder last answered.
+    warm_at: std::sync::Mutex<Option<std::time::Instant>>,
 }
+
+/// An embedder silent this long may have been stopped (on-demand services stop when idle).
+pub const COLD_AFTER: Duration = Duration::from_secs(5 * 60);
 
 impl HybridSearch {
     /// Searches with the given stores.
@@ -84,6 +93,67 @@ impl HybridSearch {
             vectors,
             embedder,
             config,
+            warm_at: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn is_warm(&self) -> bool {
+        self.warm_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|at| at.elapsed() < COLD_AFTER)
+    }
+
+    fn mark_warm(&self) {
+        *self
+            .warm_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+    }
+
+    /// The query timeout for now: the short one while the embedder answers, else the cold one.
+    fn query_timeout(&self) -> Duration {
+        if self.is_warm() {
+            self.config.query_timeout
+        } else {
+            self.config.cold_query_timeout
+        }
+    }
+
+    /// Wakes the embedding service (one short embedding) so the next search is not the slow
+    /// first one. Call it in the background when a task starts; true when the embedder answered.
+    pub async fn warm_up(&self) -> bool {
+        let Some(embedder) = &self.embedder else {
+            return false;
+        };
+        if self.is_warm() {
+            return true;
+        }
+        let once = Backoff {
+            attempts: 1,
+            ..self.config.backoff
+        };
+        let started = std::time::Instant::now();
+        let texts = ["warm-up".to_owned()];
+        match tokio::time::timeout(
+            self.config.cold_query_timeout,
+            embed_with_backoff(embedder.as_ref(), &texts, once),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {
+                self.mark_warm();
+                tracing::info!(ms = started.elapsed().as_millis(), "embedding service ready");
+                true
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "warming the embedding service failed");
+                false
+            }
+            Err(_) => {
+                tracing::warn!("warming the embedding service timed out");
+                false
+            }
         }
     }
 
@@ -192,12 +262,15 @@ impl HybridSearch {
         };
         let texts = [crate::vectors::sanitize_for_embedding(query)];
         let embedded = tokio::time::timeout(
-            self.config.query_timeout,
+            self.query_timeout(),
             embed_with_backoff(embedder.as_ref(), &texts, once),
         )
         .await;
         let vector = match embedded {
-            Ok(Ok(mut v)) if !v.is_empty() => v.swap_remove(0),
+            Ok(Ok(mut v)) if !v.is_empty() => {
+                self.mark_warm();
+                v.swap_remove(0)
+            }
             Ok(Ok(_)) => return Vec::new(),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "query embedding failed; full-text search only");
@@ -319,6 +392,63 @@ mod tests {
             vec!["数据库", "PostgreSQL", "MySQL"],
             vec!["年假", "休假", "请假"],
         ]
+    }
+
+    /// An embedder that is slow until it has answered once (an on-demand service starting).
+    struct SlowStart(Arc<Concepts>, AtomicBool);
+
+    impl Embedder for SlowStart {
+        fn model_id(&self) -> &str {
+            self.0.model_id()
+        }
+        fn embed<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, String>> {
+            Box::pin(async move {
+                if !self.1.swap(true, Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                self.0.embed(texts).await
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_query_after_idle_waits_for_the_starting_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let kb = kb_with_pages(dir.path());
+        let concepts = Concepts::new(axes());
+        let search =
+            HybridSearch::for_vault(kb.vault(), Some(concepts.clone()), HybridConfig::default()).unwrap();
+        search.sync(kb.vault(), 800).await.unwrap();
+        let config = HybridConfig {
+            query_timeout: Duration::from_millis(50),
+            cold_query_timeout: Duration::from_secs(5),
+            ..HybridConfig::default()
+        };
+        let slow = Arc::new(SlowStart(concepts, AtomicBool::new(false)));
+        let search = HybridSearch::for_vault(kb.vault(), Some(slow.clone()), config).unwrap();
+        // Cold: the slow first answer is waited for, so the meaning-only match is found.
+        let hits = search.search("怎么请假", 5, None).await.unwrap();
+        assert_eq!(
+            hits.first().map(|h| h.path.as_str()),
+            Some("wiki/年假.md"),
+            "{hits:?}"
+        );
+        assert!(search.is_warm());
+        // A warm-up on a warm service does not embed again.
+        assert!(search.warm_up().await);
+    }
+
+    #[tokio::test]
+    async fn warming_up_wakes_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let kb = kb_with_pages(dir.path());
+        let slow = Arc::new(SlowStart(Concepts::new(axes()), AtomicBool::new(false)));
+        let search = HybridSearch::for_vault(kb.vault(), Some(slow), HybridConfig::default()).unwrap();
+        assert!(!search.is_warm());
+        assert!(search.warm_up().await);
+        assert!(search.is_warm());
+        let none = HybridSearch::for_vault(kb.vault(), None, HybridConfig::default()).unwrap();
+        assert!(!none.warm_up().await);
     }
 
     #[tokio::test]

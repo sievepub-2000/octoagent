@@ -451,10 +451,13 @@ impl AgentHost {
         }
         if !opts.mcp.is_empty() {
             for s in &opts.mcp {
-                skill_index.push((
-                    format!("mcp:{}", s.name),
-                    "MCP server - see its tools with mcp.list, run one with mcp.call".into(),
-                ));
+                // The local knowledge base: the model guessed "search" and "list_tools" for it.
+                let line = if s.name.eq_ignore_ascii_case("weknora") {
+                    "local knowledge base (WeKnora) MCP server - run mcp.list {\"server\":\"weknora\"} first, then mcp.call with a listed name, e.g. list_knowledge_bases, search_knowledge, read_document"
+                } else {
+                    "MCP server - see its tools with mcp.list, run one with mcp.call"
+                };
+                skill_index.push((format!("mcp:{}", s.name), line.into()));
             }
             let mcp = Arc::new(
                 oa_tools::mcp::McpHub::new(opts.mcp.clone())
@@ -612,7 +615,18 @@ impl AgentHost {
             kb_search,
         };
         host.load_mode(opts.mode)?;
+        host.warm_embeddings();
         Ok(host)
+    }
+
+    /// Wake the on-demand embedding service in the background (when the agent is built and when
+    /// a task starts), so knowledge-base searches use vectors from the first query on.
+    fn warm_embeddings(&self) {
+        if let Some(search) = self.kb_search.clone().filter(|s| s.semantic()) {
+            self.rt.spawn(async move {
+                search.warm_up().await;
+            });
+        }
     }
 
     /// Loads the Office driver of `mode` and, in the background, the workflow scheduler.
@@ -957,6 +971,7 @@ impl AgentHost {
         if self.busy() {
             return None;
         }
+        self.warm_embeddings();
         let task = TaskId::new();
         let (cancel, control) = (CancellationToken::new(), RunControl::new());
         let deps = TaskDeps {
