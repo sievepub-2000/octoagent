@@ -111,7 +111,11 @@ impl Case {
             self.what
         );
         let size = e.size();
-        assert!((size.width - size.height).abs() <= 0.5, "a square button ({})", self.what);
+        assert!(
+            (size.width - size.height).abs() <= 0.5,
+            "a square button ({})",
+            self.what
+        );
     }
 
     fn count(&self, msgid: &str) -> usize {
