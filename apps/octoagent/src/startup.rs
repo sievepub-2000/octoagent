@@ -3738,6 +3738,8 @@ impl Controller {
             .iter()
             .map(|(label, patterns)| oa_platform_windows::dialogs::Filter { label, patterns })
             .collect();
+        // The picker runs on this thread until it closes: not a hang for the guard.
+        let _modal = crate::guard_link::modal();
         oa_platform_windows::dialogs::pick_files(self.panel_id(), title, &rows, multiple)
     }
 

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,37 @@ fn services_in_use() -> Vec<String> {
 /// Time between two starts of the guard.
 const RESPAWN_EVERY: Duration = Duration::from_secs(60);
 
+/// Modal dialogs open on the UI thread (a file picker): while one is, the thread runs the
+/// dialog's own message loop and the panel's timer cannot tick, but the program is not hung.
+static MODAL: AtomicU32 = AtomicU32::new(0);
+
+/// Held while a modal dialog runs on the UI thread; see [`modal`].
+#[must_use]
+pub struct Modal(());
+
+impl Drop for Modal {
+    fn drop(&mut self) {
+        MODAL.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A modal dialog is about to run on the UI thread (until the returned value is dropped): the
+/// heartbeat does not report the UI as stalled meanwhile, so the guard does not end it as hung.
+pub fn modal() -> Modal {
+    MODAL.fetch_add(1, Ordering::SeqCst);
+    Modal(())
+}
+
+/// What the heartbeat reports as `ui_stall_ms`: how far the UI thread's last tick is behind,
+/// when more than a beat; 0 while a modal dialog is open.
+fn ui_stall_ms(behind_ms: u64, modal_open: bool) -> u64 {
+    if modal_open || behind_ms <= BEAT.as_millis() as u64 {
+        0
+    } else {
+        behind_ms
+    }
+}
+
 /// Milliseconds on a monotonic clock (a wall-clock change must not look like a frozen window).
 fn now_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -127,7 +158,9 @@ impl GuardLink {
                 while !stop.load(Ordering::SeqCst) {
                     // A round takes about one beat; a much longer one means the computer slept.
                     // The window did not stall then, nothing ran: do not report it as frozen.
-                    if last_round.elapsed() > BEAT * 5 {
+                    // A modal dialog runs its own loop on the UI thread: the panel's timer waits.
+                    let modal_open = MODAL.load(Ordering::SeqCst) > 0;
+                    if last_round.elapsed() > BEAT * 5 || modal_open {
                         ui_tick.store(now_ms(), Ordering::SeqCst);
                     }
                     last_round = Instant::now();
@@ -135,11 +168,7 @@ impl GuardLink {
                     beat.services = services_in_use();
                     // The UI thread ticks every 30 ms; more than a beat behind means it is stuck.
                     let behind = now_ms().saturating_sub(ui_tick.load(Ordering::SeqCst));
-                    beat.ui_stall_ms = if behind > BEAT.as_millis() as u64 {
-                        behind
-                    } else {
-                        0
-                    };
+                    beat.ui_stall_ms = ui_stall_ms(behind, modal_open);
                     let delivered = matches!(oa_ipc::send(&guard_id, &IpcRequest::Heartbeat(beat)), Ok(true));
                     up.store(delivered, Ordering::SeqCst);
                     UP.store(delivered, Ordering::SeqCst);
@@ -233,5 +262,25 @@ fn spawn_guard(app_id: &str, data_dir: Option<&std::path::Path>) {
     match cmd.spawn() {
         Ok(child) => tracing::info!(pid = child.id(), "resident guard started"),
         Err(e) => tracing::warn!(exe = %exe.display(), "the resident guard could not be started: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_file_picker_is_not_reported_as_a_stalled_window() {
+        let long = 120_000;
+        assert_eq!(ui_stall_ms(long, false), long);
+        assert_eq!(ui_stall_ms(long, true), 0);
+        assert_eq!(ui_stall_ms(500, false), 0, "within a beat");
+        assert_eq!(MODAL.load(Ordering::SeqCst), 0);
+        {
+            let _outer = modal();
+            let _inner = modal();
+            assert_eq!(MODAL.load(Ordering::SeqCst), 2);
+        }
+        assert_eq!(MODAL.load(Ordering::SeqCst), 0, "closing the dialogs ends it");
     }
 }
