@@ -1244,10 +1244,13 @@ impl AgentHost {
         if !self.busy() {
             return None;
         }
-        let task = self.task_window()?;
+        // No window yet when the task started with the panel floating: the first dock (the
+        // document it opens itself) makes one the task's.
+        let task = self.task_window();
         // Cloned out first: an `if let` scrutinee's borrow would live through the block.
         let held = self.interruption.borrow().clone();
         if let Some(held) = held {
+            let task = task?;
             // Held, and the panel moved on: the card offers to continue there.
             return match state {
                 oa_core::bus::DockState::Docked { target, .. }
@@ -1278,10 +1281,14 @@ impl AgentHost {
             return None;
         }
         let expected = *self.expected_dock.borrow();
-        match oa_agent::interrupt::judge_dock(state, &task, expected.as_ref()) {
+        match oa_agent::interrupt::judge_dock(state, task.as_ref(), expected.as_ref()) {
             Judgement::Same => None,
             Judgement::Follow(window) => {
-                tracing::info!(title = %window.title, "the task follows the window it opened");
+                if task.is_some() {
+                    tracing::info!(title = %window.title, "the task follows the window it opened");
+                } else {
+                    tracing::info!(title = %window.title, "the task works in the window it docked to");
+                }
                 self.expected_dock.borrow_mut().take();
                 if let Ok(mut slot) = self.services.docked.lock() {
                     *slot = Some(window);

@@ -131,11 +131,20 @@ pub fn window_name(w: &WindowRef) -> String {
 /// The dock engine's state while a task runs on `task`: an interruption, or `None`. `expected`
 /// is the agent's own request for a new window (`DockTo` names it, `file.show` does not), still
 /// within [`EXPECT_FOR`]; such a dock is the task following its own document, not the user.
+///
+/// A task with no window yet (it started with the panel floating) takes the first window the
+/// panel docks to: usually the document it just opened, from then on judged like any other.
 pub fn judge_dock(
     state: &DockState,
-    task: &WindowRef,
+    task: Option<&WindowRef>,
     expected: Option<&(Option<oa_core::WindowId>, Instant)>,
 ) -> Judgement {
+    let Some(task) = task else {
+        return match state {
+            DockState::Docked { target, .. } => Judgement::Follow(target.clone()),
+            _ => Judgement::Same,
+        };
+    };
     match state {
         DockState::Docked { target, .. } if target.id == task.id => Judgement::Same,
         DockState::Docked { target, .. } => {
@@ -180,6 +189,8 @@ pub fn session_lost(summary: &str) -> bool {
         "connection to the office application was lost",
         "window lost",
         "window is gone",
+        // `ToolError::Fatal` for a closed or unreachable Office document (`args.rs`).
+        "document window was closed or is no longer reachable",
     ]
     .iter()
     .any(|m| s.contains(m))
@@ -265,7 +276,7 @@ mod tests {
         let new = win(9, AppKind::Excel, "Book2 - Excel", "EXCEL.EXE");
         for task in every_family() {
             assert_eq!(
-                judge_dock(&docked(&task), &task, None),
+                judge_dock(&docked(&task), Some(&task), None),
                 Judgement::Same,
                 "{task:?}"
             );
@@ -274,12 +285,12 @@ mod tests {
                 reason: "target_closed".into(),
             };
             assert_eq!(
-                judge_dock(&lost, &task, None),
+                judge_dock(&lost, Some(&task), None),
                 Judgement::Interrupt(Interruption::Closed { from: task.clone() })
             );
             // A tile opened another window, or the user docked elsewhere.
             assert_eq!(
-                judge_dock(&docked(&new), &task, None),
+                judge_dock(&docked(&new), Some(&task), None),
                 Judgement::Interrupt(Interruption::Switched {
                     from: task.clone(),
                     to: new.clone()
@@ -288,11 +299,14 @@ mod tests {
             // Minimized.
             let hidden = DockState::TargetHidden { target: task.clone() };
             assert_eq!(
-                judge_dock(&hidden, &task, None),
+                judge_dock(&hidden, Some(&task), None),
                 Judgement::Interrupt(Interruption::Hidden { from: task.clone() })
             );
             // Undocked by hand: the window is still there.
-            assert_eq!(judge_dock(&DockState::Floating, &task, None), Judgement::Same);
+            assert_eq!(
+                judge_dock(&DockState::Floating, Some(&task), None),
+                Judgement::Same
+            );
         }
     }
 
@@ -303,24 +317,24 @@ mod tests {
         let other = win(3, AppKind::TextEditor, "x.txt - 记事本", "notepad.exe");
         let named = (Some(made.id), Instant::now());
         assert_eq!(
-            judge_dock(&docked(&made), &task, Some(&named)),
+            judge_dock(&docked(&made), Some(&task), Some(&named)),
             Judgement::Follow(made.clone())
         );
         // Asked for one window, the user docked to another.
         assert!(matches!(
-            judge_dock(&docked(&other), &task, Some(&named)),
+            judge_dock(&docked(&other), Some(&task), Some(&named)),
             Judgement::Interrupt(Interruption::Switched { .. })
         ));
         // `file.show`: whatever opens next.
         let any = (None, Instant::now());
         assert_eq!(
-            judge_dock(&docked(&other), &task, Some(&any)),
+            judge_dock(&docked(&other), Some(&task), Some(&any)),
             Judgement::Follow(other.clone())
         );
         // Too long ago.
         let stale = (None, Instant::now() - EXPECT_FOR - Duration::from_secs(1));
         assert!(matches!(
-            judge_dock(&docked(&other), &task, Some(&stale)),
+            judge_dock(&docked(&other), Some(&task), Some(&stale)),
             Judgement::Interrupt(_)
         ));
     }
@@ -379,5 +393,35 @@ mod tests {
         assert!(session_lost("ERROR: unknown session"));
         assert!(session_lost("connection to the office application was lost"));
         assert!(!session_lost("wrote 120 characters"));
+        // The exact text `document.*` tools fail with when the window was closed.
+        let fatal = crate::args::office_error(oa_office::OfficeError::Disconnected);
+        assert!(session_lost(&fatal.to_string()), "{fatal}");
+        assert!(session_lost(
+            "The document window was closed or is no longer reachable."
+        ));
+    }
+
+    #[test]
+    fn a_task_that_started_floating_follows_its_own_document_and_is_held_when_it_closes() {
+        for made in every_family() {
+            // `document.create` (or `file.show`) docked the panel to the window it opened.
+            let asked = (Some(made.id), Instant::now());
+            assert_eq!(
+                judge_dock(&docked(&made), None, Some(&asked)),
+                Judgement::Follow(made.clone()),
+                "{made:?}"
+            );
+            // Nothing else is anything to a task with no window yet.
+            let lost = DockState::Lost {
+                reason: "target_closed".into(),
+            };
+            assert_eq!(judge_dock(&lost, None, None), Judgement::Same);
+            assert_eq!(judge_dock(&DockState::Floating, None, None), Judgement::Same);
+            // From then on it is the task's window: the user closing it holds the task.
+            assert_eq!(
+                judge_dock(&lost, Some(&made), None),
+                Judgement::Interrupt(Interruption::Closed { from: made.clone() })
+            );
+        }
     }
 }
