@@ -634,9 +634,9 @@ fn every_document_call_written_before_still_parses() {
 
 #[test]
 fn document_arguments_refuse_unknown_fields_by_name() {
-    let e = serde_json::from_str::<SaveArgs>(r#"{"where":"as","path":"a.docx","overwrite":true}"#)
+    let e = serde_json::from_str::<SaveArgs>(r#"{"where":"as","path":"a.docx","replace":true}"#)
         .expect_err("unknown field");
-    assert!(e.to_string().contains("unknown field `overwrite`"), "{e}");
+    assert!(e.to_string().contains("unknown field `replace`"), "{e}");
     let e = serde_json::from_str::<SaveArgs>(r#"{"where":"as"}"#).expect_err("no path");
     assert!(e.to_string().contains("path"), "{e}");
     let e = serde_json::from_str::<CreateArgs>(r#"{"kind":"word","name":"x"}"#).expect_err("unknown field");

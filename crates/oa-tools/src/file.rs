@@ -29,7 +29,8 @@ pub struct FileWriteArgs {
     pub name: String,
     /// Full file content. For .csv, a header row first; for .json, valid JSON.
     pub content: String,
-    /// Replace an existing file with the same name in the output folder (default false = make the name unique).
+    /// Replace an existing file with the same name, only after the user agreed (default false: a
+    /// name that is taken is refused).
     #[serde(default)]
     pub overwrite: bool,
 }
@@ -159,38 +160,6 @@ fn target_dir(ctx: &ToolContext) -> PathBuf {
     }
 }
 
-/// Make a path unique by appending " (2)", " (3)" … before the extension.
-///
-/// `oa-office-com`'s copy is Windows-only; this one works everywhere so the tool behaves the
-/// same on every platform.
-fn unique_path(path: &Path) -> PathBuf {
-    if !path.exists() {
-        return path.to_path_buf();
-    }
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = path
-        .extension()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let parent = path
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    for n in 2..1000u32 {
-        let candidate = if ext.is_empty() {
-            parent.join(format!("{stem} ({n})"))
-        } else {
-            parent.join(format!("{stem} ({n}).{ext}"))
-        };
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    path.to_path_buf()
-}
-
 /// Validate content *before* it reaches the disk: JSON must parse, CSV columns must agree.
 fn validate(format: Format, content: &str) -> Result<(), ToolError> {
     match format {
@@ -217,9 +186,10 @@ impl Tool for FileWrite {
     }
 
     fn description(&self) -> &'static str {
-        "Write a text file (.md .txt .csv .html .json) and read it back to verify. In background \
-         mode the file lands in the output folder, in foreground mode on the Desktop; a folder in \
-         `name` is ignored. For docx/xlsx/pptx use document.create instead. Example: \
+        "Write a text file (.md .txt .csv .html .json) and read it back to verify. It goes to the \
+         output folder in background mode, else the Desktop; a folder in `name` is ignored. A taken \
+         name is refused: set `overwrite` only if the user agreed. For docx/xlsx/pptx use \
+         document.create. Example: \
          {\"name\":\"sales.csv\",\"content\":\"city,amount\\nBeijing,120\\n\",\"overwrite\":false}"
     }
 
@@ -283,11 +253,15 @@ impl Tool for FileWrite {
             let dir = target_dir(ctx);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| ToolError::Fatal(format!("could not prepare {}: {e}", dir.display())))?;
-            let path = if args.overwrite {
-                dir.join(&name)
-            } else {
-                unique_path(&dir.join(&name))
-            };
+            let path = dir.join(&name);
+            // Replacing a file needs the user's word (S2b, 2026-10-18): the model asks them first.
+            if !args.overwrite && path.exists() {
+                return Err(ToolError::InvalidArgs(format!(
+                    "{} already exists. Ask the user whether to replace it, and only if they agree \
+                     call again with \"overwrite\":true; otherwise use another name",
+                    path.display()
+                )));
+            }
             let mut bytes = Vec::new();
             bytes.extend_from_slice(format.bom());
             bytes.extend_from_slice(args.content.as_bytes());

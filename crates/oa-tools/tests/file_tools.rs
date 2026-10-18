@@ -222,15 +222,21 @@ async fn a_folder_in_the_name_is_dropped_not_followed() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_same_name_twice_makes_a_unique_second_file() {
+async fn a_name_that_is_taken_is_refused_without_overwrite() {
     let out = tempfile::tempdir().expect("temp dir");
     let h = bg_ctx(out.path());
     let first = content_path(&ok(FileWrite.run(&h, args("note.md", "one")).await));
-    let second = content_path(&ok(FileWrite.run(&h, args("note.md", "two")).await));
-    assert_ne!(first, second);
-    assert_eq!(second.file_name().and_then(|s| s.to_str()), Some("note (2).md"));
+    let err = FileWrite
+        .run(&h, args("note.md", "two"))
+        .await
+        .expect_err("the second write must not replace the first");
+    assert!(err.to_string().contains("overwrite"), "{err}");
     assert_eq!(std::fs::read_to_string(&first).expect("read"), "one");
-    assert_eq!(std::fs::read_to_string(&second).expect("read"), "two");
+    assert_eq!(
+        std::fs::read_dir(out.path()).expect("list").count(),
+        1,
+        "no second file either"
+    );
 }
 
 #[tokio::test]

@@ -129,6 +129,10 @@ pub struct SaveArgs {
     /// Only set this when the user asked to keep the original.
     #[serde(default)]
     pub keep_original: bool,
+    /// Replace a file that already exists at the `as` / `pdf` path. Only after the user agreed:
+    /// without it a save to an existing file is refused.
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 /// `where` of [`SaveArgsRepr`].
@@ -150,6 +154,8 @@ struct SaveArgsRepr {
     path: Option<String>,
     #[serde(default)]
     keep_original: bool,
+    #[serde(default)]
+    overwrite: bool,
 }
 
 impl<'de> Deserialize<'de> for SaveArgs {
@@ -172,6 +178,7 @@ impl<'de> Deserialize<'de> for SaveArgs {
         Ok(SaveArgs {
             target,
             keep_original: repr.keep_original,
+            overwrite: repr.overwrite,
         })
     }
 }
@@ -341,14 +348,14 @@ fn save_target_for(ctx: &ToolContext, args: &SaveArgs, kind: DocKind) -> Result<
             let local = match &args.target {
                 SaveWhere::As { .. } => SaveArgs {
                     target: SaveWhere::As { path: name },
-                    keep_original: args.keep_original,
+                    ..args.clone()
                 },
                 _ => SaveArgs {
                     target: SaveWhere::Pdf { path: name },
-                    keep_original: args.keep_original,
+                    ..args.clone()
                 },
             };
-            return Ok(save_target_in(&local, kind, &folder));
+            return refuse_existing(save_target_in(&local, kind, &folder), args.overwrite);
         }
     }
     // Background (or a bare name): the file name only, in the default folder.
@@ -357,17 +364,34 @@ fn save_target_for(ctx: &ToolContext, args: &SaveArgs, kind: DocKind) -> Result<
             target: SaveWhere::As {
                 path: file_name_of(path),
             },
-            keep_original: args.keep_original,
+            ..args.clone()
         },
         SaveWhere::Pdf { path } => SaveArgs {
             target: SaveWhere::Pdf {
                 path: file_name_of(path),
             },
-            keep_original: args.keep_original,
+            ..args.clone()
         },
         SaveWhere::InPlace => args.clone(),
     };
-    Ok(save_target_in(&local, kind, &output_base(ctx)))
+    refuse_existing(save_target_in(&local, kind, &output_base(ctx)), args.overwrite)
+}
+
+/// A save to a file that already exists needs the user's word (S2b, 2026-10-18): the model asks
+/// them, then calls again with `overwrite`. Saving in place is the document's own file and is
+/// never refused.
+fn refuse_existing(target: SaveTarget, overwrite: bool) -> Result<SaveTarget, ToolError> {
+    let path = match &target {
+        SaveTarget::SaveAs { path } | SaveTarget::ExportPdf { path } => path,
+        SaveTarget::Save => return Ok(target),
+    };
+    if !overwrite && std::path::Path::new(path).exists() {
+        return Err(ToolError::InvalidArgs(format!(
+            "{path} already exists. Ask the user whether to replace it, and only if they agree \
+             call again with \"overwrite\":true; otherwise save under another name"
+        )));
+    }
+    Ok(target)
 }
 
 /// A template file the document may be built from: an existing Office file of the right family
@@ -459,7 +483,7 @@ pub fn save_target_in(args: &SaveArgs, kind: DocKind, base: &std::path::Path) ->
     match &args.target {
         SaveWhere::InPlace => SaveTarget::Save,
         SaveWhere::As { path } => SaveTarget::SaveAs {
-            path: resolve_save_path_in(path, kind, base).display().to_string(),
+            path: base.join(save_file_name(path, kind)).display().to_string(),
         },
         SaveWhere::Pdf { path } => {
             // A PDF keeps its own extension whatever the document kind is.
@@ -475,7 +499,7 @@ pub fn save_target_in(args: &SaveArgs, kind: DocKind, base: &std::path::Path) ->
                 with_dir.with_extension("pdf")
             };
             SaveTarget::ExportPdf {
-                path: unique(&pdf).display().to_string(),
+                path: pdf.display().to_string(),
             }
         }
     }
@@ -485,16 +509,21 @@ pub fn save_target_in(args: &SaveArgs, kind: DocKind, base: &std::path::Path) ->
 /// A model-supplied folder — absolute or not — is dropped and only the file name is kept, so a
 /// background save can never escape the folder the user chose.
 fn resolve_save_path_in(path: &str, kind: DocKind, base: &std::path::Path) -> PathBuf {
+    unique(&base.join(save_file_name(path, kind)))
+}
+
+/// The file name of a save: the last part of what the model wrote, with the kind's extension
+/// when it has none.
+fn save_file_name(path: &str, kind: DocKind) -> PathBuf {
     let raw = PathBuf::from(path.trim());
     let name = raw
         .file_name()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(safe_stem(path)));
-    let with_ext = match name.extension() {
+    match name.extension() {
         Some(_) => name,
         None => name.with_extension(extension_of(kind)),
-    };
-    unique(&base.join(with_ext))
+    }
 }
 
 /// Timestamp used in backup file names: `YYYYMMDD-HHMMSS`.
@@ -931,10 +960,10 @@ impl Tool for DocumentSave {
     }
 
     fn description(&self) -> &'static str {
-        "Save the attached document: `in_place` back to its own file, `as` to a new file (a bare \
-         name lands on the Desktop, and an existing name is never overwritten), or `pdf`. Set \
-         `keep_original` only when the user asked to keep the original. In background mode files \
-         are saved into the output folder and no window is shown. Example: \
+        "Save the attached document: `in_place` to its own file, `as` a new file (a bare name \
+         goes to the Desktop) or `pdf`. An existing file is refused: ask the user, and set \
+         `overwrite` only if they agree to replace it. `keep_original` only when the user asked \
+         to keep the original. Background mode saves into the output folder. Example: \
          {\"where\":\"in_place\",\"keep_original\":false}"
     }
 
@@ -950,10 +979,12 @@ impl Tool for DocumentSave {
         AppMask::ALWAYS
     }
 
-    fn risk(&self, _args: &serde_json::Value) -> Risk {
-        // Every save writes a file. A save-as is never a loss because the path is made unique
-        // first, so all three targets sit at the same level.
-        Risk::SaveFile
+    fn risk(&self, args: &serde_json::Value) -> Risk {
+        // Every save writes a file; replacing a file the user already has is not an ordinary save.
+        match decode::<SaveArgs>(args.clone()) {
+            Ok(a) if a.overwrite && !matches!(a.target, SaveWhere::InPlace) => Risk::Destructive,
+            _ => Risk::SaveFile,
+        }
     }
 
     fn title(&self, args: &serde_json::Value) -> String {
@@ -2417,6 +2448,7 @@ mod arg_tests {
                 path: "演示稿".into(),
             },
             keep_original: false,
+            overwrite: false,
         };
         let SaveTarget::ExportPdf { path } = save_target_of(&args, DocKind::PowerPoint) else {
             panic!("a pdf request must produce a pdf export");
@@ -2463,6 +2495,7 @@ mod arg_tests {
         let args = SaveArgs {
             target: SaveWhere::InPlace,
             keep_original: false,
+            overwrite: false,
         };
         assert_eq!(save_target_of(&args, DocKind::Word), SaveTarget::Save);
     }
@@ -2535,12 +2568,67 @@ mod arg_tests {
                 path: "C:\\Windows\\evil.docx".into(),
             },
             keep_original: false,
+            overwrite: false,
         };
         let SaveTarget::SaveAs { path } = save_target_in(&args, DocKind::Word, out.path()) else {
             panic!("save-as");
         };
         assert!(PathBuf::from(&path).starts_with(out.path()), "{path}");
         assert!(path.ends_with("evil.docx"), "{path}");
+    }
+
+    #[test]
+    fn saving_over_an_existing_file_needs_overwrite() {
+        let out = tempfile::tempdir().expect("temp dir");
+        let ctx = bg_ctx(out.path());
+        std::fs::write(out.path().join("报告.docx"), b"old").expect("write");
+        std::fs::write(out.path().join("报告.pdf"), b"old").expect("write");
+        let save = |target: SaveWhere, overwrite: bool| {
+            save_target_for(
+                &ctx,
+                &SaveArgs {
+                    target,
+                    keep_original: false,
+                    overwrite,
+                },
+                DocKind::Word,
+            )
+        };
+        let as_ = || SaveWhere::As {
+            path: "报告".into()
+        };
+        let pdf = || SaveWhere::Pdf {
+            path: "报告".into()
+        };
+        let err = save(as_(), false).expect_err("an existing file is refused");
+        assert!(err.to_string().contains("overwrite"), "{err}");
+        assert!(save(pdf(), false).is_err(), "a PDF too");
+        let Ok(SaveTarget::SaveAs { path }) = save(as_(), true) else {
+            panic!("with overwrite the same path is used");
+        };
+        assert_eq!(PathBuf::from(path), out.path().join("报告.docx"));
+        assert!(matches!(
+            save(
+                SaveWhere::As {
+                    path: "新的".into()
+                },
+                false
+            ),
+            Ok(SaveTarget::SaveAs { .. })
+        ));
+        assert_eq!(
+            save(SaveWhere::InPlace, false).ok(),
+            Some(SaveTarget::Save),
+            "in place is never refused"
+        );
+        assert_eq!(
+            DocumentSave.risk(&serde_json::json!({ "where": "as", "path": "a", "overwrite": true })),
+            Risk::Destructive
+        );
+        assert_eq!(
+            DocumentSave.risk(&serde_json::json!({ "where": "in_place", "overwrite": true })),
+            Risk::SaveFile
+        );
     }
 
     /// A background context whose output folder is `dir`; no driver, no document.
