@@ -129,8 +129,16 @@ mod tests {
 
     #[test]
     fn an_unavailable_service_hands_tasks_to_the_fallback_until_its_time_is_up() {
+        use std::io::{Read, Write};
+        // The fallback's service: answers HTTP once (the reachability check asks it).
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf);
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        });
         let mut llm = LlmSettings::default();
         let mut busy = llm.profiles[0].clone();
         busy.id = "busy".into();
@@ -145,6 +153,7 @@ mod tests {
         assert_eq!(fallback_for(&llm, &busy).map(|p| p.id.as_str()), Some("spare"));
         mark_unavailable(&busy.base_url, Instant::now());
         assert!(!unavailable(&busy.base_url), "time is up");
+        server.join().expect("server");
     }
 
     #[test]
