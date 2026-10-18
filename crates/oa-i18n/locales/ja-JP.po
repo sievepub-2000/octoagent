@@ -3528,3 +3528,9 @@ msgstr "レンダラー："
 
 msgid "The agent is still starting; your message is sent as soon as it is ready."
 msgstr "エージェントはまだ起動中です。準備ができ次第メッセージを送信します。"
+
+msgid "Language packs"
+msgstr "言語パック"
+
+msgid "Themes"
+msgstr "テーマ"

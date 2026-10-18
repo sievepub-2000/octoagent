@@ -6900,6 +6900,126 @@ impl Controller {
         });
         let this = Rc::clone(self);
         vm.on_button(move |key| this.settings_action(&key));
+
+        // Interface language and theme lists (view-rendered under General and Appearance).
+        let this = Rc::clone(self);
+        vm.on_select_language(move |locale| {
+            let mut next = this.settings().clone();
+            next.general.language = locale.to_string();
+            this.replace_settings(next);
+            this.refresh_settings_now();
+        });
+        let this = Rc::clone(self);
+        vm.on_install_language(move || {
+            let packs = this.i18n.tr("Language packs");
+            let paths = this.pick(
+                &this.i18n.tr("Install language pack…"),
+                &[(&packs, "*.oalang")],
+                false,
+            );
+            if let Some(path) = paths.into_iter().next() {
+                let note = match this.i18n.install_pack(&path) {
+                    Ok(info) => tr1(&this.i18n, "Language pack installed: {0}", &info.name),
+                    Err(e) => tr1(
+                        &this.i18n,
+                        "Could not install the language pack: {0}",
+                        &e.to_string(),
+                    ),
+                };
+                this.chat.borrow_mut().push_system(&note, "", "");
+                this.refresh_settings_now();
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_uninstall_language(move |locale| {
+            if let Err(e) = this.i18n.uninstall(&locale) {
+                tracing::warn!(%locale, "could not remove the language pack: {e}");
+            }
+            this.refresh_settings_now();
+        });
+        let this = Rc::clone(self);
+        vm.on_select_theme(move |id| {
+            let mut next = this.settings().clone();
+            next.theme.id = id.to_string();
+            this.replace_settings(next);
+            this.refresh_settings_now();
+        });
+        let this = Rc::clone(self);
+        vm.on_install_theme(move || {
+            let themes = this.i18n.tr("Themes");
+            let paths = this.pick(&this.i18n.tr("Install theme…"), &[(&themes, "*.octheme")], false);
+            if let Some(path) = paths.into_iter().next() {
+                let result = this.state.borrow_mut().themes.install(&path);
+                let note = match result {
+                    Ok(meta) => tr1(&this.i18n, "Theme installed: {0}", &meta.name),
+                    Err(e) => tr1(&this.i18n, "Could not install the theme: {0}", &e.to_string()),
+                };
+                this.chat.borrow_mut().push_system(&note, "", "");
+                this.refresh_settings_now();
+            }
+        });
+        let this = Rc::clone(self);
+        vm.on_uninstall_theme(move |id| {
+            let result = this.state.borrow_mut().themes.uninstall(&id);
+            if let Err(e) = result {
+                tracing::warn!(%id, "could not remove the theme: {e}");
+            }
+            this.refresh_settings_now();
+        });
+    }
+
+    fn refresh_settings_now(self: &Rc<Self>) {
+        if let Some(app) = self.window.upgrade() {
+            self.refresh_settings(&app);
+        }
+    }
+
+    /// The rows of the language list and the theme cards.
+    fn fill_languages_and_themes(&self, vm: &SettingsVM<'_>) {
+        let st = self.state.borrow();
+        // "Follow the system" resolves to one of these: that one is ticked.
+        let current = self.i18n.locale();
+        let languages: Vec<oa_ui::LangRow> = self
+            .i18n
+            .available()
+            .into_iter()
+            .map(|l| oa_ui::LangRow {
+                selected: l.locale == current,
+                locale: l.locale.into(),
+                name: l.name.into(),
+                native_name: l.native_name.into(),
+                builtin: l.builtin,
+                completeness: l.completeness,
+            })
+            .collect();
+        vm.set_languages(ModelRc::from(Rc::new(VecModel::from(languages))));
+        let t = &st.settings.theme;
+        let themes: Vec<oa_ui::ThemeCard> = st
+            .themes
+            .list()
+            .into_iter()
+            .map(|m| {
+                let swatch = st.themes.resolve(&m.id, t.glass_opacity, false).ok();
+                let pick = |f: fn(&oa_theme::ResolvedTheme) -> oa_theme::Rgba| {
+                    swatch
+                        .as_ref()
+                        .map_or(slint::Color::default(), |r| oa_ui::theme::color(f(r)))
+                };
+                oa_ui::ThemeCard {
+                    selected: m.id == t.id,
+                    swatch_bg: pick(|r| r.surface_glass),
+                    swatch_card: pick(|r| r.surface_card),
+                    swatch_accent: pick(|r| r.accent),
+                    id: m.id.into(),
+                    name: m.name.into(),
+                    author: m.author.into(),
+                    builtin: m.builtin,
+                    dark: m.dark,
+                    glass: m.is_glass,
+                }
+            })
+            .collect();
+        vm.set_themes(ModelRc::from(Rc::new(VecModel::from(themes))));
     }
 
     /// Apply one settings edit, persist it and refresh the page.
@@ -7087,6 +7207,7 @@ impl Controller {
             .insert("update.current", env!("CARGO_PKG_VERSION").to_owned());
         let groups = settings_ui::build_groups(&st.settings, &tr, &query, &extras);
         vm.set_groups(ModelRc::from(Rc::new(VecModel::from(groups))));
+        self.fill_languages_and_themes(&vm);
     }
 
     // ── Settings → Models: one editor for every vendor ───────────────────────────────────────

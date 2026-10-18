@@ -324,7 +324,9 @@ export component Button inherits Rectangle {
             alignment: center;
             Icon { name: root.icon; color: root.ink; size: 16px; }
         }
+        // The button carries the name; its caption stays out of the accessibility tree.
         if root.text != "": Text {
+            accessible-role: none;
             text: root.text;
             font-size: Theme.size-body;
             color: root.ink;

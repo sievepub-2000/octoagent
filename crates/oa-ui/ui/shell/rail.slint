@@ -182,6 +182,7 @@ export component Rail inherits Rectangle {
             height: 20px;
             accessible-role: button;
             accessible-label: ShellVM.health-detail;
+            accessible-action-default => { ShellVM.health-clicked(); }
             StatusDot {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -203,7 +204,9 @@ export component Rail inherits Rectangle {
             height: 16px;
             accessible-role: button;
             accessible-label: I18n.tr("About OctoAgent", I18n.rev);
+            accessible-action-default => { Nav.go("about"); }
             Text {
+                accessible-role: none;
                 width: parent.width;
                 text: "v" + ShellVM.version;
                 font-size: 10px;

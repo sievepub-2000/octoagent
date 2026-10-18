@@ -80,7 +80,9 @@ export component TitleBar inherits Rectangle {
                     border-color: Theme.border-subtle;
                     background: badge-ta.has-hover ? Theme.surface-card-hover : Theme.surface-card;
                     accessible-role: button;
-                    accessible-label: I18n.trf("Model: {0}", ShellVM.model.name, I18n.rev);
+                    // The chip's own text names it; the Text inside stays out of the tree (B5).
+                    accessible-label: chip-text.text == "" ? I18n.tr("Model", I18n.rev) : I18n.trf("Model: {0}", chip-text.text, I18n.rev);
+                    accessible-action-default => { ShellVM.model-menu(badge.absolute-position.x, badge.absolute-position.y + badge.height); }
                     badge-row := HorizontalLayout {
                         padding-left: 7px;
                         padding-right: 7px;
@@ -91,7 +93,8 @@ export component TitleBar inherits Rectangle {
                             if ShellVM.model.busy: Spinner { size: 10px; }
                             if !ShellVM.model.busy: StatusDot { status: ShellVM.model.health; size: 7px; }
                         }
-                        Text {
+                        chip-text := Text {
+                            accessible-role: none;
                             text: ShellVM.model.name;
                             font-size: Theme.size-caption;
                             color: Theme.text-secondary;

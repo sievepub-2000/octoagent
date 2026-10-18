@@ -3528,3 +3528,9 @@ msgstr "렌더러:"
 
 msgid "The agent is still starting; your message is sent as soon as it is ready."
 msgstr "에이전트가 아직 시작 중입니다. 준비되는 즉시 메시지를 보냅니다."
+
+msgid "Language packs"
+msgstr "언어 팩"
+
+msgid "Themes"
+msgstr "테마"

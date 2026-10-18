@@ -1383,7 +1383,7 @@ msgid "Collapse history"
 msgstr "收起对话栏"
 
 msgid "Conversations"
-msgstr "对话"
+msgstr "对话记录"
 
 msgid "Delete"
 msgstr "删除"
@@ -3528,3 +3528,9 @@ msgstr "渲染器："
 
 msgid "The agent is still starting; your message is sent as soon as it is ready."
 msgstr "智能体还在启动，准备好后会立即发送你的消息。"
+
+msgid "Language packs"
+msgstr "语言包"
+
+msgid "Themes"
+msgstr "主题"

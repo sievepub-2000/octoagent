@@ -477,7 +477,7 @@ export component SettingsView inherits VerticalLayout {
             title: I18n.tr("All", I18n.rev);
             icon: "grid";
             selected: root.group-filter == "";
-            clicked => { root.group-filter = ""; }
+            clicked => { root.group-filter = ""; list.viewport-y = 0; }
         }
         for g[i] in SettingsVM.groups: TabCell {
             x: TabGrid.x-of(i + 1, parent.width);
@@ -487,21 +487,25 @@ export component SettingsView inherits VerticalLayout {
             title: g.title;
             icon: g.icon;
             selected: root.group-filter == g.id;
-            clicked => { root.group-filter = g.id; }
+            clicked => { root.group-filter = g.id; list.viewport-y = 0; }
         }
     }
     property <string> group-filter: "";
 
-    Flickable {
+    // A tab shows its group from the top. Hidden groups stay in the layout with no height, so the
+    // gap between groups is their own padding, not the layout's spacing: spacing added one gap per
+    // hidden group above the shown one (B3, 2026-10-18).
+    list := Flickable {
         vertical-stretch: 1;
         viewport-height: body.preferred-height;
         body := VerticalLayout {
             width: parent.width;
-            spacing: Theme.space-m;
+            spacing: 0px;
             alignment: start;
 
             for g in SettingsVM.groups: VerticalLayout {
                 visible: root.group-filter == "" || root.group-filter == g.id;
+                padding-bottom: self.visible ? Theme.space-m : 0px;
                 height: self.visible ? self.preferred-height : 0px;
                 Card {
                     VerticalLayout {

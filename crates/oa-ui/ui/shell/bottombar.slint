@@ -49,7 +49,9 @@ component BarButton inherits Rectangle {
                 if root.badge > 0: Badge { count: root.badge; x: 12px; y: -4px; }
             }
         }
+        // The button carries the name; its caption stays out of the accessibility tree (B6).
         if !root.compact: Text {
+            accessible-role: none;
             text: root.label;
             font-size: Theme.size-small;
             color: root.tint;
