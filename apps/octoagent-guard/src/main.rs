@@ -273,14 +273,31 @@ mod guard {
             tx: tx.clone(),
         };
         let launch_main = args.at_login;
-        win::run_tray("OctoAgent", CMD_OPEN, menu, on_command, move |tray| {
+        let mut supervisor = None;
+        win::run_tray("OctoAgent", CMD_OPEN, menu, on_command, |tray| {
             let spawned = std::thread::Builder::new()
                 .name("guard-supervisor".into())
                 .spawn(move || supervise(ctx, &rx, &tray, launch_main));
-            if let Err(e) = spawned {
-                tracing::error!("supervisor thread: {e}");
+            match spawned {
+                Ok(handle) => supervisor = Some(handle),
+                Err(e) => tracing::error!("supervisor thread: {e}"),
             }
         })?;
+        // The supervisor owns the services and stops them as it returns. Returning from main
+        // first ended the process with them still running: the next guard or setup found an
+        // embedding gateway nobody owned (2026-10-18).
+        if let Some(handle) = supervisor {
+            let _ = tx.send(Command::Menu(CMD_QUIT));
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                tracing::warn!("the supervisor did not stop in time; services may still run");
+            }
+        }
         tracing::info!("guard stopped");
         Ok(())
     }

@@ -327,7 +327,7 @@ fn run(ctx: &Ctx, state: &mut State) -> Result<Report, ProvisionError> {
         let account = Account {
             username: "octoagent".into(),
             email: ACCOUNT_EMAIL.into(),
-            password: crate::random_hex(18),
+            password: account_password(),
         };
         let (status, v) = call(
             "POST",
@@ -516,8 +516,23 @@ fn run(ctx: &Ctx, state: &mut State) -> Result<Report, ProvisionError> {
     Ok(report)
 }
 
+/// A password WeKnora takes: 8 to 32 characters with a letter and a digit. 36 hex digits were
+/// refused (HTTP 400, code 1010), so set-up never got past the account (2026-10-18).
+fn account_password() -> String {
+    format!("Oa1{}", crate::random_hex(12))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_account_password_meets_weknoras_rules() {
+        let p = super::account_password();
+        assert!((8..=32).contains(&p.len()), "{p}");
+        assert!(p.chars().any(|c| c.is_ascii_alphabetic()), "{p}");
+        assert!(p.chars().any(|c| c.is_ascii_digit()), "{p}");
+        assert_ne!(p, super::account_password());
+    }
+
     use super::*;
 
     #[test]
