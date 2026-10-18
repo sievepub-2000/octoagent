@@ -3525,3 +3525,6 @@ msgstr "「設定 → モデル」で予備のモデルを設定すると、そ�
 
 msgid "Renderer:"
 msgstr "レンダラー："
+
+msgid "The agent is still starting; your message is sent as soon as it is ready."
+msgstr "エージェントはまだ起動中です。準備ができ次第メッセージを送信します。"

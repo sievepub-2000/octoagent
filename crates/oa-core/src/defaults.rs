@@ -61,6 +61,14 @@ pub fn sync(dir: &Path, files: &[(String, String)]) -> std::io::Result<SyncRepor
         .map(|(p, h)| (p.to_owned(), h.to_owned()))
         .collect();
     let mut report = SyncReport::default();
+    // Every built-in text is the one last written or noted: nothing can need writing, so the
+    // files themselves are not read (this runs before the first window, 0.1.22 S1).
+    if files
+        .iter()
+        .all(|(rel, content)| record.get(rel).is_some_and(|h| *h == hash(content.as_bytes())))
+    {
+        return Ok(report);
+    }
     for (rel, content) in files {
         let mut path = dir.to_path_buf();
         for part in rel.split('/') {
@@ -105,6 +113,21 @@ pub fn sync(dir: &Path, files: &[(String, String)]) -> std::io::Result<SyncRepor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unchanged_version_leaves_the_folder_alone() {
+        let tmp = std::env::temp_dir().join(format!("oa-defaults-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let v1 = vec![("a.md".to_owned(), "one".to_owned())];
+        assert_eq!(sync(&tmp, &v1).expect("first").written.len(), 1);
+        std::fs::write(tmp.join("a.md"), "mine").expect("edit");
+        assert_eq!(sync(&tmp, &v1).expect("again"), SyncReport::default());
+        assert_eq!(std::fs::read_to_string(tmp.join("a.md")).expect("a"), "mine");
+        std::fs::remove_file(tmp.join("a.md")).expect("delete");
+        assert_eq!(sync(&tmp, &v1).expect("deleted"), SyncReport::default());
+        assert!(!tmp.join("a.md").exists(), "deleted on purpose stays deleted");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn unedited_files_follow_new_versions_and_edited_ones_stay() {

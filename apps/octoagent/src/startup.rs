@@ -814,6 +814,12 @@ pub struct Controller {
     /// The agent loop and its tools (§10); `None` if its runtime could not start. Replaced as a
     /// whole when the work mode changes (§11.0).
     agent: RefCell<Option<crate::agent_host::AgentHost>>,
+    /// The first agent is still being built on its own thread (0.1.22: the panel shows first).
+    agent_starting: std::cell::Cell<bool>,
+    /// Sent before the first agent was ready: it runs once the agent is there.
+    queued_task: RefCell<Option<(String, Vec<Vec<u8>>)>>,
+    /// The interrupted task continues once the first agent is ready.
+    resume_when_ready: std::cell::Cell<bool>,
     /// Drains the agent's messages on the UI thread.
     agent_timer: RefCell<Option<slint::Timer>>,
     /// When agent messages last arrived or a task last ran (see `pace_agent`).
@@ -948,6 +954,8 @@ enum Bg {
     ProfileModels(Result<Vec<String>, String>),
     /// A "Test connection" of the Models editor ended (the line to show).
     ProfileTested(String),
+    /// The first agent, built off the UI thread (`None` when it could not start).
+    AgentReady(Box<Option<crate::agent_host::AgentHost>>),
     /// Installing the program behind a tile ended (see `provide_program`).
     #[cfg(windows)]
     Provisioned {
@@ -983,13 +991,33 @@ impl Controller {
             paths.tools_dir.clone(),
         );
         let kb = crate::knowledge::open_default(&paths.kb_dir);
-        let agent = new_agent_host(
-            &settings,
-            &paths,
-            std::slice::from_ref(&templates_dir),
-            &ext,
-            kb.clone(),
-        );
+        // The agent (Office plugins, installed programs, keys, tools) is built on its own thread
+        // so the panel paints first; it arrives as `Bg::AgentReady`.
+        let agent_starting = {
+            let (settings, paths, templates_dir, kb, tx) = (
+                settings.clone(),
+                paths.clone(),
+                templates_dir.clone(),
+                kb.clone(),
+                bg_tx.clone(),
+            );
+            std::thread::Builder::new()
+                .name("oa-agent-start".into())
+                .spawn(move || {
+                    let started = std::time::Instant::now();
+                    let ext = crate::extensions::Extensions::new(
+                        paths.skills_dir.clone(),
+                        paths.plugins_dir.clone(),
+                        paths.mcp_dir.clone(),
+                        paths.tools_dir.clone(),
+                    );
+                    let host =
+                        new_agent_host(&settings, &paths, std::slice::from_ref(&templates_dir), &ext, kb);
+                    tracing::info!(ms = started.elapsed().as_millis(), "agent built");
+                    let _ = tx.send(Bg::AgentReady(Box::new(host)));
+                })
+                .is_ok()
+        };
         Rc::new(Controller {
             window,
             store,
@@ -1009,7 +1037,10 @@ impl Controller {
             reading: RefCell::new(None),
             read_timer: RefCell::new(None),
             document_text: RefCell::new(String::new()),
-            agent: RefCell::new(agent),
+            agent: RefCell::new(None),
+            agent_starting: std::cell::Cell::new(agent_starting),
+            queued_task: RefCell::new(None),
+            resume_when_ready: std::cell::Cell::new(false),
             agent_timer: RefCell::new(None),
             agent_fast_at: std::cell::Cell::new(None),
             kb_search_timer: slint::Timer::default(),
@@ -2534,6 +2565,14 @@ impl Controller {
         {
             timer.restart();
         }
+        if self.agent_starting.get() && self.agent.borrow().is_none() {
+            *self.queued_task.borrow_mut() = Some((text.to_owned(), images_png));
+            let note = self
+                .i18n
+                .tr("The agent is still starting; your message is sent as soon as it is ready.");
+            self.chat.borrow_mut().push_system(&note, "", "");
+            return;
+        }
         let agent_ref = self.agent.borrow();
         let Some(agent) = agent_ref.as_ref() else {
             let note = self
@@ -3484,6 +3523,7 @@ impl Controller {
                 Bg::Hotkey(_) => {}
                 Bg::OcrText(result) => self.ocr_captured(result),
                 Bg::ProfileModels(result) => self.profile_models(result),
+                Bg::AgentReady(host) => self.agent_ready(*host),
                 Bg::ProfileTested(line) => {
                     if let Some(app) = self.window.upgrade() {
                         let vm = app.global::<oa_ui::ProfilesVM>();
@@ -4418,10 +4458,7 @@ impl Controller {
         }
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
+            let result = crate::rt::shared()
                 .and_then(|rt| {
                     rt.block_on(kb.ingest_with(&crate::knowledge::converters(), src))
                         .map_err(|e| e.to_string())
@@ -4816,6 +4853,38 @@ impl Controller {
         self.refresh_manage_home();
     }
 
+    /// The first agent arrived from its start-up thread.
+    fn agent_ready(self: &Rc<Self>, host: Option<crate::agent_host::AgentHost>) {
+        if !self.agent_starting.replace(false) {
+            // A settings change built another agent meanwhile; that one stays.
+            if let Some(host) = host {
+                host.shutdown();
+            }
+            return;
+        }
+        *self.agent.borrow_mut() = host;
+        let current = self.log.borrow().current();
+        let rows = current.and_then(|id| self.log.borrow_mut().load(id).map(|rows| (id, rows)));
+        if let (Some((id, rows)), Some(agent)) = (rows, self.agent.borrow().as_ref()) {
+            let state = self.log.borrow().pinned(id);
+            agent.load_conversation(self.log.borrow().agent_view(id, &rows), state.clone());
+            self.show_goal(&state);
+        }
+        if let Some(target) = self.docked_target()
+            && let Some(agent) = self.agent.borrow().as_ref()
+        {
+            agent.attach(&target);
+        }
+        if self.resume_when_ready.replace(false) {
+            self.resume_task();
+        }
+        let queued = self.queued_task.borrow_mut().take();
+        if let Some((text, images)) = queued {
+            let target = self.docked_target();
+            self.run_agent(&text, images, target.as_ref());
+        }
+    }
+
     /// Restart the agent so it sees the current skills and servers (after the running task).
     fn reload_agent(self: &Rc<Self>) {
         let busy = self
@@ -4839,6 +4908,7 @@ impl Controller {
             &self.ext,
             self.kb.clone(),
         );
+        self.agent_starting.set(false);
         *self.agent.borrow_mut() = new;
         // The conversation on screen continues in the new agent.
         let current = self.log.borrow().current();
@@ -5656,10 +5726,7 @@ impl Controller {
         let tx = self.bg_tx.clone();
         let id = id.to_owned();
         std::thread::spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
+            let result = crate::rt::shared()
                 .and_then(|rt| rt.block_on(oa_tools::mcp::McpHub::probe(&spec)).map(|t| t.len()));
             let _ = tx.send(Bg::McpTested(id, result));
         });
@@ -5906,6 +5973,7 @@ impl Controller {
                     self.kb.clone(),
                 );
                 let started = new.is_some();
+                self.agent_starting.set(false);
                 *self.agent.borrow_mut() = new;
                 started
             }
@@ -6354,6 +6422,10 @@ impl Controller {
     /// Started with `--resume` by the guard: continue the task of the journal (D4) - in the same
     /// document window when it is still open - unless it was resumed too often already.
     fn resume_task(self: &Rc<Self>) {
+        if self.agent_starting.get() && self.agent.borrow().is_none() {
+            self.resume_when_ready.set(true);
+            return;
+        }
         let path = self.journal_path();
         let Some(mut journal) = crate::journal::read(&path) else {
             return;
@@ -7259,11 +7331,11 @@ impl Controller {
         let tx = self.bg_tx.clone();
         let i18n = Arc::clone(&self.i18n);
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let rt = crate::rt::shared();
             let rt = match rt {
                 Ok(rt) => rt,
                 Err(e) => {
-                    let _ = tx.send(Bg::ProfileTested(e.to_string()));
+                    let _ = tx.send(Bg::ProfileTested(e));
                     return;
                 }
             };
@@ -7395,10 +7467,7 @@ fn summarize_template(
     locale: &str,
 ) -> Result<String, String> {
     use oa_llm::ChatModel as _;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let rt = crate::rt::shared()?;
     rt.block_on(async {
         let model = oa_llm::client(cfg).map_err(|e| e.to_string())?;
         let req = oa_llm::ChatRequest {
