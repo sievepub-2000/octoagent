@@ -25,6 +25,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 const PROTOCOL: &str = "2025-06-18";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// `tools/list` pages read at most (each page usually holds every tool already).
+const MAX_TOOL_PAGES: usize = 20;
 /// How long a server whose background service was asked to start is waited for (WeKnora takes
 /// up to about two minutes from cold).
 const ON_DEMAND_WAIT: Duration = Duration::from_secs(180);
@@ -210,12 +212,28 @@ impl Conn {
         }
         conn.notify("notifications/initialized", serde_json::json!({}))
             .await?;
-        let listed = tokio::time::timeout(START_TIMEOUT, conn.request("tools/list", serde_json::json!({})))
+        conn.tools = tokio::time::timeout(START_TIMEOUT, conn.list_tools())
             .await
             .map_err(|_| format!("{} did not list its tools in time", spec.name))??;
-        conn.tools =
-            serde_json::from_value(listed.get("tools").cloned().unwrap_or_default()).unwrap_or_default();
         Ok(conn)
+    }
+
+    /// Every tool the server lists, following `nextCursor` (MCP pages `tools/list`).
+    async fn list_tools(&mut self) -> Result<Vec<McpTool>, String> {
+        let mut tools = Vec::new();
+        let mut params = serde_json::json!({});
+        // A bound, so a server repeating its cursor cannot hold the call forever.
+        for _ in 0..MAX_TOOL_PAGES {
+            let listed = self.request("tools/list", params).await?;
+            let page: Vec<McpTool> =
+                serde_json::from_value(listed.get("tools").cloned().unwrap_or_default()).unwrap_or_default();
+            tools.extend(page);
+            match listed.get("nextCursor").and_then(serde_json::Value::as_str) {
+                Some(cursor) if !cursor.is_empty() => params = serde_json::json!({ "cursor": cursor }),
+                _ => break,
+            }
+        }
+        Ok(tools)
     }
 
     async fn notify(&mut self, method: &str, params: serde_json::Value) -> Result<(), String> {
@@ -617,8 +635,14 @@ impl McpHub {
         let conn = guard.as_mut().ok_or("not connected")?;
         // A tool the server does not have: say which it has, so the model can correct itself
         // (2026-10-18: "list_tools" and "search" on WeKnora, whose tools are search_knowledge …).
-        if let Some(e) = unknown_tool(&spec.name, tool, &conn.tools) {
-            return Err(e);
+        // The list is from when the server started and may have changed since: asked again once.
+        if unknown_tool(&spec.name, tool, &conn.tools).is_some() {
+            if let Ok(Ok(tools)) = tokio::time::timeout(START_TIMEOUT, conn.list_tools()).await {
+                conn.tools = tools;
+            }
+            if let Some(e) = unknown_tool(&spec.name, tool, &conn.tools) {
+                return Err(e);
+            }
         }
         let params = serde_json::json!({ "name": tool, "arguments": arguments });
         let result = match tokio::time::timeout(CALL_TIMEOUT, conn.request("tools/call", params)).await {
@@ -1286,7 +1310,12 @@ mod tests {
                     reply("202 Accepted", "text/plain", "", "")
                 } else if method == "tools/list" {
                     let ping = serde_json::json!({"jsonrpc":"2.0","id":"p1","method":"ping"});
-                    let ans = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]}});
+                    // Two pages: `echo`, then (after `nextCursor`) `shout`.
+                    let ans = if msg["params"]["cursor"] == "p2" {
+                        serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"shout","description":"Shout","inputSchema":{"type":"object"}}]}})
+                    } else {
+                        serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}],"nextCursor":"p2"}})
+                    };
                     reply(
                         "200 OK",
                         "text/event-stream",
@@ -1366,7 +1395,12 @@ mod tests {
         rt.block_on(async {
             let hub = McpHub::new(vec![spec]);
             let tools = hub.tools("web").await.expect("tools");
-            assert_eq!(tools[0].name, "echo");
+            let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, ["echo", "shout"], "every page of tools/list");
+            // A tool of the second page is not refused as unknown.
+            hub.call("web", "shout", serde_json::json!({ "text": "x" }))
+                .await
+                .expect("second page");
             let out = hub
                 .call("web", "echo", serde_json::json!({ "text": "你好 expire" }))
                 .await
