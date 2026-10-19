@@ -453,11 +453,11 @@ impl Scheduler {
         let model = Arc::new(model);
 
         let mut cfg = self.deps.agent_config.clone();
-        if wf.mode == WorkMode::Background && cfg.policy != ApprovalPolicy::FullAccess {
-            // Batch generation does not pop an approval per step; `decide` still asks for
-            // Destructive, which is exactly the safety line we keep (§10.5) - unless the user
-            // chose full access, which a batch keeps.
-            cfg.policy = ApprovalPolicy::FullAuto;
+        if wf.mode == WorkMode::Background && cfg.policy == ApprovalPolicy::EveryStep {
+            // Batch generation does not pop an approval per step: it runs under smart approval,
+            // where `decide` still asks before system-level and destructive steps (§10.5). Smart
+            // approval and full access are kept as the user chose them.
+            cfg.policy = ApprovalPolicy::DangerousOnly;
         }
         // A job is one part of the conversation's work: it sees the goal but does not change it.
         cfg.goal_tools = false;
@@ -708,6 +708,7 @@ impl Scheduler {
             grants: Arc::clone(grants),
             broker: Arc::clone(broker),
             tool_ctx: tool_ctx.clone(),
+            live_policy: Default::default(),
         };
         let input = TaskInput {
             text: text.to_string(),

@@ -712,6 +712,17 @@ fn fill_model_chips(app: &AppWindow, settings: &Settings) {
     app.global::<ComposerVM>().set_model_short(name.into());
 }
 
+/// The composer's permission chip: the mode in force, its icon and what it means.
+fn fill_approval_chip(app: &AppWindow, settings: &Settings, tr: &dyn oa_ui::i18n::Translator) {
+    use crate::bridge::menu::{approval_hint, approval_icon, approval_label};
+    let p = settings.agent.approval_policy;
+    let vm = app.global::<ComposerVM>();
+    vm.set_approval(p.key().into());
+    vm.set_approval_label(tr.tr(approval_label(p)).into());
+    vm.set_approval_icon(approval_icon(p).into());
+    vm.set_approval_hint(tr.tr(approval_hint(p)).into());
+}
+
 /// The OCR shortcut's default before 0.1.22, however it was spelled.
 fn is_old_ocr_default(text: &str) -> bool {
     let norm = |t: &str| {
@@ -2272,6 +2283,49 @@ impl Controller {
         vm.set_open(true);
     }
 
+    fn open_approval_menu(self: &Rc<Self>, x: f32, y: f32) {
+        let Some(app) = self.window.upgrade() else { return };
+        let entries = crate::bridge::menu::approval_menu(&self.settings(), &Tr(Arc::clone(&self.i18n)));
+        let vm = app.global::<oa_ui::MenuVM>();
+        vm.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
+        vm.set_x(x);
+        vm.set_y(y);
+        vm.set_open(true);
+    }
+
+    /// A permission mode was picked in the chat bar. Full autonomy is only switched on after the
+    /// user confirmed what it means, as on the settings page.
+    fn use_approval(self: &Rc<Self>, key: &str) {
+        let Some(policy) = oa_core::settings::ApprovalPolicy::from_key(key) else {
+            return;
+        };
+        let current = self.settings().agent.approval_policy;
+        if policy == current {
+            return;
+        }
+        if policy == oa_core::settings::ApprovalPolicy::FullAccess {
+            self.ask_full_access();
+            return;
+        }
+        let mut next = self.settings().clone();
+        next.agent.approval_policy = policy;
+        self.replace_settings(next);
+        // A task that is running is told in the chat that its next step follows the new mode.
+        if self
+            .agent
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::agent_host::AgentHost::busy)
+        {
+            let note = tr1(
+                &self.i18n,
+                "Permissions: {0}. The running task follows it from its next step.",
+                &self.i18n.tr(crate::bridge::menu::approval_label(policy)),
+            );
+            self.chat.borrow_mut().push_system(&note, "", "");
+        }
+    }
+
     /// The "more" menu of a message.
     fn open_item_menu(self: &Rc<Self>, id: &str, x: f32, y: f32) {
         let Some(app) = self.window.upgrade() else { return };
@@ -2474,6 +2528,10 @@ impl Controller {
             self.use_model(profile);
             return;
         }
+        if let Some(mode) = id.strip_prefix(crate::bridge::menu::APPROVAL_PREFIX) {
+            self.use_approval(mode);
+            return;
+        }
         if let Some(theme) = id.strip_prefix("theme:") {
             if theme != "transparency" {
                 self.select_theme(theme);
@@ -2628,6 +2686,10 @@ impl Controller {
         let this = Rc::clone(self);
         app.global::<ComposerVM>()
             .on_open_output_dir(move || this.open_output_dir());
+        // Permission chip: the three approval modes.
+        let this = Rc::clone(self);
+        app.global::<ComposerVM>()
+            .on_approval_menu(move |x, y| this.open_approval_menu(x, y));
         let this = Rc::clone(self);
         app.global::<oa_ui::DialogVM>().on_answered(move |token, ok| {
             if let Some(app) = this.window.upgrade() {
@@ -4861,6 +4923,7 @@ impl Controller {
 
     fn fill_quick(&self, app: &AppWindow) {
         fill_model_chips(app, &self.settings());
+        fill_approval_chip(app, &self.settings(), &Tr(Arc::clone(&self.i18n)));
         let st = self.state.borrow();
         let vm = app.global::<oa_ui::QuickVM>();
         vm.set_opacity(f32::from(st.settings.theme.glass_opacity));
@@ -7752,6 +7815,7 @@ impl Controller {
     fn replace_settings(self: &Rc<Self>, next: Settings) {
         let tools_changed;
         let shortcuts_changed;
+        let policy_changed;
         {
             let mut st = self.state.borrow_mut();
             if st.settings == next {
@@ -7770,8 +7834,12 @@ impl Controller {
                 || st.settings.security.network_allowlist != next.security.network_allowlist
                 // The Office driver reads it when the agent is built.
                 || st.settings.office.excel_snapshot_limit != next.office.excel_snapshot_limit;
+            policy_changed = st.settings.agent.approval_policy != next.agent.approval_policy;
             st.settings = next;
             st.dirty = true;
+        }
+        if policy_changed && let Some(agent) = self.agent.borrow().as_ref() {
+            agent.set_policy(self.settings().agent.approval_policy);
         }
         self.on_settings_changed();
         crate::model_watch::follow(&self.settings().llm);

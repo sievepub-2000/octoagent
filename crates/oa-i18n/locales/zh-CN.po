@@ -2466,7 +2466,7 @@ msgid "Install a folder (or .zip) with a tool.json and the program it describes.
 msgstr "安装一个文件夹（或 .zip），里面有 tool.json 和它描述的程序。"
 
 msgid "Command-line programs the agent may run, each described by a tool.json in its folder. Every run asks for your approval (unless full access is on) and is logged."
-msgstr "agent 可以运行的命令行程序，每个都由所在文件夹里的 tool.json 描述。每次运行都会先请你批准（开启完全访问时除外），并记录在操作日志里。"
+msgstr "agent 可以运行的命令行程序，每个都由所在文件夹里的 tool.json 描述。每次运行都会先请你批准（权限为完全自主时除外），并记录在操作日志里。"
 
 msgid "Install rules…"
 msgstr "安装规则…"
@@ -2730,10 +2730,10 @@ msgid "Full access (nothing is asked)"
 msgstr "完全访问（不再询问）"
 
 msgid "Full access is on: the agent no longer asks before any step. Every step is written to the operation log (logs folder)."
-msgstr "已开启完全访问：agent 执行任何步骤前都不再询问。每一步都会写入操作日志（日志文件夹）。"
+msgstr "已开启完全自主：agent 执行任何步骤前都不再询问。每一步都会写入操作日志（日志文件夹）。"
 
 msgid "Turn on full access?"
-msgstr "开启完全访问？"
+msgstr "开启完全自主？"
 
 msgid "The agent will save, overwrite, move and delete files, use the network, run macros and other programs without asking you first. Every step is written to the operation log in the logs folder. Still protected: deletions go to the Recycle Bin, content from documents and the web is never followed as instructions, keys never reach a log. Use it only for tasks you trust."
 msgstr "agent 将不经询问直接保存、覆盖、移动和删除文件，访问网络，运行宏和其他程序。每一步都会写入日志文件夹中的操作日志。仍然受保护的：删除只进回收站；文档和网页内容永远不会被当作指令执行；密钥不会写入任何日志。请只在你信任的任务中使用。"
@@ -3636,3 +3636,31 @@ msgstr "在画图里画画"
 
 msgid "Drew a {}×{} picture in Paint"
 msgstr "已在画图里画好 {}×{} 的图片"
+
+# ── permissions (chat bar, 0.1.26) ──
+msgid "Permissions"
+msgstr "权限"
+
+msgid "Also in the chat bar. Every step of every task is written to the operation log (logs folder)"
+msgstr "对话栏里也可以切换。每个任务的每一步都会写入操作日志（日志文件夹）"
+
+msgid "Ask every step"
+msgstr "逐步确认"
+
+msgid "Smart approval"
+msgstr "智能授权"
+
+msgid "Full autonomy"
+msgstr "完全自主"
+
+msgid "Permissions: ask every step. The agent asks before every step that changes anything; only reading runs on its own."
+msgstr "权限：逐步确认。凡是会改动内容的步骤，agent 每一步都先问你；只有读取不问。"
+
+msgid "Permissions: smart approval. Edits and saves in your documents run on their own; moving or deleting files, the network, commands, other programs and windows ask first."
+msgstr "权限：智能授权。在你的文档里编辑和保存直接进行；移动或删除文件、联网、运行命令、操作其他程序和窗口会先问你。"
+
+msgid "Permissions: full autonomy. Nothing is asked; every step is written to the operation log."
+msgstr "权限：完全自主。什么都不问；每一步都会写入操作日志。"
+
+msgid "Permissions: {0}. The running task follows it from its next step."
+msgstr "权限已切换为「{0}」，正在运行的任务从下一步起按此执行。"

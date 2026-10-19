@@ -241,6 +241,19 @@ export component Composer inherits Rectangle {
                             }
                             VerticalLayout {
                                 alignment: center;
+                                approval := Chip {
+                                    text: ComposerVM.approval-label;
+                                    max-w: 110px;
+                                    icon: ComposerVM.approval-icon;
+                                    // Full autonomy stands out: nothing will be asked.
+                                    selected: ComposerVM.approval == "full_access";
+                                    tooltip: ComposerVM.approval-hint;
+                                    accessible-description: ComposerVM.approval-hint;
+                                    clicked => { ComposerVM.approval-menu(self.absolute-position.x, self.absolute-position.y); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
                                 model := Chip {
                                     text: ComposerVM.model-short;
                                     // A long profile name is cut short, never pushing the row wider.

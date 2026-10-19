@@ -7,17 +7,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::Risk;
 
-/// User-selected approval strictness (§10.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// User-selected approval strictness (§10.5), the three permission modes of the chat bar
+/// (modelled on Claude Code's ask / accept-edits / bypass and Codex's read-only / auto / full
+/// access).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ApprovalPolicy {
-    /// Confirm every mutating step.
+    /// 逐步确认: every step that changes anything is confirmed; only reading runs on its own.
     EveryStep,
-    /// Confirm only dangerous operations (default).
+    /// 智能授权 (default): edits and saves in the user's documents run on their own; file
+    /// operations, the network, other programs and windows, and anything destructive ask first.
+    #[default]
     DangerousOnly,
-    /// Fully automatic except `FileSystem` / `Destructive` / first-time network.
-    FullAuto,
-    /// Nothing is asked (`agent.approval_policy = "full_access"`); every step goes to the
-    /// operation log. The protections inside the tools still apply.
+    /// 完全自主 (`agent.approval_policy = "full_access"`): nothing is asked; every step goes to
+    /// the operation log. The protections inside the tools still apply.
     FullAccess,
 }
 
@@ -32,7 +34,7 @@ pub enum Decision {
 ///
 /// `granted` means the user already chose "allow for session" for this
 /// (risk, scope) pair; it allows everything except `Destructive`, which is
-/// *always* confirmed regardless of policy or grants.
+/// confirmed every time unless the policy is full access.
 pub fn decide(policy: ApprovalPolicy, risk: Risk, granted: bool) -> Decision {
     if policy == ApprovalPolicy::FullAccess {
         return Decision::Allow;
@@ -45,18 +47,30 @@ pub fn decide(policy: ApprovalPolicy, risk: Risk, granted: bool) -> Decision {
     }
     let allow = match (risk, policy) {
         (Risk::Read, _) => true,
-        (Risk::EditDoc, ApprovalPolicy::EveryStep) => false,
-        (
-            Risk::EditDoc,
-            ApprovalPolicy::DangerousOnly | ApprovalPolicy::FullAuto | ApprovalPolicy::FullAccess,
-        ) => true,
-        (Risk::SaveFile, ApprovalPolicy::EveryStep | ApprovalPolicy::DangerousOnly) => false,
-        (Risk::SaveFile, ApprovalPolicy::FullAuto | ApprovalPolicy::FullAccess) => true,
-        (Risk::FileSystem, _) => false,
-        (Risk::Network, _) | (Risk::External, _) => false,
-        (Risk::Destructive, _) => false,
+        (Risk::EditDoc | Risk::SaveFile, ApprovalPolicy::DangerousOnly) => true,
+        (Risk::EditDoc | Risk::SaveFile, _) => false,
+        // System-level: moving and copying files, the network, other programs and windows.
+        (Risk::FileSystem | Risk::Network | Risk::External | Risk::Destructive, _) => false,
     };
     if allow { Decision::Allow } else { Decision::Ask }
+}
+
+/// The policy the user can switch while a task runs (the chat-bar permission selector): the host
+/// sets it, and every tool call of the running task reads it before deciding. Empty until the
+/// host first sets it; the task's own [`crate::engine::AgentConfig::policy`] applies meanwhile.
+#[derive(Clone, Debug, Default)]
+pub struct LivePolicy(std::sync::Arc<Mutex<Option<ApprovalPolicy>>>);
+
+impl LivePolicy {
+    /// Switch the policy for the calls still to come.
+    pub fn set(&self, p: ApprovalPolicy) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+    }
+
+    /// The policy last set, if any.
+    pub fn get(&self) -> Option<ApprovalPolicy> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// Session-scoped "allow for this risk + scope" grants (§10.5: the
@@ -151,109 +165,56 @@ mod tests {
 
     // --- matrix rows -----------------------------------------------------
 
+    const ALL: [Risk; 7] = [
+        Risk::Read,
+        Risk::EditDoc,
+        Risk::SaveFile,
+        Risk::FileSystem,
+        Risk::Network,
+        Risk::External,
+        Risk::Destructive,
+    ];
+
+    fn asks(p: ApprovalPolicy) -> Vec<Risk> {
+        ALL.into_iter()
+            .filter(|r| decide(p, *r, false) == Decision::Ask)
+            .collect()
+    }
+
+    #[test]
+    fn every_step_asks_before_anything_but_reading() {
+        assert_eq!(asks(ApprovalPolicy::EveryStep), &ALL[1..]);
+    }
+
+    #[test]
+    fn smart_approval_asks_only_before_system_level_steps() {
+        assert_eq!(
+            asks(ApprovalPolicy::DangerousOnly),
+            [Risk::FileSystem, Risk::Network, Risk::External, Risk::Destructive]
+        );
+    }
+
     #[test]
     fn full_access_asks_nothing() {
-        for risk in [
-            Risk::Read,
-            Risk::EditDoc,
-            Risk::SaveFile,
-            Risk::FileSystem,
-            Risk::Network,
-            Risk::External,
-            Risk::Destructive,
-        ] {
+        assert!(asks(ApprovalPolicy::FullAccess).is_empty());
+        for risk in ALL {
             assert_eq!(
-                decide(ApprovalPolicy::FullAccess, risk, false),
+                decide(ApprovalPolicy::FullAccess, risk, true),
                 Decision::Allow,
                 "{risk:?}"
             );
         }
-        // Every other policy still asks before anything destructive.
-        assert_eq!(
-            decide(ApprovalPolicy::FullAuto, Risk::Destructive, true),
-            Decision::Ask
-        );
     }
 
     #[test]
-    fn read_is_always_allowed() {
-        for p in [
-            ApprovalPolicy::EveryStep,
-            ApprovalPolicy::DangerousOnly,
-            ApprovalPolicy::FullAuto,
-        ] {
-            assert_eq!(decide(p, Risk::Read, false), Decision::Allow, "policy {p:?}");
-        }
+    fn the_default_is_smart_approval() {
+        assert_eq!(ApprovalPolicy::default(), ApprovalPolicy::DangerousOnly);
     }
 
     #[test]
-    fn edit_doc_matrix() {
-        assert_eq!(
-            decide(ApprovalPolicy::EveryStep, Risk::EditDoc, false),
-            Decision::Ask
-        );
-        assert_eq!(
-            decide(ApprovalPolicy::DangerousOnly, Risk::EditDoc, false),
-            Decision::Allow
-        );
-        assert_eq!(
-            decide(ApprovalPolicy::FullAuto, Risk::EditDoc, false),
-            Decision::Allow
-        );
-    }
-
-    #[test]
-    fn save_file_matrix() {
-        assert_eq!(
-            decide(ApprovalPolicy::EveryStep, Risk::SaveFile, false),
-            Decision::Ask
-        );
-        assert_eq!(
-            decide(ApprovalPolicy::DangerousOnly, Risk::SaveFile, false),
-            Decision::Ask
-        );
-        assert_eq!(
-            decide(ApprovalPolicy::FullAuto, Risk::SaveFile, false),
-            Decision::Allow
-        );
-    }
-
-    #[test]
-    fn file_system_always_asks() {
-        for p in [
-            ApprovalPolicy::EveryStep,
-            ApprovalPolicy::DangerousOnly,
-            ApprovalPolicy::FullAuto,
-        ] {
-            assert_eq!(decide(p, Risk::FileSystem, false), Decision::Ask, "policy {p:?}");
-        }
-    }
-
-    #[test]
-    fn network_external_always_asks_without_grant() {
-        for p in [
-            ApprovalPolicy::EveryStep,
-            ApprovalPolicy::DangerousOnly,
-            ApprovalPolicy::FullAuto,
-        ] {
-            assert_eq!(decide(p, Risk::Network, false), Decision::Ask, "policy {p:?}");
-            assert_eq!(decide(p, Risk::External, false), Decision::Ask, "policy {p:?}");
-        }
-    }
-
-    #[test]
-    fn destructive_always_asks() {
-        for p in [
-            ApprovalPolicy::EveryStep,
-            ApprovalPolicy::DangerousOnly,
-            ApprovalPolicy::FullAuto,
-        ] {
-            assert_eq!(decide(p, Risk::Destructive, false), Decision::Ask, "policy {p:?}");
-            assert_eq!(
-                decide(p, Risk::Destructive, true),
-                Decision::Ask,
-                "policy {p:?} granted"
-            );
+    fn destructive_asks_even_when_granted() {
+        for p in [ApprovalPolicy::EveryStep, ApprovalPolicy::DangerousOnly] {
+            assert_eq!(decide(p, Risk::Destructive, true), Decision::Ask, "policy {p:?}");
         }
     }
 
@@ -261,23 +222,20 @@ mod tests {
 
     #[test]
     fn granted_allows_non_destructive_under_every_policy() {
-        let risks = [
-            Risk::Read,
-            Risk::EditDoc,
-            Risk::SaveFile,
-            Risk::FileSystem,
-            Risk::Network,
-            Risk::External,
-        ];
-        for p in [
-            ApprovalPolicy::EveryStep,
-            ApprovalPolicy::DangerousOnly,
-            ApprovalPolicy::FullAuto,
-        ] {
-            for r in risks {
-                assert_eq!(decide(p, r, true), Decision::Allow, "policy {p:?} risk {r:?}");
+        for p in [ApprovalPolicy::EveryStep, ApprovalPolicy::DangerousOnly] {
+            for r in &ALL[..6] {
+                assert_eq!(decide(p, *r, true), Decision::Allow, "policy {p:?} risk {r:?}");
             }
         }
+    }
+
+    #[test]
+    fn live_policy_is_empty_until_set_and_shared_by_clones() {
+        let live = LivePolicy::default();
+        assert_eq!(live.get(), None);
+        let other = live.clone();
+        other.set(ApprovalPolicy::FullAccess);
+        assert_eq!(live.get(), Some(ApprovalPolicy::FullAccess));
     }
 
     // --- session grants --------------------------------------------------

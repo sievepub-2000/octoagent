@@ -406,13 +406,12 @@ pub const SPECS: &[Spec] = &[
     row!(
         "agent.approval_policy",
         "agent",
-        "Approval policy",
-        "Every step of every task is written to the operation log (logs folder)",
+        "Permissions",
+        "Also in the chat bar. Every step of every task is written to the operation log (logs folder)",
         Kind::Choice(&[
-            ("every_step", "Confirm every step"),
-            ("dangerous_only", "Confirm dangerous operations only"),
-            ("full_auto", "Fully automatic (in-document edits only)"),
-            ("full_access", "Full access (nothing is asked)")
+            ("every_step", "Ask every step"),
+            ("dangerous_only", "Smart approval"),
+            ("full_access", "Full autonomy")
         ])
     ),
     row!(

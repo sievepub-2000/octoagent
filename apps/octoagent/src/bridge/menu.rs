@@ -1,6 +1,6 @@
 //! The ≡ menu (§6.3): theme switching, transparency, and the pages that are not on the rail.
 
-use oa_core::settings::Settings;
+use oa_core::settings::{ApprovalPolicy, Settings};
 use oa_ui::MenuEntry;
 
 /// Menu id of the transparency slider.
@@ -110,6 +110,59 @@ pub fn model_menu(settings: &Settings, tr: &dyn oa_ui::i18n::Translator) -> Vec<
     out
 }
 
+/// Menu ids of the permission menu's rows start with this, followed by the settings value.
+pub const APPROVAL_PREFIX: &str = "approval:";
+
+/// Name of a permission mode, as the chat bar and the settings page show it.
+pub fn approval_label(p: ApprovalPolicy) -> &'static str {
+    match p {
+        ApprovalPolicy::EveryStep => "Ask every step",
+        ApprovalPolicy::DangerousOnly => "Smart approval",
+        ApprovalPolicy::FullAccess => "Full autonomy",
+    }
+}
+
+/// What a permission mode means, for the chat-bar chip's tooltip.
+pub fn approval_hint(p: ApprovalPolicy) -> &'static str {
+    match p {
+        ApprovalPolicy::EveryStep => {
+            "Permissions: ask every step. The agent asks before every step that changes anything; only reading runs on its own."
+        }
+        ApprovalPolicy::DangerousOnly => {
+            "Permissions: smart approval. Edits and saves in your documents run on their own; moving or deleting files, the network, commands, other programs and windows ask first."
+        }
+        ApprovalPolicy::FullAccess => {
+            "Permissions: full autonomy. Nothing is asked; every step is written to the operation log."
+        }
+    }
+}
+
+/// Icon of a permission mode's chip.
+pub fn approval_icon(p: ApprovalPolicy) -> &'static str {
+    match p {
+        ApprovalPolicy::EveryStep => "shield",
+        ApprovalPolicy::DangerousOnly => "shield-check",
+        ApprovalPolicy::FullAccess => "shield-off",
+    }
+}
+
+/// The permission menu (composer chip): the three modes, the one in force checked.
+pub fn approval_menu(settings: &Settings, tr: &dyn oa_ui::i18n::Translator) -> Vec<MenuEntry> {
+    let active = settings.agent.approval_policy;
+    let mut out = vec![header(tr.tr("Permissions"))];
+    for p in ApprovalPolicy::ALL {
+        out.push(MenuEntry {
+            id: format!("{APPROVAL_PREFIX}{}", p.key()).into(),
+            label: tr.tr(approval_label(p)).into(),
+            kind: "check".into(),
+            checked: p == active,
+            enabled: true,
+            ..Default::default()
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +243,39 @@ mod tests {
             menu.iter()
                 .any(|e| e.id == "model:other" && e.label == "other-model")
         );
+    }
+
+    #[test]
+    fn the_permission_menu_lists_three_modes_and_checks_the_one_in_force() {
+        let mut s = Settings::default();
+        let menu = approval_menu(&s, &Id);
+        let rows: Vec<(&str, &str, bool)> = menu
+            .iter()
+            .filter(|e| e.kind == "check")
+            .map(|e| (e.id.as_str(), e.label.as_str(), e.checked))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("approval:every_step", "Ask every step", false),
+                ("approval:dangerous_only", "Smart approval", true),
+                ("approval:full_access", "Full autonomy", false),
+            ],
+            "smart approval is the default"
+        );
+        s.agent.approval_policy = ApprovalPolicy::FullAccess;
+        let menu = approval_menu(&s, &Id);
+        let checked: Vec<&str> = menu.iter().filter(|e| e.checked).map(|e| e.id.as_str()).collect();
+        assert_eq!(checked, ["approval:full_access"]);
+    }
+
+    #[test]
+    fn every_permission_mode_has_its_own_icon_and_hint() {
+        let icons: std::collections::HashSet<_> =
+            ApprovalPolicy::ALL.iter().map(|p| approval_icon(*p)).collect();
+        assert_eq!(icons.len(), 3);
+        for p in ApprovalPolicy::ALL {
+            assert!(approval_hint(p).starts_with("Permissions: "), "{p:?}");
+        }
     }
 }

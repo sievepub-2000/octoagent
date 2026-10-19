@@ -3636,3 +3636,31 @@ msgstr "그림판에 그리는 중"
 
 msgid "Drew a {}×{} picture in Paint"
 msgstr "그림판에 {}×{} 그림을 그렸습니다"
+
+# ── permissions (chat bar, 0.1.26) ──
+msgid "Permissions"
+msgstr "권한"
+
+msgid "Also in the chat bar. Every step of every task is written to the operation log (logs folder)"
+msgstr "채팅 바에서도 바꿀 수 있습니다. 모든 작업의 각 단계는 작업 기록(로그 폴더)에 남습니다"
+
+msgid "Ask every step"
+msgstr "단계마다 확인"
+
+msgid "Smart approval"
+msgstr "스마트 승인"
+
+msgid "Full autonomy"
+msgstr "완전 자율"
+
+msgid "Permissions: ask every step. The agent asks before every step that changes anything; only reading runs on its own."
+msgstr "권한: 단계마다 확인. 내용을 바꾸는 모든 단계 전에 묻습니다. 읽기만 묻지 않습니다."
+
+msgid "Permissions: smart approval. Edits and saves in your documents run on their own; moving or deleting files, the network, commands, other programs and windows ask first."
+msgstr "권한: 스마트 승인. 문서 안의 편집과 저장은 바로 진행합니다. 파일 이동·삭제, 네트워크, 명령 실행, 다른 프로그램과 창 조작은 먼저 묻습니다."
+
+msgid "Permissions: full autonomy. Nothing is asked; every step is written to the operation log."
+msgstr "권한: 완전 자율. 아무것도 묻지 않습니다. 모든 단계는 작업 기록에 남습니다."
+
+msgid "Permissions: {0}. The running task follows it from its next step."
+msgstr "권한을 「{0}」(으)로 바꿨습니다. 실행 중인 작업은 다음 단계부터 따릅니다."

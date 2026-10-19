@@ -367,6 +367,9 @@ export component Chip inherits Rectangle {
     in property <bool> closable;
     // Widest the chip may get; longer text is elided.
     in property <length> max-w: 100000px;
+    // Shown on hover when set (every icon has a tooltip).
+    in property <string> tooltip;
+    in property <string> tip-side: "above";
     callback clicked();
     callback close();
 
@@ -408,6 +411,13 @@ export component Chip inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    if root.tooltip != "": HoverTip {
+        text: root.tooltip;
+        hovered: ta.has-hover;
+        host-width: root.width;
+        host-height: root.height;
+        side: root.tip-side;
     }
 }
 

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use oa_agent::engine::{AgentConfig, AgentRunResult, Conversation, TaskDeps, TaskInput};
-use oa_agent::policy::{ApprovalBroker, ApprovalPolicy, SessionGrants};
+use oa_agent::policy::{ApprovalBroker, ApprovalPolicy, LivePolicy, SessionGrants};
 use oa_agent::registry::ToolRegistry;
 use oa_agent::{
     AgentEvent, AttachedDoc, DocSlot, HostServices, Risk, Tool, ToolContext, ToolError, ToolOutput, WorkMode,
@@ -403,6 +403,8 @@ pub struct AgentHost {
     output_dir: Arc<PathBuf>,
     grants: Arc<SessionGrants>,
     broker: Arc<ApprovalBroker>,
+    /// The permission mode of the chat bar, read by the running task before every tool call.
+    live_policy: LivePolicy,
     doc: DocSlot,
     conversation: Arc<tokio::sync::Mutex<Conversation>>,
     /// Messages typed while a task runs; they join it after its current turn (§10.3).
@@ -665,6 +667,7 @@ impl AgentHost {
             output_dir: Arc::new(opts.output_dir),
             grants: Arc::new(SessionGrants::new()),
             broker: Arc::new(ApprovalBroker::new()),
+            live_policy: LivePolicy::default(),
             doc: DocSlot::new(None),
             conversation: Arc::new(tokio::sync::Mutex::new(Conversation::with_shared(
                 AgentConfig::default(),
@@ -739,6 +742,7 @@ impl AgentHost {
         let job_model = Arc::clone(&self.job_model);
         let services = Arc::clone(&self.services) as Arc<dyn HostServices>;
         let (grants, broker, session) = (Arc::clone(&self.grants), Arc::clone(&self.broker), self.session);
+        let live_policy = self.live_policy.clone();
         // Batch workers follow the user's tool rules like the chat does.
         let rules = self.hooks.then(|| self.kernel.context());
         let (fg, bg) = match mode {
@@ -768,7 +772,11 @@ impl AgentHost {
                 services: Arc::clone(&services),
                 grants: Arc::clone(&grants),
                 broker: Arc::clone(&broker),
-                agent_config: AgentConfig::default(),
+                // Batch jobs follow the chat bar's permission mode as it is when the batch starts.
+                agent_config: AgentConfig {
+                    policy: live_policy.get().unwrap_or_default(),
+                    ..AgentConfig::default()
+                },
                 session,
                 today: format!(
                     "{:04}-{:02}-{:02}",
@@ -1040,8 +1048,10 @@ impl AgentHost {
         // A new task starts unheld.
         self.hold.resume("");
         self.interruption.borrow_mut().take();
+        self.live_policy.set(cfg.policy);
         let deps = TaskDeps {
             hold: self.hold.clone(),
+            live_policy: self.live_policy.clone(),
             model: Arc::new(model),
             registry: self.registry(),
             grants: Arc::clone(&self.grants),
@@ -1391,6 +1401,12 @@ impl AgentHost {
     }
 
     /// The user answered an approval card.
+    /// The user picked another permission mode: the running task's next tool call already
+    /// follows it, as do the tasks and batches still to come.
+    pub fn set_policy(&self, p: oa_core::settings::ApprovalPolicy) {
+        self.live_policy.set(engine_policy(p));
+    }
+
     pub fn resolve_approval(&self, request_id: u64, decision: ApprovalDecision) -> bool {
         self.broker.resolve(request_id, decision)
     }
@@ -1997,9 +2013,18 @@ fn thinking_level(t: ThinkingSetting) -> oa_llm::ThinkingLevel {
     }
 }
 
+/// The engine's approval policy for a permission mode of the settings.
+pub fn engine_policy(p: oa_core::settings::ApprovalPolicy) -> ApprovalPolicy {
+    use oa_core::settings::ApprovalPolicy as P;
+    match p {
+        P::EveryStep => ApprovalPolicy::EveryStep,
+        P::DangerousOnly => ApprovalPolicy::DangerousOnly,
+        P::FullAccess => ApprovalPolicy::FullAccess,
+    }
+}
+
 /// Engine configuration from `agent.*` settings.
 pub fn agent_config(s: &oa_core::settings::AgentSettings, ui_locale: &str) -> AgentConfig {
-    use oa_core::settings::ApprovalPolicy as P;
     let budget = usize::try_from(s.context_budget_kb)
         .unwrap_or(256)
         .saturating_mul(1024);
@@ -2009,12 +2034,7 @@ pub fn agent_config(s: &oa_core::settings::AgentSettings, ui_locale: &str) -> Ag
         // The recent window compaction keeps follows the budget (3/8 of it: 96 KB of the default
         // 256 KB). A fixed 96 KB made any budget below it unenforceable: nothing could be cut.
         keep_recent_bytes: budget / 8 * 3,
-        policy: match s.approval_policy {
-            P::EveryStep => ApprovalPolicy::EveryStep,
-            P::DangerousOnly => ApprovalPolicy::DangerousOnly,
-            P::FullAuto => ApprovalPolicy::FullAuto,
-            P::FullAccess => ApprovalPolicy::FullAccess,
-        },
+        policy: engine_policy(s.approval_policy),
         reply_language: match s.language {
             AgentLanguage::FollowUi => ui_locale.to_owned(),
             AgentLanguage::FollowUser | AgentLanguage::Fixed => "follow the user".to_owned(),
@@ -2462,7 +2482,7 @@ mod tests {
     #[test]
     fn agent_settings_map_onto_the_engine() {
         let s = oa_core::settings::AgentSettings {
-            approval_policy: oa_core::settings::ApprovalPolicy::FullAuto,
+            approval_policy: oa_core::settings::ApprovalPolicy::EveryStep,
             context_budget_kb: 128,
             language: AgentLanguage::FollowUi,
             ..Default::default()
@@ -2472,9 +2492,17 @@ mod tests {
             cfg.keep_recent_bytes < cfg.context_budget_bytes,
             "compaction can always get under the budget"
         );
-        assert_eq!(cfg.policy, ApprovalPolicy::FullAuto);
+        assert_eq!(cfg.policy, ApprovalPolicy::EveryStep);
         assert_eq!(cfg.context_budget_bytes, 128 * 1024);
         assert_eq!(cfg.reply_language, "zh-CN");
         assert_eq!(cfg.extra_prompt, None);
+    }
+
+    #[test]
+    fn every_permission_mode_maps_onto_its_engine_policy() {
+        use oa_core::settings::ApprovalPolicy as P;
+        assert_eq!(engine_policy(P::EveryStep), ApprovalPolicy::EveryStep);
+        assert_eq!(engine_policy(P::DangerousOnly), ApprovalPolicy::DangerousOnly);
+        assert_eq!(engine_policy(P::FullAccess), ApprovalPolicy::FullAccess);
     }
 }

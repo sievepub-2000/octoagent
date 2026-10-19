@@ -285,6 +285,7 @@ impl Harness {
                 grants: Arc::new(SessionGrants::new()),
                 broker: Arc::new(ApprovalBroker::new()),
                 tool_ctx,
+                live_policy: Default::default(),
             },
             tx,
             rx: rx_log,
@@ -1804,6 +1805,69 @@ async fn full_access_does_not_ask_even_for_a_call_that_must_always_be_confirmed(
             .iter()
             .any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. })),
         "full access asks nothing"
+    );
+}
+
+#[tokio::test]
+async fn every_step_asks_before_an_edit_the_default_runs_on_its_own() {
+    let call = || Turn::Tool {
+        name: "file.copy".into(),
+        args: "{\"path\":\"a\"}".into(),
+    };
+    // Default (smart approval): an in-document edit runs without a card.
+    let (inner, tool) = checked(Risk::EditDoc, false);
+    let model = ScriptedModel::new(vec![call(), Turn::Text(vec!["done".into()])]);
+    let mut h = Harness::new(model, vec![tool], AgentConfig::default());
+    h.run().await;
+    assert_eq!(inner.call_count(), 1);
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
+    );
+
+    // Every step: the same edit asks first.
+    let (inner, tool) = checked(Risk::EditDoc, false);
+    let model = ScriptedModel::new(vec![call(), Turn::Text(vec!["done".into()])]);
+    let cfg = AgentConfig {
+        policy: oa_agent::policy::ApprovalPolicy::EveryStep,
+        ..AgentConfig::default()
+    };
+    let mut h = Harness::new(model, vec![tool], cfg);
+    let (stop, handle) = approve_all(&h, oa_core::bus::ApprovalDecision::AllowOnce);
+    h.run().await;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(handle.await.expect("join"), 1, "asked once");
+    assert_eq!(inner.call_count(), 1);
+}
+
+#[tokio::test]
+async fn a_permission_switch_applies_to_the_running_task() {
+    // The task starts under "every step"; the user switches to full autonomy in the chat bar
+    // before the call: the call runs without a card.
+    let (inner, tool) = checked(Risk::FileSystem, false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "file.copy".into(),
+            args: "{\"path\":\"a\"}".into(),
+        },
+        Turn::Text(vec!["done".into()]),
+    ]);
+    let cfg = AgentConfig {
+        policy: oa_agent::policy::ApprovalPolicy::EveryStep,
+        ..AgentConfig::default()
+    };
+    let mut h = Harness::new(model, vec![tool], cfg);
+    h.deps
+        .live_policy
+        .set(oa_agent::policy::ApprovalPolicy::FullAccess);
+    let result = h.run().await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(inner.call_count(), 1, "it ran");
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalNeeded { .. }))
     );
 }
 

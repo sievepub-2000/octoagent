@@ -163,23 +163,49 @@ pub enum AutoAttach {
     ListedAppsOnly,
 }
 
-/// Agent approval policy (`agent.approval_policy`).
+/// Agent approval policy (`agent.approval_policy`): the three permission modes of the chat bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalPolicy {
-    /// Confirm every step.
+    /// 逐步确认: confirm every step that changes anything; reading runs on its own.
     EveryStep,
-    /// Confirm only dangerous operations (default).
+    /// 智能授权 (default): edits and saves in the user's documents run on their own; moving or
+    /// copying files, the network, other programs and windows, and anything destructive are
+    /// confirmed first. `full_auto` (before 0.1.26) differed only in not asking before a save
+    /// and reads as this.
     #[default]
+    #[serde(alias = "full_auto")]
     DangerousOnly,
-    /// Fully automatic (in-document edits only).
-    FullAuto,
-    /// Full access (2026-10-01, D5): nothing is asked - saving, file operations, the network,
+    /// 完全自主 (2026-10-01, D5): nothing is asked - saving, file operations, the network,
     /// macros and deletes run on their own - and every step is written to the operation log
     /// (`logs\operations.*.jsonl`). What the code itself enforces stays: deletes go to the
     /// Recycle Bin, document and web content is never taken as instructions, keys never reach a
     /// log, and the general Office call cannot run VBA projects, shells or change security.
     FullAccess,
+}
+
+impl ApprovalPolicy {
+    /// Every mode, in the order the chat bar and the settings page list them.
+    pub const ALL: [ApprovalPolicy; 3] = [Self::EveryStep, Self::DangerousOnly, Self::FullAccess];
+
+    /// The settings value (`"every_step"` …).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::EveryStep => "every_step",
+            Self::DangerousOnly => "dangerous_only",
+            Self::FullAccess => "full_access",
+        }
+    }
+
+    /// The mode a settings value names (`full_auto` included, as serde reads it).
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "every_step" => Some(Self::EveryStep),
+            "dangerous_only" | "full_auto" => Some(Self::DangerousOnly),
+            "full_access" => Some(Self::FullAccess),
+            _ => None,
+        }
+    }
 }
 
 /// Plan mode (`agent.plan_mode`).
@@ -1842,6 +1868,26 @@ mod tests {
         assert_eq!(p, ApprovalPolicy::DangerousOnly);
         let n: Notifications = serde_json::from_str("\"approvals_and_errors\"").expect("deserialize");
         assert_eq!(n, Notifications::ApprovalsAndErrors);
+    }
+
+    #[test]
+    fn approval_policy_has_three_modes_and_reads_the_old_full_auto() {
+        let p: ApprovalPolicy = serde_json::from_str("\"full_auto\"").expect("deserialize");
+        assert_eq!(
+            p,
+            ApprovalPolicy::DangerousOnly,
+            "full_auto reads as smart approval"
+        );
+        for p in ApprovalPolicy::ALL {
+            let json = serde_json::to_string(&p).expect("serialize");
+            assert_eq!(json, format!("\"{}\"", p.key()));
+            assert_eq!(ApprovalPolicy::from_key(p.key()), Some(p));
+        }
+        assert_eq!(
+            ApprovalPolicy::from_key("full_auto"),
+            Some(ApprovalPolicy::DangerousOnly)
+        );
+        assert_eq!(ApprovalPolicy::from_key("nope"), None);
     }
 
     #[test]

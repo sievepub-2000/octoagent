@@ -208,6 +208,13 @@ export global ComposerVM {
     in property <string> output-dir: "";            // background output folder, shortened for display
     callback switch-mode();
     callback open-output-dir();
+    // Permission mode (§10.5): "every_step" | "dangerous_only" | "full_access", shown as a chip
+    // in the chat bar; the menu switches it and the running task follows from its next step.
+    in property <string> approval: "dangerous_only";
+    in property <string> approval-label;
+    in property <string> approval-icon: "shield-check";
+    in property <string> approval-hint;             // the chip's tooltip: what the mode means
+    callback approval-menu(x: length, y: length);
     callback cps-menu(x: length, y: length);        // right click on 拟人
     callback remove-attachment(id: string);
     callback paste-image() -> bool;                 // Ctrl+V: true if an image was consumed

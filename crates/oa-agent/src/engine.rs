@@ -145,6 +145,8 @@ pub struct TaskDeps<M: ChatModel> {
     pub tool_ctx: ToolContext,
     /// Held by the host when the user interrupts the task (see [`crate::hold`]).
     pub hold: crate::hold::TaskHold,
+    /// The permission mode the user may switch while the task runs; when empty, `cfg.policy`.
+    pub live_policy: crate::policy::LivePolicy,
 }
 
 /// Why/how a task finished.
@@ -660,7 +662,9 @@ pub(crate) struct Gate {
     grants: Arc<crate::policy::SessionGrants>,
     broker: Arc<crate::policy::ApprovalBroker>,
     events: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    /// The policy the task started with, and the one the user switched to since (chat bar).
     policy: ApprovalPolicy,
+    live_policy: crate::policy::LivePolicy,
     scope_base: String,
     /// Tools offered in this task (a script may not reach past them).
     offered: std::collections::HashSet<&'static str>,
@@ -673,6 +677,11 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
+    /// The approval policy in force for the next call: a switch in the chat bar applies at once.
+    fn policy(&self) -> ApprovalPolicy {
+        self.live_policy.get().unwrap_or(self.policy)
+    }
+
     /// Names of the tools this task offers (what a script may call).
     pub(crate) fn tool_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.offered.iter().map(|n| (*n).to_owned()).collect();
@@ -735,19 +744,20 @@ impl Gate {
         let step = oa_core::StepId::new();
         let risk = tool.risk(args);
         let title = tool.title(args);
+        let policy = self.policy();
         let scope = match tool.approval_scope(args) {
             Some(narrow) => format!("{}#{}:{narrow}", self.scope_base, tool.name()),
             None => self.scope_base.clone(),
         };
         // A call the tool wants confirmed every time asks under every policy but full access,
         // and an earlier "allow for this conversation" does not cover it.
-        let every_time = tool.always_confirm(args) && self.policy != ApprovalPolicy::FullAccess;
+        let every_time = tool.always_confirm(args) && policy != ApprovalPolicy::FullAccess;
         // A look at files the user never mentioned, outside the agent's own folder (`focus`):
         // asked about per folder, under every policy but full access.
         let unasked = crate::focus::unasked(&tool.looks_at(args), &self.asked);
         let look_scope = unasked
             .first()
-            .filter(|_| self.policy != ApprovalPolicy::FullAccess)
+            .filter(|_| policy != ApprovalPolicy::FullAccess)
             .map(|p| format!("{}#look:{}", self.scope_base, crate::focus::folder_of(p)))
             .filter(|s| !self.grants.is_granted(crate::Risk::Read, s));
         let ask_title = match unasked.first() {
@@ -758,7 +768,7 @@ impl Gate {
         };
         if every_time
             || look_scope.is_some()
-            || decide(self.policy, risk, self.grants.is_granted(risk, &scope)) == Decision::Ask
+            || decide(policy, risk, self.grants.is_granted(risk, &scope)) == Decision::Ask
         {
             let (request_id, rx) = self.broker.request();
             let _ = self.events.send(AgentEvent::ApprovalNeeded {
@@ -1085,6 +1095,7 @@ impl Conversation {
             broker: Arc::clone(&deps.broker),
             events: events.clone(),
             policy: cfg.policy,
+            live_policy: deps.live_policy.clone(),
             scope_base: input.scope.clone(),
             offered: offered.iter().map(|t| t.name()).collect(),
             asked,

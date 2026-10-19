@@ -3636,3 +3636,31 @@ msgstr "ペイントで描画中"
 
 msgid "Drew a {}×{} picture in Paint"
 msgstr "ペイントに {}×{} の絵を描きました"
+
+# ── permissions (chat bar, 0.1.26) ──
+msgid "Permissions"
+msgstr "権限"
+
+msgid "Also in the chat bar. Every step of every task is written to the operation log (logs folder)"
+msgstr "チャットバーでも切り替えられます。すべてのタスクの各ステップは操作ログ（ログフォルダー）に記録されます"
+
+msgid "Ask every step"
+msgstr "毎回確認"
+
+msgid "Smart approval"
+msgstr "スマート承認"
+
+msgid "Full autonomy"
+msgstr "完全自律"
+
+msgid "Permissions: ask every step. The agent asks before every step that changes anything; only reading runs on its own."
+msgstr "権限：毎回確認。内容を変更するステップはすべて事前に確認します。読み取りだけは確認しません。"
+
+msgid "Permissions: smart approval. Edits and saves in your documents run on their own; moving or deleting files, the network, commands, other programs and windows ask first."
+msgstr "権限：スマート承認。文書内の編集と保存はそのまま実行します。ファイルの移動や削除、ネットワーク、コマンド、他のプログラムやウィンドウの操作は先に確認します。"
+
+msgid "Permissions: full autonomy. Nothing is asked; every step is written to the operation log."
+msgstr "権限：完全自律。何も確認しません。各ステップは操作ログに記録されます。"
+
+msgid "Permissions: {0}. The running task follows it from its next step."
+msgstr "権限を「{0}」に切り替えました。実行中のタスクは次のステップから従います。"
