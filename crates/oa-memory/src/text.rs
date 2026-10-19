@@ -57,9 +57,14 @@ pub(crate) fn names_missing_file(text: &str, exists: &dyn Fn(&str) -> bool) -> b
 }
 
 /// [`names_missing_file`] on this machine's files. Off Windows a drive path never exists, so
-/// nothing is dropped there.
+/// nothing is dropped there. A network path (`\\server\share\…`) counts as there: asking
+/// an unreachable server waits for its timeout on every recall, and an offline share is not a
+/// deleted file.
 pub(crate) fn names_deleted_file(text: &str) -> bool {
-    cfg!(windows) && names_missing_file(text, &|p| std::path::Path::new(p).exists())
+    cfg!(windows)
+        && names_missing_file(text, &|p| {
+            p.starts_with(r"\\") || std::path::Path::new(p).exists()
+        })
 }
 
 /// One line within the content budget: newlines and tabs become spaces, other control
@@ -691,6 +696,10 @@ mod tests {
             &|_| false
         ));
         assert!(super::file_paths(r"\\nas\share\a.docx").len() == 1);
+        // Never asked: an unreachable server would hold up every recall.
+        assert!(!super::names_deleted_file(
+            r"见 \\no-such-host.invalid\share\a.docx"
+        ));
     }
 
     use super::*;
