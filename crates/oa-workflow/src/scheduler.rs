@@ -723,6 +723,7 @@ impl Scheduler {
             scope: format!("workflow:{}", job.id),
             today: self.deps.today.clone(),
             year: self.deps.year,
+            ..TaskInput::default()
         };
         let result = conv.run_task(input, &deps, cancel.clone(), tx.clone()).await;
         if result.reason == oa_agent::FinishReason::Cancelled || cancel.is_cancelled() {

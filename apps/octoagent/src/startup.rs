@@ -544,6 +544,7 @@ fn new_agent_host(
     let made_dirs = [
         diagrams.as_ref().map(|_| data_dir.join("diagrams")),
         images.as_ref().map(|_| data_dir.join("images")),
+        Some(data_dir.join("pictures")),
     ];
     let opts = crate::agent_host::HostOptions {
         mode,
@@ -575,6 +576,7 @@ fn new_agent_host(
         research: crate::agent_host::research_client(settings),
         diagrams,
         images,
+        pictures: data_dir.join("pictures"),
         hooks,
         model,
         memory,
@@ -3127,6 +3129,14 @@ impl Controller {
                 today.day()
             ),
             year: today.year(),
+            // The program comes first: the request is about it (0.1.25: Paint docked, the agent
+            // drew with PowerPoint).
+            window: target.map(|t| self.named_after_pdf(t).title),
+            desktop: if target.is_none() {
+                desktop_windows()
+            } else {
+                Vec::new()
+            },
         };
         agent.set_conversation(self.log.borrow().current().map(|id| id.to_string()));
         let doc_label = doc.as_ref().map(|d| d.label.clone()).unwrap_or_default();
@@ -8448,6 +8458,22 @@ fn pdf_window_title(path: &std::path::Path, title: &str) -> String {
         Some((_, program)) if !program.trim().is_empty() => format!("{name} - {}", program.trim()),
         _ => name,
     }
+}
+
+/// The windows open on the desktop for the task's prompt when nothing is docked: "title
+/// (program)", the one in front first (z-order).
+#[cfg(windows)]
+fn desktop_windows() -> Vec<String> {
+    other_windows()
+        .into_iter()
+        .filter(|w| !w.title.trim().is_empty())
+        .map(|w| format!("{} ({})", w.title.trim(), w.process))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn desktop_windows() -> Vec<String> {
+    Vec::new()
 }
 
 /// The current title of window `id`, when it can be read.

@@ -7,6 +7,7 @@
 use oa_llm::{ChatMessage, ContentPart};
 
 /// Everything variable that goes into the system prompt.
+#[derive(Default)]
 pub struct PromptInputs<'a> {
     /// ISO date, e.g. "2026-09-12".
     pub today: &'a str,
@@ -24,6 +25,11 @@ pub struct PromptInputs<'a> {
     pub skills: &'a [(String, String)],
     /// User's extra system prompt from settings.
     pub extra: Option<&'a str>,
+    /// Title of the docked window ("无标题 - 画图"), when one is docked.
+    pub window: Option<&'a str>,
+    /// With nothing docked: the windows open on the desktop ("title (program)"), the one in
+    /// front first.
+    pub desktop: &'a [String],
 }
 
 /// Who the agent is and how it works on a document (`prompts\agent\system.md`).
@@ -79,6 +85,16 @@ Do not search the knowledge base, memory, notes or files, and do not open or cre
 Never answer with the text only in the chat: the result belongs in the editor. When it is in, reply with one short sentence.",
 };
 
+/// The rules while the panel is docked to Paint (`prompts\agent\paint.md`).
+pub static PAINT: oa_core::prompts::Prompt = oa_core::prompts::Prompt {
+    name: "agent/paint",
+    about: "停靠画图时：直接画在画布上 / docked to Paint: draw on its canvas",
+    default: "The panel is docked to Paint; its canvas is where the user wants the picture, and the user watches it. \
+Draw what the user asks with paint.draw: write the picture as one SVG (shapes and paths with colours, a white background, at most 800×600) and it is pasted onto Paint's canvas, where the user can move it and touch it up. \
+Do not open or create Word, PowerPoint or other documents to draw, and do not look through memory or files, unless the request asks for that. \
+If paint.draw fails, say so in one sentence and offer to save the picture as a PNG and open it in Paint; never switch to another program on your own. When the picture is in, reply with one short sentence.",
+};
+
 /// Every editable prompt of this crate.
 #[must_use]
 pub fn prompts() -> Vec<&'static oa_core::prompts::Prompt> {
@@ -86,6 +102,7 @@ pub fn prompts() -> Vec<&'static oa_core::prompts::Prompt> {
         &SYSTEM,
         &SAFETY,
         &PLAIN_EDITOR,
+        &PAINT,
         &GOAL,
         &ABANDONED,
         &crate::engine::COMPACT,
@@ -227,12 +244,54 @@ reply, as the user asks.\n"
         Some(label) => {
             s.push_str(&format!("Attached document: {label}.\n"));
         }
+        // Paint: the picture is drawn on its canvas, never in an Office document (0.1.25: "画一只
+        // 猫" with Paint docked went to PowerPoint).
+        None if p.app == Some(oa_core::AppKind::ImageEditor) => {
+            s.push_str(&oa_core::prompts::text(&PAINT));
+            s.push('\n');
+            if let Some(title) = p.window {
+                s.push_str(&format!("Docked window: {title} (Paint).\n"));
+            }
+        }
+        // Any other program: the request is about it.
+        None if p.app.is_some() => {
+            let title = p.window.unwrap_or_default();
+            s.push_str(&format!(
+                "Docked window: {title} ({app}). The request is about this window unless the user \
+names another program; look at it (desktop.snapshot) before you decide how to do the task.\n",
+                app = p.app.map_or_else(String::new, |a| format!("{a:?}"))
+            ));
+        }
         None => {
+            s.push_str("No window is docked.");
+            if p.desktop.is_empty() {
+                s.push('\n');
+            } else {
+                s.push_str(
+                    " Windows open on the desktop (the first is in front); a request about one of \
+them means that window:\n",
+                );
+                for w in p.desktop.iter().take(8) {
+                    s.push_str(&format!("- {}\n", w.chars().take(80).collect::<String>()));
+                }
+            }
             s.push_str(
                 "No document is attached; you can still answer questions or create \
 a new document with document.create.\n",
             );
         }
+    }
+    s.push_str(
+        "Files named in memory or earlier tasks are not targets: work on the docked window or \
+what the user names now.\n",
+    );
+    // 0.1.25: asked to draw a cat in Paint, the agent opened Visio and drew it there.
+    if p.app.is_some() {
+        s.push_str(
+            "Do the task in the docked program, or in the one the user names. Never open or switch \
+to another program (Visio, PowerPoint, Word or any other) without asking the user first; if the \
+docked one cannot do it, say so and ask.\n",
+        );
     }
     if !p.skills.is_empty() {
         s.push_str("Skills you can apply:\n");
@@ -556,6 +615,7 @@ mod tests {
             doc_summary: None,
             skills: &[],
             extra: None,
+            ..PromptInputs::default()
         }
     }
 
@@ -586,6 +646,48 @@ mod tests {
         assert!(p.contains("Docked editor: 无标题 - 记事本."), "{p}");
         assert!(!p.contains("No document is attached"), "{p}");
         assert!(p.chars().count() <= 4500, "{}", p.chars().count());
+    }
+
+    #[test]
+    fn the_docked_program_comes_first_and_without_one_the_open_windows() {
+        let mut i = inputs();
+        i.app = Some(oa_core::AppKind::ImageEditor);
+        i.window = Some("无标题 - 画图");
+        let p = system_prompt(&i);
+        assert!(p.contains("docked to Paint"), "{p}");
+        assert!(p.contains("Do not open or create Word, PowerPoint"), "{p}");
+        assert!(
+            p.contains("Never open or switch to another program (Visio, PowerPoint"),
+            "{p}"
+        );
+        assert!(!p.contains("No document is attached"), "{p}");
+        let mut i = inputs();
+        i.app = Some(oa_core::AppKind::Other);
+        i.window = Some("计算器");
+        let p = system_prompt(&i);
+        assert!(
+            p.contains("Docked window: 计算器 (Other). The request is about this window"),
+            "{p}"
+        );
+        let desktop = vec![
+            "无标题 - 画图 (mspaint.exe)".to_owned(),
+            "下载 (explorer.exe)".to_owned(),
+        ];
+        let mut i = inputs();
+        i.desktop = &desktop;
+        let p = system_prompt(&i);
+        assert!(
+            p.contains("No window is docked. Windows open on the desktop (the first is in front)"),
+            "{p}"
+        );
+        assert!(
+            p.contains("- 无标题 - 画图 (mspaint.exe)\n- 下载 (explorer.exe)\n"),
+            "{p}"
+        );
+        assert!(
+            p.contains("Files named in memory or earlier tasks are not targets"),
+            "{p}"
+        );
     }
 
     #[test]

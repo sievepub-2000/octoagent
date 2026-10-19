@@ -325,6 +325,49 @@ impl Drop for HookGuard {
     }
 }
 
+/// Paste the clipboard into `target` with Ctrl+V: the window is brought to the front first (a
+/// picture into Paint, `paint.draw`).
+pub fn paste_into(target: WindowId) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
+    if !is_foreground(target) {
+        WinWindows.bring_to_front(target).map_err(|e| e.to_string())?;
+        if !wait_for_foreground(target, FOCUS_HANDOVER_TIMEOUT) {
+            return Err("the window did not come to the front".into());
+        }
+        settle_after_activation(target);
+    }
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0)
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let v = VIRTUAL_KEY(u16::from(b'V'));
+    let inputs = [
+        key(VK_CONTROL, false),
+        key(v, false),
+        key(v, true),
+        key(VK_CONTROL, true),
+    ];
+    // SAFETY: `inputs` is a live array of initialized keyboard INPUTs; the size matches.
+    let sent = unsafe { SendInput(&inputs, i32::try_from(size_of::<INPUT>()).unwrap_or(40)) };
+    if sent as usize == inputs.len() {
+        Ok(())
+    } else {
+        Err(format!("SendInput sent {sent}/{} events", inputs.len()))
+    }
+}
+
 /// Set the keyboard focus to `target` without changing the foreground window (used before
 /// object-model writes that need a caret, e.g. `Selection.TypeText` in Word).
 pub fn focus_window(target: WindowId) {

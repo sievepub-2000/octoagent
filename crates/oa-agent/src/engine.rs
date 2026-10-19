@@ -105,6 +105,7 @@ impl Default for AgentConfig {
 }
 
 /// One user request fed into [`Conversation::run_task`].
+#[derive(Default)]
 pub struct TaskInput {
     /// The user's text.
     pub text: String,
@@ -122,6 +123,11 @@ pub struct TaskInput {
     pub today: String,
     /// Current year.
     pub year: i32,
+    /// Title of the docked window ("无标题 - 画图"), when one is docked.
+    pub window: Option<String>,
+    /// With nothing docked: the windows open on the desktop ("title (program)"), the one in
+    /// front first.
+    pub desktop: Vec<String>,
 }
 
 /// Everything a task needs from the outside world.
@@ -950,6 +956,8 @@ impl Conversation {
                 doc_summary: input.doc_summary.as_deref(),
                 skills: &cfg.skills,
                 extra: cfg.extra_prompt.as_deref(),
+                window: input.window.as_deref(),
+                desktop: &input.desktop,
             }),
             pinned: self.pinned.clone(),
             epoch: std::sync::atomic::AtomicU64::new(0),

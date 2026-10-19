@@ -134,6 +134,8 @@ pub struct HostOptions {
     pub diagrams: Option<Arc<oa_diagram::Diagrams>>,
     /// Image generation (`image.generate`), when the user turned it on and it is configured.
     pub images: Option<Arc<oa_image::Images>>,
+    /// Where `paint.draw` keeps a PNG of every picture it pastes into Paint.
+    pub pictures: PathBuf,
     /// The user's tool rules (`hooks.enabled`), already parsed.
     pub hooks: Option<oa_hooks::RulesPlugin>,
     /// The chat model when the agent starts. The workflow plugin needs a model to load; batch
@@ -202,6 +204,20 @@ impl HostServices for UiServices {
         self.tx
             .send(UiMsg::ShowFile(path.to_path_buf()))
             .map_err(|e| e.to_string())
+    }
+    #[cfg(windows)]
+    fn paste_picture(&self, rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
+        let docked = self
+            .docked
+            .lock()
+            .ok()
+            .and_then(|d| d.clone())
+            .filter(|w| w.app == oa_core::AppKind::ImageEditor)
+            .ok_or("the panel is not docked to Paint")?;
+        oa_platform_windows::clipboard::set_image(rgba, width, height)?;
+        oa_platform_windows::input::paste_into(docked.id)?;
+        tracing::info!(window = docked.id.0, width, height, "picture pasted into Paint");
+        Ok(docked.title)
     }
     #[cfg(windows)]
     fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
@@ -555,6 +571,11 @@ impl AgentHost {
             skill_index.extend(opts.app_skills.iter().cloned());
             ctx.plugin(tools_plugin("office-apps", opts.app_tools.clone()))?;
         }
+        // Drawing on Paint's canvas needs no setting: it is offered only with Paint docked.
+        ctx.plugin(tools_plugin(
+            "paint",
+            vec![Arc::new(oa_diagram::PaintDraw(opts.pictures.clone()))],
+        ))?;
         if let Some(diagrams) = &opts.diagrams {
             ctx.plugin(tools_plugin(
                 "diagram",

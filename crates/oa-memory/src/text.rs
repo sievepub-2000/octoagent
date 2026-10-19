@@ -23,6 +23,45 @@ fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// The Windows file paths `text` names ("C:\\Users\\me\\Desktop\\秋天的介绍.pptx", "\\\\server\\share\\a.docx"):
+/// only ones that end in a file name with an extension, cut at whitespace, quotes and brackets.
+/// A path with spaces is cut short and so ends in no extension: it is left out, never misread.
+pub(crate) fn file_paths(text: &str) -> Vec<String> {
+    static PATH: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(re) = PATH
+        .get_or_init(|| {
+            Regex::new(r#"(?:[A-Za-z]:[\\/]|\\\\)[^\s"'`<>|*?,;，。；：、（）()《》「」『』【】“”‘’]+"#).ok()
+        })
+        .as_ref()
+    else {
+        return Vec::new();
+    };
+    re.find_iter(text)
+        .map(|m| m.as_str().trim_end_matches(['.', ':', '\\', '/']).to_owned())
+        .filter(|p| {
+            let name = p.rsplit(['\\', '/']).next().unwrap_or_default();
+            name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && (1..=5).contains(&ext.len())
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+        })
+        .collect()
+}
+
+/// Whether `text` names a file that `exists` says is gone: a memory about a deleted file would
+/// send the agent to it (0.1.25: a deleted 秋天的介绍.pptx of an earlier task was opened to draw a
+/// cat in Paint).
+pub(crate) fn names_missing_file(text: &str, exists: &dyn Fn(&str) -> bool) -> bool {
+    file_paths(text).iter().any(|p| !exists(p))
+}
+
+/// [`names_missing_file`] on this machine's files. Off Windows a drive path never exists, so
+/// nothing is dropped there.
+pub(crate) fn names_deleted_file(text: &str) -> bool {
+    cfg!(windows) && names_missing_file(text, &|p| std::path::Path::new(p).exists())
+}
+
 /// One line within the content budget: newlines and tabs become spaces, other control
 /// characters are dropped, whitespace runs collapse. Memory is injected into the system prompt,
 /// so an item must not be able to forge prompt structure.
@@ -632,6 +671,28 @@ pub fn wrap_for_prompt(block: &str, recall: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remembered_paths_to_deleted_files_are_found() {
+        let note = r"上次把 C:\Users\FPP\Desktop\秋天的介绍.pptx 改成了三页，另见 D:\work\plan.md。";
+        assert_eq!(
+            super::file_paths(note),
+            vec![r"C:\Users\FPP\Desktop\秋天的介绍.pptx", r"D:\work\plan.md"]
+        );
+        let only_plan = |p: &str| p.ends_with("plan.md");
+        assert!(super::names_missing_file(note, &only_plan));
+        assert!(!super::names_missing_file(note, &|_| true));
+        // No file named, or a folder, or a path cut at a space: nothing to check.
+        assert!(!super::names_missing_file("用户喜欢简洁的回答", &|_| {
+            false
+        }));
+        assert!(!super::names_missing_file(r"默认保存到 D:\work\报告", &|_| false));
+        assert!(!super::names_missing_file(
+            r"装在 D:\Program Files\octoagent\config.toml",
+            &|_| false
+        ));
+        assert!(super::file_paths(r"\\nas\share\a.docx").len() == 1);
+    }
+
     use super::*;
 
     #[test]

@@ -53,3 +53,33 @@ pub(crate) fn png(svg: &str, scale: f32) -> Result<(Vec<u8>, u32, u32), DiagramE
         .map_err(|e| DiagramError::Render(e.to_string()))?;
     Ok((bytes, size.width(), size.height()))
 }
+
+/// A picture for a canvas: `svg` on white, scaled down to fit `max_w`×`max_h` (never up).
+/// Returns opaque RGBA, its PNG and the pixel size.
+pub(crate) fn picture(
+    svg: &str,
+    max_w: u32,
+    max_h: u32,
+) -> Result<(Vec<u8>, Vec<u8>, u32, u32), DiagramError> {
+    let tree = tree(svg)?;
+    let size = tree.size();
+    let (w, h) = (size.width().max(1.0), size.height().max(1.0));
+    let scale = (max_w as f32 / w).min(max_h as f32 / h).min(1.0);
+    let (pw, ph) = (
+        ((w * scale).round() as u32).max(1),
+        ((h * scale).round() as u32).max(1),
+    );
+    let mut pixmap = tiny_skia::Pixmap::new(pw, ph)
+        .ok_or_else(|| DiagramError::Render(format!("canvas {pw}x{ph} is too large")))?;
+    // Opaque, so the premultiplied pixels are the plain ones.
+    pixmap.fill(tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let png = pixmap
+        .encode_png()
+        .map_err(|e| DiagramError::Render(e.to_string()))?;
+    Ok((pixmap.take(), png, pw, ph))
+}

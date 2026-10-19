@@ -3630,3 +3630,9 @@ msgstr "未送信：タスクは停止されました"
 
 msgid "({} was closed during the task.)"
 msgstr "（{} はタスクの途中で閉じられました。）"
+
+msgid "Drawing in Paint"
+msgstr "ペイントで描画中"
+
+msgid "Drew a {}×{} picture in Paint"
+msgstr "ペイントに {}×{} の絵を描きました"

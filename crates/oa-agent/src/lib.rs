@@ -195,6 +195,13 @@ pub trait HostServices: Send + Sync {
     fn show_file(&self, path: &std::path::Path) -> Result<(), String> {
         Err(format!("{} cannot be shown here", path.display()))
     }
+    /// Paste a picture (opaque RGBA, `width`×`height`) onto the canvas of the drawing program the
+    /// panel is docked to (Paint), as a selection at the top left the user can move. Returns that
+    /// window's title.
+    fn paste_picture(&self, rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
+        let _ = (rgba, width, height);
+        Err("the panel is not docked to Paint".into())
+    }
     /// Move a file to the Recycle Bin (never a permanent delete).
     fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
         Err(format!(

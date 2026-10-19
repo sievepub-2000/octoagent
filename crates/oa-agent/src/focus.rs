@@ -12,6 +12,21 @@
 /// Tool-name prefixes always offered with a plain editor docked.
 const PLAIN_EDITOR_TOOLS: &[&str] = &["editor.", "file.", "text.edit", "task.", "skill."];
 
+/// Tool-name prefixes always offered with Paint docked: drawing on its canvas, pictures, and a
+/// look at the window (0.1.25: "画一只猫" with Paint docked drew with PowerPoint's shapes).
+const PAINT_TOOLS: &[&str] = &[
+    "paint.", "image.", "diagram.", "desktop.", "file.", "task.", "skill.",
+];
+
+/// The tools always offered with `app` docked, when that program gets a focused set.
+fn focused(app: Option<oa_core::AppKind>) -> Option<&'static [&'static str]> {
+    match app? {
+        oa_core::AppKind::TextEditor => Some(PLAIN_EDITOR_TOOLS),
+        oa_core::AppKind::ImageEditor => Some(PAINT_TOOLS),
+        _ => None,
+    }
+}
+
 /// Tool-name prefixes offered with a plain editor docked only when the request names their
 /// source, with the words that do.
 const ON_REQUEST: &[(&str, &[&str])] = &[
@@ -81,13 +96,18 @@ const ON_REQUEST: &[(&str, &[&str])] = &[
     ("cli.", &["命令", "命令行", "command", "cli"]),
 ];
 
-/// Whether to offer the tool `name` in a task with `app` docked, for the request `request`.
+/// Whether to offer the tool `name` in a task with `app` docked, for the request `request`: a
+/// plain editor or Paint gets its own tools, the others only when the request names them.
 #[must_use]
 pub fn keep_tool(app: Option<oa_core::AppKind>, name: &str, request: &str) -> bool {
-    if app != Some(oa_core::AppKind::TextEditor) {
-        return true;
+    // Drawing on Paint's canvas means nothing anywhere else.
+    if name.starts_with("paint.") && app != Some(oa_core::AppKind::ImageEditor) {
+        return false;
     }
-    if PLAIN_EDITOR_TOOLS.iter().any(|p| name.starts_with(p)) {
+    let Some(always) = focused(app) else {
+        return true;
+    };
+    if always.iter().any(|p| name.starts_with(p)) {
         return true;
     }
     let request = request.to_lowercase();
@@ -208,6 +228,32 @@ mod tests {
         assert!(!keep_tool(editor, "planner.list", write));
         assert!(keep_tool(Some(AppKind::Word), "kb.search", write));
         assert!(keep_tool(None, "memory.search", write));
+    }
+
+    #[test]
+    fn docked_paint_gets_drawing_tools_and_office_only_when_named() {
+        let paint = Some(AppKind::ImageEditor);
+        let cat = "画一只猫";
+        for name in ["paint.draw", "image.generate", "desktop.snapshot", "file.show"] {
+            assert!(keep_tool(paint, name, cat), "{name}");
+        }
+        for name in [
+            "document.capabilities",
+            "document.edit",
+            "document.open",
+            "document.create",
+            "memory.search",
+            "kb.search",
+            "editor.edit",
+            "visio.new",
+            "visio.draw_diagram",
+            "publisher.new",
+        ] {
+            assert!(!keep_tool(paint, name, cat), "{name}");
+        }
+        assert!(keep_tool(paint, "document.create", "把这只猫放进 PPT 里"));
+        assert!(!keep_tool(Some(AppKind::Word), "paint.draw", cat));
+        assert!(!keep_tool(None, "paint.draw", cat));
     }
 
     #[test]

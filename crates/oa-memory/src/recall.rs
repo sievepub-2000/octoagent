@@ -170,13 +170,16 @@ impl Memory {
                 .map(|situational| (resident, situational))
             })
         };
-        let (resident, situational) = match loaded {
+        let (mut resident, mut situational) = match loaded {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(error = %e, "memory: recall load failed");
                 return Recall::default();
             }
         };
+        // A memory about a file that is gone would send the task to it.
+        resident.retain(|i| !text::names_deleted_file(&i.content));
+        situational.retain(|i| !text::names_deleted_file(&i.content));
         let (interests, standing): (Vec<MemoryItem>, Vec<MemoryItem>) = resident
             .iter()
             .cloned()
@@ -279,7 +282,7 @@ impl Memory {
             .collect();
         let mut vector = Vec::new();
         for (item, _) in hits {
-            if sel.exclude.contains(&item.id) {
+            if sel.exclude.contains(&item.id) || text::names_deleted_file(&item.content) {
                 continue;
             }
             let index = match index_by_id.get(&item.id) {

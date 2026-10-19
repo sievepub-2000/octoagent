@@ -303,6 +303,7 @@ impl Harness {
             scope: "doc-key".into(),
             today: "2026-09-12".into(),
             year: 2026,
+            ..TaskInput::default()
         }
     }
 
@@ -870,6 +871,7 @@ fn system_prompt_first_line_and_budget() {
         doc_summary: None,
         skills: &skills,
         extra: Some("Be terse."),
+        ..PromptInputs::default()
     };
     let text = system_prompt(&p);
     assert!(text.starts_with("Today's date is 2026-09-12; the current year is 2026."));
@@ -888,6 +890,7 @@ fn system_prompt_first_line_and_budget() {
         doc_summary: None,
         skills: &[],
         extra: None,
+        ..PromptInputs::default()
     };
     let t2 = system_prompt(&unattached);
     assert!(t2.contains("No document is attached"));
@@ -2412,6 +2415,71 @@ async fn a_writing_request_in_a_docked_notepad_goes_to_the_editor() {
         })
         .expect("system prompt");
     assert!(system.contains("then editor.edit"), "{system}");
+}
+
+/// 0.1.26: "画一只猫" with Paint docked went to PowerPoint's shapes (document.capabilities, then
+/// document.edit and document.open of a deleted .pptx). With Paint docked, the prompt names it
+/// and the Office document tools are not offered.
+#[tokio::test]
+async fn a_drawing_request_in_a_docked_paint_draws_there_without_office() {
+    let draw = FakeTool::new("paint.draw", AppMask::OTHER, Risk::EditDoc, vec![], false);
+    let caps = FakeTool::new(
+        "document.capabilities",
+        AppMask::ALWAYS,
+        Risk::Read,
+        vec![],
+        false,
+    );
+    let open = FakeTool::new("document.open", AppMask::ALWAYS, Risk::Read, vec![], false);
+    let visio = FakeTool::new("visio.draw_diagram", AppMask::OTHER, Risk::EditDoc, vec![], false);
+    let model = ScriptedModel::new(vec![
+        Turn::Tool {
+            name: "paint.draw".into(),
+            args: r#"{"svg":"<svg/>"}"#.into(),
+        },
+        Turn::Text(vec!["猫画好了。".into()]),
+    ]);
+    let tools: Vec<Arc<dyn Tool>> = vec![draw.clone(), caps.clone(), open.clone(), visio.clone()];
+    let mut h = Harness::new(model, tools, AgentConfig::default());
+    let input = TaskInput {
+        text: "画一只猫".into(),
+        app: Some(oa_core::AppKind::ImageEditor),
+        doc_label: None,
+        scope: "paint".into(),
+        window: Some("无标题 - 画图".into()),
+        ..Harness::input()
+    };
+    let result = h.run_input(input).await;
+    assert_eq!(result.reason, FinishReason::Answered);
+    assert_eq!(draw.call_count(), 1);
+    assert_eq!(caps.call_count() + open.call_count() + visio.call_count(), 0);
+    let request = h.last_request();
+    let offered: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(offered.contains(&"paint.draw"), "{offered:?}");
+    assert!(
+        !offered
+            .iter()
+            .any(|t| t.starts_with("document.") || t.starts_with("visio.")),
+        "{offered:?}"
+    );
+    let system = request
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            ChatMessage::System(s) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("system prompt");
+    assert!(
+        system.contains("Docked window: 无标题 - 画图 (Paint)."),
+        "{system}"
+    );
+    assert!(
+        system.contains("Draw what the user asks with paint.draw"),
+        "{system}"
+    );
+    assert!(!system.contains("No document is attached"), "{system}");
+    assert!(system.contains("without asking the user first"), "{system}");
 }
 
 #[tokio::test]

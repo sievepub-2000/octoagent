@@ -10,7 +10,7 @@ pub mod autostart;
 #[cfg(windows)]
 pub mod backdrop;
 pub mod classify;
-/// Text onto the clipboard (copy buttons).
+/// Text or a picture onto the clipboard (copy buttons, `paint.draw`).
 #[cfg(windows)]
 pub mod clipboard;
 #[cfg(windows)]

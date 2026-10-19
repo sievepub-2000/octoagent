@@ -108,6 +108,7 @@ fn main() -> anyhow::Result<()> {
         kb_search: None,
         research: octoagent::agent_host::research_client(&settings),
         diagrams: None,
+        pictures: std::env::temp_dir().join("octoagent-smoke").join("pictures"),
         images: None,
         hooks: None,
         model: startup_model,
@@ -150,6 +151,7 @@ fn main() -> anyhow::Result<()> {
                     today.day()
                 ),
                 year: today.year(),
+                ..Default::default()
             };
             host.send(model, agent_config(&settings.agent, "zh-CN"), input)
                 .ok_or_else(|| anyhow::anyhow!("busy"))?;

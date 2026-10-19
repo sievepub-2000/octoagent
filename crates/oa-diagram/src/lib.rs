@@ -25,6 +25,7 @@
 mod chart;
 mod error;
 mod graph;
+mod paint;
 mod raster;
 mod route;
 mod sequence;
@@ -39,6 +40,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use error::DiagramError;
+pub use paint::PaintDraw;
 pub use spec::{
     ChartSpec, ChartType, Diagram, Direction, Edge, GraphSpec, Group, LineStyle, Message, MessageStyle, Node,
     Participant, SequenceSpec, Series, Shape,

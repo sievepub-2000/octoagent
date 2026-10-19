@@ -825,6 +825,15 @@ impl Memory {
             .ok()
             .flatten()
             .unwrap_or_default();
+        // A lesson about a file that is gone would send the task to it.
+        let keep = |model: String| {
+            model
+                .lines()
+                .filter(|l| !text::names_deleted_file(l))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let (habits, lessons) = (keep(habits), keep(lessons));
         if habits.trim().is_empty() && lessons.trim().is_empty() {
             return String::new();
         }

@@ -3630,3 +3630,9 @@ msgstr "未发送：任务已停止"
 
 msgid "({} was closed during the task.)"
 msgstr "（{}在任务进行中已被关闭。）"
+
+msgid "Drawing in Paint"
+msgstr "在画图里画画"
+
+msgid "Drew a {}×{} picture in Paint"
+msgstr "已在画图里画好 {}×{} 的图片"

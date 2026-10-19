@@ -3630,3 +3630,9 @@ msgstr "보내지 않음: 작업이 중지되었습니다"
 
 msgid "({} was closed during the task.)"
 msgstr "({}은(는) 작업 중에 닫혔습니다.)"
+
+msgid "Drawing in Paint"
+msgstr "그림판에 그리는 중"
+
+msgid "Drew a {}×{} picture in Paint"
+msgstr "그림판에 {}×{} 그림을 그렸습니다"
