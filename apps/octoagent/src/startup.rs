@@ -2094,15 +2094,16 @@ impl Controller {
                 }
                 if let Some(pdf) = &pdf {
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    if let Some(w) = pdf.find(&before_all, remaining < std::time::Duration::from_secs(17)) {
+                    if let Some((w, new)) = pdf.find(&before_all, remaining < std::time::Duration::from_secs(17)) {
                         this.new_doc_timer.borrow_mut().take();
                         tracing::info!(window = w.id.0, process = %w.process, title = %w.title, "docking to the PDF's window");
                         if let Some(d) = this.dock.borrow().as_ref() {
                             d.allow_window(w.id);
                         }
                         // A window that was already open (a browser's new tab): the PDF is
-                        // its subject only while its title still names the file.
-                        let shown = PdfShown { path: pdf.path.clone(), in_tab: true };
+                        // its subject only while its title still names the file. A new one
+                        // (`--new-window`) shows it, even while titled "无标题" (0.1.25).
+                        let shown = PdfShown { path: pdf.path.clone(), in_tab: !new };
                         this.pdf_windows.borrow_mut().insert(w.id.0, shown);
                         this.dock_to_id(w.id.0);
                         return;
@@ -2847,6 +2848,15 @@ impl Controller {
         shown.still_shown(&title).then_some(shown.path)
     }
 
+    /// `target`, titled after the PDF OctoAgent opened in it when its own title does not name it.
+    fn named_after_pdf(&self, target: &oa_core::WindowRef) -> oa_core::WindowRef {
+        let mut named = target.clone();
+        if let Some(path) = self.docked_pdf(target) {
+            named.title = pdf_window_title(&path, &target.title);
+        }
+        named
+    }
+
     /// Add `text` to the running task: shown at once, marked until the model has read it.
     fn steer(self: &Rc<Self>, text: &str) {
         // A task held because its window was taken away: the message is the card's answer, and
@@ -3053,7 +3063,9 @@ impl Controller {
             }
         };
         cfg.skills = agent.skill_index(target.map(|t| t.app));
-        agent.set_docked(target.cloned());
+        // A PDF window still titled "无标题 - Google Chrome" is named after its file, so the held
+        // card says which document was closed (0.1.25).
+        agent.set_docked(target.map(|t| self.named_after_pdf(t)));
         let doc = agent.document();
         // Every task works on the document the panel is docked to *now*. When the agent still
         // holds another one (the user switched documents, or the attach is still on its way),
@@ -8419,6 +8431,25 @@ impl PdfShown {
     }
 }
 
+/// The title of a window showing the PDF at `path`: `title` when it names the file, else the
+/// file's name with the program's suffix ("无标题 - Google Chrome" → "报告.pdf - Google Chrome").
+fn pdf_window_title(path: &std::path::Path, title: &str) -> String {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return title.to_owned();
+    };
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !stem.is_empty() && title.to_lowercase().contains(&stem) {
+        return title.to_owned();
+    }
+    match title.trim().rsplit_once(" - ") {
+        Some((_, program)) if !program.trim().is_empty() => format!("{name} - {}", program.trim()),
+        _ => name,
+    }
+}
+
 /// The current title of window `id`, when it can be read.
 #[cfg(windows)]
 fn live_title(id: oa_core::WindowId) -> Option<String> {
@@ -8467,8 +8498,8 @@ struct PdfWindow {
 impl PdfWindow {
     /// A window that appeared since `before` in the PDF's program (or any PDF reader or browser
     /// when Explorer chose the program); with `by_title`, also one that was already there and
-    /// whose title names the file.
-    fn find(&self, before: &[u64], by_title: bool) -> Option<oa_core::WindowRef> {
+    /// whose title names the file. The flag says whether the window is new.
+    fn find(&self, before: &[u64], by_title: bool) -> Option<(oa_core::WindowRef, bool)> {
         use oa_core::AppKind;
         let fits = |w: &oa_core::WindowRef| {
             let process = w.process.to_lowercase();
@@ -8479,15 +8510,18 @@ impl PdfWindow {
         windows
             .iter()
             .find(|w| fits(w) && !before.contains(&w.id.0))
+            .map(|w| (w.clone(), true))
             .or_else(|| {
-                windows.iter().find(|w| {
-                    by_title
-                        && !self.stem.is_empty()
-                        && fits(w)
-                        && w.title.to_lowercase().contains(&self.stem)
-                })
+                windows
+                    .iter()
+                    .find(|w| {
+                        by_title
+                            && !self.stem.is_empty()
+                            && fits(w)
+                            && w.title.to_lowercase().contains(&self.stem)
+                    })
+                    .map(|w| (w.clone(), false))
             })
-            .cloned()
     }
 }
 
@@ -8702,7 +8736,7 @@ mod goal_command_tests {
 
 #[cfg(test)]
 mod send_route_tests {
-    use super::{PdfShown, SendRoute, send_route};
+    use super::{PdfShown, SendRoute, pdf_window_title, send_route};
     use oa_core::AppKind;
 
     fn window(app: AppKind, title: &str, process: &str) -> oa_core::WindowRef {
@@ -8744,6 +8778,30 @@ mod send_route_tests {
         assert!(
             own.still_shown("报告标题 - Adobe Acrobat Reader"),
             "a window opened for it"
+        );
+    }
+
+    #[test]
+    fn a_pdf_window_still_titled_untitled_is_named_after_its_file() {
+        let path = std::path::Path::new(r"C:\Users\u\Desktop\Interrupt-Test.pdf");
+        assert_eq!(
+            pdf_window_title(path, "无标题 - Google Chrome"),
+            "Interrupt-Test.pdf - Google Chrome"
+        );
+        assert_eq!(
+            pdf_window_title(path, "interrupt-test.pdf - Google Chrome"),
+            "interrupt-test.pdf - Google Chrome",
+            "a title that names the file is kept"
+        );
+        assert_eq!(pdf_window_title(path, ""), "Interrupt-Test.pdf");
+        assert_eq!(
+            crate::bridge::dock::document_name(&window(
+                AppKind::Browser,
+                &pdf_window_title(path, "无标题 - Google Chrome"),
+                "chrome.exe"
+            )),
+            "Interrupt-Test.pdf",
+            "the name shown for the docked document"
         );
     }
 
