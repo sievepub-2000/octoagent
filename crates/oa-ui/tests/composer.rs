@@ -206,3 +206,62 @@ fn one_send_stop_button_sits_in_the_input_box_and_a_running_task_takes_more_mess
         }
     }
 }
+
+/// 0.1.26 device test: with the panel inactive and the text set through UI Automation
+/// (ValuePattern), the first real click on Send did not send; the second did. The panel itself
+/// must not eat that first click: an inactive panel gets activated by it and the same press and
+/// release reach the button.
+#[test]
+fn the_first_click_on_send_in_an_inactive_panel_sends() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let case = Case::new((true, true, 320.0), "en-US", &ApplyOptions::default());
+    let composer = case.app.global::<oa_ui::ComposerVM>();
+    let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = Rc::clone(&sent);
+    composer.on_send(move |t| log.borrow_mut().push(t.to_string()));
+
+    let window = case.app.window();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+    let input = case.inside("Instruction");
+    input.set_accessible_value("write a short note");
+    assert_eq!(composer.get_text(), "write a short note", "UIA set the text");
+
+    let send = case.inside("Send");
+    let (pos, size) = (send.absolute_position(), send.size());
+    let at = slint::LogicalPosition::new(pos.x + size.width / 2.0, pos.y + size.height / 2.0);
+    // What Windows delivers for a click on an inactive window: activation, the move that put the
+    // pointer there, then the press and the release.
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.dispatch_event(WindowEvent::PointerMoved { position: at });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(*sent.borrow(), ["write a short note"], "the first click sent");
+    assert_eq!(composer.get_text(), "", "and cleared the input");
+
+    // Activation arriving between the press and the release (focus moves in the middle of the
+    // click) does not lose it either.
+    composer.set_text("second note".into());
+    window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(
+        *sent.borrow(),
+        ["write a short note", "second note"],
+        "a click that activates the panel mid-way still sends"
+    );
+}
