@@ -1,10 +1,10 @@
-[workspace]
+﻿[workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask", "third_party/pa-agent"]
 exclude = ["spikes", "research", "target"]
 
 [workspace.package]
-version = "0.1.26"
+version = "0.1.27"
 edition = "2024"
 rust-version = "1.85"
 license = "LicenseRef-OctoAgent-Proprietary"
@@ -12,7 +12,7 @@ authors = ["OctoAgent Team"]
 publish = false
 
 # ---------------------------------------------------------------------------
-# Dependency versions are declared once here (§1.5.8); members use `x.workspace = true`.
+# Dependency versions are declared once here (搂1.5.8); members use `x.workspace = true`.
 # ---------------------------------------------------------------------------
 [workspace.dependencies]
 # internal
@@ -109,7 +109,7 @@ tempfile = "3"
 [workspace.lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
-missing_docs = "allow"   # fields/variants need no boilerplate docs; public types/traits/fns are enforced in L2 review (§1.5.2)
+missing_docs = "allow"   # fields/variants need no boilerplate docs; public types/traits/fns are enforced in L2 review (搂1.5.2)
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
@@ -129,7 +129,7 @@ await_holding_refcell_ref = "deny"
 lto = "fat"
 codegen-units = 1
 # Unwind, not abort: the STA worker, OCR and the PDF readers (pdf-extract panics on damaged
-# files) catch panics with catch_unwind, which does nothing under abort — the app died instead.
+# files) catch panics with catch_unwind, which does nothing under abort 鈥?the app died instead.
 panic = "unwind"
 strip = "symbols"
 debug = "line-tables-only"
