@@ -317,6 +317,19 @@ fn start(args: Args) -> Result<()> {
 
     // The subclass survives style changes, but the window may be recreated (hide/show): re-install
     // the custom frame periodically; it is a cheap no-op when it is already in place.
+    // The dock banner follows the docked window's title: a browser names the PDF's tab only once
+    // it has loaded, an editor's title changes on Save As.
+    let title_watch = {
+        let ctl = Rc::clone(&ctl);
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || ctl.refresh_dock_title(),
+        );
+        timer
+    };
+
     #[cfg(windows)]
     let caption_watch = {
         let weak = app.as_weak();
@@ -394,6 +407,7 @@ fn start(args: Args) -> Result<()> {
     if ctl.state.borrow().dirty {
         ctl.save();
     }
+    drop(title_watch);
     #[cfg(windows)]
     drop(caption_watch);
     tracing::debug!("teardown: ipc and caption watch stopped");
@@ -1455,6 +1469,7 @@ impl Controller {
             if let Some(id) = self.identity_of(target) {
                 info.process = id.short_label().into();
             }
+            info.doc_name = self.dock_doc_name(target).into();
         }
         let docked = info.state == "docked" || info.state == "minimized" || info.state == "readonly";
         // Leaving a dock gives the panel its own floating size back: while docked it took the
@@ -2250,6 +2265,35 @@ impl Controller {
     }
 
     /// Refresh the strip from the engine's current state.
+    /// The document name the dock banner shows for `target`: from its title now, not the one it
+    /// had when the panel docked (0.1.26: "无标题" stayed after Chrome named the PDF's tab).
+    fn dock_doc_name(&self, target: &oa_core::WindowRef) -> String {
+        let mut live = target.clone();
+        if let Some(title) = live_title(target.id) {
+            live.title = title;
+        }
+        banner_name(self.docked_pdf(target).as_deref(), &live)
+    }
+
+    /// Bring the dock banner's document name up to date with the docked window's title.
+    fn refresh_dock_title(self: &Rc<Self>) {
+        let target = match self.dock.borrow().as_ref().map(oa_dock::Dock::state) {
+            Some(
+                oa_core::bus::DockState::Docked { target, .. }
+                | oa_core::bus::DockState::TargetHidden { target },
+            ) => target,
+            _ => return,
+        };
+        let Some(app) = self.window.upgrade() else { return };
+        let name = self.dock_doc_name(&target);
+        let vm = app.global::<oa_ui::DockVM>();
+        let mut info = vm.get_info();
+        if info.doc_name.as_str() != name {
+            info.doc_name = name.into();
+            vm.set_info(info);
+        }
+    }
+
     fn refresh_dock(self: &Rc<Self>) {
         let state = self.dock.borrow().as_ref().map(oa_dock::Dock::state);
         if let Some(state) = state {
@@ -3199,6 +3243,7 @@ impl Controller {
             } else {
                 Vec::new()
             },
+            folders: user_folders(),
         };
         agent.set_conversation(self.log.borrow().current().map(|id| id.to_string()));
         let doc_label = doc.as_ref().map(|d| d.label.clone()).unwrap_or_default();
@@ -8544,6 +8589,29 @@ fn desktop_windows() -> Vec<String> {
     Vec::new()
 }
 
+/// The dock banner's document name: the PDF OctoAgent opened in the window, else the name in the
+/// window's title.
+fn banner_name(pdf: Option<&std::path::Path>, window: &oa_core::WindowRef) -> String {
+    pdf.and_then(|p| p.file_name()).map_or_else(
+        || crate::bridge::dock::document_name(window),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// The user's Desktop and Documents for the task's prompt, as the shell has them.
+#[cfg(windows)]
+fn user_folders() -> Option<String> {
+    Some(oa_agent::context::user_folders(
+        &oa_office_com::save::desktop_dir(),
+        &oa_office_com::save::documents_dir(),
+    ))
+}
+
+#[cfg(not(windows))]
+fn user_folders() -> Option<String> {
+    None
+}
+
 /// The current title of window `id`, when it can be read.
 #[cfg(windows)]
 fn live_title(id: oa_core::WindowId) -> Option<String> {
@@ -8830,7 +8898,7 @@ mod goal_command_tests {
 
 #[cfg(test)]
 mod send_route_tests {
-    use super::{PdfShown, SendRoute, pdf_window_title, send_route};
+    use super::{PdfShown, SendRoute, banner_name, pdf_window_title, send_route};
     use oa_core::AppKind;
 
     fn window(app: AppKind, title: &str, process: &str) -> oa_core::WindowRef {
@@ -8873,6 +8941,16 @@ mod send_route_tests {
             own.still_shown("报告标题 - Adobe Acrobat Reader"),
             "a window opened for it"
         );
+    }
+
+    #[test]
+    fn the_dock_banner_names_the_pdf_or_the_windows_current_title() {
+        let chrome = window(AppKind::Browser, "报告.pdf - Google Chrome", "chrome.exe");
+        assert_eq!(banner_name(None, &chrome), "报告.pdf");
+        let untitled = window(AppKind::Browser, "无标题 - Google Chrome", "chrome.exe");
+        let pdf = std::path::Path::new(r"C:\Users\u\Desktop\报告.pdf");
+        assert_eq!(banner_name(Some(pdf), &untitled), "报告.pdf");
+        assert_eq!(banner_name(None, &untitled), "无标题");
     }
 
     #[test]

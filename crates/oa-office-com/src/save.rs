@@ -55,12 +55,36 @@ const PP_SAVE_AS_PDF: i32 = 32;
 /// Characters Windows forbids in a file name, plus the ones that confuse Office.
 const FORBIDDEN: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
+/// A shell known folder (`FOLDERID_Desktop`…), where the user or OneDrive really put it.
+fn known_folder(id: &windows_core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: the returned string is copied, then freed with CoTaskMemFree as documented.
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from).filter(|d| d.is_dir())
+    }
+}
+
+/// The user's Documents folder (the known folder, else `USERPROFILE\Documents`).
+pub fn documents_dir() -> PathBuf {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents).unwrap_or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map_or_else(std::env::temp_dir, |p| PathBuf::from(p).join("Documents"))
+    })
+}
+
 /// The user's Desktop, where new documents go.
 ///
-/// `USERPROFILE\Desktop` is where it is on every Windows install that has not been redirected;
-/// when the folder is missing (redirected to OneDrive, for instance) the profile root is used, so
-/// a file still lands somewhere the user can find rather than failing.
+/// The shell's known folder first: it follows a Desktop moved to OneDrive or another drive.
+/// Without it, `USERPROFILE\Desktop`; when that folder is missing too, the profile root, so a file
+/// still lands somewhere the user can find rather than failing.
 pub fn desktop_dir() -> PathBuf {
+    if let Some(desktop) = known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop) {
+        return desktop;
+    }
     let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
     if let Some(profile) = profile {
         let desktop = profile.join("Desktop");

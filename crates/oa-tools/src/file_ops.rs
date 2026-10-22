@@ -75,6 +75,15 @@ pub(crate) fn resolve(ctx: &ToolContext, raw: &str) -> Result<PathBuf, ToolError
         return Err(ToolError::InvalidArgs("the path is empty".into()));
     }
     let expanded = expand_env(raw);
+    // "Desktop\\a.docx" is the Desktop's a.docx, not a "Desktop" folder inside it; a guessed home
+    // ("C:\\Users\\me\\Desktop") is the user's own (0.1.26).
+    let expanded = known_folder_path(
+        &expanded,
+        &crate::document::desktop(),
+        &crate::document::documents(),
+        &|p| p.is_dir(),
+    )
+    .map_or(expanded, |p| p.display().to_string());
     let p = normalise(Path::new(&expanded))?;
     let absolute = if p.is_absolute() {
         p
@@ -106,6 +115,44 @@ pub(crate) fn looks_at(raw: Option<&str>) -> Vec<String> {
     let own = normalise(Path::new(&expand_env(raw)))
         .is_ok_and(|p| p.is_absolute() && inside(&p, &crate::document::desktop()));
     if own { Vec::new() } else { vec![raw.to_owned()] }
+}
+
+/// `raw` with a leading Desktop or Documents folder put where the user's really are: a relative
+/// "Desktop\\…" / "桌面\\…" / "Documents\\…" / "文档\\…", or one under a home that does not exist
+/// on this computer ("C:\\Users\\user\\Desktop\\…", a model's guess). `None`: nothing to change.
+fn known_folder_path(
+    raw: &str,
+    desktop: &Path,
+    documents: &Path,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let parts: Vec<&str> = raw.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    let folder = |name: &str| match name.to_lowercase().as_str() {
+        "desktop" | "桌面" => Some(desktop),
+        "documents" | "my documents" | "文档" | "我的文档" => Some(documents),
+        _ => None,
+    };
+    let drive = |s: &str| s.len() == 2 && s.ends_with(':') && s.as_bytes()[0].is_ascii_alphabetic();
+    let first = *parts.first()?;
+    let (base, rest) = if drive(first) {
+        if parts.len() < 4 || !parts[1].eq_ignore_ascii_case("users") {
+            return None;
+        }
+        let home = format!("{first}\\{}\\{}", parts[1], parts[2]);
+        if exists(Path::new(&home)) {
+            return None;
+        }
+        (folder(parts[3])?, &parts[4..])
+    } else if raw.starts_with(['\\', '/', '%', '~']) {
+        return None;
+    } else {
+        (folder(first)?, &parts[1..])
+    };
+    let mut out = base.to_path_buf();
+    for part in rest {
+        out.push(part);
+    }
+    Some(out)
 }
 
 /// Expand `%NAME%` environment variables (as in `%USERPROFILE%\Documents`).
@@ -465,6 +512,31 @@ impl Tool for FileList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_and_documents_in_a_path_are_the_users_own() {
+        let (desk, docs) = (Path::new("/home/FPP/Desktop"), Path::new("/home/FPP/Documents"));
+        let none = |_: &Path| false;
+        let map = |raw: &str| known_folder_path(raw, desk, docs, &none);
+        assert_eq!(map("Desktop"), Some(desk.to_path_buf()), "not Desktop\\Desktop");
+        assert_eq!(map("desktop\\报告.docx"), Some(desk.join("报告.docx")));
+        assert_eq!(map("桌面/a/b.txt"), Some(desk.join("a").join("b.txt")));
+        assert_eq!(map("Documents"), Some(docs.to_path_buf()));
+        assert_eq!(map("我的文档\\x.md"), Some(docs.join("x.md")));
+        // A guessed home that is not on this computer.
+        assert_eq!(map(r"C:\Users\user\Desktop\猫.png"), Some(desk.join("猫.png")));
+        assert_eq!(map(r"C:\Users\me\Documents"), Some(docs.to_path_buf()));
+        // The real home, other folders, other names: unchanged.
+        let real = |p: &Path| p.to_string_lossy().eq_ignore_ascii_case(r"C:\Users\FPP");
+        assert_eq!(
+            known_folder_path(r"C:\Users\FPP\Desktop\a.txt", desk, docs, &real),
+            None
+        );
+        assert_eq!(map(r"C:\Users\me\Downloads\a.txt"), None);
+        assert_eq!(map(r"D:\work\Desktop\a.txt"), None);
+        assert_eq!(map("notes.md"), None);
+        assert_eq!(map("%USERPROFILE%\\Desktop"), None);
+    }
 
     #[test]
     fn a_look_in_the_desktop_is_the_agents_own() {

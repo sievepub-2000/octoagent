@@ -135,7 +135,7 @@ impl Tool for FileInfo {
     fn description(&self) -> &'static str {
         "Describe a file before reading or changing it: kind, size; text and Markdown: encoding, \
          line ends, line count and (Markdown) the heading outline with line ranges; PDF: pages, \
-         title; image: width and height. Example: {\"path\":\"C:\\\\Users\\\\me\\\\Desktop\\\\notes.md\"}"
+         title; image: width and height. A bare name is on the Desktop. Example: {\"path\":\"notes.md\"}"
     }
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<InfoArgs>()
@@ -304,7 +304,7 @@ impl Tool for FileRead {
         "Read a file on disk without opening a program: text, Markdown, CSV, JSON, HTML with line \
          numbers (all, a line range, or one Markdown section), RTF as plain text, PDF page by \
          page. Call file.info first for a long file. Example: \
-         {\"path\":\"C:\\\\Users\\\\me\\\\Desktop\\\\notes.md\",\"section\":\"Budget\"}"
+         {\"path\":\"notes.md\",\"section\":\"Budget\"}"
     }
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<ReadArgs>()
@@ -941,7 +941,7 @@ impl Tool for FileShow {
         "Open a text, Markdown, RTF, PDF or picture file in front of the user in its own program \
          (Notepad, WordPad, Paint, the PDF reader) and dock the panel beside it, so they can watch \
          and work in it; then change a text file there with editor.edit. Word / Excel / PowerPoint: document.open. Example: \
-         {\"path\":\"C:\\\\Users\\\\me\\\\Desktop\\\\letter.rtf\"}"
+         {\"path\":\"letter.rtf\"}"
     }
     fn schema(&self) -> serde_json::Value {
         crate::document::schema_of::<ShowArgs>()

@@ -376,7 +376,7 @@ pub(crate) fn check_path(p: &str, extensions: &[&str]) -> Result<String, OfficeE
     let path = std::path::Path::new(p.trim());
     if !path.is_absolute() {
         return Err(OfficeError::InvalidArgument(format!(
-            "path '{p}' must be absolute, e.g. C:\\Users\\me\\Documents\\file.{}",
+            "path '{p}' must be absolute: put the file in the user's Desktop or Documents folder named in the system prompt (…\\file.{})",
             extensions.first().copied().unwrap_or("ext")
         )));
     }

@@ -54,6 +54,18 @@ pub(crate) fn desktop() -> PathBuf {
 pub(crate) fn desktop() -> PathBuf {
     std::env::temp_dir()
 }
+
+/// The user's Documents folder ("Documents" in a path means it).
+#[cfg(windows)]
+pub(crate) fn documents() -> PathBuf {
+    oa_office_com::save::documents_dir()
+}
+
+/// The user's Documents folder ("Documents" in a path means it).
+#[cfg(not(windows))]
+pub(crate) fn documents() -> PathBuf {
+    std::env::temp_dir().join("Documents")
+}
 #[cfg(not(windows))]
 fn extension_of(kind: DocKind) -> &'static str {
     match kind {

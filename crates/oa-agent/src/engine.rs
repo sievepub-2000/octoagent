@@ -128,6 +128,8 @@ pub struct TaskInput {
     /// With nothing docked: the windows open on the desktop ("title (program)"), the one in
     /// front first.
     pub desktop: Vec<String>,
+    /// The user's real Desktop and Documents ([`crate::context::user_folders`]).
+    pub folders: Option<String>,
 }
 
 /// Everything a task needs from the outside world.
@@ -968,6 +970,7 @@ impl Conversation {
                 extra: cfg.extra_prompt.as_deref(),
                 window: input.window.as_deref(),
                 desktop: &input.desktop,
+                folders: input.folders.as_deref(),
             }),
             pinned: self.pinned.clone(),
             epoch: std::sync::atomic::AtomicU64::new(0),

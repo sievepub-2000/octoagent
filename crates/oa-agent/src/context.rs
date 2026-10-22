@@ -30,6 +30,20 @@ pub struct PromptInputs<'a> {
     /// With nothing docked: the windows open on the desktop ("title (program)"), the one in
     /// front first.
     pub desktop: &'a [String],
+    /// The user's real folders ([`user_folders`]), so the model never guesses a home.
+    pub folders: Option<&'a str>,
+}
+
+/// The line naming the user's Desktop and Documents as this computer has them (0.1.26: the
+/// model tried "C:\\Users\\user\\Desktop" and "C:\\Users\\me\\Desktop").
+#[must_use]
+pub fn user_folders(desktop: &std::path::Path, documents: &std::path::Path) -> String {
+    format!(
+        "The user's Desktop is {} and their Documents folder is {}; use these exact paths, never a \
+guessed user name. A bare file name means the Desktop.",
+        desktop.display(),
+        documents.display()
+    )
 }
 
 /// Who the agent is and how it works on a document (`prompts\agent\system.md`).
@@ -280,6 +294,10 @@ them means that window:\n",
 a new document with document.create.\n",
             );
         }
+    }
+    if let Some(folders) = p.folders.filter(|f| !f.is_empty()) {
+        s.push_str(folders);
+        s.push('\n');
     }
     s.push_str(
         "Files named in memory or earlier tasks are not targets: work on the docked window or \
@@ -688,6 +706,22 @@ mod tests {
             p.contains("Files named in memory or earlier tasks are not targets"),
             "{p}"
         );
+    }
+
+    #[test]
+    fn the_users_real_folders_are_named() {
+        let line = user_folders(
+            std::path::Path::new(r"C:\Users\FPP\Desktop"),
+            std::path::Path::new(r"D:\Docs"),
+        );
+        let mut i = inputs();
+        i.folders = Some(&line);
+        let p = system_prompt(&i);
+        assert!(
+            p.contains(r"The user's Desktop is C:\Users\FPP\Desktop and their Documents folder is D:\Docs;"),
+            "{p}"
+        );
+        assert!(!system_prompt(&inputs()).contains("The user's Desktop is"));
     }
 
     #[test]
