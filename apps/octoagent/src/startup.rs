@@ -8615,7 +8615,9 @@ fn user_folders() -> Option<String> {
 /// The current title of window `id`, when it can be read.
 #[cfg(windows)]
 fn live_title(id: oa_core::WindowId) -> Option<String> {
-    other_windows().into_iter().find(|w| w.id == id).map(|w| w.title)
+    use oa_platform::WindowSystem as _;
+    // One window, not an enumeration of all of them: the dock banner asks every second.
+    oa_platform_windows::WinWindows.describe(id).ok().map(|w| w.title)
 }
 
 #[cfg(not(windows))]
